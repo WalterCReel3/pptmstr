@@ -1581,25 +1581,59 @@ def test_an_unmarked_row_is_drawn_as_unstated_and_never_as_a_member(monkeypatch)
 _HELD = "A row is never dropped to make the board fit."
 
 
-def test_a_property_is_drawn_under_the_title_of_a_row_nobody_opened(monkeypatch) -> None:
-    """
-    On the closed row, whole, and first among its qualifiers. The operator ranks a
-    row's notes against it, and behind the triangle it would be read only by
-    someone who already knew to look.
-    """
-    held = "p" * 300
-    snap = board_snapshot(
-        Task(id="t1", title="do t1", detail="the specification", declared_by=ROOT, property=held)
-    )
+def _property_run(monkeypatch, task: Task, *, opened: bool) -> tuple[list[str], MagicMock]:
+    """One row drawn natively with its triangle open or closed: its lines and the fake."""
+    snap = board_snapshot(task)
     fake = MagicMock()
-    fake.tree_node_ex.return_value = False
+    fake.tree_node_ex.return_value = opened
     _fake_imgui(monkeypatch, fake)
     monkeypatch.setattr(board_pane, "section", MagicMock())
     board_pane.draw(snap, at_root(snap), board_pane.BoardState(), Bridge())
-    lines = [str(a) for call in fake.text_colored.call_args_list for a in call.args[1:]]
+    return [str(a) for call in fake.text_colored.call_args_list for a in call.args[1:]], fake
+
+
+def test_a_property_is_drawn_whole_and_first_under_the_title_of_an_opened_row(
+    monkeypatch,
+) -> None:
+    held = "p" * 300
+    task = Task(id="t1", title="do t1", detail="the specification", declared_by=ROOT, property=held)
+    lines, _ = _property_run(monkeypatch, task, opened=True)
 
     assert lines.index("do t1") + 1 == lines.index(f"must not break: {held}")
+    assert "the specification" in lines
+
+
+def test_a_row_nobody_opened_draws_no_property_and_no_empty_qualifier_line(monkeypatch) -> None:
+    """
+    The property is behind the triangle. A closed row with nothing else to say
+    under its title says nothing there: no line, and no indent pushed for one.
+    """
+    task = Task(
+        id="t1", title="do t1", detail="the specification", declared_by=ROOT, property=_HELD
+    )
+    lines, fake = _property_run(monkeypatch, task, opened=False)
+
+    assert not any("must not break" in line for line in lines)
     assert "the specification" not in lines
+    fake.indent.assert_not_called()
+
+
+def test_a_closed_row_with_a_property_still_draws_its_other_qualifiers(monkeypatch) -> None:
+    task = Task(
+        id="t1",
+        title="do t1",
+        detail="the specification",
+        state=TaskState.CLAIMED,
+        claimed_by=QA,
+        declared_by=ROOT,
+        property=_HELD,
+    )
+    lines, fake = _property_run(monkeypatch, task, opened=False)
+    owner = board_pane.owner_label(board_tasks(board_snapshot(task), "s1")[0])
+
+    assert owner and owner in lines
+    assert not any("must not break" in line for line in lines)
+    fake.indent.assert_called_once()
 
 
 def test_a_row_with_no_property_draws_no_line_for_one(monkeypatch) -> None:
@@ -3405,7 +3439,7 @@ def test_a_row_says_the_same_things_and_offers_the_same_controls_under_either_re
     done, still = board_tasks(snap, "s1")
 
     closed = frames.draw(snap)
-    assert board_pane.property_label("never drop a row") in closed
+    assert not any("must not break" in line for line in closed), closed
     assert board_pane.standing_label(done) in closed
 
     del buttons[:]

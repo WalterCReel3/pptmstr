@@ -670,7 +670,11 @@ def _task_row(
     # vertically. A fresh line starts at the indent with the full width available.
     owner = owner_label(row)
     blocked = blocked_label(row)
-    held_to = property_label(row.property)
+    # Only on the opened row. On the closed row it is a line per task that pushes
+    # the board's rows apart while telling a scan little: it is what a row's notes
+    # are ranked against, which is reading the row, and that is what opening it is
+    # for. ``read_board`` still puts it on every row: an agent ranks work against it.
+    held_to = property_label(row.property) if opened else ""
     # Only on the closed row. An opened one says the same under the headings over
     # its result and its list, and rows ship closed, so this line is what stands
     # between a finished row and reading as run because nothing said otherwise.
@@ -692,9 +696,8 @@ def _task_row(
         if not pushed:
             imgui.indent()
         if held_to:
-            # On the closed row, first, and never clipped: it is one bounded
-            # sentence, and it is what the operator ranks a row's notes against
-            # without opening it.
+            # First and never clipped: it is one bounded sentence, and the body
+            # under it is what it is read against.
             imgui.text_colored(P.text.vec4, held_to)
         if owner:
             # An owner that has stopped is the derived condition TaskState's
@@ -1108,10 +1111,12 @@ def _typeset_task_row(
     # is always measured: whether its title was cut decides a line of its body.
     cut = (opened or imgui.is_item_visible()) and _task_headline(row, title, columns)
 
-    held_to = property_label(row.property)
+    # Only on the opened row, for ``_task_row``'s reason: on the closed one it is a
+    # line per task that a scan gets little from.
+    held_to = property_label(row.property) if opened else ""
     if held_to:
         # First under the headline and never cut, as on the native row: one bounded
-        # sentence the operator ranks a row's notes against without opening it.
+        # sentence, and the body under it is what it is read against.
         # ImGui's own font, which has a fallback: it is an agent's sentence.
         _under_headline(opened)
         imgui.text_colored(P.text.vec4, held_to)
