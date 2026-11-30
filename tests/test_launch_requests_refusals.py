@@ -113,6 +113,27 @@ def test_uncommitted_changes_hold_and_say_commit_or_stash(requester: tuple[Path,
     )
 
 
+def test_a_held_reply_says_its_reason_once_and_names_the_base(
+    requester: tuple[Path, Path],
+) -> None:
+    """
+    The hold's reason already names the checkout and says what to do, so the
+    reply adds nothing to it: a second instruction would name a checkout the
+    requester may not have asked from.
+    """
+    _, linked = requester
+    plan = _plan(linked)
+    (linked / "a.txt").write_text("changed\n")
+    made = app._make_requested(plan)
+    assert isinstance(made, launcher.UncommittedFound), made
+
+    said = launchrequest.reply(launchrequest.Held(made.reason))
+
+    assert said == f"No session was started: {made.reason}"
+    assert said.count(plan.run_in) == 1 and said.count("ask again") == 1
+    assert "own checkout" not in said
+
+
 def test_a_branch_taken_since_the_park_names_only_the_requests_own(
     requester: tuple[Path, Path],
 ) -> None:

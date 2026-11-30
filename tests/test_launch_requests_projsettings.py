@@ -139,6 +139,42 @@ def test_any_other_key_holds_and_is_named(path: str, key: str) -> None:
     assert "the operator can start this session from New Task" in said
 
 
+@pytest.mark.parametrize("path", launchrequest.SETTINGS_FILES)
+def test_allow_ask_and_deny_lists_are_admitted(path: str) -> None:
+    permissions = {"allow": ["Bash(ls)"], "ask": ["Bash(git commit:*)"], "deny": []}
+    assert _settings(path, json.dumps({"permissions": permissions}).encode()) is None
+    assert _settings(path, json.dumps({"permissions": {}}).encode()) is None
+
+
+@pytest.mark.parametrize("path", launchrequest.SETTINGS_FILES)
+@pytest.mark.parametrize(
+    "key",
+    ["defaultMode", "additionalDirectories", "disableBypassPermissionsMode", "aKeyNoCliHasYet"],
+)
+def test_any_other_permissions_key_holds_and_is_named(path: str, key: str) -> None:
+    raw = json.dumps({"permissions": {"allow": ["Bash(ls)"], key: "dontAsk"}}).encode()
+    said = _settings(path, raw)
+    assert said is not None
+    assert path in said and repr(f"permissions.{key}") in said and BASE[:12] in said
+    assert "the operator can start this session from New Task" in said
+
+
+@pytest.mark.parametrize("key", launchrequest.PERMISSION_RULE_KEYS)
+@pytest.mark.parametrize(
+    "value", ["Bash(ls)", {"Bash(ls)": True}, None, ["Bash(ls)", 5], [["Bash"]]]
+)
+def test_a_rule_list_that_is_not_a_list_of_strings_holds(key: str, value: Any) -> None:
+    said = _settings(".claude/settings.json", json.dumps({"permissions": {key: value}}).encode())
+    assert said is not None and repr(f"permissions.{key}") in said
+    assert "not a list of strings" in said
+
+
+@pytest.mark.parametrize("value", [[], "allow", None, 5])
+def test_permissions_that_is_not_an_object_holds(value: Any) -> None:
+    said = _settings(".claude/settings.json", json.dumps({"permissions": value}).encode())
+    assert said is not None and "'permissions' that is not a JSON object" in said
+
+
 SCHEMA = "https://json.schemastore.org/claude-code-settings.json"
 
 
@@ -246,6 +282,10 @@ def test_settings_committed_without_touching_the_disk_hold_the_request(repo: Pat
         ({".claude/hooks/start.sh": ("100755", "#!/bin/sh\n")}, ".claude/hooks committed"),
         ({".claude": ("120000", "elsewhere")}, ".claude committed as a link"),
         ({".claude/settings.json": ("100644", "{not json")}, "not JSON"),
+        (
+            {".claude/settings.json": ("100644", '{"permissions": {"defaultMode": "default"}}')},
+            "'permissions.defaultMode'",
+        ),
     ],
 )
 def test_each_unsafe_shape_holds_from_a_real_commit(

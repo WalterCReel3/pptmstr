@@ -388,7 +388,7 @@ def test_the_rung_is_read_from_the_live_session_at_release() -> None:
     ("outcome", "kind", "said"),
     [
         (Refused("the pool is shut"), "refused", "No session was started: the pool is shut"),
-        (Held("uncommitted changes"), "held", "commit or set aside your changes"),
+        (Held("uncommitted changes"), "held", "No session was started: uncommitted changes"),
     ],
 )
 def test_a_launch_that_started_nothing_is_said_and_recorded(

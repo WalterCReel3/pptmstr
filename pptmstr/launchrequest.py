@@ -743,13 +743,19 @@ SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
 # commands (whose ``!`` lines the CLI runs as shell), and whatever a later CLI
 # reads -- holds, until it is measured to run nothing outside the sandbox.
 _INSTRUCTIONS = ".claude/CLAUDE.md"
-# The top-level keys a requester's committed settings may carry with any value: the
-# permission rules, which pptmstr's gate decides over (``permission_mode`` is
-# ``dontAsk`` and ``PreToolUse`` denies what it does not admit), and the model.
+# The top-level keys a requester's committed settings may carry: the permission
+# rules, which pptmstr's gate decides over (``permission_mode`` is ``dontAsk`` and
+# ``PreToolUse`` denies what it does not admit), narrowed to
+# ``PERMISSION_RULE_KEYS`` by ``settings_key_hold``, and the model.
 # Neither names a program or sets a variable. Any other key holds, known or not,
 # but those in ``STRING_SETTINGS_KEYS``, so a key a later CLI adds is held until
 # someone reads what it does.
 SAFE_SETTINGS_KEYS = frozenset({"permissions", "model"})
+# The keys ``permissions`` may carry, each a list of rule strings. Any other --
+# ``defaultMode``, whose power over the SDK's ``--permission-mode`` is unmeasured,
+# ``additionalDirectories``, which widens what the session reaches, or one a later
+# CLI adds -- holds, for the same reason an unknown top-level key does.
+PERMISSION_RULE_KEYS = ("allow", "ask", "deny")
 # Keys admitted only when their value is a string. ``$schema`` is the JSON Schema
 # URL an editor reads for completion and validation; the CLI's settings docs show
 # it in their example file (https://code.claude.com/docs/en/settings, "Edit a
@@ -795,7 +801,8 @@ def project_hold(
     - a settings file that is not a plain file, is larger than
       ``MAX_SETTINGS_BYTES``, cannot be read, is not a JSON object, or has a
       top-level key outside ``SAFE_SETTINGS_KEYS`` but a string-valued one in
-      ``STRING_SETTINGS_KEYS`` -- named in the words.
+      ``STRING_SETTINGS_KEYS``, or a ``permissions`` that is not an object of
+      ``PERMISSION_RULE_KEYS`` lists of strings -- named in the words.
 
     ``.mcp.json`` is listed and never held: every session is started with
     ``strict_mcp_config`` (``driver.AgentSession._options``), so the CLI loads
@@ -811,7 +818,8 @@ def project_hold(
         return _held_for(
             base,
             f"{path} committed (under .claude a request admits only settings.json and "
-            "settings.local.json, holding permissions, model and $schema, and CLAUDE.md: hooks, "
+            "settings.local.json, holding permissions allow, ask and deny, model and $schema, "
+            "and CLAUDE.md: hooks, "
             "agents, skills and commands there can run a program)",
         )
     for path, mode, size in entries:
@@ -848,12 +856,37 @@ def settings_key_hold(raw: bytes) -> str | None:
         if key not in SAFE_SETTINGS_KEYS
         and not (key in STRING_SETTINGS_KEYS and isinstance(value, str))
     )
-    if not unsafe:
-        return None
-    named = ", ".join(repr(key) for key in unsafe)
-    admitted = ", ".join(sorted(SAFE_SETTINGS_KEYS))
-    as_string = ", ".join(sorted(STRING_SETTINGS_KEYS))
-    return f"setting {named} (a request admits only {admitted} and a string {as_string})"
+    if unsafe:
+        named = ", ".join(repr(key) for key in unsafe)
+        admitted = ", ".join(sorted(SAFE_SETTINGS_KEYS))
+        as_string = ", ".join(sorted(STRING_SETTINGS_KEYS))
+        return f"setting {named} (a request admits only {admitted} and a string {as_string})"
+    return _permissions_hold(settings.get("permissions", {}))
+
+
+def _permissions_hold(permissions: object) -> str | None:
+    """
+    What in a settings file's ``permissions`` is not admitted, in
+    ``settings_key_hold``'s words, or None. Only ``PERMISSION_RULE_KEYS``, each
+    a list of strings, are admitted: any other key there holds, known or not.
+    Pure.
+    """
+    admitted = (
+        "inside permissions a request admits only allow, ask and deny, each a list of "
+        "strings: any other key there may change the session's permission mode or the "
+        "directories it reaches"
+    )
+    if not isinstance(permissions, dict):
+        return f"setting 'permissions' that is not a JSON object ({admitted})"
+    other = sorted(key for key in permissions if key not in PERMISSION_RULE_KEYS)
+    if other:
+        named = ", ".join(repr(f"permissions.{key}") for key in other)
+        return f"setting {named} ({admitted})"
+    for key in PERMISSION_RULE_KEYS:
+        rules = permissions.get(key, [])
+        if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+            return f"setting {f'permissions.{key}'!r} that is not a list of strings ({admitted})"
+    return None
 
 
 def spec_for(
@@ -1102,13 +1135,8 @@ def reply(outcome: Outcome) -> str:
                 f"for a free slot before it runs. Its brief is the task you wrote; "
                 f"nothing was put on its board."
             )
-        case Refused(reason=reason):
+        case Refused(reason=reason) | Held(reason=reason):
             return f"No session was started: {reason}"
-        case Held(reason=reason):
-            return (
-                f"No session was started: {reason}. The worktree is made from your own "
-                f"checkout; commit or set aside your changes and ask again."
-            )
     assert_never(outcome)
 
 
