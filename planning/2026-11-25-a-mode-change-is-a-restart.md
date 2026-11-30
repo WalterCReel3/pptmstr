@@ -7,7 +7,49 @@ HEAD `a28f951`, with a working tree that carries other agents' uncommitted build
 `op-nomemory` (claimed, in flight) in `driver.py` and `app.py`. Line numbers are that working tree's
 on 2026-11-25 and will drift; symbols are the citation. Every statement carries **(read)**, **(run)**
 or **(relayed)**. **Nothing was run for this record**: no test, no session, no probe. The one
-measured result it leans on is borrowed and says so.
+measured result it leans on is borrowed and says so. · **Revised 2026-11-29** (board task
+`mode-rec`): the level decides the sandbox, below. Nothing was run for the revision either.
+
+## Revision, 2026-11-29: the level decides the sandbox
+
+**The operator's words (relayed from the `mode-rec` task text, which quotes them from the lead's
+pane; not heard by this record's builder):**
+
+- "I don't think sandboxing is orthogonal. The mode level dictates the sandboxing, no?"
+- On the lead's 'A mode change becomes "restart at the new level", and the sandbox follows':
+  "That is _exactly_ my expectation."
+- On the lead's proposed exception, that a requested session above its requester's level would be
+  sandboxed: "A requested session is a manual approval in all circumstances. Why make it more
+  complicated by adding sandboxing to modes that are normally unsandboxed?" There is no exception.
+
+**The rule, with no exceptions:** the level decides the sandbox. `STRICT` and `PERMISSIVE` are
+unsandboxed; `AUTONOMOUS` is sandboxed (`Policy.requires_containment`, True for `AUTONOMOUS` and
+only for it, **read**). That holds for New Task, resumes, restarts and requested sessions alike. A
+mode change is a restart at the new level.
+
+**What it supersedes in this record:**
+
+- **R4b, the containment ratchet, is dropped.** A restart from `AUTONOMOUS` to `STRICT` or
+  `PERMISSIVE` resumes unsandboxed, by design. After a narrow to `STRICT` every call is gated, so
+  the operator reviews everything the session does. `PERMISSIVE` adds only shellscan-passing
+  `Bash`, a rung documented as "deliberately not paired with containment" because it refuses
+  writes and egress syntactically (`gate.policy.Policy`'s comment on the member, **read**).
+- R1's containment bullet: `containment` = `containment_settings()` exactly when
+  `requires_containment(rung)`, and never because the running process is contained.
+- The recommendation's item (3), §4's "contained to uncontained happens only through the form",
+  §4's defect paragraph, B1's "containment is never dropped" test, B7's "still sandboxed (R4b)"
+  verdict, and the "Records this one touches" line that R4's return-leg cost "is avoided by R4b".
+  Each is marked where it stands.
+
+**Kept:** R4a, the brake (narrow live at once, then restart), is the lead's default, because a
+restart can take about 10 s to bite (§3 Cost 2). The assumption that a revoke ends work in flight
+stays an assumption. R1's `from_request` and grants bullets are unchanged.
+
+**Not built (read):** the tree still implements the ratchet's counterpart for requested sessions.
+`launchrequest.contained` ORs in the requester's containment and a rung above the requester's,
+`launcher.resume_spec` contains when `recorded_contained` is not False, and `fleetsync.launched`
+writes the sticky `contained_by_request`. Those are the session-request record's to change (its
+S19 revision); this record boards nothing.
 
 ## The property this record holds
 
@@ -54,7 +96,7 @@ policy and never set it (grep).
 | S5 | Card menu Gate row, `Kind.CONTINUE_AS` on a running session (a rung that needs containment the process lacks) | gate_menu.py:173 → confirm → `Actions.resume_as` → `app._open_resume` (app.py:5493) → `resume_form.press` (resume_form.py:919) → `launcher.resume_spec` (launcher.py:1238) → `app._go` (app.py:3919) → `SessionPool.submit` (pool.py:150) | **restart, already built** |
 | S6 | Card menu Gate row, `Kind.CONTINUE_AS` on an ended session ("Resume as …") | gate_menu.py:143 → same as S5 | resume of a stopped session |
 | S7 | New Task's session picker with a rung ticked | `LauncherState.resumed` → `resume_spec` → `_go` | resume, and it retires a live run under the id if there is one (`submit`) |
-| S8 | `request_session`, approved | `launchrequest` → `app._launch_from_request` (app.py:4779) | a new session, not a change; listed because it is the one place a rung and a containment are chosen apart (§4) |
+| S8 | `request_session`, approved | `launchrequest` → `app._launch_from_request` (app.py:4779) | a new session, not a change; listed because it is the one place a rung and a containment are chosen apart (§4). *Since the 2026-11-29 revision they are not: the level decides, and the code that still chooses them apart is to change.* |
 
 The rail is not a separate surface: it hosts the card menu (`session_menu.draw_popup`, rail.py:1473,
 with `app._card_wiring`), so S2–S6 are the rail's rows. `draw_confirm` (app.py:5789) is where S4 and
@@ -93,8 +135,8 @@ brief from the running `AgentSession` (so the 2026-10-07 O1 defect, resuming int
 cwd, cannot occur on this path), and:
 
 - `policy` = the target rung;
-- `containment` = `containment_settings()` when `requires_containment(rung)` **or the running
-  process is contained** (R4 below);
+- `containment` = `containment_settings()` when `requires_containment(rung)`, and only then
+  (the 2026-11-29 revision). *Superseded:* "or the running process is contained" (R4b);
 - `from_request` = `session.request_refusal is not None` **or** `launcher.recorded_from_request(id)`.
   The live object is the stronger evidence; the file is the weaker one sreq-resume rests on and is
   "decoration, never evidence" (builder-169's note on that task). Either one makes it a requested
@@ -159,7 +201,10 @@ refuses the restart (CLI check, shutdown), the session keeps running narrowed li
 fallback, never as the mode of record. This keeps the decision's letter (the mode the session runs
 under afterwards is a restarted one) and does not trade away the brake's latency.
 
-**R4b — A restart never removes containment.** `resume_spec` pairs rung and containment both or
+**R4b — dropped by the 2026-11-29 revision; kept below as the argument the operator declined.**
+The live narrow of R4a keeps the sandbox only for the teardown; the restarted process is
+contained exactly when its new rung requires it. *Withdrawn text:* "A restart never removes
+containment." `resume_spec` pairs rung and containment both or
 neither, so a narrow from `AUTONOMOUS` built through it would resume **uncontained**, and the
 borrowed probe measured that a resume with no settings is released. That is the 2026-10-07 R4 cost:
 a conversation that ran unreviewed handed to a process with the whole machine. Today's live narrow
@@ -173,10 +218,18 @@ start in it (`launchrequest.contained`), so this adds no new arrangement.
 **R4c — Narrowing to the lowest rung asks nothing.** It is the brake, and a confirm in front of it
 is latency. Narrowing to a middle rung asks, because it is not a brake and it now ends work.
 
-**Recommendation:** R4a + R4b + R4c. **Operator, please look at:** (1) whether killing in-flight
-work on a revoke is wanted, which this record assumes; (2) R4a's live-then-restart, which is the one
-place the decision's "always" is read as "always ends in" rather than "only through"; (3) R4b's
-ratchet, under which a contained session can lose its sandbox only through the form.
+**Recommendation:** R4a + R4c (the 2026-11-29 revision; R4b is dropped). **Operator, please look
+at:** (1) whether killing in-flight work on a revoke is wanted, which this record still assumes;
+(2) R4a's live-then-restart, which is the one place the decision's "always" is read as "always ends
+in" rather than "only through", and which the lead keeps as the default. *Answered:* (3) R4b's
+ratchet; the operator's rule is that the level decides the sandbox.
+
+**The cost the revision accepts (read).** The borrowed probe's second half (§2, relayed) now
+describes the design rather than a hazard: a narrow from `AUTONOMOUS` resumes a conversation that
+ran unreviewed in a process with no sandbox. Under `STRICT` every call it makes parks for the
+operator. Under `PERMISSIVE` shellscan-passing `Bash` runs unasked and unsandboxed, as it does for
+any `PERMISSIVE` session, and the restart's notice (R2) is the only thing that tells the model its
+reach changed.
 
 ## 4. Containment changes (read)
 
@@ -186,9 +239,13 @@ the special case disappears from `gate_menu`: there is one kind of act on a live
 restart. The rows still have to say which moves add the sandbox, because that changes what the
 agent can do.
 
-Contained to uncontained happens only through the form (R4b).
+Contained to uncontained happens through any restart to `STRICT` or `PERMISSIVE` (the 2026-11-29
+revision). *Superseded:* "only through the form (R4b)".
 
-**A defect found on the way, not this record's to fix (read, not run).** `launchrequest.contained`
+**A defect found on the way (read, not run). Withdrawn by the 2026-11-29 revision:** under the
+level rule a requested `STRICT` or `PERMISSIVE` session is never contained, so `resume_spec`
+deriving containment from the rung alone is correct, and `op-resume-contained`'s carry (later
+`op-sticky-fix`'s `contained_by_request`) is what is now to be undone. The finding as written: `launchrequest.contained`
 makes a requested session contained whenever its requester is, or its rung is above the
 requester's (S19: "never less than the requester has"), so a requested `STRICT` or `PERMISSIVE`
 session can be contained. `resume_spec` derives containment from the rung alone and has no
@@ -202,8 +259,11 @@ Ordered. Each step names its files, its tests and the property it must not break
 files are named here; none exists.
 
 **B1 — `launcher.restart_spec`.** Files: `pptmstr/ui/launcher.py`, `tests/test_restart_spec.py`.
-A pure function from a session's facts and a target rung to a `LaunchSpec` (R1, R4b). Tests: every
-(start rung × contained × target rung) cell; containment is never dropped; `from_request` true when
+A pure function from a session's facts and a target rung to a `LaunchSpec` (R1). `containment` =
+`requires_containment(level)` (the 2026-11-29 revision). Tests: every
+(start rung × contained × target rung) cell; the spec is contained exactly when the target rung
+requires it, so a contained `AUTONOMOUS` session restarted to `STRICT` or `PERMISSIVE` is not
+(*superseded:* "containment is never dropped"); `from_request` true when
 either the live refusal or the file mark says so; cwd is the session's and never the launcher's;
 grants are empty. Must not break: *"`resume_spec`'s output is unchanged for every existing caller."*
 
@@ -245,8 +305,8 @@ not break: *"No code path raises a running process's rung."*
 **B7 — Probe, operator-run (needs a real CLI and the network).** Files:
 `scripts/verify_mode_restart.py`. Through `AgentSession` and the pool, not the SDK directly: start
 contained `AUTONOMOUS`, park a call and spawn a worker, narrow (B3), then read from disk and the
-JSONL what the cancelled turn and the parked call became, whether the resumed process is still
-sandboxed (R4b), and whether a notice-only connect (B2) leaves the model idle. Must not break:
+JSONL what the cancelled turn and the parked call became, whether the resumed process is
+sandboxed exactly when its new rung requires it (*superseded:* "still sandboxed (R4b)"), and whether a notice-only connect (B2) leaves the model idle. Must not break:
 *"Verdicts are read from the filesystem and the transcript, never from the model's account."*
 
 B1 and B2 are independent. B3 needs both. B4 and B5 need B3. B7 needs B3 and can run beside B4.
@@ -270,11 +330,13 @@ None is edited by this record.
   words. D1 (setup, then resume autonomous, to keep context) is what S5 built and what this
   generalises. D3 floated "a way to switch the mode", and this answers it as a restart. D4 assented
   only to the ordering of mechanisms and is not engaged further. R3's turn boundary is declined
-  (§2 R3). R4's return-leg cost is avoided by R4b, not accepted. Its "Live widening is unguarded
+  (§2 R3). R4's return-leg cost is accepted by the operator's 2026-11-29 rule (*superseded:*
+"avoided by R4b, not accepted"). Its "Live widening is unguarded
   below the UI" is out of date: `_set_policy` now guards the directory, and S4 is a live caller.
   B5 closes it in the other direction.
 - `2026-09-03-a-dangerously-autonomous-mode.md`, §4: containment is per launch. Unchanged.
 - `2026-11-25-an-unattended-session-has-memory-it-can-write.md` and `op-nomemory`. A restart is what
   makes `AUTO_MEMORY_OFF` true for a session that becomes unattended.
-- `2026-11-24-a-lead-proposes-a-session.md`. sreq-0's park finding is relied on. S19 is the defect
-  in §4.
+- `2026-11-24-a-lead-proposes-a-session.md`. sreq-0's park finding is relied on. S19 was the
+  defect in §4; since the 2026-11-29 revision S19's containment is `requires_containment(level)`,
+  revised there in the same task (`mode-rec`).

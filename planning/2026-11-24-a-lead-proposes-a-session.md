@@ -14,7 +14,10 @@ has run only the gate's stamps into the handler and the project-settings probe, 
 of 2026-11-24 are **decided** and quoted as relayed by the coordinator (#coordinator-feature,
 `c-982a40947697`, `c-51420371e440`, `c-c4b97df5bc63`, and for S17 and S18 `c-e8a51fdd22f8`,
 `c-e32dadd3106e`); the message ids were not opened by this builder. Every other S below is
-**proposed**: the team's, written in an unattended round, and not the operator's until read. · **Board task:** `des-spawn` (specification v3). · **Builds on:**
+**proposed**: the team's, written in an unattended round, and not the operator's until read. ·
+**Revised 2026-11-29** (board task `mode-rec`, nothing run): S19's containment is now
+`requires_containment(level)`, for requests and resumes alike; S19 lists what that supersedes,
+and the tree does not yet build it. · **Board task:** `des-spawn` (specification v3). · **Builds on:**
 [`2026-11-20-an-agent-makes-a-worktree-where-pptmstr-keeps-them.md`](2026-11-20-an-agent-makes-a-worktree-where-pptmstr-keeps-them.md)
 ("des-wt"). Its proposals stay deferred and are cited here; its D1 and O2 carry the operator's
 2026-11-25 worktree decision (S20's pointer). ·
@@ -117,11 +120,51 @@ a union that can grow a variant for the research mode without the operator's var
       solobrief's specification v3): `lead_briefing(SOLO)` is empty, which keeps the recorded
       rule that a solo launch is what the SDK saw before templates existed. Its advice on asking
       comes from `request_session`'s own description in `bus`.
-- **S19 — a request may ask for any rung, and one above its requester's is contained**
-  *(decided, `c-561dba70981d`, 2026-11-25, relayed; the lead's wording of the operator's
-  direction, task `cf-ceiling`)*. *Supersedes* S7's first bullet ("a rung above the requester's
-  live rung") and `sreq-fix1b`'s (b), "`policy: autonomous` asked by anyone" refused until a
-  research mode admits one.
+- **S19 — a request may ask for any level, and its sandbox is `requires_containment(level)`**
+  *(revised 2026-11-29, decided, relayed from board task `mode-rec`, which quotes the operator
+  from the lead's pane; this builder did not hear it)*.
+  - The operator: "I don't think sandboxing is orthogonal. The mode level dictates the
+    sandboxing, no?"; on the lead's 'A mode change becomes "restart at the new level", and the
+    sandbox follows': "That is _exactly_ my expectation."; and on the lead's proposed exception,
+    that a requested session above its requester's level would be sandboxed: "A requested
+    session is a manual approval in all circumstances. Why make it more complicated by adding
+    sandboxing to modes that are normally unsandboxed?"
+  - **The rule, with no exceptions:** the level decides the sandbox. `STRICT` and `PERMISSIVE`
+    are unsandboxed; `AUTONOMOUS` is sandboxed. That holds for New Task, resumes, restarts and
+    requested sessions alike. A requested session is **not** sandboxed for being above its
+    requester's level, and **not** for its requester being contained.
+  - *Supersedes:* S19's containment clause as decided on 2026-11-25 (the bullet below beginning
+    "The session is contained when its requester is"), and `cf-ceiling`'s "one above the
+    requester's is contained". With them go S7's second bullet ("less containment than the
+    requester"), S6's "contained when above the requester's", the "Not doing" line's "a rung
+    above the requester's without containment, or less containment", and the parts of
+    `cf-row-contained` that exist only for the old rule: the row's "(above the requester's …)"
+    reason and `app._rung_moved`, since the requester's live rung no longer decides anything
+    about the launch's sandbox. Each is marked where it stands.
+  - **Resume containment follows the level** (2026-11-29, same source). *Supersedes* the sandbox
+    parts of `op-resume-contained` (a resume contained because its file records a contained
+    run), `op-sticky-fix`'s `contained_by_request` carry (`fleetsync.launched` writes it,
+    `launcher.recorded_contained` reads it, `resume_spec` contains on it), and `op-unreadable`'s
+    "resumes sandboxed" half (an unreadable file resumes contained at any rung). A resume is
+    contained exactly when its rung requires it.
+  - **`from_request` stays sticky** (unchanged): `fleetsync.launched` writes `from_request: true`
+    and never false, and an unreadable session file still reads as from_request
+    (`launcher.recorded_from_request` returns True for it, `op-unreadable`, **read**), so the
+    resumed session cannot request. `op-unreadable`'s "cannot request" half stands.
+  - **Still in force:** a requester running `AUTONOMOUS` cannot request (S5, `sreq-fix1b` (a));
+    a request at `AUTONOMOUS` on pptmstr's own repository is refused (`cf-repo-fixes`); depth 1
+    (S5); grants are never carried (S7).
+  - **Not built (read, 2026-11-29):** the tree still implements the superseded rule.
+    `launchrequest.contained` returns `requester.contained or requires_containment(asked.policy)
+    or rung(asked.policy) > rung(requester.policy)`; `fleetsync.launched` writes
+    `contained_by_request`; `launcher.resume_spec` contains when `contained is not False`. This
+    revision records the rule and boards no build.
+  - *The 2026-11-25 decision, kept as history. Its containment bullet is superseded as above;
+    its other bullets stand unless marked.* **S19 (2026-11-25) — a request may ask for any rung,
+    and one above its requester's is contained** *(decided, `c-561dba70981d`, 2026-11-25,
+    relayed; the lead's wording of the operator's direction, task `cf-ceiling`)*. *Supersedes*
+    S7's first bullet ("a rung above the requester's live rung") and `sreq-fix1b`'s (b),
+    "`policy: autonomous` asked by anyone" refused until a research mode admits one.
   - The operator, as the coordinator quoted it: "The new session, having a worktree and a
     sandbox, should be allow autonomy but also, through the coordination (or even command
     requests) has the ability to perform functions outside of the sandbox if needed. However the
@@ -131,7 +174,8 @@ a union that can grow a variant for the research mode without the operator's var
   - The rung asked for may be any `Policy` member, `AUTONOMOUS` included, whatever the
     requester's rung; an operator's edit may set any rung too. `ceiling_refusal` no longer
     refuses on the asked rung.
-  - The session is contained when its requester is, when its rung requires it
+  - *Superseded 2026-11-29: the sandbox is `requires_containment(level)` alone.* The session is
+    contained when its requester is, when its rung requires it
     (`requires_containment`, which is already True for `AUTONOMOUS` and only for it, **read**),
     **or when its rung is above its requester's live rung** (`launchrequest.contained`, which
     `spec_for` reads). So a `STRICT` uncontained requester's `PERMISSIVE` session is contained,
@@ -155,7 +199,10 @@ a union that can grow a variant for the research mode without the operator's var
   - `bus.REQUEST_SESSION`'s description and its `policy` property state this rule, and that a
     session running `AUTONOMOUS` cannot request (the lead approved the edit outside cf-ceiling's
     touches). `templates`' asking section is `cf-seed2`'s.
-  - **The rung and the sandbox are on the row** (task `cf-row-contained`, **run**,
+  - *Partly superseded 2026-11-29:* the row still says the rung and whether it is sandboxed,
+    but the sandbox follows the rung alone, so the "(above the requester's …)" reason and the
+    `_rung_moved` refusal have nothing left to decide.
+    **The rung and the sandbox are on the row** (task `cf-row-contained`, **run**,
     `tests/test_launch_requests_row_contained.py`). `app._measure_request` resolves a request it
     can judge to a `RequestedWorktree`, whose `RequestRung` holds the asked rung,
     `launchrequest.contained` of the requester as it stands at park, and that requester's rung
@@ -370,7 +417,10 @@ a union that can grow a variant for the research mode without the operator's var
     file (never false, so a later launch cannot clear it), and both resume surfaces read it at
     the press (`launcher.recorded_from_request`) into `resume_spec`'s required `from_request`.
     A fork or relaunch (`LaunchSpec.from_record`) does not carry it and is an operator launch,
-    by the lead's decision: the operator pressed it. A file without the key reads as False.
+    by the lead's decision: the operator pressed it. A file without the key reads as False. A
+  file that cannot be read reads as True (`op-unreadable`; `launcher.recorded_from_request`
+  returns True for `sessionfile.Unreadable`, **read**), so the session cannot
+  request; this stands under S19's 2026-11-29 revision.
 
 ### Layer (a): the tool and the record
 
@@ -386,8 +436,9 @@ a union that can grow a variant for the research mode without the operator's var
   - `template`, `model`, `effort` (optional): a known template name or refused; a model from
     `model_catalog` or the default; an effort or none. These are shape and cost, not permission
     (2026-09-03 §6.7: a template is never a permission).
-  - `policy` (optional, default `strict`): the rung asked for; any rung since S19, contained when
-    above the requester's.
+  - `policy` (optional, default `strict`): the rung asked for; any rung since S19, contained
+    exactly when the rung requires it (S19 as revised 2026-11-29; *superseded:* "contained when
+    above the requester's").
   - **Absent on purpose:** a directory or path (S1, R2), grants (S7), containment (S7), and a
     charter (S13). *Since cf-k3:* `repo` (optional) names the checkout the worktree is made
     from, a source and never where the session runs (K3).
@@ -411,14 +462,17 @@ a union that can grow a variant for the research mode without the operator's var
 - **S7 — what a proposed session may never get** *(proposed; the must-not-break's second half)*.
   Each is a refusal, checked by the handler against the arguments as released, so an operator's
   edit is held to it too. An operator who wants more uses New Task.
-  - *Superseded by S19 (cf-ceiling): a rung above the requester's is admitted and contained.*
+  - *Superseded by S19 (cf-ceiling): a rung above the requester's is admitted and contained.
+    Since S19's 2026-11-29 revision it is admitted, and contained only if its rung requires it.*
     **A rung above the requester's live rung.** Ordered as the ladder is (`Policy` docstring:
     "ordered by how much is released"): `strict` < `permissive` < `autonomous`. Read from the
     requester's `AgentSession` at release, not from its launch spec (`LaunchSpec.policy` is "the
     launch-time choice only") and not from the store's `AgentRecord.policy`, which this builder did
     not confirm follows `set_policy`. Since S5 refuses `AUTONOMOUS` requesters, the ceiling in
     practice is `permissive`.
-  - **Less containment than the requester.** A contained requester's session is contained
+  - *Superseded by S19 as revised 2026-11-29: the sandbox is `requires_containment(level)`, and
+    a requester's containment is not carried.* **Less containment than the requester.** A
+    contained requester's session is contained
     (`gate.sandbox.containment_settings`, as New Task builds it); an uncontained requester's is
     whatever its rung requires (`Policy.requires_containment`).
   - **Grants.** The `LaunchSpec` a request builds has `grants=()`, pinned by a test. Grants are
@@ -804,7 +858,8 @@ Each says what this design does until someone changes it.
 ## Not doing
 
 - Any agent-callable git, or any path an agent names (S1).
-- Grants, a rung above the requester's without containment, or less containment (S7, S19).
+- Grants (S7). *Superseded 2026-11-29 (S19):* "a rung above the requester's without
+  containment, or less containment"; the level decides the sandbox.
 - A charter written by an agent (S13).
 - A mandate record (S15), and the research mode (S16).
 - Retiring or replacing the requester: successors are out of scope by the operator's ruling.
@@ -851,9 +906,10 @@ files):
 | `sreq-slash` | a task whose first non-whitespace character is `/` refused, at park and at release | S6 |
 | `sreq-slash2` | leading Cf and Zs characters skipped too; the tool description and the briefing state the rule | S6 |
 | `cf-k3` | a request may name the checkout its worktree is made from (`repo`) | K3, S6 |
-| `cf-ceiling` | any rung may be asked for; one above the requester's is contained | S19, S7 |
+| `cf-ceiling` | any rung may be asked for; one above the requester's is contained (the second half superseded 2026-11-29: the level decides the sandbox) | S19, S7 |
 | `cf-seed2` | the briefing: brief B, the rung rule as built, a lead's own worktree inside its sandbox | S19, S20 |
-| `cf-row-contained` | the row and DETAIL say the rung and whether it is sandboxed; a rung moved since park that changes it refuses the launch | S19 |
+| `cf-row-contained` | the row and DETAIL say the rung and whether it is sandboxed; a rung moved since park that changes it refuses the launch (the refusal moot since 2026-11-29) | S19 |
+| `op-resume-contained`, `op-sticky-fix`, `op-unreadable` | a resume keeps a request's containment; an unreadable file resumes sandboxed and cannot request (the sandbox parts superseded 2026-11-29; "cannot request" stands) | S19, S5 |
 | `cf-r7-note` | S1's R7 line corrected; S20 recorded | S1, S20 |
 | `op-repo-edit` | an operator's edit of `repo` is re-read and followed | S21, K3 |
 | `op-nomemory` | an unattended session's auto memory is off, and it is told where lessons go | S23 |
@@ -965,9 +1021,10 @@ defect someone is fixing.
   the hold cannot see it; whether a contained requester can write that `.claude` directory is
   **unmeasured**.
 - **Depth 1 survives a resume only as a strong default.** The mark lives in the session file,
-  which `sessionfile` calls decoration, never evidence. A failed write at launch, an unreadable
-  or hand-edited file, or another config directory reads as False, and the resumed session can
-  request again. Failing closed would show an operator's session the wrong refusal.
+  which `sessionfile` calls decoration, never evidence. A failed write at launch, a hand-edited
+  or deleted file, or another config directory reads as False, and the resumed session can
+  request again. An unreadable file reads as True since `op-unreadable` (S5's note), so it fails
+  closed; failing closed on a missing key would show an operator's session the wrong refusal.
 - **A requested session with several links checks in on each** (S18).
 - **`driver._system_prompt`'s docstring is slightly stale for a resumed requested session**: its
   paragraph on a resume with no append does not mention that a requested session, solo included,
