@@ -33,7 +33,14 @@ from claude_agent_sdk import (
 )
 
 from pptmstr.bridge import Bridge
-from pptmstr.driver import AgentSession, Sent, Translator, UncontainedAutonomy, _tool_topic
+from pptmstr.driver import (
+    AgentSession,
+    Sent,
+    Translator,
+    UncontainedAutonomy,
+    WidenedWhileRunning,
+    _tool_topic,
+)
 from pptmstr.gate.policy import Disposition, Policy, requires_containment
 from pptmstr.gate.sandbox import is_contained
 from pptmstr.intents import (
@@ -4881,23 +4888,26 @@ def test_a_containment_string_of_only_whitespace_is_no_containment(blank: str) -
     assert AgentSession(Bridge(), "t", containment=blank)._uncontained_autonomy() is None
 
 
-def test_a_contained_session_narrowed_from_the_top_rung_can_be_widened_back_live() -> None:
+def test_a_running_contained_session_narrowed_from_the_top_rung_is_not_widened_back_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
-    Pins an admission, not a refusal. Launched contained under the top rung,
-    narrowed, and asked for the top rung again: the guard lets it through, because
-    the sandbox it checks for is still on the process. So the top rung is reachable
-    live for exactly the contained case, and nothing here says it is not -- whether
-    it should be is the operator's question and this test only makes changing the
-    answer a deliberate act.
+    The admission this used to pin is withdrawn (planning/2026-11-25, B5). The
+    sandbox is still on the process, so the containment guard would let the top
+    rung back on; the prompts were written for the rung the process started
+    under, so a widening is a restart and never a live move. The narrowing that
+    precedes it is live, since it is the brake.
     """
-    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX)
 
-    session.revoke_policy()
-    assert session.policy is Policy.STRICT
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        session.revoke_policy()
+        assert session.policy is Policy.STRICT
+        with pytest.raises(WidenedWhileRunning, match="is a restart"):
+            session.set_policy(Policy.AUTONOMOUS)
+        assert session.policy is Policy.STRICT
+        assert session._uncontained_autonomy() is None
 
-    session.set_policy(Policy.AUTONOMOUS)
-    assert session.policy is Policy.AUTONOMOUS
-    assert session._uncontained_autonomy() is None
+    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX)
 
 
 def test_containment_has_no_setter_under_its_public_name() -> None:
@@ -7664,12 +7674,21 @@ def _authors_queued_together(asked: list[str], ended: int) -> bool:
     return any(ours) and not all(ours)
 
 
-def _run_turns(monkeypatch: pytest.MonkeyPatch, scenario: Any) -> _Turns:
-    """Run a session on a ``_Turns`` client, ``scenario(session, client)`` driving it."""
+def _run_turns(
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: Any,
+    policy: Policy = Policy.STRICT,
+    containment: str | None = None,
+) -> _Turns:
+    """
+    Run a session under ``policy`` on a ``_Turns`` client, ``scenario(session,
+    client)`` driving it. A scenario that needs a live notice due is run above
+    ``STRICT`` and narrows, the one live move a running session takes.
+    """
     client = _Turns()
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
-    session = AgentSession(Bridge(), task="first", cwd="/w")
+    session = AgentSession(Bridge(), task="first", cwd="/w", policy=policy, containment=containment)
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
@@ -7700,7 +7719,7 @@ def test_a_live_notice_and_an_operator_prompt_typed_mid_turn_go_as_separate_turn
         assert client.asked == ["first"]
         await client.feed.put(_working())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         assert await session.send("second") is Sent.HELD
         await _quiet()
@@ -7718,7 +7737,7 @@ def test_a_live_notice_and_an_operator_prompt_typed_mid_turn_go_as_separate_turn
         await _quiet()
         assert client.asked[2:] == ["second"]
 
-    _run_turns(monkeypatch, scenario)
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
 def test_two_operator_prompts_typed_mid_turn_go_to_the_cli_at_once_as_before(
@@ -7745,7 +7764,7 @@ def test_a_notice_due_while_the_session_is_idle_goes_at_once(
         await client.feed.put(_working())
         await client.feed.put(result())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         assert len(client.asked) == 2 and client.asked[1].startswith(PPTMSTR_SAYS)
         # And the operator's next message waits for the notice's turn.
@@ -7755,7 +7774,7 @@ def test_a_notice_due_while_the_session_is_idle_goes_at_once(
         await _quiet()
         assert client.asked[2:] == ["second"]
 
-    _run_turns(monkeypatch, scenario)
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
 def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
@@ -7771,7 +7790,7 @@ def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         await client.feed.put(result(origin={"kind": "task-notification"}))
         await _quiet()
@@ -7780,7 +7799,7 @@ def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
         await _quiet()
         assert client.asked[1].startswith(PPTMSTR_SAYS)
 
-    _run_turns(monkeypatch, scenario)
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
 def test_an_operator_prompt_still_held_when_the_stream_ends_says_it_was_not_sent(
@@ -7797,11 +7816,11 @@ def test_an_operator_prompt_still_held_when_the_stream_ends_says_it_was_not_sent
         sessions.append(session)
         await client.feed.put(_working())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
 
-    client = _run_turns(monkeypatch, scenario)
+    client = _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
     assert client.asked == ["first"]
     text = sessions[0].transcript.text()
     assert "> second" in text and "not sent" in text
@@ -7821,7 +7840,7 @@ def test_a_held_operator_prompt_is_told_handed_once_when_it_goes_and_not_before(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
         await client.feed.put(result())
@@ -7835,7 +7854,7 @@ def test_a_held_operator_prompt_is_told_handed_once_when_it_goes_and_not_before(
         await _quiet()
         assert handed == ["second"]
 
-    _run_turns(monkeypatch, scenario)
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
 def _resumed_under_a_new_gate(
@@ -7940,7 +7959,7 @@ def test_a_notice_due_behind_a_queued_operator_prompt_waits_for_that_prompts_tur
         await client.feed.put(_working())
         await _quiet()
         assert await session.send("second") is Sent.HANDED
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         assert client.asked == ["first", "second"]
 
@@ -7953,7 +7972,7 @@ def test_a_notice_due_behind_a_queued_operator_prompt_waits_for_that_prompts_tur
         await _quiet()
         assert client.asked[2].startswith(PPTMSTR_SAYS)
 
-    _run_turns(monkeypatch, scenario)
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
 def test_held_prompts_go_while_the_session_waits_on_its_workers(
@@ -7968,7 +7987,7 @@ def test_held_prompts_go_while_the_session_waits_on_its_workers(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await _quiet()
-        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
         await _quiet()
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
@@ -7986,4 +8005,133 @@ def test_held_prompts_go_while_the_session_waits_on_its_workers(
         await client.feed.put(_working("done"))
         await _quiet()
 
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
+
+
+# -- a running process's level is never raised (B5) --------------------------
+
+_LADDER = tuple(Policy)
+_UP = [(a, b) for a in _LADDER for b in _LADDER if _LADDER.index(b) > _LADDER.index(a)]
+_DOWN = [(a, b) for a in _LADDER for b in _LADDER if _LADDER.index(b) < _LADDER.index(a)]
+
+
+@pytest.mark.parametrize(("start", "target"), _UP)
+def test_a_running_session_refuses_every_move_up_the_ladder(
+    monkeypatch: pytest.MonkeyPatch, start: Policy, target: Policy
+) -> None:
+    """
+    Contained, so the containment guard would admit every rung and the refusal
+    can only be the running one. The policy is where it was after the raise,
+    and no notice is asked for, since nothing moved.
+    """
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        with pytest.raises(WidenedWhileRunning):
+            session.set_policy(target)
+        assert session.policy is start
+        await _quiet()
+        assert client.asked == ["first"]
+
+    _run_turns(monkeypatch, scenario, start, SANDBOX)
+
+
+@pytest.mark.parametrize(("start", "target"), _DOWN)
+def test_a_running_session_is_narrowed_live_on_every_move_down(
+    monkeypatch: pytest.MonkeyPatch, start: Policy, target: Policy
+) -> None:
+    """The brake's first half: in force at once, on a session that is running."""
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        session.set_policy(target)
+        assert session.policy is target
+        assert session._policy_for(None) is target
+
+    _run_turns(monkeypatch, scenario, start, SANDBOX)
+
+
+def test_a_session_narrowed_while_running_is_refused_the_rung_it_started_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The refusal is of any move up from where the gate is now, not of a move
+    above the rung the process started under: two narrowings are taken, and
+    the way back up either step is refused.
+    """
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        session.set_policy(Policy.PERMISSIVE)
+        session.set_policy(Policy.STRICT)
+        for rung in (Policy.PERMISSIVE, Policy.AUTONOMOUS):
+            with pytest.raises(WidenedWhileRunning):
+                session.set_policy(rung)
+            assert session.policy is Policy.STRICT
+
+    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX)
+
+
+def test_a_move_to_the_level_a_running_session_holds_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``set_policy``'s idempotence holds for a running session too."""
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        session.set_policy(Policy.PERMISSIVE)
+        assert session.policy is Policy.PERMISSIVE
+
+    _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
+
+
+def test_the_rung_is_fixed_before_the_options_are_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The prompts are built from ``policy`` in ``_options``, so a widening that
+    could still land there would start the process told one rung and gated at
+    another. A widening asked from inside ``_options`` is refused.
+    """
+    built = AgentSession._options
+    refused: list[bool] = []
+
+    def options(self: AgentSession) -> Any:
+        try:
+            self.set_policy(Policy.PERMISSIVE)
+        except WidenedWhileRunning:
+            refused.append(True)
+        return built(self)
+
+    monkeypatch.setattr(AgentSession, "_options", options)
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        assert session.policy is Policy.STRICT
+
     _run_turns(monkeypatch, scenario)
+    assert refused == [True]
+
+
+def test_a_session_whose_run_ended_is_widened_as_one_that_never_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    No process is left whose level could be raised, and ``app._move_unrun``
+    moves such an object live. Asked of a run that ended normally and of one
+    whose client raised, since the mark is cleared in ``run``'s ``finally``.
+    """
+    sessions: list[AgentSession] = []
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        sessions.append(session)
+
+    _run_turns(monkeypatch, scenario)
+    sessions[0].set_policy(Policy.PERMISSIVE)
+    assert sessions[0].policy is Policy.PERMISSIVE
+
+    class _Dies(_Turns):
+        async def receive_messages(self) -> Any:
+            raise RuntimeError("the transport went away")
+            yield  # pragma: no cover
+
+    dies = _Dies()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: dies)
+    died = AgentSession(Bridge(), task="first", cwd="/w")
+    asyncio.run(died.run())
+    assert "the transport went away" in died.transcript.text()
+    died.set_policy(Policy.PERMISSIVE)
+    assert died.policy is Policy.PERMISSIVE

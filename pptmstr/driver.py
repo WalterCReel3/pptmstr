@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import json
 import re
+import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
@@ -562,11 +563,12 @@ class UncontainedAutonomy(RuntimeError):
 
     Raised at the two moments the pair can come apart, and from one predicate,
     ``AgentSession._unpaired``. ``run`` raises it ahead of the client, for a session
-    constructed with the policy and no settings. ``set_policy`` raises it for a live
-    widening onto a session that has none: the policy is a field and moves at any
-    time, while containment is ``--settings`` on the CLI's argv and cannot be added
-    to a process that is already running, so the dial is able to produce half the
-    arrangement and a launch is the only thing able to produce the other half.
+    constructed with the policy and no settings. ``set_policy`` raises it for a
+    widening onto a session that has none and has not started: containment is
+    ``--settings`` on the CLI's argv, so the dial is able to produce half the
+    arrangement and a launch is the only thing able to produce the other half. A
+    session that has started is refused any widening before this is asked
+    (``WidenedWhileRunning``).
 
     Raised at start rather than at construction. The hazard is a session that
     *runs*: one built to exercise the gate and never started spawns no CLI, and
@@ -586,6 +588,23 @@ class UncontainedAutonomy(RuntimeError):
     neither field, so a fork or relaunch drops both together; and the only live policy
     change any surface makes is ``revoke_policy``, which narrows. This guards the
     next call site rather than an existing one.
+    """
+
+
+class WidenedWhileRunning(RuntimeError):
+    """
+    A move up the ladder was asked of a session whose run has begun.
+
+    A mode is what a process is started with, not a field moved under it
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, B5): the system prompt,
+    the worker prompts and ``--settings`` are all fixed by ``run`` when it builds
+    the options, so a live widening leaves the gate at one rung and everything
+    the process was told at another. The only way up is a restart
+    (``app._restart_as``). Narrowing is not refused, since the brake has to bite
+    before a restart can (R4a).
+
+    Raised rather than ignored, for ``UncontainedAutonomy``'s reason: a caller
+    that asked for the rung would otherwise go on to draw it.
     """
 
 
@@ -1685,6 +1704,16 @@ class AgentSession:
         # inconsistent, because there is no second field for the policy to agree
         # with.
         self._policy = policy
+        # Whether ``run`` has fixed the rung its process is started under, and
+        # the process it started has not ended; while it is True ``set_policy``
+        # refuses any move up the ladder (``WidenedWhileRunning``). Written by
+        # the asyncio thread in ``run`` and read by the UI thread, so the mark
+        # and ``set_policy``'s check-then-assign are each made under
+        # ``_rung_fixing``: without it a widening could pass the check, ``run``
+        # could then read the old rung for the prompt, and the assignment would
+        # land on a process told the old one.
+        self._rung_fixed = False
+        self._rung_fixing = threading.Lock()
         # agent_id -> the tool_use_id of the Agent call that started it, taken from
         # the ledger below when it starts. Used only to route progress descriptions
         # and output (§2.5.1); approvals never depend on it, because a hook inside a
@@ -1882,7 +1911,16 @@ class AgentSession:
 
     def set_policy(self, policy: Policy) -> None:
         """
-        Set this session's root policy directly, in either direction.
+        Set this session's root policy directly: in either direction before
+        ``run`` has fixed the rung its process starts under, and only down once it
+        has.
+
+        Raises ``WidenedWhileRunning``, leaving the policy as it was, for a move up
+        the ladder once ``run`` has fixed the rung and until its process has ended.
+        The rung is on the prompts and the containment on argv by then, so a
+        widening is a restart (``app._restart_as``) and never a move here.
+        Narrowing stays, on a running session too: it is the half of the brake
+        that has to be in force before a restart can be (R4a).
 
         Raises ``UncontainedAutonomy``, leaving the policy as it was, when the rung
         asked for requires containment and this session has none -- the arrangement
@@ -1901,37 +1939,42 @@ class AgentSession:
         this call once the pair is closed. ``revoke_policy`` does not need the
         catch: ``STRICT`` cannot be refused.
 
-        A contained session is admitted at every rung at any time, so one launched
-        under the top rung, narrowed, and widened back reaches it live. The
-        settings it was started with are still on that process's argv, which is
-        all this guard asks. What a move here
-        does not reach is the prompts: the system prompt and the worker prompts
-        read ``self.policy`` once, when ``run`` builds the options, so they
-        describe the rung the session started under. The running session is
-        told of the move instead, by a notice of pptmstr's (``_tell_policy``),
-        once for moves that land together.
+        What a narrowing here does not reach is the prompts: the system prompt and
+        the worker prompts read ``self.policy`` once, when ``run`` builds the
+        options, so they describe the rung the session started under. The running
+        session is told of the move instead, by a notice of pptmstr's
+        (``_tell_policy``), once for moves that land together.
 
         The only writer, now that nothing narrows or widens on its own -- see the
         comment at ``self._policy``'s assignment in ``__init__`` for why the
         automatic revoke this method replaces was removed on 2026-09-21, and the
         comment at the call site in ``_gate_tool_use`` for the reasoning. The
-        operator is the only thing that moves this session's policy, in both
-        directions, for as long as the session runs.
+        operator is the only thing that moves this session's policy: down, for as
+        long as the session runs, and up only by a restart.
 
         Idempotent: setting the policy to what it already is is not an error,
         because a control the operator can act on twice must behave the same way
         on the second click as on the first.
         """
-        if self._unpaired(policy):
-            raise UncontainedAutonomy(
-                f"this session cannot be moved to the {policy.value} policy: it was "
-                "launched with no containment configured, and containment is fixed "
-                "when the CLI process starts. The policy releases every reviewed tool "
-                "to run unattended and the sandbox is what bounds where a released "
-                f"Bash reaches. The session stays under {self._policy.value}; a "
-                f"session under {policy.value} has to be launched as one."
-            )
-        self._policy = policy
+        with self._rung_fixing:
+            ladder = tuple(Policy)
+            if self._rung_fixed and ladder.index(policy) > ladder.index(self._policy):
+                raise WidenedWhileRunning(
+                    f"this session cannot be moved up to the {policy.value} policy "
+                    "while it runs: its prompts and its containment were fixed when "
+                    f"its process started. The session stays under {self._policy.value}; "
+                    f"a move to {policy.value} is a restart."
+                )
+            if self._unpaired(policy):
+                raise UncontainedAutonomy(
+                    f"this session cannot be moved to the {policy.value} policy: it was "
+                    "launched with no containment configured, and containment is fixed "
+                    "when the CLI process starts. The policy releases every reviewed tool "
+                    "to run unattended and the sandbox is what bounds where a released "
+                    f"Bash reaches. The session stays under {self._policy.value}; a "
+                    f"session under {policy.value} has to be launched as one."
+                )
+            self._policy = policy
         # The prompts describe the rung the session started under; a move is
         # told to the running session in its own words (``_tell_policy``).
         self._ask_to_tell()
@@ -3838,8 +3881,11 @@ class AgentSession:
                 raise OwnCheckoutRefused(moved)
             self._loop = asyncio.get_running_loop()
             # The rung the prompt ``_options`` builds describes; a move after this
-            # is told (``_tell_policy``).
-            self._policy_told = self.policy
+            # is told (``_tell_policy``), and from here only a narrowing is one
+            # (``set_policy``), so what ``_options`` reads is at most this rung.
+            with self._rung_fixing:
+                self._rung_fixed = True
+                self._policy_told = self.policy
             async with ClaudeSDKClient(options=self._options()) as client, self._connector_poll():
                 self._client = client
                 region = self._write_region() if self.contained else None
@@ -4025,6 +4071,12 @@ class AgentSession:
                 AgentFinished(self.node_id, AgentState.FAILED, time.monotonic(), error=why)
             )
         finally:
+            # The client's context has exited, so the process is gone and there
+            # is no running level left to raise: the object of an ended session
+            # is moved as one that never ran. First, so nothing below that
+            # raises can leave the mark standing on a session with no process.
+            with self._rung_fixing:
+                self._rung_fixed = False
             self._drop_held()
             await self._finish_tagging()
             self._client = None
