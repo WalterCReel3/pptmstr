@@ -195,7 +195,9 @@ def test_app_sets_no_pending_pane_but_health_session_detail_and_board() -> None:
     HEALTH and SESSION from a card or a row naming a session, DETAIL from a
     card's channel line and, in FOCUS, its badge (``_show_owed``), and BOARD
     from a fleet search hit the operator chose that names a task
-    (``_show_task``, by Enter or a click in ``fleet_find``). Nothing that
+    (``_show_task``, by Enter or a click in ``fleet_find``), and DIGEST from a
+    choice that names a decision or command that has left the queue
+    (``_show_digest``). Nothing that
     arrives by itself -- an agent's event, a new obligation -- sets it, and a
     new setter is a new reason this list has to state.
     """
@@ -208,6 +210,7 @@ def test_app_sets_no_pending_pane_but_health_session_detail_and_board() -> None:
         "state.pending_pane = panes.DETAIL.title",
         "state.pending_pane = panes.DETAIL.title",
         "state.pending_pane = panes.BOARD.title",
+        "state.pending_pane = panes.DIGEST.title",
     ]
 
 

@@ -15,7 +15,7 @@ import pathlib
 import random
 import re
 import typing
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -1134,26 +1134,61 @@ def test_every_parked_call_is_stamped_from_the_monotonic_clock() -> None:
     one case the age is being read for. So the clock has to be right where it is
     taken, and this is the only place that can say so. ``time.time()`` here is not a
     loud failure: it renders as "0s" and sorts last.
+
+    One other stamp is allowed, at one site: ``_restored_calls`` in
+    ``fleetsync.py``, which translates the wall time a call was parked at, read
+    back from its session's file, onto this process's monotonic clock
+    (``clock.monotonic_at(entry["at"] - entry["waited"])``). That call was parked
+    by an earlier process, so ``time.monotonic()`` would age it from the
+    restart. The site, its function and the expression are all pinned: the
+    translation anywhere else, or of anything but the file's own times --
+    ``clock.monotonic_at(time.monotonic())`` -- is as wrong as ``time.time()``.
     """
     root = pathlib.Path(__file__).resolve().parent.parent / "pptmstr"
     wrong: list[str] = []
     sites = 0
+    translated: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
-        for call in ast.walk(tree):
-            if not isinstance(call, ast.Call):
-                continue
+        for name, call in _calls_by_function(tree, "<module>"):
             if not (isinstance(call.func, ast.Name) and call.func.id == "PendingApproval"):
                 continue
             stamp = next((k.value for k in call.keywords if k.arg == "requested_at"), None)
             if stamp is None:
                 continue
             sites += 1
-            if ast.unparse(stamp) != "time.monotonic()":
-                wrong.append(f"{path.name}:{call.lineno} requested_at={ast.unparse(stamp)}")
+            said = ast.unparse(stamp)
+            if said == "time.monotonic()":
+                continue
+            if _RESTORED_STAMP == (path.name, name, said):
+                translated.append(f"{path.name}:{name}")
+                continue
+            wrong.append(f"{path.name}:{call.lineno} in {name}: requested_at={said}")
 
     assert sites, "no PendingApproval construction found -- this pin has gone blind"
     assert not wrong, "requested_at must be time.monotonic(): " + "; ".join(wrong)
+    assert translated == ["fleetsync.py:_restored_calls"], translated
+
+
+def _calls_by_function(node: ast.AST, name: str) -> Iterator[tuple[str, ast.Call]]:
+    """Every call under ``node``, with the name of the innermost function holding it."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield from _calls_by_function(child, child.name)
+            continue
+        if isinstance(child, ast.Call):
+            yield name, child
+        yield from _calls_by_function(child, name)
+
+
+# The one stamp ``test_every_parked_call_is_stamped_from_the_monotonic_clock``
+# allows besides ``time.monotonic()``: file, function, and the expression as
+# ``ast.unparse`` writes it.
+_RESTORED_STAMP = (
+    "fleetsync.py",
+    "_restored_calls",
+    "clock.monotonic_at(entry['at'] - entry['waited'])",
+)
 
 
 # -- a lead waiting on its workers -----------------------------------------------

@@ -14,7 +14,8 @@ from typing import assert_never
 
 from .addresses import role_name
 from .channels.records import PeerIdentity
-from .channels.text import PAUSE_TEXT_CLIPPED, lift_words, pause_words, peer_said
+from .channels.text import PAUSE_TEXT_CLIPPED, lift_words, pause_words, peer_said, stop_said
+from .command import EndUnknown
 from .effects import SessionWoken, WakeReason, peer_identity, peer_text
 from .model import NodeId, Snapshot
 from .pending import contracts_newer, forwards_behind
@@ -65,9 +66,17 @@ WAKE_HEADING = f"{PPTMSTR_SAYS} Waiting for you:"
 # exists for (``app.WAKE_WINDOW_S``), and three named lines plus a count is
 # still a wake that reads at a glance. The ids past it are one call away, in
 # the list ``read_decisions`` returns with no id, and a lead that acts on one
-# reads it by id whether it was named or not. The woken session's own
-# decisions are never folded: its lead asked them, and each is named.
+# reads it by id whether it was named or not.
 WAKE_DECISIONS_NAMED = 3
+
+
+# How many of the woken session's own decisions answered or dismissed and
+# commands ended one wake names, its workers' included, before the rest are
+# counted and left to ``read_pending``. The same bound for the same reason: a
+# settle names every one its session has not read (``store.waking._own_ended``),
+# and a sub-agent's stays unread until that sub-agent reads it, so a resume can
+# bring a backlog. ``read_pending`` lists each by id with its asker.
+WAKE_OWN_NAMED = WAKE_DECISIONS_NAMED
 
 
 # How many questions a lead was handed on a link and owes an answer to its
@@ -89,12 +98,17 @@ def wake_message(snap: Snapshot, wakes: Sequence[SessionWoken]) -> str:
     The operator's answers and dismissals of decisions the lead across a
     channel raised are named up to ``WAKE_DECISIONS_NAMED`` and the rest
     counted on one line after them, which names the lead of each session that
-    raised one of the counted.
+    raised one of the counted. The session's own answered or dismissed
+    decisions and ended commands, together, are named up to
+    ``WAKE_OWN_NAMED`` and the rest counted on a line that points at
+    ``read_pending``.
     """
     lines = [WAKE_HEADING]
     seen: set[tuple[WakeReason, str]] = set()
     folded: dict[str, int] = {}
     named = 0
+    own = 0
+    own_folded = 0
     for wake in wakes:
         key = (wake.reason, wake.subject_id)
         if key in seen:
@@ -106,7 +120,17 @@ def wake_message(snap: Snapshot, wakes: Sequence[SessionWoken]) -> str:
                 folded[raiser] = folded.get(raiser, 0) + 1
                 continue
             named += 1
+        elif wake.reason in _OWN:
+            if own >= WAKE_OWN_NAMED:
+                own_folded += 1
+                continue
+            own += 1
         lines.append(f"- {wake_line(snap, wake)}")
+    if own_folded:
+        lines.append(
+            f"- and {own_folded} more answered or dismissed decision(s) or ended command(s) "
+            "of your session: read_pending() lists them."
+        )
     if folded:
         peers = [peer_identity(snap, raiser) for raiser in sorted(folded)]
         who = " and ".join(f"the lead of {peer_said(peer)}" for peer in peers)
@@ -115,6 +139,13 @@ def wake_message(snap: Snapshot, wakes: Sequence[SessionWoken]) -> str:
             "raised were answered or dismissed; read_decisions to see them."
         )
     return "\n".join(lines)
+
+
+# The reasons a wake names one of the woken session's own items by, when it
+# is not a decision the lead across a channel raised (``_across_a_link``).
+_OWN = frozenset(
+    {WakeReason.DECISION_ANSWERED, WakeReason.DECISION_DISMISSED, WakeReason.COMMAND_ENDED}
+)
 
 
 def _across_a_link(snap: Snapshot, wake: SessionWoken) -> bool:
@@ -158,6 +189,17 @@ def wake_line(snap: Snapshot, wake: SessionWoken) -> str:
         case WakeReason.COMMAND_ENDED:
             command = snap.commands.get(wake.subject_id)
             whose = _relayed(snap, command.asker if command is not None else None)
+            if (
+                command is not None
+                and command.end is not None
+                and isinstance(command.end.outcome, EndUnknown)
+            ):
+                # Restored from files with a run and no recorded end, or looked
+                # for again: it may have finished, failed, or still be running.
+                return (
+                    f"command {said}{whose}: its end is not known, since pptmstr stopped "
+                    f'while it ran. read_commands(command_id="{said}") says what was found.'
+                )
             return (
                 f'command {said}{whose} has ended. read_commands(command_id="{said}") '
                 "returns how."
@@ -170,6 +212,8 @@ def wake_line(snap: Snapshot, wake: SessionWoken) -> str:
             return peer_wake_line(snap, wake)
         case WakeReason.CHECK_IN:
             return check_in_wake_line(snap, wake)
+        case WakeReason.PEER_STOPPED:
+            return stopped_wake_line(snap, wake)
         case _:
             assert_never(wake.reason)
 
@@ -347,6 +391,32 @@ def _relayed(snap: Snapshot, asker: NodeId | None) -> str:
         return ""
     role = _one_line(_role(snap, asker))
     return f", which {role} asked (it is not woken; pass it on)"
+
+
+def stopped_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
+    """
+    The wake a stop of the lead at a link's other end orders
+    (``model.PeerWakes.stopped``): which link, which lead, and how it stopped
+    (``channels.text.stop_said``). A wake marks nothing told: the lead's next
+    ``read_peer_messages`` does, as for a close, since the shell reports a
+    wake it dropped as it does one it sent.
+    """
+    link = snap.channels.get(wake.subject_id)
+    owed = snap.peer_wakes.get(wake.subject_id)
+    stops = () if owed is None else owed.stops_untold_to(wake.session_id)
+    if link is None or not stops:
+        return "a linked lead stopped. read_peer_messages() says which."
+    name = _one_line(link.name)
+    peers = [peer_identity(snap, stop.session_id) for stop in stops]
+    said = [
+        f"#{name}: the lead of {peer_said(peer)} {stop_said(stop)}."
+        for peer, stop in zip(peers, stops, strict=True)
+    ]
+    return (
+        " ".join(said)
+        + f"{_titled(peers)} A message you send it waits on the link until its session is "
+        "resumed. read_peer_messages() marks you told."
+    )
 
 
 def closed_wake_line(snap: Snapshot, session_id: str, link_id: str) -> str:

@@ -2413,6 +2413,8 @@ class LauncherState:
     # automatic one, and that one writes nothing to the other text fields that they
     # do not already hold.
     _reload_task: bool = False
+    # What Escape reverts the task box to after a reload into it while it was active.
+    _task_revert: widgets.Revert = field(default_factory=widgets.Revert)
     # How tall the buttons and the lines beside them were on the last frame they
     # were drawn, or zero before the first. The body above them is bounded to what
     # that leaves of the display; see ``_modal``.
@@ -4380,19 +4382,13 @@ def _modal(
     # the moment the box is most likely focused -- a failure reported a frame or two
     # after the press, into a modal reopened with the cursor in it.
     #
-    # Only while it is the active item, and that half is as load-bearing as the
-    # first. An inactive box reads the caller's buffer by itself, and asking it to
-    # reload trips an assertion in the word-wrapped draw (``text_end_display <=
-    # text_end``), which arrives here as a ``RuntimeError`` on the draw thread. That
-    # is the state the box is in when a restore is pressed with the mouse: the
-    # button took the focus on the way down.
-    if state._reload_task:
-        state._reload_task = False
-        task_id = imgui.get_id(_TASK_ID)
-        if imgui.internal.get_active_id() == task_id:
-            held = imgui.internal.get_input_text_state(task_id)
-            if held is not None:
-                held.reload_user_buf_and_move_to_end()
+    # ``multiline_input`` reloads only while it is the active item, and that half is
+    # as load-bearing as the first. An inactive box reads the caller's buffer by
+    # itself, and asking it to reload trips an assertion in the word-wrapped draw
+    # (``text_end_display <= text_end``), which arrives here as a ``RuntimeError`` on
+    # the draw thread. That is the state the box is in when a restore is pressed with
+    # the mouse: the button took the focus on the way down.
+    reload, state._reload_task = state._reload_task, False
 
     # The same chord the reply boxes use: Ctrl+Enter launches, Enter breaks the
     # line. Sharing it is the point -- a task box and a reply box are both prompts,
@@ -4406,6 +4402,8 @@ def _modal(
         imgui.ImVec2(-1, _TASK_HEIGHT),
         wrap=wrap,
         flags=widgets.CTRL_ENTER_SUBMITS,
+        reload=reload,
+        revert=state._task_revert,
     )
     widgets.dialog_caption()
     widgets.notice(

@@ -530,6 +530,9 @@ class ResumeForm:
     _git_layout: launcher.GitLayout = None
     # Set when the message is written from outside the widget; see ``draw``.
     _reload: bool = False
+    # What Escape reverts the message box to after a reload into it while it was
+    # active.
+    _revert: widgets.Revert = field(default_factory=widgets.Revert)
     # The grants the session was launched with, read at each open
     # (``grantfile.read``), and which of them, by index, the operator dropped.
     kept: grantfile.Found = field(default_factory=grantfile.Absent)
@@ -1446,22 +1449,18 @@ def _modal(
         state._focus = False
     # An active InputText keeps its own copy of the text and writes it over the
     # caller's every frame, so a message written from outside it -- a failed
-    # resume's, handed back -- has to be read by the widget. Only while it is the
-    # active item: asking an inactive box to reload trips an assertion in its
-    # word-wrapped draw. ``launcher.draw`` measured both halves.
-    if form._reload:
-        form._reload = False
-        box = imgui.get_id(_MESSAGE_ID)
-        if imgui.internal.get_active_id() == box:
-            held_text = imgui.internal.get_input_text_state(box)
-            if held_text is not None:
-                held_text.reload_user_buf_and_move_to_end()
+    # resume's, handed back -- has to be read by the widget, which does so only
+    # while it is the active item: asking an inactive box to reload trips an
+    # assertion in its word-wrapped draw. ``launcher.draw`` measured both halves.
+    reload, form._reload = form._reload, False
     submitted, form.message = widgets.multiline_input(
         _MESSAGE_ID,
         form.message,
         imgui.ImVec2(-1.0, _MESSAGE_HEIGHT),
         wrap=wrap,
         flags=widgets.CTRL_ENTER_SUBMITS,
+        reload=reload,
+        revert=form._revert,
     )
     filled = form.facts.last_message is not None and not form.touched
     widgets.dialog_caption()

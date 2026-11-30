@@ -787,6 +787,17 @@ def follow_tail(following: bool) -> bool:
     return most <= 0.0 or imgui.get_scroll_y() >= most - 1.0
 
 
+@dataclass
+class Revert:
+    """
+    What Escape reverts a box to after a reload into it while it was active, or
+    None for no reload since it activated. Owned by the caller, one per box, and
+    handed to ``multiline_input`` on every frame that box is drawn.
+    """
+
+    text: str | None = None
+
+
 def multiline_input(
     label: str,
     value: str,
@@ -794,6 +805,8 @@ def multiline_input(
     *,
     wrap: bool,
     flags: int = 0,
+    reload: bool = False,
+    revert: Revert | None = None,
 ) -> tuple[bool, str]:
     """
     The one place a composer is drawn, so wrapping is decided once.
@@ -810,10 +823,49 @@ def multiline_input(
     multi-line only (``IM_ASSERT`` in ``InputTextEx``), so it is not merely ignored
     on an ``InputText`` -- it aborts. Wrapping a single-line field means making it
     multi-line first, which is a layout decision, not a flag.
+
+    ``reload`` says ``value`` was changed by something other than this box. While
+    a box is active ImGui edits its own copy of the text and hands that back over
+    whatever string it is given, so a change made from outside would be lost on
+    the frame it arrives. Reloading puts ``value`` into that copy, caret at the
+    end, and keeps the box active. This holds under ``begin_disabled`` too: an
+    item made disabled while active stays active.
+
+    ``revert`` makes a reload count as the text Escape reverts to. The reload
+    leaves ImGui's own revert text as it was when the caret entered (measured on
+    1.92.9), so Escape would hand back the box without what was reloaded. That
+    text is pptmstr's -- a message given back, a failed launch's draft -- and not
+    the operator's edit to undo, and it may be held nowhere else. With a
+    ``revert``, Escape returns it instead, undoing only what was typed after it.
+    With no reload since activation, Escape does what ImGui does. The baseline is
+    set before the box draws, so an Escape on the reload's own frame keeps it, and
+    dropped on every frame the box is inactive and on the frame it activates, when
+    ImGui takes its own revert text afresh.
     """
     if wrap:
         flags |= int(imgui.InputTextFlags_.word_wrap)
-    return imgui.input_text_multiline(label, value, size, flags)
+    if reload:
+        box = imgui.get_id(label)
+        if imgui.internal.get_active_id() == box:
+            held = imgui.internal.get_input_text_state(box)
+            if held is not None:
+                held.reload_user_buf_and_move_to_end()
+                if revert is not None:
+                    revert.text = value
+    submitted, value = imgui.input_text_multiline(label, value, size, flags)
+    if revert is not None:
+        if imgui.is_item_active():
+            if imgui.is_item_activated():
+                revert.text = None
+        else:
+            if (
+                revert.text is not None
+                and imgui.is_item_deactivated()
+                and imgui.is_key_pressed(imgui.Key.escape)
+            ):
+                value = revert.text
+            revert.text = None
+    return submitted, value
 
 
 def state_cell(state: AgentState) -> None:

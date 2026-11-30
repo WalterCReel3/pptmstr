@@ -789,3 +789,495 @@ def test_records_no_metric_could_place_are_counted() -> None:
 def test_a_negative_g_is_refused() -> None:
     with pytest.raises(ValueError):
         runmetrics.measure(RunRecords((A,)), gap_s=-1.0)
+
+
+# -- M11-M16: how often the operator is asked, and what that costs ----------------
+#
+# planning/2026-11-30-decisions-reach-the-operator.md, B.2. The hazards each test
+# builds: a decision filed before ``sources`` existed (no record, never zero), a
+# refused raise (counted from the transcript, never inferred from the board), a
+# granted run (nobody was asked), and a wait split by presence.
+
+H = 3600.0
+
+
+def raised(
+    n: int,
+    at: float,
+    *,
+    sources: tuple[str, ...] | None = None,
+    blocks: tuple[str, ...] = (),
+) -> boardlog.Raised:
+    """A decision record; ``sources`` None is one filed before the field."""
+    return boardlog.Raised(
+        at=at,
+        decision_id=f"dq-{n:012x}",
+        asker="lead",
+        question="q",
+        standing="operators",
+        blocks=blocks,
+        sources=() if sources is None else sources,
+        sources_stated=sources is not None,
+    )
+
+
+def dq(n: int) -> str:
+    return f"dq-{n:012x}"
+
+
+def refused_result(at: float, uuid: str, rest: str, *, use: str = "toolu_1") -> dict[str, Any]:
+    return {
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": _iso(at),
+        "message": {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": use,
+                    "content": [{"type": "text", "text": f"{runmetrics.RAISE_REFUSED} {rest}"}],
+                }
+            ],
+        },
+    }
+
+
+def _iso(at: float) -> str:
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(at, UTC).isoformat().replace("+00:00", "Z")
+
+
+def _decoded(*objs: dict[str, Any]) -> tuple[runmetrics.Entry, ...]:
+    out: list[runmetrics.Entry] = []
+    for obj in objs:
+        got = decode_entry(obj)
+        assert isinstance(got, tuple), got
+        out.extend(got)
+    return tuple(out)
+
+
+def test_the_refusal_prefix_is_the_one_raise_decision_answers_with() -> None:
+    import asyncio
+
+    from pptmstr import bus
+
+    # The first check refuses before the session or the bridge is touched.
+    said = asyncio.run(bus.raise_decision(None, None, ("s", None), {}))  # type: ignore[arg-type]
+    assert said.startswith(runmetrics.RAISE_REFUSED + " situation")
+
+
+def test_a_run_given_nothing_asks_nothing_of_m11_to_m16() -> None:
+    result = measure(RunRecords(sessions=(A,)), gap_s=G)
+    for name in ("m11", "m12", "m13", "m14", "m15", "m16"):
+        found = list(figures(getattr(result, name)))
+        assert found, name
+        assert [p for p, f in found if isinstance(f, Measured)] == [], name
+    # Approvals stay without a record (R9 is not built), even with nothing given.
+    assert isinstance(result.m11.approvals, NoRecord)
+    assert isinstance(result.m11.approvals_per_hour, NoRecord)
+    assert isinstance(result.m12.approvals, NoRecord)
+    assert isinstance(result.m13.approvals, NoRecord)
+
+
+def test_m11_counts_decisions_and_commands_per_hour_and_a_granted_run_asked_nobody() -> None:
+    from pptmstr import grant
+
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template)
+    granted = Granted(grant=grant.Grant(template, "/usr/bin/gh"), values=(("number", "7"),))
+    nobody = Command(
+        id="cmd-9",
+        asker=(A, None),
+        asked=granted.text,
+        reason="r",
+        expects="e",
+        asked_at=10.0,
+        run=Run(granted.text, "", "/tmp", 60, started_at=11.0, approval=granted),
+        end=End(outcome=Exited(0), at=12.0),
+    )
+    records = RunRecords(
+        (A, B),
+        boards=(Board(A, (raised(1, 0.0), raised(2, 100.0))), Board(B, (raised(3, H),))),
+        commands=(SessionCommands(A, (command(1, A, "ls", 50.0), nobody)),),
+        transcripts=(Transcript(A, (UserText(2 * H, "u", "go"),)),),
+        window=(0.0, 2 * H),
+    )
+    m11 = measure(records, gap_s=G).m11
+    assert isinstance(m11.decisions, Measured) and m11.decisions.value == 3
+    assert "decision-raised" in m11.decisions.source
+    assert isinstance(m11.commands, Measured) and m11.commands.value == 1
+    assert "1 run(s) under a grant" in m11.commands.source
+    assert isinstance(m11.decisions_per_hour, Measured)
+    assert m11.decisions_per_hour.value.per_hour == 1.5
+    assert isinstance(m11.commands_per_hour, Measured)
+    assert m11.commands_per_hour.value.per_hour == 0.5
+    assert isinstance(m11.per_session, Measured)
+    assert [(r.session_id, r.decisions, r.commands) for r in m11.per_session.value] == [
+        (A, 2, 1),
+        (B, 1, None),
+    ]
+    # Acts: the command run at 51 and the prompt at 2 h -- two presences.
+    assert isinstance(m11.per_presence, Measured)
+    assert (m11.per_presence.value.numerator, m11.per_presence.value.denominator) == (4, 2)
+    assert isinstance(m11.approvals, NoRecord) and "R9" in m11.approvals.what
+
+
+def test_m12_splits_each_wait_into_present_and_away_and_censors_what_is_still_open() -> None:
+    # The operator is present from 1000 to 1300 (three prompts within G).
+    prompts = tuple(UserText(at, f"u{at}", "go") for at in (1000.0, 1150.0, 1300.0))
+    board = Board(
+        A,
+        (
+            raised(1, 0.0),
+            boardlog.Answered(at=1200.0, decision_id=dq(1), answer="yes"),
+            raised(2, 1100.0),
+            boardlog.Retracted(at=1250.0, decision_id=dq(2)),
+            raised(3, 1250.0),
+        ),
+    )
+    cmds = SessionCommands(A, (command(1, A, "ls", 500.0, ran=False),))
+    records = RunRecords(
+        (A,),
+        boards=(board,),
+        commands=(cmds,),
+        transcripts=(Transcript(A, prompts),),
+        window=(0.0, 2000.0),
+    )
+    m12 = measure(records, gap_s=G).m12
+    rows = {r.ref: r for r in m12.rows}
+    first = rows[dq(1)]
+    assert (first.how, first.waited_s, first.present_s, first.away_s) == (
+        "answered",
+        1200.0,
+        200.0,
+        1000.0,
+    )
+    assert not first.censored
+    assert (rows[dq(2)].how, rows[dq(2)].present_s, rows[dq(2)].away_s) == ("withdrawn", 150.0, 0.0)
+    # Open at the window's end: counted to the end, marked, never dropped.
+    third = rows[dq(3)]
+    assert (third.censored, third.waited_s, third.present_s) == (True, 750.0, 50.0)
+    left = rows["cmd-1"]
+    assert (left.kind, left.censored, left.waited_s, left.present_s) == (
+        "command",
+        True,
+        1500.0,
+        300.0,
+    )
+    assert isinstance(m12.decisions_censored, Measured) and m12.decisions_censored.value == 1
+    assert isinstance(m12.decision_present_h, Measured)
+    assert m12.decision_present_h.value == pytest.approx(400.0 / H)
+    assert isinstance(m12.commands_censored, Measured) and m12.commands_censored.value == 1
+    assert [(s.start, s.end) for s in m12.presences] == [(1000.0, 1300.0)]
+
+
+def test_m12_without_operator_acts_has_no_present_or_away() -> None:
+    board = Board(A, (raised(1, 0.0), boardlog.Dismissed(at=60.0, decision_id=dq(1))))
+    records = RunRecords((A, B), boards=(board,), window=(0.0, 100.0))
+    m12 = measure(records, gap_s=G).m12
+    # The board log holds the dismissal, an act; with it alone the split is measured.
+    assert isinstance(m12.decision_present_h, Measured)
+    assert isinstance(m12.decision_median_min, Measured) and m12.decision_median_min.value == 1.0
+    # No command directory given: the command waits are no input, not zero.
+    assert isinstance(m12.commands, NoInput)
+
+
+def test_m13_is_the_queue_the_operator_meets_on_arriving() -> None:
+    board = Board(
+        A,
+        (
+            raised(1, 0.0),
+            raised(2, 10.0),
+            boardlog.Answered(at=2000.0, decision_id=dq(1), answer="yes"),
+            boardlog.Answered(at=2010.0, decision_id=dq(2), answer="no"),
+        ),
+    )
+    cmds = SessionCommands(A, (command(1, A, "ls", 20.0, ran=False),))
+    records = RunRecords(
+        (A,),
+        boards=(board,),
+        commands=(cmds,),
+        transcripts=(Transcript(A, (UserText(5.0, "u0", "go"),)),),
+        window=(0.0, 3000.0),
+    )
+    m13 = measure(records, gap_s=G).m13
+    assert [(r.at, r.decisions_open, r.commands_open) for r in m13.rows] == [
+        (5.0, 1, 0),
+        (2000.0, 2, 1),
+    ]
+    assert isinstance(m13.arrivals, Measured) and m13.arrivals.value == 2
+    assert isinstance(m13.deepest, Measured) and m13.deepest.value == 3
+    assert isinstance(m13.peak_open, Measured) and m13.peak_open.value == 3
+    assert m13.peak_at == 20.0
+
+
+def test_m14_lists_each_sign_the_text_did_not_stand_alone_and_the_readers_disagreements() -> None:
+    # One decision per session, so no two are M5's same-session pair.
+    C, D = "sess-c", "sess-d"
+    boards = (
+        Board(
+            A,
+            (
+                raised(1, 0.0),
+                boardlog.Answered(at=100.0, decision_id=dq(1), answer="Which branch do you mean?"),
+            ),
+        ),
+        Board(B, (raised(2, 0.0), boardlog.Dismissed(at=100.0, decision_id=dq(2)))),
+        Board(C, (raised(3, 0.0), boardlog.Answered(at=300.0, decision_id=dq(3), answer="yes"))),
+        Board(D, (raised(4, 0.0), boardlog.Answered(at=50.0, decision_id=dq(4), answer="fine"))),
+    )
+    prompts = (
+        # Names dq-3 while it is open: a sign the operator went looking.
+        UserText(200.0, "p1", f"what is {dq(3)} about"),
+        # Names dq-4 after its answer: not a sign.
+        UserText(250.0, "p2", f"about {dq(4)}"),
+    )
+    reading = Reading("t", not_standalone=frozenset({dq(1), dq(4)}))
+    m14 = measure(
+        RunRecords(
+            (A, B, C, D),
+            boards=boards,
+            transcripts=(Transcript(B, prompts), Transcript(A, ())),
+            reading=reading,
+        ),
+        gap_s=G,
+    ).m14
+    assert isinstance(m14.answered_with_question, Measured)
+    assert m14.answered_with_question.value == 1 and m14.question_ids == (dq(1),)
+    assert "proxy" in m14.answered_with_question.source
+    assert isinstance(m14.dismissed, Measured) and m14.dismissed_ids == (dq(2),)
+    assert isinstance(m14.reversal_candidates, Measured) and m14.reversal_candidates.value == 0
+    assert isinstance(m14.prompts_naming, Measured) and m14.prompts_naming.value == 1
+    [named] = m14.prompt_rows
+    assert (named.decision_id, named.session_id, named.uuid, named.names) == (dq(3), B, "p1", "id")
+    assert m14.flagged == (dq(1), dq(2), dq(3))
+    assert isinstance(m14.read, Measured) and m14.read.read and m14.read.value == 2
+    assert m14.disagreements == (dq(2), dq(3), dq(4))
+
+
+def test_m14_takes_m5s_pairs_as_reversal_candidates() -> None:
+    board = Board(
+        A,
+        (
+            raised(1, 0.0),
+            boardlog.Answered(at=10.0, decision_id=dq(1), answer="go"),
+            raised(2, 20.0),
+            boardlog.Answered(at=30.0, decision_id=dq(2), answer="stop"),
+        ),
+    )
+    m14 = measure(RunRecords((A,), boards=(board,)), gap_s=G).m14
+    assert isinstance(m14.reversal_candidates, Measured) and m14.reversal_candidates.value == 2
+    assert m14.reversal_ids == (dq(1), dq(2))
+    # No reading table: the read figure is no input, not zero.
+    assert isinstance(m14.read, NoInput) and m14.disagreements == ()
+
+
+def test_m14_prompts_need_transcripts_and_a_prompt_naming_the_askers_session_counts() -> None:
+    board = Board(A, (raised(1, 0.0), boardlog.Answered(at=100.0, decision_id=dq(1), answer="ok")))
+    without = measure(RunRecords((A,), boards=(board,)), gap_s=G).m14
+    assert isinstance(without.prompts_naming, NoInput)
+    with_one = measure(
+        RunRecords(
+            (A,),
+            boards=(board,),
+            transcripts=(Transcript(A, (UserText(50.0, "p", f"is {A} ok"),)),),
+        ),
+        gap_s=G,
+    ).m14
+    assert [r.names for r in with_one.prompt_rows] == ["asker's session"]
+
+
+def test_m15_counts_refused_raises_from_the_transcript_by_reason() -> None:
+    entries = _decoded(
+        refused_result(10.0, "r1", "situation is what this is about ... You gave none."),
+        refused_result(20.0, "r2", "options[2] has no consequence. options is a list"),
+        refused_result(30.0, "r3", "sources names c-000000000009, and nothing you can read"),
+        refused_result(40.0, "r4", "sources names dq-000000000001, which is already in front"),
+        refused_result(50.0, "r5", "A decision that cannot be undone cannot be ratified after"),
+        refused_result(60.0, "r6", "question is 1100 characters and the limit is 1000."),
+    )
+    sub = Transcript(A, _decoded(refused_result(70.0, "r7", "options is required.")), agent="w")
+    m15 = measure(RunRecords((A,), transcripts=(Transcript(A, entries), sub)), gap_s=G).m15
+    assert isinstance(m15.refused, Measured) and m15.refused.value == 7
+    assert "The decision was NOT raised." in m15.refused.source
+    assert dict(m15.by_reason) == {
+        "situation": 1,
+        "options": 2,
+        "sources: unknown id (R3)": 1,
+        "sources: an open decision (R8)": 1,
+        "standing taken, irreversible (R5)": 1,
+        "question": 1,
+    }
+    assert [(r.agent, r.uuid) for r in m15.refusals][-1] == ("w", "r7")
+
+
+def test_m15_never_infers_a_refusal_from_the_board() -> None:
+    # A board with decisions and no transcript: refusals have no input, not zero.
+    m15 = measure(RunRecords((A,), boards=(Board(A, (raised(1, 0.0),)),)), gap_s=G).m15
+    assert isinstance(m15.refused, NoInput) and "transcript" in m15.refused.what
+
+
+def test_m15_lists_a_raise_that_errored_outside_the_handler() -> None:
+    use = {
+        "type": "assistant",
+        "uuid": "a1",
+        "timestamp": _iso(5.0),
+        "message": {
+            "content": [
+                {"type": "tool_use", "id": "toolu_9", "name": "mcp__pptmstr__raise_decision"},
+                {"type": "tool_use", "id": "toolu_8", "name": "Bash"},
+            ]
+        },
+    }
+
+    def errored(uuid: str, tool_use_id: str, text: str) -> dict[str, Any]:
+        return {
+            "type": "user",
+            "uuid": uuid,
+            "timestamp": _iso(6.0),
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "is_error": True,
+                        "content": text,
+                    }
+                ]
+            },
+        }
+
+    entries = _decoded(
+        use,
+        errored("e1", "toolu_9", "Input validation error: 'situation' is a required property"),
+        errored("e2", "toolu_8", "exit 1"),
+    )
+    m15 = measure(RunRecords((A,), transcripts=(Transcript(A, entries),)), gap_s=G).m15
+    assert isinstance(m15.refused, Measured) and m15.refused.value == 0
+    assert isinstance(m15.errored, Measured) and m15.errored.value == 1
+    [row] = m15.errors
+    assert row.uuid == "e1" and row.text.startswith("Input validation error")
+
+
+def test_m15_sources_figures_are_no_record_for_decisions_filed_before_the_field() -> None:
+    board = Board(A, (raised(1, 0.0), raised(2, 10.0)))
+    m15 = measure(RunRecords((A,), boards=(board,)), gap_s=G).m15
+    for figure in (m15.empty_sources_after_peer, m15.peer_only):
+        assert isinstance(figure, NoRecord) and "sources" in figure.what
+
+
+def test_m15_an_empty_sources_after_a_peer_message_and_a_peer_only_citation() -> None:
+    message = peer(1, 0.0, B, A)
+    board_b = Board(B, (message, boardlog.Delivered(at=100.0, concern_ids=(cid(1),))))
+    board_a = Board(
+        A,
+        (
+            raised(1, 50.0),  # filed before the field: not counted
+            raised(2, 100.0 + H / 2, sources=()),  # handed c-1 half an hour before
+            raised(3, 100.0 + 2 * H, sources=()),  # more than an hour after
+            raised(4, 200.0, sources=(cid(1),)),  # cites only a peer message, blocks nothing
+            raised(5, 300.0, sources=(cid(1),), blocks=("t-1",)),
+            raised(6, 400.0, sources=(cid(1), "planning/x.md")),
+        ),
+    )
+    m15 = measure(RunRecords((A, B), boards=(board_a, board_b)), gap_s=G).m15
+    assert isinstance(m15.empty_sources_after_peer, Measured)
+    assert m15.empty_sources_after_peer.value == 1
+    assert m15.empty_sources_rows == ((dq(2), cid(1)),)
+    assert "1 of 6 state no sources" in m15.empty_sources_after_peer.source
+    assert isinstance(m15.peer_only, Measured) and m15.peer_only.value == 1
+    assert m15.peer_only_ids == (dq(4),)
+
+
+def test_m16_lists_work_that_named_an_open_decision_and_changed_after_its_answer() -> None:
+    board = Board(
+        A,
+        (
+            raised(1, 0.0),
+            boardlog.Declared(
+                at=10.0, task_id="t-1", title="x", declared_by="lead", detail=f"assumes {dq(1)}"
+            ),
+            boardlog.Declared(at=20.0, task_id="t-2", title="y", declared_by="lead"),
+            boardlog.Posted(
+                at=30.0,
+                concern_id=cid(5),
+                sender="lead",
+                recipient="builder",
+                subject="s",
+                body=f"go ahead of {dq(1)}",
+                task_id="t-2",
+            ),
+            boardlog.Declared(at=40.0, task_id="t-3", title=f"z {dq(1)}", declared_by="lead"),
+            boardlog.Answered(at=100.0, decision_id=dq(1), answer="no"),
+            boardlog.Amended(at=150.0, task_id="t-1", detail="redone"),
+            boardlog.WithdrawnByDeclarer(at=160.0, task_id="t-2", by="lead", reason="moot"),
+            # Named after the answer: not built ahead.
+            boardlog.Declared(at=170.0, task_id="t-4", title=f"after {dq(1)}", declared_by="lead"),
+        ),
+    )
+    m16 = measure(RunRecords((A,), boards=(board,)), gap_s=G).m16
+    assert [(r.task_id, r.after) for r in m16.rows] == [
+        ("t-1", ("task-amended",)),
+        ("t-2", ("task-withdrawn",)),
+        ("t-3", ()),
+    ]
+    assert isinstance(m16.candidates, Measured) and m16.candidates.value == 3
+    assert isinstance(m16.changed_after, Measured) and m16.changed_after.value == 2
+    assert "read" in m16.candidates.source
+
+
+def test_a_tool_result_is_kept_only_when_it_is_a_refused_raise_or_an_error() -> None:
+    ok = {
+        "type": "user",
+        "uuid": "u",
+        "timestamp": _iso(1.0),
+        "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "fine"}]},
+    }
+    assert decode_entry(ok) == ()
+    [kept] = _decoded(refused_result(1.0, "u", "x" * 5000))
+    assert isinstance(kept, runmetrics.ToolResult)
+    assert kept.tool_use_id == "toolu_1" and len(kept.text) <= runmetrics.RESULT_KEPT_CHARS
+
+
+def _script() -> Any:
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    name = "pptmstr_test_runmetrics_script"
+    path = Path(__file__).resolve().parent.parent / "scripts" / "run_metrics.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_report_prints_m11_to_m16_each_with_its_record(tmp_path: Any) -> None:
+    rm = _script()
+    path = tmp_path / "reading.json"
+    path.write_text(json.dumps({"not_standalone": [dq(1)]}))
+    reading = rm.read_reading(str(path))
+    assert reading.not_standalone == frozenset({dq(1)})
+    board = Board(
+        A,
+        (raised(1, 0.0), boardlog.Answered(at=H, decision_id=dq(1), answer="which?")),
+    )
+    records = RunRecords((A,), boards=(board,), reading=reading, window=(0.0, 2 * H))
+    metrics = measure(records, gap_s=G)
+    gathered = rm.Gathered(records, (), (), ())
+    from datetime import UTC
+
+    text = rm.report(gathered, metrics, gap_s=G, tz=UTC, command="x")
+    for section in ("## M11", "## M12", "## M13", "## M14", "## M15", "## M16"):
+        assert section in text
+    assert "decisions_per_hour: 1 in 2.00 h = 0.50/h  [" in text
+    assert "approvals: no record --" in text
+    # No transcript: a refused raise is no input, never zero.
+    assert "refused: no input --" in text
+    # Filed before sources existed: no record, never zero.
+    assert "empty_sources_after_peer: no record --" in text
+    assert "raised_at=1970-01-01T00:00:00+00:00" in text

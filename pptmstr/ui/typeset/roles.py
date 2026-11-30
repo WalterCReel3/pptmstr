@@ -18,6 +18,7 @@ so that this module stays free of the library and of ImGui.
 from __future__ import annotations
 
 import enum
+import importlib.util
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -546,9 +547,17 @@ def prose_path(which: Proportional) -> Path | None:
 
 
 def _bundle_fonts() -> Path:
-    import imgui_bundle
+    """
+    The fonts directory the imgui-bundle wheel ships, found without importing it.
 
-    return Path(imgui_bundle.__file__).parent / "assets" / "fonts"
+    ``find_spec`` of a top-level package locates it and runs none of it, so
+    asking for a path loads no ImGui. Raises ``ModuleNotFoundError`` when the
+    wheel is not installed, as importing it would.
+    """
+    spec = importlib.util.find_spec("imgui_bundle")
+    if spec is None or spec.origin is None:
+        raise ModuleNotFoundError("imgui_bundle is not installed", name="imgui_bundle")
+    return Path(spec.origin).parent / "assets" / "fonts"
 
 
 ADOPTED: frozenset[Pane] = frozenset(Pane)

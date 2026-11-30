@@ -57,6 +57,8 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
@@ -352,6 +354,12 @@ class Claim:
         return self.words in " ".join(text.split())
 
 
+# ``idgloss`` says both claims in one sentence: "no drawing library" is its no-ImGui.
+_IDGLOSS_WORDS = (
+    "Reads the snapshot and its arguments and nothing else; no clock, no IO, and no"
+    " drawing library."
+)
+
 # Every module whose docstring says it imports no ImGui, with the words that say so.
 NO_IMGUI: dict[str, Claim] = {
     # addresses.py:16
@@ -399,6 +407,8 @@ NO_IMGUI: dict[str, Claim] = {
         "pptmstr/fleetsearch.py",
         "Pure: reads the snapshot and its arguments, writes nothing, imports no imgui",
     ),
+    # idgloss.py:49-50
+    "pptmstr.idgloss": Claim("pptmstr/idgloss.py", _IDGLOSS_WORDS),
     # pending.py:35
     "pptmstr.pending": Claim("pptmstr/pending.py", "Pure: no SDK, no UI, no clock, no IO"),
     # pendingtext.py:25
@@ -413,7 +423,17 @@ NO_IMGUI: dict[str, Claim] = {
     "pptmstr.ui.launch_facts": Claim(
         "pptmstr/ui/launch_facts.py", "A leaf of ``ui``: no ImGui, and nothing of ``ui`` imported."
     ),
+    # ui/typeset/roles.py:13-14
+    "pptmstr.ui.typeset.roles": Claim(
+        "pptmstr/ui/typeset/roles.py",
+        "Handed in rather than imported so that this module stays free of the library and"
+        " of ImGui.",
+    ),
 }
+
+# A claimed module that imports ImGui itself, with the target and kind of that import.
+# Each is a break of its claim, kept until it is fixed.
+NO_IMGUI_IMPORTED: dict[str, tuple[str, Kind]] = {}
 
 # Module docstrings that say "no ImGui" of something narrower than the module.
 NOT_A_MODULE_CLAIM: dict[str, str] = {
@@ -430,7 +450,15 @@ NO_IMGUI_REACHED_THROUGH: dict[str, str] = {
     "pptmstr.ui.typeset.parts": "pptmstr.theme",
 }
 
-_SAYS_NO_IMGUI = re.compile(r"\bno imgui\b|\bno UI\b|without ImGui", re.IGNORECASE)
+# The ways the tree's module docstrings say it, each as it is written: "Imports no
+# imgui", "no SDK, no UI", "testable without ImGui", "no drawing library" (idgloss),
+# "Nothing here imports ImGui" (displaylist) and "stays free of the library and of
+# ImGui" (typeset.roles). Matched within one sentence of the joined docstring.
+_SAYS_NO_IMGUI = re.compile(
+    r"\bno imgui\b|\bno UI\b|without ImGui|\bno drawing library\b"
+    r"|\bnothing here imports imgui\b|\bfree of\b[^.]*\bimgui\b",
+    re.IGNORECASE,
+)
 
 
 @pytest.mark.parametrize("module", sorted(NO_IMGUI))
@@ -446,11 +474,49 @@ def test_a_module_that_says_it_imports_no_imgui_still_says_so(module: str) -> No
 @pytest.mark.parametrize("module", sorted(NO_IMGUI))
 def test_a_module_that_says_it_imports_no_imgui_imports_none(module: str) -> None:
     found = [edge for edge in imports_of(module) if is_imgui(edge.target)]
+    allowed = NO_IMGUI_IMPORTED.get(module)
+    if allowed is not None:
+        assert [(edge.target, edge.kind) for edge in found] == [allowed], (
+            f"NO_IMGUI_IMPORTED says {module} imports {allowed[0]} ({allowed[1]}); it "
+            "imports "
+            + (", ".join(f"{e.target} ({e.kind})" for e in found) or "none")
+            + ". If none, delete the entry."
+        )
+        return
     assert (
         not found
     ), f"{module} says it imports no ImGui ({NO_IMGUI[module].file}) and imports " + ", ".join(
         f"{edge.target} ({edge.kind}, line {edge.line})" for edge in found
     )
+
+
+def test_every_imgui_import_excepted_is_of_a_claimed_module() -> None:
+    assert set(NO_IMGUI_IMPORTED) <= set(NO_IMGUI)
+
+
+def test_typeset_roles_finds_the_bundled_fonts_without_loading_imgui() -> None:
+    """
+    ``roles._bundle_fonts`` locates the wheel by ``find_spec``, which reading
+    imports cannot see, so a fresh interpreter is what shows it loads nothing.
+    The module is loaded from its file because its package's ``__init__``
+    imports ImGui, which is the package's and not the module's.
+    """
+    probe = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        "    'typeset_roles', 'pptmstr/ui/typeset/roles.py')\n"
+        "roles = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['typeset_roles'] = roles\n"
+        "spec.loader.exec_module(roles)\n"
+        "fonts = roles._bundle_fonts()\n"
+        "assert fonts.is_dir(), fonts\n"
+        "loaded = sorted(m for m in sys.modules if m.split('.')[0] == 'imgui_bundle')\n"
+        "assert not loaded, loaded\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert ran.returncode == 0, ran.stderr
 
 
 def _first_imgui_importers(module: str) -> set[str]:
@@ -979,6 +1045,8 @@ PURE: dict[str, Claim] = {
     "pptmstr.waketext": Claim("pptmstr/waketext.py", "Pure: no SDK, no clock, no IO"),
     # concerntext.py
     "pptmstr.concerntext": Claim("pptmstr/concerntext.py", "Pure: no SDK, no clock, no IO"),
+    # idgloss.py:49-50
+    "pptmstr.idgloss": NO_IMGUI["pptmstr.idgloss"],
     # naming.py:5
     "pptmstr.naming": Claim(
         "pptmstr/naming.py", "Pure: no clock, no IO, and no import from pptmstr"

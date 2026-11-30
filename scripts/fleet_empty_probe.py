@@ -588,7 +588,19 @@ def draw_rail(
         return
     state.prune(snap)
     fleet_find.handle_key(state.find, imgui)
-    fleet_find.draw(snap, focus, state.find, MONOTONIC, WALL, state.expanded, None, imgui)
+    fleet_find.draw(
+        snap,
+        focus,
+        state.find,
+        MONOTONIC,
+        WALL,
+        state.expanded,
+        None,
+        imgui,
+        history_opened=None,
+        link_opened=None,
+        obligation_opened=None,
+    )
     owed = rail._by_session(snap)
     peers = snap.peer_index()
     cursor = focus.node(snap)

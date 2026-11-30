@@ -1495,8 +1495,10 @@ class Command:
     ``stop_asked_at`` with no ``run``, since there is nothing to stop.
 
     ``stop_asked_at`` is when the operator asked for a running command to be
-    killed. ``first_delivered_at`` is when the asker was first handed the result,
-    a fact for the pane as on ``Decision``.
+    killed. ``first_delivered_at`` is when the result was first handed over:
+    to the asker, or to its session's root once the asker, a sub-agent, could
+    no longer run (``intents.CommandsRead``). A fact for the pane as on
+    ``Decision``.
 
     ``delivery_kept`` is whether ``first_delivered_at`` being None means the
     asker has not been handed the result. It is True for a command asked in

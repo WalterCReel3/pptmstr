@@ -3654,8 +3654,9 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
 
 def test_this_turns_text_follows_a_turn_opened_with_no_new_bytes() -> None:
     """
-    A prompt sent mid-turn opens its turn where that one ends (``end_turn``),
-    which writes nothing: the text read for the old length is not this turn's.
+    A prompt held while a turn ran opens its turn when it is handed, where that
+    one ended (``Transcript.hand_prompt``), which writes nothing: the text read
+    for the old length is not this turn's.
     """
     from pptmstr.transcript import Transcript
 
@@ -3663,10 +3664,12 @@ def test_this_turns_text_follows_a_turn_opened_with_no_new_bytes() -> None:
     transcript = Transcript()
     transcript.append(SegmentKind.SYSTEM, "\n> build it\n")
     transcript.append(SegmentKind.OUTPUT, "built")
-    transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    held = transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    transcript.hold_prompt(held)
     assert pane.turn_text(ROOT, transcript) == "built"
     assert list(pane.prose_blocks(ROOT, transcript)) != []
     transcript.end_turn()
+    transcript.hand_prompt(held)
     assert pane.turn_text(ROOT, transcript) == ""
     assert list(pane.prose_blocks(ROOT, transcript)) == []
 

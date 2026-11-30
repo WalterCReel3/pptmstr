@@ -513,11 +513,13 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     A park that ends in a cancellation nobody asked for is the host failing, and the
     row it clears must not read like the operator's session ending.
 
-    Those are the only two ways the gate coroutine is cancelled: the CLI aborting
-    the hook at its timeout (measured, scripts/verify_hook_timeout.py) or a teardown.
-    ``teardown_requested`` is the caller's own statement that it asked, and it is the
-    only thing that can tell them apart -- a bare "cancelled" makes an expected close
-    and the 7f0b40c2 failure the same word.
+    The gate coroutine is cancelled by the CLI aborting the hook (at its timeout,
+    measured, scripts/verify_hook_timeout.py, or short of it), by the run ending
+    under it, or by a teardown. ``teardown_requested`` is the caller's own statement
+    that it asked, and it is the only thing that tells a teardown from the rest -- a
+    bare "cancelled" makes an expected close and the 7f0b40c2 failure the same word.
+    Cancelled here at once, the wait is short of the timeout, so it is said as the
+    CLI's cancel and not as its timeout (``model.AbandonCause``).
 
     This is the operator's surface. The model gets nothing distinguishing on this
     path, because the CLI has aborted the hook the answer would travel back through.
@@ -533,7 +535,7 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     reason = _resolution_of(bridge, task.cancel)
 
     assert "no answer" in reason
-    assert "CLI aborted" in reason
+    assert "the CLI cancelled this hook short of its timeout" in reason
     assert "closed" not in reason
     # And the cancellation propagates rather than being answered. Deliberate, and
     # pinned so that turning it into a returned denial is a decision somebody makes

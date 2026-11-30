@@ -219,6 +219,18 @@ def _waiting_line(owed: Owed) -> str:
             f"- {owed.kind.value}: the check-in of a pause on a channel {who} is on has passed, "
             "with nobody but the operator to tell; renewing or lifting the pause ends it"
         )
+    if owed.kind is ObligationKind.ABANDONED and owed.call is not None:
+        return (
+            f"- {owed.kind.value}: a call by {who} waited at the gate with nobody answering "
+            f"and its wait ended {owed.call.ended_said}; {owed.call.outcome_said}, and "
+            "read_pending lists it until the operator acknowledges it"
+        )
+    if owed.kind is ObligationKind.ABANDONED:
+        return (
+            f"- {owed.kind.value}: a call by {who} waited at the gate and its wait ended "
+            "with nobody answering; whether it ran is not known, and read_pending lists "
+            "it until the operator acknowledges it"
+        )
     return f"- {owed.kind.value}: {who} is waiting"
 
 

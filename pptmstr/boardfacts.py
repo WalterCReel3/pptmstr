@@ -70,6 +70,7 @@ from .addresses import address_in_session
 from .boardlog import Clock, Record
 from .gate.tools import connector
 from .intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -119,6 +120,7 @@ from .intents import (
     LinkPauseLifted,
     LinkSwept,
     ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -238,6 +240,11 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                         channel=raised.channel,
                         link=raised.link,
                         undo=raised.undo,
+                        situation=raised.situation,
+                        choices=tuple(o.choice for o in raised.options),
+                        consequences=tuple(o.consequence for o in raised.options),
+                        sources=raised.sources or (),
+                        sources_stated=raised.sources is not None,
                     ),
                 ),
             )
@@ -317,10 +324,18 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             # holds it.
             return ()
 
-        case PeerQuestionAged() | HeldMailDismissed() | PeerQuestionDismissed():
-            # This run's alone as well: the shell measures a question's age
-            # again from its logged delivery after a restart, and a dismissed
-            # row of held mail or of a question is raised again then.
+        case (
+            PeerQuestionAged()
+            | HeldMailDismissed()
+            | PeerQuestionDismissed()
+            | ParkAbandoned()
+            | AbandonedCallAcknowledged()
+        ):
+            # None is a board fact. The first three are this run's alone: the
+            # shell measures a question's age again from its logged delivery
+            # after a restart, and a dismissed row of held mail or of a
+            # question is raised again then. An abandoned call is kept in its
+            # session's file and no board log (``fleetsync.changes``).
             return ()
 
         case BoardRestored():

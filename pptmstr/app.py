@@ -84,7 +84,7 @@ from .command import (
     owed_records,
 )
 from .command import Withdrawn as CommandWithdrawnEnd
-from .driver import AgentSession, LastRan, UncontainedAutonomy
+from .driver import AgentSession, LastRan, Sent, UncontainedAutonomy, recorded_tools
 from .fake_driver import FakeDriver
 from .figures import render as figure_render
 from .gate import sandbox
@@ -120,14 +120,17 @@ from .log import LOG
 from .model import (
     EFFORT_LEVELS,
     MAX_COMMAND_REFUSAL_CHARS,
+    MID_TURN,
     AgentRecord,
     AgentState,
     Concern,
     ConcernId,
+    DecisionId,
     DetachRefusal,
     LaunchSpec,
     NewWorktree,
     NodeId,
+    PeerStop,
     PendingApproval,
     ProjectRules,
     RequestedWorktree,
@@ -142,7 +145,7 @@ from .pool import SessionPool
 from .sessions import SessionRow
 from .store import Observer, Store
 from .theme import P
-from .transcript import SegmentKind, Transcript
+from .transcript import Receipt, SegmentKind, Transcript, receipt_line
 from .ui import (
     board_pane,
     brief_pane,
@@ -1202,6 +1205,22 @@ class AppState:
     # Written by ``apply_intents`` alone.
     wakes: dict[str, list[effects.SessionWoken]] = field(default_factory=dict)
     wake_due: dict[str, float] = field(default_factory=dict)
+    # Each wake said handed to its session whose pool answer is not yet in,
+    # by session id and link id: the hand-over's future, which answers why no
+    # session took it, or None when one did (``_read_wake_outcomes``). A later
+    # word on the same session and link replaces it, so an answer is only
+    # said of the wake the store's record is about. Written on the draw thread.
+    wakes_handed: dict[tuple[str, ChannelId], concurrent.futures.Future[str | None]] = field(
+        default_factory=dict
+    )
+    # Each wake handed to its session that named channel decisions answered or
+    # dismissed, whose pool answer is not yet in: the session, the decisions,
+    # and the hand-over's future. Said named (``intents.DecisionWakeSent``)
+    # only once that answers that a session took it (``_read_wake_outcomes``).
+    # Written on the draw thread.
+    decisions_handed: list[
+        tuple[str, frozenset[DecisionId], concurrent.futures.Future[str | None]]
+    ] = field(default_factory=list)
     # One timer per question between leads that is owed an answer
     # (``Snapshot.awaiting_answer``): when it is due, on the store's clock, or
     # ``math.inf`` once its ``PeerQuestionAged`` is sent. ``question_seq`` is
@@ -1223,6 +1242,10 @@ class AppState:
     # on the asyncio thread, one whole string per key; the draw thread reads one
     # entry when a form is opened.
     last_sent: dict[str, str] = field(default_factory=dict)
+    # Each operator message handed to the asyncio thread whose answer is not
+    # yet read: the node, the text, and the send's future (``_send``). Read on
+    # the draw thread each frame (``_read_sends``), and only there.
+    sends: list[tuple[NodeId, str, concurrent.futures.Future[Sent]]] = field(default_factory=list)
     # What a card's control was asked to do and did not, in words, oldest first:
     # a removal the store or the pool refused, a gate move the driver or the
     # directory refused. Shown until dismissed (``_draw_not_done``). Appended
@@ -1284,6 +1307,8 @@ def apply_intents(state: AppState) -> None:
     apart: see ``_observer``.
     """
     writer = state.board_writer
+    # Ahead of the drain, so the pool's answer on a wake is applied in this batch.
+    _read_wake_outcomes(state)
     # One clock for the whole batch, the same one the frame is built against, so a
     # node's state_since and the wait times drawn from it agree to the frame.
     settled = state.store.apply_all(
@@ -1338,6 +1363,19 @@ of them longer than this.
 # A session in one of these has no turn to be woken into.
 _UNWAKEABLE = frozenset({AgentState.DONE, AgentState.CANCELLED, AgentState.FAILED})
 
+# A root in one of these is inside a turn. A wake handed to it now is attached
+# beside the turn's next tool result and can be consumed without being acted on;
+# with no tool call left it runs as a turn of its own after this one, on mail
+# the turn may have read since (CLI 2.1.300, the A4 "Measured again" paragraph
+# of planning/2026-11-29-a-session-never-fails-silently.md). Nothing can take
+# it back from the CLI, nor from the driver's ``Outbox`` where it may be held,
+# so it is kept until the turn ends and then gets a turn of its own
+# (``_send_wakes``). SUPERVISING is not among them: its own turn is over, and a
+# prompt sent to it runs now
+# (ANSWERED-IN-WAIT-LOOP, the comment on ``AgentState.SUPERVISING``). The
+# model's, so that what ``read_links`` says of a wake held is what this does.
+_MID_TURN = MID_TURN
+
 
 def _hold_wake(state: AppState, wake: effects.SessionWoken) -> None:
     """
@@ -1359,16 +1397,30 @@ def _send_wakes(state: AppState) -> None:
     **Only a session that is there to read it.** One whose root is gone,
     closed (a card recalled from its file), off the fleet, or done, cancelled
     or failed is sent nothing, and its wakes are let go of: the panes still
-    show what was answered, and a session resumed later reads it with
-    ``read_decisions`` or ``read_commands``, and is woken for its peer mail
-    once its restore is in the store (``intents.SessionSettled``). The pool
-    sends nothing either to a session with no connected client, and writes
-    nothing for it.
+    show what was answered. A session resumed later is woken at its settle
+    (``intents.SessionSettled``), once its restore is in the store, for its
+    peer mail, for every answer, dismissal and command end of its own
+    session not yet read (``store.waking._own_ended``), and for every channel
+    decision the other lead raised that ended without its being told
+    (``store.waking._unheard``). The pool sends nothing either to a session
+    with no connected client, and writes nothing for it.
 
     **A session still starting is waited for**, its wakes kept to a later
     frame: its client may not be connected yet, and a wake the pool drops for
     that would leave the store holding a peer wake as pending that nobody
     sent.
+
+    **A session mid-turn is waited for too** (``_MID_TURN``). On CLI 2.1.300
+    what is handed to it now is attached beside the turn's next tool result,
+    where the model can consume it without acting on it and nothing would say
+    so; with no tool call left, it runs as a turn of its own after this one,
+    which a ``read_peer_messages`` later in the turn leaves opening on mail
+    already read (the A4 "Measured again" paragraph of
+    ``planning/2026-11-29-a-session-never-fails-silently.md``). Neither can be
+    taken back. Kept until the turn ends, the wakes get a turn of their own and
+    are checked against the store then, as below. The store's pending
+    wake stays pending meanwhile, so mail arriving in the turn coalesces into
+    it and the session is still woken at the end for what it has not read.
 
     **A peer message's wake that has nothing left to read is not sent**: its
     lead read the channel between the order and now, and a line saying "0
@@ -1377,15 +1429,19 @@ def _send_wakes(state: AppState) -> None:
     **Every peer wake let go of is said** (``intents.PeerWakeSent``), sent or
     dropped, with the mail a sent line counted: the store keeps its session
     pending on the link until then, and coalesces only between the order and
-    this. **The channel decisions a sent message names as answered or
-    dismissed are said** (``intents.DecisionWakeSent``), and those of a
-    dropped one are not: the store names those again at the session's next
-    resume.
+    this. **The channel decisions a message names as answered or dismissed
+    are said** (``intents.DecisionWakeSent``) once a session took it, and
+    those of one dropped, here or by the pool, are not: the store names those
+    again at the session's next resume.
 
-    **Sent means handed to the pool** (``Bridge.submit`` returned), and both
-    words are said only after that, so neither can mark as told what was never
-    handed over. With no pool the wakes are dropped. A submit the bridge
-    refuses (its loop not running) keeps them for a later frame, unsaid.
+    **Sent means handed to the pool** (``Bridge.submit`` returned), and the
+    peer word is said only after that, so it cannot mark as told what was
+    never handed over. With no pool the wakes are dropped. A submit the bridge
+    refuses (its loop not running) keeps them for a later frame, unsaid. The
+    pool's answer comes later (``_read_wake_outcomes``): a wake no session
+    took is said dropped then, and what its peer word marked told stays told
+    -- the settle orders that mail and those open decisions again -- while
+    its decisions answered or dismissed are never said named.
     """
     due = [sid for sid, at in state.wake_due.items() if at <= state.frame_now]
     if not due:
@@ -1394,7 +1450,9 @@ def _send_wakes(state: AppState) -> None:
     for session_id in due:
         root: NodeId = (session_id, None)
         record = snap.get(root)
-        if record is not None and record.state is AgentState.SPAWNING:
+        if record is not None and (
+            record.state is AgentState.SPAWNING or record.state in _MID_TURN
+        ):
             continue
         held = state.wakes.pop(session_id, [])
         del state.wake_due[session_id]
@@ -1404,10 +1462,18 @@ def _send_wakes(state: AppState) -> None:
         if not owed or pool is None:
             # Nothing goes, so every peer wake is said dropped and no decision
             # is said named.
-            _say_peer_wakes_spent(state, snap, held, [])
+            why: str | None = None
+            if pool is None:
+                why = "no session pool"
+            elif not sendable:
+                why = "its session was not there to be woken"
+            for key in _say_peer_wakes_spent(state, snap, held, [], why):
+                state.wakes_handed.pop(key, None)
             continue
         try:
-            state.bridge.submit(_wake(pool, root=root, text=waketext.wake_message(snap, owed)))
+            handed = state.bridge.submit(
+                _wake(pool, root=root, text=waketext.wake_message(snap, owed))
+            )
         except RuntimeError as exc:
             # The bridge's loop is not running, so nothing was handed over: the
             # wakes are kept for a later frame, as a starting session's are, and
@@ -1416,8 +1482,14 @@ def _send_wakes(state: AppState) -> None:
             state.wakes[session_id] = [*held, *state.wakes.get(session_id, [])]
             state.wake_due[session_id] = state.frame_now + WAKE_WINDOW_S
             continue
-        _say_peer_wakes_spent(state, snap, held, owed)
-        _say_decisions_named(state, snap, session_id, owed)
+        for key, went in _say_peer_wakes_spent(state, snap, held, owed).items():
+            # The record this word writes is the one a later pool answer is about.
+            state.wakes_handed.pop(key, None)
+            if went:
+                state.wakes_handed[key] = handed
+        named = _decisions_named(snap, owed)
+        if named:
+            state.decisions_handed.append((session_id, named, handed))
 
 
 def _sendable(snap: Snapshot, session_id: str) -> bool:
@@ -1443,57 +1515,153 @@ def _sendable(snap: Snapshot, session_id: str) -> bool:
     )
 
 
+# Why a peer wake was let go of unsent when its session could have been sent one
+# (``_still_to_read``): its mail had nothing left to read, the stop it told of was
+# let go of, or the pause a check-in told of was no longer the one in force on the
+# link. The store keeps no word of which let a stop go, so ``_STOP_LET_GO`` names
+# every way ``store.waking`` does.
+_NOTHING_LEFT = "nothing was left to read on the link when it was due"
+_STOP_LET_GO = (
+    "the stop it told of was no longer to be told when it was due: read, its "
+    "session running again, or its link closed"
+)
+_PAUSE_MOVED = (
+    "the pause its check-in told of was no longer in force when it was due: "
+    "renewed, lifted, or ended with its link"
+)
+
+
+def _nothing_left(reasons: AbstractSet[effects.WakeReason]) -> str:
+    """Why the wakes for ``reasons`` on one link were let go of unsent, each in its own words."""
+    told = {effects.WakeReason.CHECK_IN, effects.WakeReason.PEER_STOPPED}
+    said = [_NOTHING_LEFT] if reasons - told else []
+    if effects.WakeReason.PEER_STOPPED in reasons:
+        said.append(_STOP_LET_GO)
+    if effects.WakeReason.CHECK_IN in reasons:
+        said.append(_PAUSE_MOVED)
+    return "; ".join(said)
+
+
+# The wakes whose subject is a link: what ``read_links`` says of a link's wake.
+_LINK_WAKES = frozenset(
+    {
+        effects.WakeReason.PEER_MESSAGE,
+        effects.WakeReason.PEER_STOPPED,
+        effects.WakeReason.CHECK_IN,
+    }
+)
+
+
 def _say_peer_wakes_spent(
     state: AppState,
     snap: Snapshot,
     held: list[effects.SessionWoken],
     sent: list[effects.SessionWoken],
-) -> None:
+    why: str | None = None,
+) -> dict[tuple[str, ChannelId], bool]:
     """
-    Tell the store of each link whose peer wake ``held`` let go of: once per
-    link, with the mail the line counted and the decisions it named when it is
-    among ``sent``, and none when it was dropped.
+    Tell the store of each link a wake ``held`` let go of was for, with what
+    it was for (``_LINK_WAKES``): those among ``sent`` once, as handed over,
+    with the mail the line counted and the decisions it named; the rest once,
+    as dropped, with ``why``, or when it is None with what each dropped
+    reason had left to say (``_nothing_left``). The dropped word goes first,
+    so a link woken for one thing and not another is recorded as woken.
+
+    Answers each session and link it said a word on, and whether that word
+    was handed over: ``_send_wakes`` keeps the hand-over for those until the
+    pool answers (``AppState.wakes_handed``).
     """
-    links = {w.subject_id: w for w in held if w.reason is effects.WakeReason.PEER_MESSAGE}
-    going = {w.subject_id for w in sent if w.reason is effects.WakeReason.PEER_MESSAGE}
-    for link_id, wake in links.items():
+    said: dict[tuple[str, ChannelId], bool] = {}
+    for link_id in dict.fromkeys(w.subject_id for w in held if w.reason in _LINK_WAKES):
+        session_id = held[0].session_id
         link = snap.channels.get(link_id)
-        if link is None or link_id not in going:
-            state.bridge.emit(PeerWakeSent(wake.session_id, link_id))
+        wanted = frozenset(w.reason for w in held if w.subject_id == link_id) & _LINK_WAKES
+        going = (
+            frozenset()
+            if link is None
+            else frozenset(w.reason for w in sent if w.subject_id == link_id) & _LINK_WAKES
+        )
+        said[(session_id, link_id)] = False
+        if wanted - going:
+            dropped = _nothing_left(wanted - going) if why is None else why
+            state.bridge.emit(
+                PeerWakeSent(session_id, link_id, dropped=dropped, reasons=wanted - going)
+            )
+        if link is None or not going:
             continue
-        covered = frozenset(c.id for c in snap.peer_unread(wake.session_id, link))
-        told = frozenset(snap.peer_untold(wake.session_id, link))
-        state.bridge.emit(PeerWakeSent(wake.session_id, link_id, covered, told))
+        mail = effects.WakeReason.PEER_MESSAGE in going
+        covered = (
+            frozenset(c.id for c in snap.peer_unread(session_id, link)) if mail else frozenset()
+        )
+        told = frozenset(snap.peer_untold(session_id, link)) if mail else frozenset()
+        state.bridge.emit(PeerWakeSent(session_id, link_id, covered, told, reasons=going))
+        said[(session_id, link_id)] = True
+    return said
 
 
-def _say_decisions_named(
-    state: AppState, snap: Snapshot, session_id: str, sent: list[effects.SessionWoken]
-) -> None:
+def _read_wake_outcomes(state: AppState) -> None:
     """
-    Tell the store which decisions raised on a channel the message ``sent``
-    to ``session_id`` names as answered or dismissed, those folded past
-    ``waketext.WAKE_DECISIONS_NAMED`` included, as the folded ids of a peer line
-    count as told: the store marks them told to its lead
-    (``PeerWakes.heard``). Called only once the send is handed to the pool
-    (``_send_wakes``), so a session whose client is gone by then is taken as
-    told, as a peer wake's ``told`` is.
+    Say each wake the pool has answered that no session took
+    (``PeerWakeSent.undelivered``), and forget each one answered. On the draw
+    thread, ahead of the frame's drain: the hand-over's own word was emitted
+    from this thread in an earlier frame, so the store applies it first.
+
+    And say the channel decisions each wake a session took named
+    (``intents.DecisionWakeSent``). One no session took, or whose hand-over
+    was cancelled, says nothing of them, so the store names them again at
+    the lead's next settle (``store.waking._unheard``) and ``read_pending``
+    lists them meanwhile.
     """
-    named = frozenset(
+    for key, handed in list(state.wakes_handed.items()):
+        if not handed.done():
+            continue
+        del state.wakes_handed[key]
+        why = _undelivered(handed)
+        if why is not None:
+            state.bridge.emit(PeerWakeSent(key[0], key[1], dropped=why, undelivered=True))
+    waiting = []
+    for session_id, named, handed in state.decisions_handed:
+        if not handed.done():
+            waiting.append((session_id, named, handed))
+        elif _undelivered(handed) is None:
+            state.bridge.emit(DecisionWakeSent(session_id, named))
+    state.decisions_handed = waiting
+
+
+def _undelivered(handed: concurrent.futures.Future[str | None]) -> str | None:
+    """Why the answered hand-over ``handed`` reached no session, or None when one took it."""
+    if handed.cancelled():
+        return "its hand-over was cancelled, and whether a session took it is not known"
+    return handed.result()
+
+
+def _decisions_named(snap: Snapshot, sent: list[effects.SessionWoken]) -> frozenset[DecisionId]:
+    """
+    The decisions raised on a channel that the message ``sent`` names as
+    answered or dismissed, those folded past ``waketext.WAKE_DECISIONS_NAMED``
+    included, as the folded ids of a peer line count as told. Said to the
+    store once a session took the message (``_read_wake_outcomes``), which
+    marks them told to its lead (``PeerWakes.heard``) -- later than a peer
+    wake's ``told``, which is said at the hand-over: a decision once ended is
+    named at a settle only while it is not marked, so a mark made for a wake
+    nobody received would leave the lead told of it by nothing but
+    ``read_decisions``.
+    """
+    return frozenset(
         w.subject_id
         for w in sent
         if w.reason in (effects.WakeReason.DECISION_ANSWERED, effects.WakeReason.DECISION_DISMISSED)
         and (decision := snap.decisions.get(w.subject_id)) is not None
         and decision.link is not None
     )
-    if named:
-        state.bridge.emit(DecisionWakeSent(session_id, named))
 
 
 def _still_to_read(snap: Snapshot, wake: effects.SessionWoken) -> bool:
     """
     Whether ``wake`` still names something to wake for: every wake does but a
-    pause's check-in, whose pause may have been renewed or lifted since, and a
-    peer message's, whose link may have been read, or closed, since it was
+    pause's check-in, whose pause may have been renewed or lifted since, a
+    peer's stop, which the lead may have read or whose session may have
+    resumed since, and a peer message's, whose link may have been read, or closed, since it was
     ordered, whose messages that are not quiet may have been withdrawn,
     whose decisions may have ended, and whose questions owed an answer
     (``Snapshot.peer_owing``) may have been answered. Quiet mail alone wakes nobody, here as in
@@ -1505,6 +1673,11 @@ def _still_to_read(snap: Snapshot, wake: effects.SessionWoken) -> bool:
         owed = snap.peer_wakes.get(wake.subject_id)
         told = None if owed is None else owed.check_in
         return told is not None and told.pause == snap.pause_on(wake.subject_id)
+    if wake.reason is effects.WakeReason.PEER_STOPPED:
+        # Owed while the lead is still to be told of a stop on the link: its
+        # read, or the stopped session resuming, lets it go.
+        owed = snap.peer_wakes.get(wake.subject_id)
+        return owed is not None and bool(owed.stops_untold_to(wake.session_id))
     if wake.reason is not effects.WakeReason.PEER_MESSAGE:
         return True
     link = snap.channels.get(wake.subject_id)
@@ -1607,9 +1780,24 @@ def _tell_charter(state: AppState, before: Snapshot, intent: Intent, after: Snap
             LOG.warn("channel", f"#{link.name}: {member} was not told of the charter edit: {exc}")
 
 
-async def _wake(pool: SessionPool, *, root: NodeId, text: str) -> None:
-    if not await pool.wake(root, text):
+# Why a wake handed to the pool reached no session (``SessionPool.wake``).
+_NO_CLIENT = "the pool had no connected client of its session to hand it to"
+
+
+async def _wake(pool: SessionPool, *, root: NodeId, text: str) -> str | None:
+    """
+    Hand ``text`` to ``root``'s session, and answer why it did not reach one,
+    or None when a connected client took it (``_read_wake_outcomes``).
+    """
+    try:
+        took = await pool.wake(root, text)
+    except Exception as exc:
+        LOG.warn("agent", f"wake for {root[0]} raised; nothing was sent: {exc!r}")
+        return f"handing it to its session raised {type(exc).__name__}: {exc}"
+    if not took:
         LOG.info("agent", f"{root[0]} had no client to wake; nothing was sent")
+        return _NO_CLIENT
+    return None
 
 
 def _note_detach(state: AppState, effect: effects.SessionDetachSettled) -> None:
@@ -2526,6 +2714,43 @@ def _read_remembered(
     return tuple(lifts), tuple(checked_in)
 
 
+def _read_stopped(
+    restored: tuple[channel_log.Restored, ...],
+    log: channel_log.ChannelLog,
+    clock: boardlog.Clock,
+) -> tuple[tuple[ChannelId, PeerStop], ...]:
+    """
+    Each restored live link's stops of a member still to be told to the lead
+    at its other end, read once at startup from its told log and folded
+    against its members (``channels.facts.stops_untold``), by link id, each
+    stop's wall-clock time put on this run's clock by ``clock``. A closed
+    link tells its close instead: its told log is ``_read_told``'s. A told log
+    read short, or holding records no writer of this build appended, is said,
+    and what was read before the break is kept: a tell lost to the break is
+    told again, which errs toward telling.
+
+    Handed to the store with the links (``ChannelsRestored.stopped``).
+    """
+    found: list[tuple[ChannelId, PeerStop]] = []
+    for each in restored:
+        if each.channel is None or not each.channel.live:
+            continue
+        read = log.told(each.link)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its tells were read short: {read.broken}")
+        folded = channel_facts.stops_untold(each.link, read.said, each.channel.members)
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its stop tells were not applied",
+            )
+        found.extend(
+            (each.channel.id, dataclasses.replace(stop, at=clock.monotonic_at(stop.at)))
+            for stop in folded.stops
+        )
+    return tuple(found)
+
+
 def _read_charters(
     restored: tuple[channel_log.Restored, ...], log: channel_log.ChannelLog
 ) -> tuple[channel_log.Restored, ...]:
@@ -2940,6 +3165,9 @@ def begin_frame(state: AppState) -> None:
     state.frame_wall = time.time()
     apply_intents(state)
     state.frame_snap = state.store.snapshot()
+    # Before any pane draws a box, so a message given back is in it this frame.
+    _read_sends(state)
+    state.compose.settle(state.frame_snap)
     state.cards.prune(state.frame_snap)
     state.transcripts.prune(state.frame)
     # Before anything draws, so no pane can render a cursor pointing at an
@@ -4187,6 +4415,7 @@ async def _start_launch(
         message=spec.message,
         task_is_label=titled.task_is_label,
         last_ran=last_ran,
+        tools_recorded=recorded_tools(recorded),
         # None sends no ``--effort``: the model's own default.
         effort=spec.effort,
         # The tuple ``GrantsArmed`` below puts in the store: the session's
@@ -5824,6 +6053,13 @@ def _dismiss(state: AppState, node: NodeId) -> None:
     state.bridge.emit(FailureAcknowledged(node))
 
 
+NOT_CONNECTED = receipt_line(Receipt.NOT_SENT, "the session is not connected")
+"""
+Why a message the pool had no connected session for is back in the box: the
+receipt a prompt with a line would have had (``Receipt.NOT_SENT``).
+"""
+
+
 def _send(state: AppState, node: NodeId, text: str) -> None:
     """
     Send a session the operator's message, and note it in the session's file as
@@ -5838,6 +6074,11 @@ def _send(state: AppState, node: NodeId, text: str) -> None:
     A hand-over that raised is not noted either. The message box of the resume
     form opens with what is noted here, one press from being sent again.
 
+    **A dropped message comes back to the box** (``ComposeState.give_back``),
+    read from the send's answer a frame later (``_read_sends``), or at once
+    with no pool to send it. One the session wrote a line for and then did not
+    deliver comes back through its transcript (``ComposeState.settle``).
+
     On the asyncio thread, at the hand-over, as the send is.
     """
 
@@ -5845,10 +6086,27 @@ def _send(state: AppState, node: NodeId, text: str) -> None:
         state.last_sent[node[0]] = text
         state.fleet_writer.submit(fleetsync.sent(node[0], text, time.time()))
 
-    async def go(pool: SessionPool) -> None:
-        await pool.send(node, text, on_handed=handed)
+    pool = state.pool
+    if pool is None:
+        state.compose.give_back(node, text, NOT_CONNECTED)
+        return
+    state.sends.append((node, text, state.bridge.submit(pool.send(node, text, on_handed=handed))))
 
-    _session_action(state, go)
+
+def _read_sends(state: AppState) -> None:
+    """
+    Read the answers of the sends that have one, and give a dropped message
+    back to its box. One that raised was given back by its session, which
+    wrote its line, and the rest went or are held.
+    """
+    waiting = []
+    for node, text, future in state.sends:
+        if not future.done():
+            waiting.append((node, text, future))
+        elif not future.cancelled() and future.exception() is None:
+            if future.result() is Sent.DROPPED:
+                state.compose.give_back(node, text, NOT_CONNECTED)
+    state.sends = waiting
 
 
 def _open_resume(state: AppState, rec: AgentRecord, rung: Policy | None = None) -> None:
@@ -6026,6 +6284,16 @@ def _show_task(state: AppState, session_id: str, task_id: str) -> None:
     """
     state.board.open_row(session_id, task_id)
     state.pending_pane = panes.BOARD.title
+
+
+def _show_digest(state: AppState) -> None:
+    """
+    Bring DIGEST in front after a decision or command that has left the queue
+    was chosen (``fleet_find.choose``), which has pointed the cursor at its
+    session and kept the item for that session's history to reveal. DIGEST
+    follows the cursor, so the history it draws next is that session's.
+    """
+    state.pending_pane = panes.DIGEST.title
 
 
 def _resume_session(state: AppState, node: NodeId) -> None:
@@ -6984,6 +7252,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 obligation_opened=lambda: _show_owed(state),
                 task_opened=lambda session_id, task_id: _show_task(state, session_id, task_id),
                 links_unrecorded=state.channel_writer is None,
+                history_opened=lambda: _show_digest(state),
             )
 
     def inbox_pane() -> None:
@@ -8092,6 +8361,7 @@ def _start(
     told = _Told()
     lifts: tuple[tuple[ChannelId, float, frozenset[str]], ...] = ()
     checked_in: tuple[tuple[ChannelId, float, float, bool], ...] = ()
+    stopped: tuple[tuple[ChannelId, PeerStop], ...] = ()
     contracts: tuple[tuple[ChannelId, tuple[channel_contracts.Contract, ...]], ...] = ()
     if restored is not None and not isinstance(restored, channel_log.Unlisted):
         restored, mail = _read_conversations(
@@ -8102,6 +8372,11 @@ def _start(
         pauses = _read_pauses(restored, channel_log.FileChannels())
         told = _read_told(restored, channel_log.FileChannels())
         lifts, checked_in = _read_remembered(restored, channel_log.FileChannels())
+        stopped = _read_stopped(
+            restored,
+            channel_log.FileChannels(),
+            boardlog.Clock(wall=time.time(), monotonic=time.monotonic()),
+        )
         restored = _read_charters(restored, channel_log.FileChannels())
         contracts = _read_contracts(restored, channel_log.root())
 
@@ -8141,6 +8416,7 @@ def _start(
                 untold_unknown=told.unknown,
                 lifts=lifts,
                 checked_in=checked_in,
+                stopped=stopped,
                 contracts=contracts,
             )
         )

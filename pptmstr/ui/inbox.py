@@ -60,15 +60,24 @@ from ..commandtext import visible
 from ..effects import peer_identity, peer_text
 from ..gate import park
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, edited_provenance, is_edit
-from ..gate.tools import states_provenance
-from ..intents import HeldMailDismissed, PeerQuestionDismissed, WakeChainReleased
+from ..gate.rows import command_shown, edited_provenance, is_edit, raised_decision
+from ..gate.tools import PEER_MESSAGE_TOOL, states_provenance
+from ..intents import (
+    AbandonedCallAcknowledged,
+    HeldMailDismissed,
+    PeerQuestionDismissed,
+    WakeChainReleased,
+)
 from ..model import (
+    AbandonCause,
+    AbandonedCall,
     AgentRecord,
     AgentState,
     ApprovalNeeded,
+    CallAbandoned,
     CheckInDue,
     CommandOwed,
+    Decision,
     DecisionOwed,
     LaunchSpec,
     NewWorktree,
@@ -86,6 +95,7 @@ from ..model import (
     Snapshot,
     TranscriptPresence,
     WakeChainHeld,
+    wait_said,
 )
 from ..theme import OBLIGATION_GLYPH, STATE_GLYPH, P, hint_colour
 from ..transcript import Transcript
@@ -99,10 +109,9 @@ from ..writematch import (
     write_match,
 )
 from . import command_view, decision_view, projects, review, typeset, widgets
-from .compose import ComposeState, wants_send
+from .compose import INBOX_BOX, ComposeState, reply_box, said_why, wants_send
 from .focus import FocusState
 from .widgets import (
-    CTRL_ENTER_SUBMITS,
     author_text,
     ellipsis,
     ellipsis_by,
@@ -729,6 +738,7 @@ def draw_command(
         among=among(snap, rows, command),
         restored=command.id in rows.restored,
         presses=enabled,
+        snap=snap,
     )
     if not live:
         imgui.end_disabled()
@@ -843,6 +853,9 @@ def departure_line(snap: Snapshot, left: Obligation, now: float = 0.0) -> str:
                 f"the check-in you were on - #{one_line(left.channel)} - is no longer due:"
                 " its pause was renewed or lifted, or its link closed"
             )
+        case CallAbandoned():
+            tool = one_line(left.call.approval.tool_name)
+            return f"the abandoned call you were on - {tool} from {role} - was acknowledged"
         case _:
             assert_never(left)
 
@@ -1115,6 +1128,8 @@ def keys_hint(current: Obligation | None) -> str:
             return "j/k move · go to the lead or dismiss with the buttons: no key acts here"
         case CheckInDue():
             return "j/k move · go to the lead with the button: no key acts here"
+        case CallAbandoned():
+            return "j/k move · go to the session or acknowledge with the buttons: no key acts here"
         case _:
             assert_never(current)
 
@@ -1382,6 +1397,11 @@ def _row(
             case SessionFailed():
                 _expand_failure(snap, actions, obligation)
             case DecisionOwed():
+                # Above the body, which scrolls: read whether or not the body is
+                # scrolled down to the sources it counts.
+                counted = sources_line(obligation.decision)
+                if counted is not None:
+                    imgui.text_colored(P.accent.vec4, counted)
                 decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
             case CommandOwed():
                 draw_command(snap, commands, obligation.command, wrap=wrap)
@@ -1393,6 +1413,8 @@ def _row(
                 _expand_peer_held(snap, bridge, actions, obligation)
             case CheckInDue():
                 _expand_check_in(snap, actions, obligation)
+            case CallAbandoned():
+                _expand_abandoned(snap, bridge, actions, obligation)
             case _:
                 assert_never(obligation)
         imgui.unindent(10.0)
@@ -1404,6 +1426,28 @@ def _row(
 # Who wrote each line ``write_request_said`` gives: this pane, the requester (behind
 # the author bar), the operator (the charter), or the comparison (a diff line).
 PANE, WARN, REQUESTER, OPERATOR, DIFF = "pane", "warn", "requester", "operator", "diff"
+
+
+def sources_line(decision: Decision) -> str | None:
+    """
+    The line a decision's row says about its ``sources``: how many items it
+    rests on that the operator may not have seen, and that DETAIL lists them
+    (planning/2026-11-30-decisions-reach-the-operator.md, A.4).
+
+    The count is ``len(sources)``, which the bus files each once, so it is the
+    number of lines DETAIL's sources section draws. ``None`` for ``()``, the
+    asker's statement that it rests on nothing the operator has not seen, and
+    a sentence with no number for a decision raised before the field: a zero
+    there would claim a statement the asker never made.
+    """
+    if decision.sources is None:
+        return "raised before sources existed: what it rests on was never recorded"
+    count = len(decision.sources)
+    if not count:
+        return None
+    if count == 1:
+        return "rests on 1 item you may not have seen — DETAIL lists it"
+    return f"rests on {count} items you may not have seen — DETAIL lists them"
 
 
 def write_request_said(
@@ -1871,6 +1915,7 @@ def _expand_approval(
             _warning(f"may not apply: {reason}")
         for said in shown_as_new(pending.texts):
             _warning(said)
+        draw_raised_decision(pending)
         if typeset.enabled(typeset.Pane.INBOX):
             unset = _typeset_body(state, pending, obligation.key)
         else:
@@ -1879,6 +1924,38 @@ def _expand_approval(
     # on the next frame and this row's own button on this one.
     state.body_shown(review.INBOX, pending.id, unset, int(imgui.get_frame_count()))
     approval_controls(state, bridge, pending, unset)
+
+
+# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
+# the asker's words in the body ink, this tool's headings and notes apart from them.
+DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
+
+
+def draw_raised_decision(pending: PendingApproval) -> None:
+    """
+    A parked ``raise_decision`` laid out as the operator will be asked it
+    (``gate.rows.raised_decision``), under a "decision" heading; nothing for
+    any other call. The row draws it above the body, which still lists every
+    argument uncut, so approving from here shows what DETAIL shows.
+
+    Wrapped and not clipped, unlike the rest of the row: every line is a text
+    being approved, and the asker's words are kept whole by the gate.
+    """
+    laid_out = raised_decision(pending.tool_name, pending.args)
+    if laid_out is None:
+        return
+    widgets.section("decision")
+    imgui.push_text_wrap_pos(0.0)
+    for line in laid_out:
+        # indent(0.0) is ImGui's default step, not none.
+        step = 12.0 * line.depth
+        if step:
+            imgui.indent(step)
+        imgui.text_colored(getattr(P, DECISION_INK[line.kind]).vec4, line.text)
+        if step:
+            imgui.unindent(step)
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
 
 
 def approval_controls(
@@ -2818,32 +2895,24 @@ def _reply(
     The composer under a question's preview, and the ways out of the turn.
     """
     imgui.spacing()
-    draft = compose.replies.get(node, "")
-    if compose.focus_reply:
-        imgui.set_keyboard_focus_here()
-        compose.focus_reply = False
-    submitted, draft = multiline_input(
-        "##reply",
-        draft,
-        imgui.ImVec2(-8.0, 54.0),
-        wrap=wrap,
-        flags=int(imgui.InputTextFlags_.allow_tab_input) | CTRL_ENTER_SUBMITS,
+    said_why(compose, node)
+    # The same draft and the same given-back text as SESSION's box, so the same
+    # box (``compose.reply_box``): it reloads what comes back while the caret is
+    # in it, and Escape here never changes the draft.
+    submitted, draft, fresh = reply_box(
+        compose, node, INBOX_BOX, imgui.ImVec2(-8.0, 54.0), wrap=wrap
     )
-    # Stored every frame: CTRL_ENTER_SUBMITS makes the returned bool mean "sent",
-    # so there is no per-keystroke signal left to gate the draft on. Every frame
-    # but the one Escape is pressed in: Escape hands back the text the box held
-    # when the caret entered it, and storing that is Escape deleting the reply.
-    if imgui.is_key_pressed(imgui.Key.escape):
-        draft = compose.replies.get(node, "")
-    compose.replies[node] = draft
     _small()
     imgui.text_colored(P.text_dim.vec4, "Ctrl+Enter sends, Enter for a new line")
     _normal()
 
     if wants_send(submitted, imgui.button("send"), draft):
-        actions.send(node, draft.strip())
-        compose.replies[node] = ""
-        compose.focus_reply = True
+        if fresh:
+            # Held: the text that came back is on screen from this frame.
+            compose.focus_reply = True
+        else:
+            actions.send(node, draft.strip())
+            compose.sent(node)
     imgui.same_line()
     if imgui.button("interrupt"):
         actions.interrupt(node)
@@ -3153,6 +3222,87 @@ def _expand_check_in(snap: Snapshot, actions: InboxActions, obligation: CheckInD
     imgui.pop_text_wrap_pos()
     imgui.spacing()
     _go_to(snap, actions, obligation.node)
+
+
+def abandoned_body(snap: Snapshot, obligation: CallAbandoned) -> str:
+    """
+    What an abandoned call's row says when it opens: that it waited with
+    nobody answering until its wait ended, how it ended as far as pptmstr can
+    tell, what is known of whether it ran and how the operator can check, and
+    whether its session reads as unhealthy until this is acknowledged.
+
+    Only what the operator can reach is pointed at: a link's history is in its
+    pane, and ``read_peer_history`` is an agent's tool.
+    """
+    call = obligation.call
+    if call.cause is AbandonCause.TIMEOUT:
+        how = f"so the CLI gave it up {call.ended_said}"
+    else:
+        how = f"and its wait ended {call.ended_said}"
+    said = [
+        f"This call waited {wait_said(call.waited)} at the gate and nobody answered it,"
+        f" {how}. Its row left the queue then. Of the call, {call.outcome_said}."
+    ]
+    if call.ran is None and call.approval.tool_name == PEER_MESSAGE_TOOL:
+        said.append(
+            "The link's history in its pane shows whether the message arrived, and the"
+            " lead it was for can check too."
+        )
+    elif call.ran is None:
+        said.append("Check whether it took effect before having it made again.")
+    said.append(_told_said(call))
+    if (call.node[0], None) not in snap.nodes:
+        said.append(f"It was made in session {call.node[0]}, which has no card in this window.")
+    if call.marks_unhealthy:
+        said.append(
+            "Until you acknowledge it, its session reads as unhealthy to itself and to"
+            " the leads linked to it."
+        )
+    else:
+        said.append(
+            "Its run ended under it, which its linked leads are told as a stop, so it"
+            " marks the session as nothing more."
+        )
+    return " ".join(said)
+
+
+def _told_said(call: AbandonedCall) -> str:
+    """
+    What the call's agent was told of it, as far as pptmstr knows: the CLI's
+    words at a timeout; at a cancel, whatever the CLI said, if it said
+    anything; and at a run's end possibly nothing, the CLI having gone with it.
+    """
+    if call.cause is AbandonCause.TIMEOUT:
+        return "Its agent was told only the CLI's words, and was not told of this row."
+    if call.cause is AbandonCause.RUN_ENDED:
+        return (
+            "Its run ended with the call waiting, so its agent may have been told"
+            " nothing of it, and was not told of this row."
+        )
+    return "Its agent was told whatever the CLI said of the cancel, and was not told of this row."
+
+
+def _expand_abandoned(
+    snap: Snapshot, bridge: Bridge, actions: InboxActions, obligation: CallAbandoned
+) -> None:
+    """
+    A call whose wait at the gate ended unanswered: what is known of it, and the
+    acts the row takes; the call itself is the row's summary. Acknowledging drops
+    the row and any unhealthy mark and resends nothing, so it is one press.
+    """
+    imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)
+    imgui.text_colored(P.text.vec4, abandoned_body(snap, obligation))
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
+    _go_to(snap, actions, obligation.node)
+    imgui.same_line()
+    if imgui.button("acknowledge"):
+        bridge.emit(AbandonedCallAcknowledged(pending_id=obligation.call.approval.id))
+    imgui.same_line()
+    _small()
+    dropped = "the row and the unhealthy mark" if obligation.call.marks_unhealthy else "the row"
+    imgui.text_colored(P.text_dim.vec4, f"drops {dropped}; nothing is resent")
+    _normal()
 
 
 def _batch_controls(

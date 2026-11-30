@@ -49,7 +49,7 @@ def _linked(contained: bool | None, policy: Policy | None = None) -> Store:
 
 
 def _peer_line(store: Store) -> str:
-    text = channel_text.links_text(store.snapshot(), HUB)
+    text = channel_text.links_text(store.snapshot(), HUB, now=time.monotonic())
     (line,) = [ln for ln in text.splitlines() if ln.startswith(("  It is attended", "  It runs"))]
     return line
 
@@ -86,7 +86,7 @@ def test_containment_is_shown_for_linked_peers_only() -> None:
     """
     store = _linked(True)
     store.apply(_spawned(STRANGER, False))
-    text = channel_text.links_text(store.snapshot(), HUB)
+    text = channel_text.links_text(store.snapshot(), HUB, now=time.monotonic())
     assert STRANGER not in text
     assert text.count("contained: ") == 1
     assert "contained: no" not in text

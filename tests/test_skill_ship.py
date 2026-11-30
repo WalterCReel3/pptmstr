@@ -69,6 +69,7 @@ def test_the_plugin_ships_skills_and_nothing_that_starts_a_process() -> None:
         ".claude-plugin/plugin.json",
         f"skills/{plugins.FIGURES}/SKILL.md",
         f"skills/{plugins.WORKTREES}/SKILL.md",
+        f"skills/{plugins.GOING_AHEAD}/SKILL.md",
     }
     assert not {entry.name for entry in root.iterdir()} & SPAWNING_ENTRIES
     manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text())

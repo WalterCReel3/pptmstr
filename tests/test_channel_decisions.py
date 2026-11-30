@@ -466,7 +466,17 @@ def _linked_store() -> Store:
     return store
 
 
-_RAISE = {"question": "ship it?", "standing": "operators", "if_unanswered": "I ship it"}
+_RAISE = {
+    "situation": "the brand assets are ready",
+    "question": "ship it?",
+    "standing": "operators",
+    "if_unanswered": "I ship it",
+    "options": [
+        {"choice": "ship it", "consequence": "it is live today"},
+        {"choice": "hold it", "consequence": "nothing ships"},
+    ],
+    "sources": [],
+}
 
 
 def test_a_lead_raises_on_a_channel_and_the_peer_reads_it_through_the_tools() -> None:

@@ -1988,15 +1988,16 @@ def test_a_preview_is_cut_again_when_a_turn_opens_with_no_new_bytes(
     seam: Any, said: list[str]
 ) -> None:
     """
-    A prompt sent mid-turn opens its turn where that one ends
-    (``Transcript.end_turn``), which writes nothing: the preview cut at the old
-    length is the turn before's.
+    A prompt held while a turn ran opens its turn when it is handed, where that
+    one ended (``Transcript.hand_prompt``), which writes nothing: the preview
+    cut at the old length is the turn before's.
     """
     pane = Pane()
     transcript = pane.snap.nodes[ROOT].transcript
     transcript.append(SegmentKind.SYSTEM, "\n> build it\n")
     transcript.append(SegmentKind.OUTPUT, "Built.")
-    transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    held = transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    transcript.hold_prompt(held)
     pane.store.apply(StateChanged(ROOT, AgentState.AWAITING_INPUT))
     (question,) = pane.snap.needs_you
     pane.focus.to_obligation(question)
@@ -2005,6 +2006,7 @@ def test_a_preview_is_cut_again_when_a_turn_opens_with_no_new_bytes(
 
     length = transcript.published_length
     transcript.end_turn()
+    transcript.hand_prompt(held)
     assert transcript.published_length == length
     said.clear()
     pane.draw(seam)

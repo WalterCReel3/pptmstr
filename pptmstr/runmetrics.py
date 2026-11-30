@@ -1,6 +1,7 @@
 """
-What a coordinated run measures: the decoded records of one run in, M1-M10 out
-(``planning/2026-11-20-what-a-coordinated-run-measures.md``). Pure: no disk, no
+What a coordinated run measures: the decoded records of one run in, M1-M16 out
+(``planning/2026-11-20-what-a-coordinated-run-measures.md``, and M11-M16 from
+``planning/2026-11-30-decisions-reach-the-operator.md``, B.2). Pure: no disk, no
 clock, no network. The script that finds a run's records and reads them through
 pptmstr's own readers is a shell over this (met-2), and it is run by the
 operator after a run, never by the app (R1, R2).
@@ -66,6 +67,41 @@ _READ_TOOLS = frozenset({"Read", "Grep", "Glob", "ToolSearch"})
 _BUS_PREFIX = "mcp__pptmstr__"
 _BUS_READS = frozenset({"why_blocked", "ready"})
 
+# What ``bus.raise_decision`` answers a refused raise with, first (M15). A
+# refused raise leaves no board record, so this text in a transcript's tool
+# result is the only place one is counted from. ``tests/test_runmetrics.py``
+# pins it against the handler.
+RAISE_REFUSED = "The decision was NOT raised."
+# How much of a kept tool result's text is held (``ToolResult``).
+RESULT_KEPT_CHARS = 400
+_RAISE_TOOL = "raise_decision"
+# The argument names a refusal's first word may be, in ``raise_decision``'s schema.
+_RAISE_FIELDS = frozenset(
+    {
+        "situation",
+        "question",
+        "if_unanswered",
+        "evidence",
+        "recommendation",
+        "blocks",
+        "standing",
+        "reversible",
+        "options",
+        "sources",
+        "undo",
+        "channel",
+    }
+)
+_REFUSAL_FIELD = re.compile(r"(?:an entry of )?([a-z_]+)(?:\[\d+\])?(?:\.[a-z_]+)?\b")
+# Refusals told apart by their words before their first field name: (words, reason).
+_REFUSAL_PHRASES = (
+    ("cannot be undone cannot be ratified", "standing taken, irreversible (R5)"),
+    ("already in front", "sources: an open decision (R8)"),
+    ("nothing you can read", "sources: unknown id (R3)"),
+    ("Its sources were not checked", "sources: not checked"),
+)
+
+_HOUR_S = 3_600.0
 _DAY_S = 86_400.0
 _CONCERN_ID = re.compile(r"\bc-[0-9a-f]{12}\b")
 _SUPERSEDES = re.compile(r"\bsupersedes\s+(c-[0-9a-f]{12})\b", re.IGNORECASE)
@@ -129,6 +165,18 @@ class Ratio:
         return None if self.denominator == 0 else self.numerator / self.denominator
 
 
+@dataclass(frozen=True, slots=True)
+class Rate:
+    """A count over a span of hours; no rate when the span is empty."""
+
+    count: int
+    hours: float
+
+    @property
+    def per_hour(self) -> float | None:
+        return None if self.hours <= 0 else self.count / self.hours
+
+
 # -- what goes in ---------------------------------------------------------------
 
 
@@ -163,9 +211,28 @@ class ToolUse:
     at: float
     uuid: str
     name: str
+    # The block's ``id``, which a ``tool_result`` names as its ``tool_use_id``.
+    tool_use_id: str | None = None
 
 
-Entry = UserText | CompactBoundary | ToolUse
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    """
+    One ``tool_result`` block of a CLI transcript ``user`` entry, kept only when
+    it is a refused raise (its text starts with ``RAISE_REFUSED``) or an error:
+    the two M15 counts. Every other result is dropped at decoding, and ``text``
+    is cut to ``RESULT_KEPT_CHARS``, so a transcript's tool output is never held
+    whole.
+    """
+
+    at: float
+    uuid: str
+    tool_use_id: str | None
+    text: str
+    is_error: bool = False
+
+
+Entry = UserText | CompactBoundary | ToolUse | ToolResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +319,8 @@ class Reading:
     acks: frozenset[str] | None = None
     # (quiet message, later question) pairs the reader says asked it again.
     reasks: frozenset[tuple[str, str]] | None = None
+    # Decision ids the reader says did not stand alone (M14).
+    not_standalone: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +391,8 @@ def decode_entry(obj: Mapping[str, Any]) -> tuple[Entry, ...] | Malformed:
         return Malformed(f"a {kind} entry without a message")
     content = message.get("content")
     if kind == "user":
+        if isinstance(content, list):
+            return _tool_results(at, uuid, content)
         if not isinstance(content, str):
             return ()
         origin = obj.get("origin")
@@ -347,8 +418,41 @@ def decode_entry(obj: Mapping[str, Any]) -> tuple[Entry, ...] | Malformed:
             name = block.get("name")
             if not isinstance(name, str):
                 return Malformed("a tool_use block without a name")
-            uses.append(ToolUse(at=at, uuid=uuid, name=name))
+            uses.append(
+                ToolUse(at=at, uuid=uuid, name=name, tool_use_id=_str_or_none(block.get("id")))
+            )
     return tuple(uses)
+
+
+def _tool_results(at: float, uuid: str, content: list[Any]) -> tuple[Entry, ...]:
+    """The ``tool_result`` blocks M15 counts; see ``ToolResult``."""
+    kept: list[Entry] = []
+    for block in content:
+        if not isinstance(block, Mapping) or block.get("type") != "tool_result":
+            continue
+        body = block.get("content")
+        if isinstance(body, str):
+            text = body
+        elif isinstance(body, list):
+            text = "\n".join(
+                str(part.get("text") or "")
+                for part in body
+                if isinstance(part, Mapping) and part.get("type") == "text"
+            )
+        else:
+            text = ""
+        is_error = block.get("is_error") is True
+        if is_error or text.startswith(RAISE_REFUSED):
+            kept.append(
+                ToolResult(
+                    at=at,
+                    uuid=uuid,
+                    tool_use_id=_str_or_none(block.get("tool_use_id")),
+                    text=text[:RESULT_KEPT_CHARS],
+                    is_error=is_error,
+                )
+            )
+    return tuple(kept)
 
 
 def decode_pull_request(repo: str, obj: Mapping[str, Any]) -> PullRequest | Malformed:
@@ -645,6 +749,182 @@ class M10Resume:
     restarts: NoRecord
 
 
+_NO_APPROVALS = (
+    "a tool approval leaves no record (O1); R9's approval journal (appr-log) is "
+    "not approved for building, so approvals are not counted or guessed"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRequests:
+    """One session's requests to the operator; None for a record not given for it."""
+
+    session_id: str
+    decisions: int | None
+    commands: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class M11Requests:
+    decisions: Figure[int]
+    commands: Figure[int]
+    approvals: NoRecord
+    decisions_per_hour: Figure[Rate]
+    commands_per_hour: Figure[Rate]
+    approvals_per_hour: NoRecord
+    per_session: Figure[tuple[SessionRequests, ...]]
+    # Decisions and commands over M2's presences.
+    per_presence: Figure[Ratio]
+
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    """One presence: its first act to its last (M2, R4)."""
+
+    start: float
+    end: float
+
+
+@dataclass(frozen=True, slots=True)
+class Wait:
+    """One request's wait for the operator, split by whether they were present."""
+
+    kind: str
+    ref: str
+    session_id: str
+    raised_at: float
+    closed_at: float | None
+    # What closed it, in the record's words, or "open at the window's end".
+    how: str
+    waited_s: float
+    # None when no operator act was given, so nothing says when they were present.
+    present_s: float | None
+    away_s: float | None
+    # Still open at the window's end: counted to the end and marked, never dropped.
+    censored: bool
+
+
+@dataclass(frozen=True, slots=True)
+class M12Waits:
+    decisions: Figure[int]
+    decision_median_min: Figure[float]
+    decision_present_h: Figure[float]
+    decision_away_h: Figure[float]
+    decisions_censored: Figure[int]
+    commands: Figure[int]
+    command_median_min: Figure[float]
+    command_present_h: Figure[float]
+    command_away_h: Figure[float]
+    commands_censored: Figure[int]
+    approvals: NoRecord
+    presences: tuple[Span, ...]
+    rows: tuple[Wait, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Arrival:
+    """What was open when a presence began."""
+
+    at: float
+    decisions_open: int
+    commands_open: int
+
+
+@dataclass(frozen=True, slots=True)
+class M13Queue:
+    arrivals: Figure[int]
+    # The most open at any arrival, decisions and commands together.
+    deepest: Figure[int]
+    # The most open at once at any moment, and the first moment it was.
+    peak_open: Figure[int]
+    peak_at: float | None
+    approvals: NoRecord
+    rows: tuple[Arrival, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PromptNaming:
+    """An operator prompt, while a decision was open, naming it or its asker's session."""
+
+    decision_id: str
+    session_id: str
+    uuid: str
+    at: float
+    names: str
+
+
+@dataclass(frozen=True, slots=True)
+class M14NotStandalone:
+    # (a) an answer with a question mark in it.
+    answered_with_question: Figure[int]
+    question_ids: tuple[str, ...]
+    # (b) a decision in one of M5's pairs.
+    reversal_candidates: Figure[int]
+    reversal_ids: tuple[str, ...]
+    # (c) dismissed.
+    dismissed: Figure[int]
+    dismissed_ids: tuple[str, ...]
+    # (d) prompts naming an open decision or its asker's session.
+    prompts_naming: Figure[int]
+    prompt_rows: tuple[PromptNaming, ...]
+    # Decisions any of (a)-(d) marks.
+    flagged: tuple[str, ...]
+    read: Figure[int]
+    # Decisions where ``flagged`` and the reader disagree.
+    disagreements: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """A ``raise_decision`` result in a transcript that says it was not raised."""
+
+    session_id: str
+    agent: str | None
+    at: float
+    uuid: str
+    reason: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class M15LayerCost:
+    refused: Figure[int]
+    by_reason: tuple[tuple[str, int], ...]
+    refusals: tuple[Refusal, ...]
+    # ``raise_decision`` results marked as errors that the handler did not
+    # write: the server's schema check, an operator's denial. Reason "error".
+    errored: Figure[int]
+    errors: tuple[Refusal, ...]
+    # Decisions filed with ``sources: []`` whose asker was handed a peer message
+    # in the hour before: (decision, message) pairs.
+    empty_sources_after_peer: Figure[int]
+    empty_sources_rows: tuple[tuple[str, str], ...]
+    # Decisions blocking nothing whose every source is a peer message (R8's trace).
+    peer_only: Figure[int]
+    peer_only_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Ahead:
+    """A task that named a decision while it was open."""
+
+    decision_id: str
+    task_id: str
+    named_at: float
+    # The record kind that named it.
+    by: str
+    closed_at: float | None
+    # Task record kinds that changed it after the decision closed.
+    after: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class M16BuiltAhead:
+    candidates: Figure[int]
+    changed_after: Figure[int]
+    rows: tuple[Ahead, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class Metrics:
     window: Window
@@ -658,6 +938,12 @@ class Metrics:
     m8: M8ReAsks
     m9: M9Compactions
     m10: M10Resume
+    m11: M11Requests
+    m12: M12Waits
+    m13: M13Queue
+    m14: M14NotStandalone
+    m15: M15LayerCost
+    m16: M16BuiltAhead
     # (where, count) of records no metric could place (R8), never skipped silently.
     unplaced: tuple[tuple[str, int], ...] = field(default=())
 
@@ -680,18 +966,28 @@ def measure(records: RunRecords, *, gap_s: float, tz: tzinfo = UTC) -> Metrics:
     messages = _messages(records)
     window = _window(records, messages)
     acts = _operator_acts(records)
+    m2 = _m2(records, acts, gap_s)
+    m5 = _m5(records, messages)
+    asks = _requests(records, window)
+    spans = _presences(acts, gap_s)
     return Metrics(
         window=window,
         m1=_m1(records.prs, window, tz),
-        m2=_m2(records, acts, gap_s),
+        m2=m2,
         m3=_m3(records),
         m4=_m4(records, messages),
-        m5=_m5(records, messages),
+        m5=m5,
         m6=_m6(records.prs),
         m7=_m7(records, messages),
         m8=_m8(records, messages),
         m9=_m9(records, tz),
         m10=_m10(records),
+        m11=_m11(records, asks, window, m2.presences),
+        m12=_m12(asks, spans, m2.acts),
+        m13=_m13(asks, spans),
+        m14=_m14(records, asks, m5),
+        m15=_m15(records, messages, asks),
+        m16=_m16(records, asks),
         unplaced=_unplaced(records),
     )
 
@@ -1628,6 +1924,538 @@ def _m10(records: RunRecords) -> M10Resume:
             "a session's restarts: session.json keeps only the latest launch, and whether "
             "the CLI transcript marks a resume is unchecked (O3)"
         ),
+    )
+
+
+# -- M11-M16: requests to the operator, and what they cost ------------------------
+#
+# planning/2026-11-30-decisions-reach-the-operator.md, B.2. A request is a decision
+# raised (``decision-raised``, closed by its answer, dismissal or withdrawal) or a
+# command asked (``request.json``, closed by its run or by an end with no run). A
+# command run under a grant asked nobody and is not one. A tool approval is one,
+# and has no record (O1, R9).
+
+
+@dataclass(frozen=True, slots=True)
+class _Ask:
+    kind: str
+    ref: str
+    session_id: str
+    at: float
+    closed_at: float | None
+    how: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Asks:
+    decisions: tuple[_Ask, ...]
+    commands: tuple[_Ask, ...]
+    # Every decision-raised record, by id, with the session whose log filed it.
+    raised: Mapping[str, tuple[str, boardlog.Raised]]
+    granted: int
+    board_cov: str | None
+    command_cov: str | None
+    window: Window
+
+    @property
+    def end(self) -> float:
+        return self.window.end
+
+
+_DECISION_SRC = "board logs: decision-raised, closed by decision-answered, -dismissed or -withdrawn"
+_COMMAND_SRC = "command directories: request.json asked_at, closed by run.json or end.json"
+_OPEN_AT_END = "open at the window's end"
+
+
+def _requests(records: RunRecords, window: Window) -> _Asks:
+    raised: dict[str, tuple[str, boardlog.Raised]] = {}
+    closed: dict[str, tuple[float, str]] = {}
+    for board in records.boards:
+        for r in board.records:
+            match r:
+                case boardlog.Raised():
+                    raised.setdefault(r.decision_id, (board.session_id, r))
+                case boardlog.Answered():
+                    closed.setdefault(r.decision_id, (r.at, "answered"))
+                case boardlog.Dismissed():
+                    closed.setdefault(r.decision_id, (r.at, "dismissed"))
+                case boardlog.Retracted():
+                    closed.setdefault(r.decision_id, (r.at, "withdrawn"))
+                case _:
+                    pass
+    decisions = tuple(
+        sorted(
+            (
+                _Ask("decision", did, sid, r.at, *closed.get(did, (None, _OPEN_AT_END)))
+                for did, (sid, r) in raised.items()
+            ),
+            key=lambda a: (a.at, a.ref),
+        )
+    )
+    commands: list[_Ask] = []
+    granted = 0
+    for sc in records.commands:
+        for c in sc.commands:
+            if c.run is not None and isinstance(c.run.approval, Granted):
+                granted += 1
+                continue
+            if c.run is not None:
+                at, how = c.run.started_at, "run"
+            elif c.end is not None:
+                at, how = c.end.at, type(c.end.outcome).__name__.lower()
+            else:
+                at, how = None, _OPEN_AT_END
+            commands.append(_Ask("command", c.id, sc.session_id, c.asked_at, at, how))
+    return _Asks(
+        decisions=decisions,
+        commands=tuple(sorted(commands, key=lambda a: (a.at, a.ref))),
+        raised=raised,
+        granted=granted,
+        board_cov=_coverage("board log", (b.session_id for b in records.boards), records.sessions),
+        command_cov=_coverage(
+            "command directory", (c.session_id for c in records.commands), records.sessions
+        ),
+        window=window,
+    )
+
+
+def _presences(acts: Sequence[Act], gap_s: float) -> tuple[Span, ...]:
+    """M2's presences as spans: the acts grouped by G, each from its first act to its last."""
+    spans: list[Span] = []
+    for act in acts:
+        if spans and act.at - spans[-1].end <= gap_s:
+            spans[-1] = Span(spans[-1].start, act.at)
+        else:
+            spans.append(Span(act.at, act.at))
+    return tuple(spans)
+
+
+def _granted_note(asks: _Asks) -> str:
+    return (
+        f"; {asks.granted} run(s) under a grant not counted, the operator was not asked"
+        if asks.granted
+        else ""
+    )
+
+
+def _m11(records: RunRecords, asks: _Asks, window: Window, presences: Figure[int]) -> M11Requests:
+    d_src = "board logs: decision-raised"
+    c_src = "command directories: request.json" + _granted_note(asks)
+    decisions = _no_input_or(asks.board_cov, "the run's board logs", len(asks.decisions), d_src)
+    commands = _no_input_or(
+        asks.command_cov, "the run's command directories", len(asks.commands), c_src
+    )
+    hours = (window.end - window.start) / _HOUR_S
+
+    def per_hour(count: Figure[int]) -> Figure[Rate]:
+        if not isinstance(count, Measured):
+            return count
+        if window.source.startswith("no record"):
+            return NoRecord("the run's window: " + window.source)
+        return Measured(
+            Rate(count.value, hours), f"{count.source}; over the window ({window.source})"
+        )
+
+    boards = {b.session_id for b in records.boards}
+    dirs = {c.session_id for c in records.commands}
+    rows = tuple(
+        SessionRequests(
+            s,
+            sum(1 for a in asks.decisions if a.session_id == s) if s in boards else None,
+            sum(1 for a in asks.commands if a.session_id == s) if s in dirs else None,
+        )
+        for s in records.sessions
+    )
+    per_session: Figure[tuple[SessionRequests, ...]]
+    if asks.board_cov is None and asks.command_cov is None:
+        per_session = NoInput("the run's board logs and command directories")
+    else:
+        per_session = Measured(
+            rows, f"{d_src}; {c_src}; None where the session's record was not given"
+        )
+    counted = [f for f in (decisions, commands) if isinstance(f, Measured)]
+    per_presence: Figure[Ratio]
+    if not counted:
+        per_presence = NoInput("the run's board logs and command directories")
+    elif not isinstance(presences, Measured):
+        per_presence = presences
+    else:
+        per_presence = Measured(
+            Ratio(sum(f.value for f in counted), presences.value),
+            "; ".join(f.source for f in counted) + f"; over M2's presences ({presences.source})",
+        )
+    return M11Requests(
+        decisions=decisions,
+        commands=commands,
+        approvals=NoRecord(_NO_APPROVALS),
+        decisions_per_hour=per_hour(decisions),
+        commands_per_hour=per_hour(commands),
+        approvals_per_hour=NoRecord(_NO_APPROVALS),
+        per_session=per_session,
+        per_presence=per_presence,
+    )
+
+
+def _overlap(start: float, end: float, spans: Sequence[Span]) -> float:
+    return sum(max(0.0, min(end, s.end) - max(start, s.start)) for s in spans)
+
+
+def _waits(asks: Sequence[_Ask], end: float, spans: Sequence[Span] | None) -> tuple[Wait, ...]:
+    rows: list[Wait] = []
+    for a in asks:
+        stop = a.closed_at if a.closed_at is not None else max(a.at, end)
+        waited = max(0.0, stop - a.at)
+        present = None if spans is None else _overlap(a.at, stop, spans)
+        rows.append(
+            Wait(
+                kind=a.kind,
+                ref=a.ref,
+                session_id=a.session_id,
+                raised_at=a.at,
+                closed_at=a.closed_at,
+                how=a.how,
+                waited_s=waited,
+                present_s=present,
+                away_s=None if present is None else waited - present,
+                censored=a.closed_at is None,
+            )
+        )
+    return tuple(rows)
+
+
+def _m12(asks: _Asks, spans: tuple[Span, ...], acts: Figure[tuple[Act, ...]]) -> M12Waits:
+    given = isinstance(acts, Measured)
+    presence = (
+        f"; present is inside a presence of M2's acts ({acts.source}), first act to last"
+        if isinstance(acts, Measured)
+        else ""
+    )
+    decision_rows = _waits(asks.decisions, asks.end, spans if given else None)
+    command_rows = _waits(asks.commands, asks.end, spans if given else None)
+
+    def figures_of(
+        rows: tuple[Wait, ...], cov: str | None, what: str, src: str
+    ) -> tuple[Figure[int], Figure[float], Figure[float], Figure[float], Figure[int]]:
+        count = _no_input_or(cov, what, len(rows), src)
+        if not isinstance(count, Measured):
+            return count, count, count, count, count
+        censored = sum(1 for r in rows if r.censored)
+        note = f"; {censored} open at the window's end, counted to it" if censored else ""
+        median: Figure[float] = (
+            Measured(statistics.median(r.waited_s for r in rows) / 60, count.source + note)
+            if rows
+            else NoRecord(f"no request in {what} to wait")
+        )
+        split: tuple[Figure[float], Figure[float]]
+        if not given:
+            gone = NoInput("operator acts (M2): transcripts, board logs or command directories")
+            split = (gone, gone)
+        else:
+            split = (
+                Measured(sum(r.present_s or 0.0 for r in rows) / _HOUR_S, count.source + presence),
+                Measured(sum(r.away_s or 0.0 for r in rows) / _HOUR_S, count.source + presence),
+            )
+        return count, median, *split, Measured(censored, count.source + "; open at the end")
+
+    d = figures_of(decision_rows, asks.board_cov, "the run's board logs", _DECISION_SRC)
+    c = figures_of(
+        command_rows,
+        asks.command_cov,
+        "the run's command directories",
+        _COMMAND_SRC + _granted_note(asks),
+    )
+    return M12Waits(
+        *d,
+        *c,
+        approvals=NoRecord(_NO_APPROVALS),
+        presences=spans if given else (),
+        rows=decision_rows + command_rows,
+    )
+
+
+def _open_at(asks: Sequence[_Ask], at: float) -> int:
+    """Requests raised before ``at`` and not closed before it."""
+    return sum(1 for a in asks if a.at < at and (a.closed_at is None or a.closed_at >= at))
+
+
+def _m13(asks: _Asks, spans: tuple[Span, ...]) -> M13Queue:
+    rows = tuple(
+        Arrival(s.start, _open_at(asks.decisions, s.start), _open_at(asks.commands, s.start))
+        for s in spans
+    )
+    given = [
+        name
+        for name, cov in (("decisions", asks.board_cov), ("commands", asks.command_cov))
+        if cov is not None
+    ]
+    what = "the run's board logs or command directories"
+    if not given:
+        none = NoInput(what)
+        return M13Queue(none, none, none, None, NoRecord(_NO_APPROVALS), ())
+    src = f"M12's intervals ({', '.join(given)})" + _granted_note(asks)
+    arrivals: Figure[int] = (
+        Measured(len(rows), f"{src}, at the first act of each presence (M2)")
+        if spans
+        else NoInput("operator acts (M2): transcripts, board logs or command directories")
+    )
+    deepest: Figure[int] = (
+        Measured(max(r.decisions_open + r.commands_open for r in rows), arrivals.source)
+        if isinstance(arrivals, Measured) and rows
+        else arrivals
+    )
+    everything = (*asks.decisions, *asks.commands)
+    peak, peak_at = 0, None
+    # The count only rises at a raise, so the peak is at one.
+    for a in sorted(everything, key=lambda a: a.at):
+        n = sum(
+            1 for b in everything if b.at <= a.at and (b.closed_at is None or b.closed_at > a.at)
+        )
+        if n > peak:
+            peak, peak_at = n, a.at
+    return M13Queue(
+        arrivals=arrivals,
+        deepest=deepest,
+        peak_open=Measured(peak, f"{src}, at any moment"),
+        peak_at=peak_at,
+        approvals=NoRecord(_NO_APPROVALS),
+        rows=rows,
+    )
+
+
+def _m14(records: RunRecords, asks: _Asks, m5: M5Reversals) -> M14NotStandalone:
+    cov = asks.board_cov
+    what = "the run's board logs"
+    answers = {
+        r.decision_id: r.answer
+        for b in records.boards
+        for r in b.records
+        if isinstance(r, boardlog.Answered)
+    }
+    questions = tuple(sorted(d for d, text in answers.items() if "?" in text))
+    dismissed = tuple(sorted(a.ref for a in asks.decisions if a.how == "dismissed"))
+    reversal_ids = tuple(sorted({i for p in m5.candidates for i in (p.earlier, p.later)}))
+    leads = [t for t in records.transcripts if t.agent is None]
+    t_cov = _coverage("CLI transcript", (t.session_id for t in leads), records.sessions)
+    prompt_rows: list[PromptNaming] = []
+    for t in leads:
+        for e in t.entries:
+            if not isinstance(e, UserText) or _prompt_exclusion(e) is not None:
+                continue
+            for a in asks.decisions:
+                if not (a.at <= e.at and (a.closed_at is None or e.at < a.closed_at)):
+                    continue
+                names = (
+                    "id"
+                    if a.ref in e.text
+                    else "asker's session" if a.session_id in e.text else None
+                )
+                if names is not None:
+                    prompt_rows.append(PromptNaming(a.ref, t.session_id, e.uuid, e.at, names))
+    prompt_rows.sort(key=lambda p: (p.at, p.decision_id))
+    named = {p.decision_id for p in prompt_rows}
+    prompts: Figure[int]
+    if t_cov is None:
+        prompts = NoInput("the run's lead CLI transcripts")
+    elif cov is None:
+        prompts = NoInput(what)
+    else:
+        prompts = Measured(
+            len(named),
+            "CLI transcripts: operator prompts (M2's rule), while a decision-raised was open, "
+            "naming its id or its asker's session id" + t_cov + cov,
+        )
+    flagged = tuple(sorted(set(questions) | set(dismissed) | set(reversal_ids) | named))
+    reading = records.reading
+    read: Figure[int] = NoInput("a reading table with a not_standalone column")
+    disagreements: tuple[str, ...] = ()
+    if reading is not None and reading.not_standalone is not None and cov is not None:
+        read = Measured(len(reading.not_standalone), f"reading table ({reading.source})", read=True)
+        disagreements = tuple(sorted(set(flagged) ^ reading.not_standalone))
+    return M14NotStandalone(
+        answered_with_question=_no_input_or(
+            cov,
+            what,
+            len(questions),
+            "board logs: decision-answered text with a '?' (a proxy: asking back, or "
+            "wanting what the asker could not know; reading tells them apart)",
+        ),
+        question_ids=questions,
+        reversal_candidates=_no_input_or(
+            cov, what, len(reversal_ids), "board logs: decisions in one of M5's candidate pairs"
+        ),
+        reversal_ids=reversal_ids,
+        dismissed=_no_input_or(cov, what, len(dismissed), "board logs: decision-dismissed"),
+        dismissed_ids=dismissed,
+        prompts_naming=prompts,
+        prompt_rows=tuple(prompt_rows),
+        flagged=flagged,
+        read=read,
+        disagreements=disagreements,
+    )
+
+
+def refusal_reason(text: str) -> str:
+    """
+    Why a refused raise was refused, from its words: the argument its first
+    sentence names, or one of the refusals that name none, or else "other".
+    """
+    rest = text.removeprefix(RAISE_REFUSED).strip()
+    for words, reason in _REFUSAL_PHRASES:
+        if words in rest:
+            return reason
+    found = _REFUSAL_FIELD.match(rest)
+    if found is not None and found.group(1) in _RAISE_FIELDS:
+        return found.group(1)
+    return "other"
+
+
+def _m15(records: RunRecords, messages: Sequence[_Message], asks: _Asks) -> M15LayerCost:
+    leads = [t for t in records.transcripts if t.agent is None]
+    t_cov = _coverage("CLI transcript", (t.session_id for t in leads), records.sessions)
+    refusals: list[Refusal] = []
+    errors: list[Refusal] = []
+    for t in records.transcripts:
+        raises = {
+            e.tool_use_id
+            for e in t.entries
+            if isinstance(e, ToolUse)
+            and e.tool_use_id is not None
+            and (e.name == _RAISE_TOOL or e.name.endswith("__" + _RAISE_TOOL))
+        }
+        for e in t.entries:
+            if not isinstance(e, ToolResult):
+                continue
+            if e.text.startswith(RAISE_REFUSED):
+                refusals.append(
+                    Refusal(t.session_id, t.agent, e.at, e.uuid, refusal_reason(e.text), e.text)
+                )
+            elif e.is_error and e.tool_use_id in raises:
+                errors.append(Refusal(t.session_id, t.agent, e.at, e.uuid, "error", e.text))
+    reasons: dict[str, int] = {}
+    for refusal in refusals:
+        reasons[refusal.reason] = reasons.get(refusal.reason, 0) + 1
+    what = (
+        "the run's CLI transcripts: a refused raise leaves no board record, so it is "
+        "counted from them or not at all"
+    )
+    subs = sum(1 for t in records.transcripts if t.agent is not None)
+    t_src = f"CLI transcripts of the leads and {subs} sub-agent(s)"
+    refused = _no_input_or(
+        t_cov, what, len(refusals), f"{t_src}: tool results starting {RAISE_REFUSED!r}"
+    )
+    errored = _no_input_or(
+        t_cov,
+        what,
+        len(errors),
+        f"{t_src}: raise_decision results marked is_error, not the handler's refusal",
+    )
+
+    cov = asks.board_cov
+    filed = list(asks.raised.values())
+    stated = [(sid, r) for sid, r in filed if r.sources_stated]
+    pairs: list[tuple[str, str]] = []
+    for sid, r in stated:
+        if r.sources:
+            continue
+        handed = [
+            m
+            for m in messages
+            if m.recipient == sid
+            and m.delivered_at is not None
+            and r.at - _HOUR_S <= m.delivered_at <= r.at
+        ]
+        if handed:
+            pairs.append((r.decision_id, max(handed, key=lambda m: m.delivered_at or 0.0).id))
+    peer_ids = {m.id for m in messages}
+    peer_only = tuple(
+        sorted(
+            r.decision_id
+            for _, r in stated
+            if not r.blocks and r.sources and all(s in peer_ids for s in r.sources)
+        )
+    )
+    instead = "a decision filed before dq-fields says nothing of its sources"
+    return M15LayerCost(
+        refused=refused,
+        by_reason=tuple(sorted(reasons.items())),
+        refusals=tuple(refusals),
+        errored=errored,
+        errors=tuple(errors),
+        empty_sources_after_peer=_from_field(
+            cov,
+            "the run's board logs",
+            "sources",
+            len(stated),
+            len(filed),
+            len(pairs),
+            "board logs: decision-raised with sources [], its asker handed a peer message "
+            "(concerns-delivered, link deliveries) in the hour before",
+            instead,
+        ),
+        empty_sources_rows=tuple(sorted(pairs)),
+        peer_only=_from_field(
+            cov,
+            "the run's board logs",
+            "sources",
+            len(stated),
+            len(filed),
+            len(peer_only),
+            "board logs: decision-raised blocking nothing whose every source is a peer "
+            "message of the run (R8's trace; which session is a coordinator is read)",
+            instead,
+        ),
+        peer_only_ids=peer_only,
+    )
+
+
+_TASK_CHANGES = (boardlog.Amended, boardlog.WithdrawnByDeclarer, boardlog.Closed)
+
+
+def _m16(records: RunRecords, asks: _Asks) -> M16BuiltAhead:
+    texts: list[tuple[float, str, str, str]] = []
+    changes: list[tuple[float, str, str]] = []
+    for b in records.boards:
+        for r in b.records:
+            match r:
+                case boardlog.Declared():
+                    texts.append((r.at, r.task_id, r.KIND, f"{r.title}\n{r.detail}"))
+                case boardlog.Amended():
+                    texts.append((r.at, r.task_id, r.KIND, r.detail))
+                case boardlog.Posted() if r.task_id is not None:
+                    texts.append((r.at, r.task_id, r.KIND, f"{r.subject}\n{r.body}"))
+                case _:
+                    pass
+            if isinstance(r, _TASK_CHANGES):
+                changes.append((r.at, r.task_id, r.KIND))
+    rows: list[Ahead] = []
+    for a in asks.decisions:
+        named: dict[str, tuple[float, str]] = {}
+        for at, task_id, kind, text in sorted(texts):
+            if a.at <= at and (a.closed_at is None or at < a.closed_at) and a.ref in text:
+                named.setdefault(task_id, (at, kind))
+        for task_id, (at, kind) in named.items():
+            after = (
+                ()
+                if a.closed_at is None
+                else tuple(k for t, tid, k in sorted(changes) if tid == task_id and t > a.closed_at)
+            )
+            rows.append(Ahead(a.ref, task_id, at, kind, a.closed_at, tuple(dict.fromkeys(after))))
+    rows.sort(key=lambda r: (r.named_at, r.decision_id, r.task_id))
+    src = (
+        "board logs: task-declared, task-amended and task notes naming a decision id while "
+        "it was open; candidates until Part C's labelling, whether the work rested on the "
+        "answer is read, and a re-declaration under a new id is read"
+    )
+    cov = asks.board_cov
+    return M16BuiltAhead(
+        candidates=_no_input_or(cov, "the run's board logs", len(rows), src),
+        changed_after=_no_input_or(
+            cov,
+            "the run's board logs",
+            sum(1 for r in rows if r.after),
+            src + "; then amended, withdrawn or closed after it closed",
+        ),
+        rows=tuple(rows),
     )
 
 

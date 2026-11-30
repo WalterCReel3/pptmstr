@@ -249,7 +249,8 @@ def _stopped_on(owed: Sequence[Obligation]) -> list[Obligation]:
 # The kinds that are not a state their node is in: a record an agent filed, a
 # wake pptmstr held back from a lead that may be busy with anything else, or
 # what the operator is told about two teams -- a question left unanswered past
-# its age, mail held on a link that is not live, a pause's check-in due.
+# its age, mail held on a link that is not live, a pause's check-in due -- or a
+# call the CLI gave up at the gate, after which its agent carries on.
 _ASKER_CARRIES_ON = frozenset(
     {
         ObligationKind.DECISION,
@@ -258,6 +259,7 @@ _ASKER_CARRIES_ON = frozenset(
         ObligationKind.PEER_QUESTION,
         ObligationKind.PEER_HELD,
         ObligationKind.CHECK_IN,
+        ObligationKind.ABANDONED,
     }
 )
 
@@ -470,7 +472,7 @@ def _health(rec: AgentRecord) -> None:
 # asker may be working past, then a command, which stops nothing either and is
 # said again in words under the title (``commands_mark``), then a held wake,
 # then the two that tell the operator about two teams, then a link's due
-# check-in.
+# check-in, then a call given up at the gate.
 _BADGE_ORDER = (
     ObligationKind.APPROVAL,
     ObligationKind.FAILURE,
@@ -481,6 +483,7 @@ _BADGE_ORDER = (
     ObligationKind.PEER_QUESTION,
     ObligationKind.PEER_HELD,
     ObligationKind.CHECK_IN,
+    ObligationKind.ABANDONED,
 )
 
 
@@ -759,6 +762,7 @@ def draw(
     obligation_opened: Callable[[], None] | None = None,
     task_opened: Callable[[str, str], None] | None = None,
     links_unrecorded: bool = False,
+    history_opened: Callable[[], None] | None = None,
 ) -> None:
     """
     Build the rail from one snapshot. Never reads the store.
@@ -790,7 +794,11 @@ def draw(
     one of its hits points the cursor as a click on that hit's card does;
     ``task_opened`` is then called with the session and task id of a task hit,
     so the shell can open that board row. None does nothing more than the
-    pointing.
+    pointing. ``history_opened`` is called after a decision or command that
+    has left the queue is chosen, so the shell can bring the history that
+    reveals it in front (``fleet_find.choose``); None does nothing more. A hit
+    that opens a thread or a queue row calls ``link_opened`` or
+    ``obligation_opened``, as a card's channel line or badge does.
 
     ``links_unrecorded`` is whether this window writes no channel log, so every
     link on a card is this run's alone; each channel line says so
@@ -822,6 +830,9 @@ def draw(
         state.expanded,
         task_opened,
         imgui,
+        history_opened=history_opened,
+        link_opened=link_opened,
+        obligation_opened=obligation_opened,
     )
 
     owed_by_session = _by_session(snap)

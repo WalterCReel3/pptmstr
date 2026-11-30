@@ -260,6 +260,7 @@ def test_the_check_raises_rather_than_returning_a_verdict() -> None:
 
 def test_a_matching_id_finishes_normally(monkeypatch) -> None:
     session = AgentSession(Bridge(), task="carry on", resume=RESUMED)
+    session.teardown_requested = True  # the stream's end is the operator's close
     emitted = drive(session, [init_frame(RESUMED), result_frame(RESUMED)], monkeypatch)
 
     (finished,) = [i for i in emitted if isinstance(i, AgentFinished)]
@@ -274,6 +275,7 @@ def test_a_fresh_session_is_not_identity_checked(monkeypatch) -> None:
     today's launches -- every launch that is not a resume -- to fail.
     """
     session = AgentSession(Bridge(), task="start something")
+    session.teardown_requested = True  # the stream's end is the operator's close
     emitted = drive(session, [init_frame(OTHER), result_frame(OTHER)], monkeypatch)
 
     (finished,) = [i for i in emitted if isinstance(i, AgentFinished)]
@@ -355,6 +357,7 @@ def test_a_failing_tag_never_ends_the_session(monkeypatch) -> None:
         lambda **_: _FakeClient([init_frame(RESUMED), result_frame(RESUMED)]),
     )
     session = AgentSession(Bridge(), task="carry on", resume=RESUMED)
+    session.teardown_requested = True  # the stream's end is the operator's close
     asyncio.run(session.run())
     emitted = list(session.bridge.drain())
 

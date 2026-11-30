@@ -1491,9 +1491,15 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     # "Omit it if you have none" / "Omit it if you do not know" -- what is left is
     # the question and whose decision it is, which is never guessed.
     "raise_decision": {
+        "situation": "the release is built and the tests pass",
         "question": "ship it?",
         "standing": "operators",
         "if_unanswered": "I ship it",
+        "options": [
+            {"choice": "ship it", "consequence": "it is live today"},
+            {"choice": "hold it", "consequence": "nothing ships"},
+        ],
+        "sources": [],
     },
     # "Omit it for every decision you have raised."
     "read_decisions": {},
@@ -5934,7 +5940,13 @@ def test_amend_task_does_not_ask_for_the_current_text_to_be_sent_back() -> None:
 # is shown as the other's.
 
 _ASKED: dict[str, object] = {
+    "situation": "SITUATION: the schema migration half ran on staging",
     "question": "ship with the old schema?",
+    "options": [
+        {"choice": "keep the old schema", "consequence": "nothing for you to do"},
+        {"choice": "migrate now", "consequence": "you approve the down migration if it fails"},
+    ],
+    "sources": [],
     "standing": "operators",
     "if_unanswered": "I keep the old schema",
     "evidence": "EVIDENCE: the migration fails on 3 rows",
@@ -6309,7 +6321,12 @@ def test_the_lead_reads_its_workers_answer_in_the_operators_words_and_that_is_no
     assert "\nQuestion, as builder asked it:\n| ship with the old schema?\n" in whole
     assert "\nEvidence, as builder gave it:\n| EVIDENCE" in whole
     assert unread is None, "the lead's read is not the asker being handed it"
-    assert "\nThe operator's answer, which builder first read 0 second(s) ago:\n" in after
+    # The record does not say whose read stamped it, so the lead is not told
+    # that the builder read it (``decisiontext._to_worker_or_you``).
+    assert (
+        "\nThe operator's answer, first handed over 0 second(s) ago, to builder or, once "
+        "that agent could no longer run, to you:\n"
+    ) in after
     assert f"Decision {own} [open] the operator's to take; reversible: yes\n" in mine
     assert "raised by" not in mine and "Question, as you asked it:" in mine
 
@@ -8098,8 +8115,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "acd41f9bdaae98662022730e5beff480fd0b2cefcba533f981ed1b589337482e",
-    True: "5ef53bf1db1f22de3c145c6606625e84df33385672c38cc497fe5a0c1deaad81",
+    False: "6480e91c240f80bc3fdaa3518b9c1a36ae29dea7feceef25d8e8905d7e87b755",
+    True: "cee43d1835ffd955d870c1b1fabbe20628ff2e89f113749aa2e12d5a361ef115",
 }
 
 
@@ -8338,7 +8355,13 @@ def _reply_corpus() -> list[tuple[str, str]]:
     called: set[str] = set()
     z, c = _PEER_LEAD, _STRANGER_LEAD
     asked: dict[str, object] = {
+        "situation": "the migration half ran on staging",
         "question": "Which schema?",
+        "options": [
+            {"choice": "keep the old one", "consequence": "nothing for you to do"},
+            {"choice": "migrate", "consequence": "you approve a command"},
+        ],
+        "sources": [],
         "standing": "operators",
         "if_unanswered": "I keep the old one",
         "evidence": "the migration fails",
@@ -8897,8 +8920,8 @@ _REPLY_DIGESTS: dict[str, str] = {
     "read_peer_history.lead": "89ed2e110f450021",
     "read_peer_history.sub_agent": "6d322f92fdd5b8dc",
     "read_peer_history.not_on": "5512ad05d00b148a",
-    "read_links.lead": "b0fd92d67eefa5f2",
-    "read_pending.lead": "6d3ed5e8f56b112b",
+    "read_links.lead": "d84496d1f8f7ebbe",
+    "read_pending.lead": "2c98fbe308f8b324",
     "read_pending.sub_agent": "2ea4ff2250d5cb1a",
     "pause_link.sub_agent": "cbfd98d94a8e724a",
     "pause_link.own_owner": "85a3379931d3c08d",
@@ -8923,8 +8946,8 @@ _REPLY_DIGESTS: dict[str, str] = {
     "raise.channel_unknown": "3be4471a8261bbfa",
     "raise.channel": "4143b907a4bf4fec",
     "read_decisions.qa": "0520be86a25da19a",
-    "read_decisions.qa_one": "d060b9a9e48b625c",
-    "read_decisions.lead": "f89452d95e91b8c6",
+    "read_decisions.qa_one": "fee66743c5acdd85",
+    "read_decisions.lead": "f7bf2ffd3adbb906",
     "read_decisions.unknown": "7c47a2d2cd621618",
     "read_decisions.z": "da2ba7e850a73fe6",
     "withdraw_decision.answered": "7e1c5491e9b46a3d",

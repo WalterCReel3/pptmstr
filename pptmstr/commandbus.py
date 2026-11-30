@@ -214,8 +214,8 @@ MAX_OUTPUT_REPLY_CHARS = 4_600
 #   writes          4 x (3 x 140 + 4)    =  1,696
 #   undo            3 x 300 + 2          =    902
 #   output                               =  4,600
-#   this                                 =  4,760
-#                                          29,966  <=  30,000
+#   this                                 =  4,790
+#                                          29,996  <=  30,000
 #
 # **It leans on one fact: no command has both a string that ran and a reason it
 # was refused.** ``Command`` refuses that pair at construction, and
@@ -227,7 +227,7 @@ MAX_OUTPUT_REPLY_CHARS = 4_600
 # would not fit.
 # tests/test_commandbus.py computes the sum from the constants and builds the
 # largest reply of each kind.
-_COMMAND_FRAME_CHARS = 4_760
+_COMMAND_FRAME_CHARS = 4_790
 
 # How much of the reason a ``writes`` or ``undo`` could not be read is shown. The
 # line it is on replaces the text it stands for, and costs less than either's
@@ -280,10 +280,11 @@ def log_path(command: Command) -> str | None:
 
 def record_delivered(command: Command, at: float) -> None:
     """
-    Put on disk that ``command``'s asker was first handed its end at ``at``
-    (``commandfile.write_delivered``). Blocks; never raises. A write that did
-    not land is logged and nothing else: the store holds the stamp for this
-    window, and only a restart would read the command as unread.
+    Put on disk that ``command``'s end was first handed over at ``at``, to its
+    asker or to the lead it is left to (``commandfile.write_delivered``).
+    Blocks; never raises. A write that did not land is logged and nothing
+    else: the store holds the stamp for this window, and only a restart would
+    read the command as unread.
     """
     written = commandfile.write_delivered(command.session_id, command.id, at)
     if (
@@ -295,27 +296,17 @@ def record_delivered(command: Command, at: float) -> None:
         )
 
 
-def _first_delivered(
-    commands: Sequence[Command], wanted: str | None, reader: NodeId
-) -> Command | None:
+def _first_delivered(answer: CommandsDelivered) -> Command | None:
     """
-    The command this read is the first to hand its asker the end of, or None.
-
-    ``commands`` is the store's answer, which is the view from before the read
-    was applied, so this is ``intents.CommandsRead``'s mark asked of that view:
-    the one command named, the reader's own, ended, and not read before.
+    The command this read was the first delivery of, or None: the one the
+    store says it stamped (``CommandsDelivered.marked``), which may be another
+    agent's when the reader is its session's lead and that agent can no longer
+    run (``intents.CommandsRead``). Taken from the store's word and not worked
+    out again here, which would need what the store knows of the asker.
     """
-    if wanted is None:
+    if answer.marked is None or answer.commands is None:
         return None
-    for command in commands:
-        if (
-            command.id == wanted
-            and command.asker == reader
-            and command.end is not None
-            and command.first_delivered_at is None
-        ):
-            return command
-    return None
+    return next((c for c in answer.commands if c.id == answer.marked), None)
 
 
 # -- words ---------------------------------------------------------------------------
@@ -658,7 +649,8 @@ def _output_block(command: Command, where: str | None) -> list[str]:
     # among them (``gate.sandbox``), and the gate admits Read of the session's
     # own (``gate.reach.records_read``); this tool is offered only to a
     # contained session, so both hold for every reader of this text. No longer
-    # than what ``_COMMAND_FRAME_CHARS`` was summed with: that bound has ten to spare.
+    # than what ``_COMMAND_FRAME_CHARS`` was summed with: the lead's read of the
+    # largest end, path included, costs that bound exactly.
     kept = (
         f"What pptmstr kept of it is in {_one_line(where)}. Read it with the Read "
         f"tool; your sandbox hides it from Bash."
@@ -834,7 +826,14 @@ def _command_whole(command: Command, now: float, asker: str | None, where: str |
         else:
             delivery = "No record says if you read how it ended before."
     elif read_at is not None:
-        delivery = f"{by} first read how it ended {_age(now - read_at)} ago."
+        # The reader is the asker's lead (``Snapshot.commands_readable_by``), and
+        # the stamp is the asker's read or, once the asker can no longer run,
+        # the lead's (``store._read_by_whom_it_reaches``); the record does not
+        # say which, so neither is named alone.
+        delivery = (
+            f"How it ended was first handed over {_age(now - read_at)} ago, to {by} "
+            f"or, once that agent could no longer run, to you."
+        )
     elif command.unread:
         delivery = f"{by} has not read how it ended."
     else:
@@ -1402,7 +1401,7 @@ async def read_commands(
     answer = await future
     if not isinstance(answer, CommandsDelivered) or answer.commands is None:
         return f"Your commands were NOT read. {_refusal_said(CommandRefusal.NOT_APPLIED)}"
-    first = _first_delivered(answer.commands, wanted, node)
+    first = _first_delivered(answer)
     if first is not None:
         await asyncio.to_thread(mark, first, now)
     return commands_text(

@@ -155,9 +155,9 @@ def test_the_probes_rail_calls_what_rail_draw_calls(monkeypatch: pytest.MonkeyPa
         calls.append(("k", gui))
         handle_key(find, gui)
 
-    def recorded_find(snap: Any, focus: Any, find: Any, *rest: Any) -> None:
-        calls.append(("f", snap, *rest))
-        draw_find(snap, focus, find, *rest)
+    def recorded_find(snap: Any, focus: Any, find: Any, *rest: Any, **kw: Any) -> None:
+        calls.append(("f", snap, *rest, kw))
+        draw_find(snap, focus, find, *rest, **kw)
 
     monkeypatch.setattr(fleet_find, "handle_key", recorded_key)
     monkeypatch.setattr(fleet_find, "draw", recorded_find)

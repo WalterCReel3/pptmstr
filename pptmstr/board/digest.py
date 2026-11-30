@@ -80,7 +80,9 @@ from ..command import CommandState
 from ..model import (
     CLOSED_BY_OPERATOR,
     EARLIER_RUN,
+    AbandonedCall,
     Basis,
+    CallAbandoned,
     CommandOwed,
     ConcernState,
     Decision,
@@ -191,6 +193,10 @@ class Owed:
     # kind. Read off the record when the slot is filled, so the count and each
     # line are worded from the same fact (``owed_standing``).
     command: CommandState | None = None
+    # The abandoned call itself, and None for every other kind: what is said of
+    # its cause is said from it (``AbandonedCall.ended_said``, ``outcome_said``),
+    # as the row and ``read_pending`` say it.
+    call: AbandonedCall | None = None
 
 
 # What goes in the *waiting* slot. One member: everything in ``needs_you`` has the
@@ -442,6 +448,7 @@ def _waiting(snap: Snapshot, session_id: str) -> tuple[Waiting, ...]:
             o.since,
             o.summary,
             o.command.state if isinstance(o, CommandOwed) else None,
+            o.call if isinstance(o, CallAbandoned) else None,
         )
         for o in snap.needs_you
         if o.node[0] == session_id
@@ -607,6 +614,8 @@ def _owed_name(owed: Waiting) -> str:
             return "row(s) of held peer mail"
         case ObligationKind.CHECK_IN:
             return "pause check-in(s) due"
+        case ObligationKind.ABANDONED:
+            return "call(s) whose wait at the gate ended unanswered"
         case _:  # pragma: no cover - mypy's exhaustiveness check, not a runtime path
             assert_never(owed.kind)
 

@@ -9,12 +9,14 @@ in a frame of a bare context, which needs no GL.
 
 from __future__ import annotations
 
+from operator import attrgetter
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from pptmstr.model import AgentState, NodeId
+from pptmstr.model import AgentState, NodeId, Snapshot
+from pptmstr.transcript import Transcript
 from pptmstr.ui.compose import ComposeState, wants_send
 from tests.conftest import draw_through
 
@@ -63,7 +65,9 @@ def test_awaiting_input_is_not_terminal() -> None:
 # -- a session recalled from its file -----------------------------------------------
 
 
-def _conversation(monkeypatch, snap, node):  # type: ignore[no-untyped-def]
+def _conversation(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, node: NodeId
+) -> tuple[Any, dict[str, MagicMock]]:
     from unittest.mock import MagicMock
 
     from pptmstr.ui import compose
@@ -78,7 +82,9 @@ def _conversation(monkeypatch, snap, node):  # type: ignore[no-untyped-def]
     return said, acts
 
 
-def test_a_closed_session_is_sent_to_resume_and_given_no_composer(monkeypatch) -> None:
+def test_a_closed_session_is_sent_to_resume_and_given_no_composer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     "session done - it can no longer be messaged" is two false things about a
     recalled session: nothing here saw it finish, and it can be messaged, by
@@ -92,7 +98,9 @@ def test_a_closed_session_is_sent_to_resume_and_given_no_composer(monkeypatch) -
     assert "button" not in said.calls and "begin_disabled" not in said.calls
 
 
-def test_a_session_that_finished_here_keeps_its_composers_own_words(monkeypatch) -> None:
+def test_a_session_that_finished_here_keeps_its_composers_own_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from pptmstr.intents import AgentFinished
     from pptmstr.store import Store
     from tests.test_ui_text import RAN_ROOT, run
@@ -389,3 +397,193 @@ def test_each_button_still_does_its_one_thing(monkeypatch, pressed: str) -> None
         )
     fake.indent.assert_called_once_with(8.0)
     fake.unindent.assert_called_once_with(8.0)
+
+
+# -- where a message sent now goes ---------------------------------------------------
+#
+# The line over the box is a claim about the Outbox (driver.Outbox) and the CLI:
+# while a turn pptmstr's own notice opened runs, the operator's message is held
+# (sb-4) and later opens a turn of its own; while any other turn runs, it joins
+# that turn only if a tool call follows the hand-over, and otherwise runs as a
+# turn of its own (CLI 2.1.300, the A4 "Measured again" paragraph of
+# planning/2026-11-29-a-session-never-fails-silently.md).
+
+
+def _session_in(monkeypatch: pytest.MonkeyPatch, state: AgentState, transcript: Transcript) -> Any:
+    """Draw the composer for a live root in ``state`` writing to ``transcript``."""
+    from pptmstr.intents import AgentSpawned, StateChanged
+    from pptmstr.store import Store
+
+    root: NodeId = ("live", None)
+    store = Store()
+    store.apply(
+        AgentSpawned(
+            node_id=root,
+            parent=None,
+            task="the task",
+            model="claude-sonnet-5",
+            started_at=1.0,
+            cwd="/w",
+            transcript=transcript,
+        ),
+        now=1.0,
+    )
+    if state is not AgentState.SPAWNING:
+        store.apply(StateChanged(root, state), now=2.0)
+    said, _ = _conversation(monkeypatch, store.snapshot(), root)
+    return said
+
+
+def _notice_turn() -> Transcript:
+    """A transcript whose open turn a notice of pptmstr's opened."""
+    from pptmstr.transcript import SegmentKind, Transcript
+
+    transcript = Transcript()
+    transcript.append(SegmentKind.SYSTEM, "\n> the task\n")
+    transcript.append(SegmentKind.OUTPUT, "done")
+    transcript.end_turn()
+    transcript.append(SegmentKind.NOTICE, "\nA decision you raised was answered.\n")
+    transcript.append(SegmentKind.OUTPUT, "reading it")
+    return transcript
+
+
+def _operator_turn() -> Transcript:
+    """A transcript whose open turn the operator's prompt opened."""
+    from pptmstr.transcript import SegmentKind, Transcript
+
+    transcript = Transcript()
+    transcript.append(SegmentKind.SYSTEM, "\n> the task\n")
+    transcript.append(SegmentKind.OUTPUT, "working")
+    return transcript
+
+
+_JOINS = "joins this turn"
+_HELD = "held until that turn ends"
+
+
+@pytest.mark.parametrize(
+    "state",
+    sorted(
+        {
+            AgentState.THINKING,
+            AgentState.CALLING_TOOL,
+            AgentState.AWAITING_APPROVAL,
+            AgentState.RUNNING_TOOL,
+            AgentState.RATE_LIMITED,
+            # A notice sent by ``AgentSession.notify`` moves no state, so a card
+            # can still read as waiting or supervising while its turn runs.
+            AgentState.AWAITING_INPUT,
+            AgentState.SUPERVISING,
+        },
+        key=attrgetter("value"),
+    ),
+)
+def test_during_pptmstrs_own_notice_turn_a_message_is_said_held_for_a_turn_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, state: AgentState
+) -> None:
+    """
+    The Outbox holds the operator's prompt while a notice of pptmstr's is owed
+    its result (sb-4), and hands it over at rest once that turn ends, where it
+    opens a turn of its own. Saying it joins the running turn, or is read now,
+    is the opposite of what happens.
+    """
+    said = _session_in(monkeypatch, state, _notice_turn())
+
+    assert said.has(_HELD) and said.has("then gets a turn of its own")
+    assert not said.has(_JOINS)
+    assert not said.has("read now")
+    assert not said.has("waiting for you")
+
+
+@pytest.mark.parametrize("opened_by", ["operator", "nobody"])
+def test_mid_turn_a_message_is_said_to_join_only_if_a_tool_call_follows(
+    monkeypatch: pytest.MonkeyPatch, opened_by: str
+) -> None:
+    """
+    Measured on CLI 2.1.300: handed during a tool call, the prompt is attached
+    beside that call's result; handed during the turn's last reply, it runs as
+    a turn of its own. Which one happens is not known when the message is sent,
+    so the line says both, and never that it gets no turn of its own. A turn
+    the CLI started on its own opens no turn in the transcript, and reads the
+    same.
+    """
+    from pptmstr.transcript import Transcript
+
+    transcript = _operator_turn() if opened_by == "operator" else Transcript()
+    said = _session_in(monkeypatch, AgentState.THINKING, transcript)
+
+    assert said.has(_JOINS) and said.has("otherwise")
+    assert said.has("a turn of its own")
+    assert not said.has("gets no turn of its own")
+    assert not said.has(_HELD)
+
+
+def test_a_notice_turn_that_ended_says_nothing_of_being_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transcript = _notice_turn()
+    transcript.end_turn()
+
+    said = _session_in(monkeypatch, AgentState.AWAITING_INPUT, transcript)
+
+    assert said.has("this session is waiting for you")
+    assert not said.has(_HELD)
+
+
+def test_a_starting_session_is_not_said_to_be_inside_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Before its client connects a session has no turn to join: the pool answers
+    DROPPED and the text comes back to the box (``app._send``).
+    """
+    from pptmstr.transcript import Transcript
+
+    said = _session_in(monkeypatch, AgentState.SPAWNING, Transcript())
+
+    assert not said.has(_JOINS) and not said.has("tool result")
+    assert said.has("comes back to the box")
+
+
+def test_once_a_held_prompt_goes_its_turn_is_read_as_the_operators(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The operator's prompt held behind a notice's turn opens its own turn where it
+    is handed (``Transcript.hand_prompt``), not where its line was written: the
+    turn's start is not the end of the line that opened it.
+    """
+    from pptmstr.transcript import SegmentKind
+
+    transcript = _notice_turn()
+    transcript.append(SegmentKind.NOTICE, "\nAnd a command ended.\n")
+    line = transcript.append(SegmentKind.SYSTEM, "\n> and this\n")
+    transcript.hold_prompt(line)
+    assert transcript.turn_opened_by() is SegmentKind.NOTICE
+    transcript.append(SegmentKind.OUTPUT, "read both")
+    transcript.end_turn()
+    transcript.hand_prompt(line)
+
+    said = _session_in(monkeypatch, AgentState.THINKING, transcript)
+
+    assert transcript.turn_opened_by() is SegmentKind.SYSTEM
+    assert said.has(_JOINS) and not said.has(_HELD)
+
+
+def test_a_notice_written_straight_after_another_still_opens_a_notices_turn() -> None:
+    """
+    Two notice lines with nothing between them share one segment (``append``
+    coalesces by kind): the line that opened the turn is found by its last
+    byte, not by a segment ending where it does.
+    """
+    from pptmstr.transcript import SegmentKind, Transcript
+
+    transcript = Transcript()
+    transcript.append(SegmentKind.SYSTEM, "\n> the task\n")
+    transcript.end_turn()
+    transcript.append(SegmentKind.NOTICE, "\nfirst\n")
+    transcript.end_turn()
+    transcript.append(SegmentKind.NOTICE, "\nsecond\n")
+
+    assert len([s for s in transcript.segments() if s.kind is SegmentKind.NOTICE]) == 1
+    assert transcript.turn_opened_by() is SegmentKind.NOTICE

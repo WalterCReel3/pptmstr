@@ -35,7 +35,6 @@ Two properties come from this rather than from care:
 
 from __future__ import annotations
 
-import enum
 import re
 from dataclasses import dataclass
 
@@ -62,6 +61,7 @@ from .model import (
     DetachRefusal,
     LeftOn,
     NodeId,
+    PeerStop,
     Snapshot,
     Task,
     TaskId,
@@ -69,6 +69,10 @@ from .model import (
     project_name,
     stated_title,
 )
+
+# ``WakeReason`` lives in ``model``, which may not import this module
+# (tests/test_layers.py), so ``model.WakeSpent`` can name it; re-exported here.
+from .model import WakeReason as WakeReason
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +324,16 @@ class PeerInboxDelivered:
     the reader's lead had not been told of (``model.Snapshot.lifts_untold_to``),
     by link id: any read carries every one, whatever channel it names, and the
     read marks the reader told, as for ``closed``.
+
+    ``stopped`` is each stop of the lead at the other end of a live link that
+    the reader's lead had not been told of (``model.PeerWakes.stopped``): any
+    read carries every one, whatever channel it names, and the read marks the
+    reader told, as for ``closed``. Stops only: never a session running again.
+
+    ``again`` is each such stop the reader's lead was told of and whose
+    session has settled since (``model.Snapshot.again``,
+    ``PeerStop.running_since`` set), its ``ago`` from that settle. Carried
+    the same way, and the read marks the reader told; it orders no wake.
     """
 
     request_id: str
@@ -333,6 +347,25 @@ class PeerInboxDelivered:
     closed: tuple[LeftOn, ...] = ()
     pauses: tuple[tuple[ChannelId, Pause], ...] = ()
     lifted: tuple[tuple[ChannelId, Pause], ...] = ()
+    stopped: tuple[StopTold, ...] = ()
+    again: tuple[StopTold, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StopTold:
+    """
+    A stop of the lead at the other end of a live link, as a read tells it
+    (``PeerInboxDelivered.stopped``): the link's id and name, the stop
+    (``model.PeerStop``), and how long before the read it was recorded, in
+    seconds on the store's clock -- the one clock a stop recorded in this run
+    and one carried across a restart share. In ``PeerInboxDelivered.again``,
+    the stop of a session running again, and ``ago`` is from its settle.
+    """
+
+    link: ChannelId
+    name: str
+    stop: PeerStop
+    ago: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,10 +587,17 @@ class CommandsDelivered:
 
     ``commands`` None is the answer to a request the store never saw. It is not
     the empty tuple, which says the asker may read none.
+
+    ``marked`` is the command this read was the first delivery of, whose
+    ``first_delivered_at`` the store set (``intents.CommandsRead``), or None:
+    what the shell puts on disk so the stamp outlives a restart
+    (``commandbus.record_delivered``). Said by the store and not worked out
+    again from ``commands``, which hold the records from before the mark.
     """
 
     request_id: str
     commands: tuple[Command, ...] | None
+    marked: CommandId | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -601,22 +641,6 @@ class SessionDetachSettled:
     request_id: str
     session_id: str
     refusal: DetachRefusal | None = None
-
-
-class WakeReason(enum.Enum):
-    """What changed for a session that is woken (``SessionWoken``)."""
-
-    DECISION_ANSWERED = "decision answered"
-    DECISION_DISMISSED = "decision dismissed"
-    COMMAND_ENDED = "command ended"
-    CONCERN_TO_LEAD = "concern to the lead"
-    # A linked lead's message is waiting on a link (Decided 10). The subject is
-    # the link's id, and the wake carries no message text.
-    PEER_MESSAGE = "peer message"
-    # A link's pause reached its check-in and this lead owns it (R10 of
-    # planning/2026-11-20-a-lead-reads-what-is-pending.md). The subject is the
-    # link's id. Ordered once per pause and check-in (``model.CheckInTold``).
-    CHECK_IN = "check-in due"
 
 
 @dataclass(frozen=True, slots=True)

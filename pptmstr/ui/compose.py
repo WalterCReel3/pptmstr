@@ -11,6 +11,13 @@ Send another prompt to a live session, interrupt it, or close it.
 
 Everything leaves through ``Bridge.submit`` onto the asyncio thread. Nothing here
 touches a session object directly, so the pool stays single-threaded.
+
+**A message that was not delivered comes back to the box** with the reason it
+did not go. One that had a line in the session's transcript is given back there
+by the driver (``Transcript.given_back``) and taken from it each frame
+(``ComposeState.settle``). One that had no run to be written in is given back by
+the shell from the send's own answer (``app._send``). Both are on the UI thread
+by the time they reach the box.
 """
 
 from __future__ import annotations
@@ -22,21 +29,118 @@ from imgui_bundle import imgui
 
 from ..model import AgentState, NodeId, Snapshot
 from ..theme import P
+from ..transcript import SegmentKind
 from . import transcript_pane, widgets
 
 
 @dataclass
 class ComposeState:
-    """Draft reply text, per session."""
+    """
+    Draft reply text, per session, and the messages given back to it. UI thread
+    only: what the asyncio thread gives back reaches here through the
+    transcript, which is synchronised, and not through this.
+    """
 
     # Reply drafts, keyed by node. Kept per node so switching selection mid-sentence
     # does not silently discard what was being typed to a different agent.
     replies: dict[NodeId, str] = field(default_factory=dict)
     focus_reply: bool = False
+    # Why the text in a node's box came back, one line per message given back,
+    # until it is sent again.
+    returned: dict[NodeId, str] = field(default_factory=dict)
+    # The boxes (``BOXES``) that have not been drawn for a node since text was
+    # given back to it. Each box takes its own name off when it draws the node,
+    # so two boxes drawing one node in one frame both see the change, whichever
+    # draws first.
+    unseen: dict[NodeId, set[str]] = field(default_factory=dict)
+    # The given-back texts at the head of a node's box, as put there, until a
+    # send: where the next one goes so they stay in the order they were sent.
+    given: dict[NodeId, str] = field(default_factory=dict)
+    # What Escape reverts SESSION's box to for a node, after text came back into it
+    # while it was active (``widgets.Revert``).
+    revert: dict[NodeId, widgets.Revert] = field(default_factory=dict)
 
     def prune(self, snap: Snapshot) -> None:
-        for node in [n for n in self.replies if n not in snap.nodes]:
-            del self.replies[node]
+        for held in (self.replies, self.returned, self.unseen, self.given, self.revert):
+            for node in [n for n in held if n not in snap.nodes]:
+                del held[node]
+
+    def give_back(self, node: NodeId, text: str, why: str) -> None:
+        """
+        Put ``text`` back in ``node``'s box, ahead of anything typed there
+        since, and say ``why`` over it.
+        """
+        self._give_back(node, ((text, why),))
+
+    def _give_back(self, node: NodeId, back: tuple[tuple[str, str], ...]) -> None:
+        """
+        Put each given-back text in ``node``'s box, in the order they were sent:
+        after any given back earlier and still at the head of the box as it was
+        put there, and ahead of what the operator typed. Add each reason under
+        any still shown. A text equal to one already there is kept as well: it
+        is another message, not given back for the same reason.
+
+        Once the operator has edited the given-back head there is no telling
+        where it ends, so the new texts go in at the top rather than into the
+        middle of what they wrote.
+        """
+        draft = self.replies.get(node, "")
+        texts = [text for text, _ in back]
+        head = self.given.get(node)
+        if head is not None and (draft == head or draft.startswith(head + "\n\n")):
+            texts.insert(0, head)
+            draft = draft[len(head) :].removeprefix("\n\n")
+        self.given[node] = "\n\n".join(texts)
+        self.replies[node] = "\n\n".join(texts + ([draft] if draft.strip() else []))
+        said = self.returned.get(node)
+        self.returned[node] = "\n".join(([said] if said else []) + [why for _, why in back])
+        self.unseen[node] = set(BOXES)
+
+    def first_sight(self, node: NodeId, box: str) -> bool:
+        """
+        Whether ``box`` is drawing ``node`` for the first time since text was
+        given back to it, and so must reload and must not send this frame.
+        """
+        waiting = self.unseen.get(node)
+        if waiting is None or box not in waiting:
+            return False
+        waiting.discard(box)
+        if not waiting:
+            del self.unseen[node]
+        return True
+
+    def sent(self, node: NodeId) -> None:
+        """
+        ``node``'s box was sent: empty it, drop what was said about what came
+        back, and put the caret back -- a send deactivates the box (ImGui clears
+        the active id on validate), and a reply is rarely the last thing said to
+        a session that is still running.
+        """
+        self.replies[node] = ""
+        self.returned.pop(node, None)
+        self.given.pop(node, None)
+        self.unseen.pop(node, None)
+        self.focus_reply = True
+
+    def settle(self, snap: Snapshot) -> None:
+        """
+        Take what every root's transcript has given back and nothing has taken
+        into its box. O(roots) a frame: two counts are read before any lock is.
+
+        The transcript keeps what has been taken (``Transcript.take_given_back``)
+        and not this: a resume that replaces a live run takes the old run's onto
+        its own transcript (``Transcript.carry_given_back``), and whichever of
+        the two reads a prompt first is the only one that gets it.
+        """
+        for node, record in snap.nodes.items():
+            if node[1] is not None:
+                continue
+            transcript = record.transcript
+            if transcript.given_back_count <= transcript.given_taken:
+                continue
+            back = transcript.take_given_back()
+            if back:
+                self._give_back(node, tuple((each.text, each.why) for each in back))
 
 
 @dataclass(frozen=True)
@@ -62,6 +166,76 @@ def wants_send(submitted: bool, clicked: bool, draft: str) -> bool:
     of only newlines is exactly what a box bound to Enter accumulates.
     """
     return (submitted or clicked) and bool(draft.strip())
+
+
+# The composers that write ``ComposeState.replies``: SESSION's and the inbox's.
+SESSION_BOX = "session"
+INBOX_BOX = "inbox"
+BOXES = (SESSION_BOX, INBOX_BOX)
+
+
+def said_why(state: ComposeState, node: NodeId) -> None:
+    """
+    Why the text in ``node``'s box came back, over the box, until it is sent.
+    """
+    came_back = state.returned.get(node)
+    if came_back is not None:
+        imgui.text_colored(P.danger.vec4, came_back)
+
+
+def reply_box(
+    state: ComposeState,
+    node: NodeId,
+    box: str,
+    size: imgui.ImVec2,
+    *,
+    wrap: bool,
+) -> tuple[bool, str, bool]:
+    """
+    ``node``'s draft in ``box``, stored back every frame. Returns whether
+    Ctrl+Enter was pressed, the draft, and whether text came back since
+    ``box`` last drew this node -- a frame that is the first to show
+    given-back text sends nothing, or it would go before the operator saw it.
+
+    **One box per node** (``push_id``): selection moves without a click on
+    the box -- a key, a jump from the inbox -- and a box with one id for every
+    node would stay active across the move and hand one node's text to the
+    next one's draft.
+
+    **Escape.** ImGui reverts an active box to the text it held when the caret
+    entered and hands that back. In the inbox's box Escape never changes the
+    draft. In SESSION's it reverts what was typed, and text that came back
+    since the caret entered counts as already there: it is the operator's
+    message, not their edit, and a DROPPED one is in this box and nowhere else
+    (``widgets.multiline_input``'s ``revert``).
+
+    Stored every frame, not on a change flag: under ``CTRL_ENTER_SUBMITS`` the
+    returned bool reports submission, so there is no per-keystroke signal to
+    gate on.
+    """
+    if state.focus_reply:
+        imgui.set_keyboard_focus_here()
+        state.focus_reply = False
+    fresh = state.first_sight(node, box)
+    held = state.replies.get(node, "")
+    reverts = box == SESSION_BOX
+    imgui.push_id(f"{node[0]}:{node[1]}")
+    try:
+        submitted, draft = widgets.multiline_input(
+            "##reply",
+            held,
+            size,
+            wrap=wrap,
+            flags=int(imgui.InputTextFlags_.allow_tab_input) | widgets.CTRL_ENTER_SUBMITS,
+            reload=fresh,
+            revert=state.revert.setdefault(node, widgets.Revert()) if reverts else None,
+        )
+    finally:
+        imgui.pop_id()
+    if not reverts and imgui.is_key_pressed(imgui.Key.escape):
+        draft = held
+    state.replies[node] = draft
+    return submitted, draft, fresh
 
 
 def draw_conversation(
@@ -119,54 +293,77 @@ def draw_conversation(
             imgui.text_disabled(closed)
             return
 
-        waiting = record.state is AgentState.AWAITING_INPUT
-        if waiting:
+        if record.state.is_terminal:
+            imgui.text_disabled(f"session {record.state.value} - it can no longer be messaged")
+        elif record.transcript.turn_opened_by() is SegmentKind.NOTICE:
+            # A turn pptmstr's own notice opened is running. The Outbox holds the
+            # operator's prompt until that turn's result (sb-4, ``driver.Outbox``),
+            # then hands it over at rest, where it opens a turn of its own. Checked
+            # ahead of the state: ``AgentSession.notify`` moves no state, so a card
+            # can still read waiting or supervising while the notice is answered.
+            imgui.text_disabled(
+                f"{record.state.value} - pptmstr's own notice is being answered; a message "
+                "sent now is held until that turn ends, then gets a turn of its own"
+            )
+        elif record.state is AgentState.AWAITING_INPUT:
             imgui.text_colored(P.state_awaiting_input.vec4, "this session is waiting for you")
         elif record.state is AgentState.SUPERVISING:
-            # Measured, not assumed: a prompt sent while sub-agents are running is
-            # dispatched as its own turn and answered without waiting for the fan-out
-            # (scripts/verify_lead_turn_via_agent_session.py, ANSWERED-IN-WAIT-LOOP).
-            # This line used to say the message would be read after the turn, which was
-            # the operator's only information about a capability they already had.
+            # The lead's own turn has ended, so a prompt sent now is handed between
+            # turns: it is dispatched as its own turn and answered without waiting
+            # for the fan-out (scripts/verify_lead_turn_via_agent_session.py,
+            # ANSWERED-IN-WAIT-LOOP, 2026-08-22). The 2.1.300 joining below is
+            # about a prompt handed while a turn is under way, which this is not.
             imgui.text_colored(
                 P.state_supervising.vec4,
                 "supervising its sub-agents - a message will be read now, not after them",
             )
-        elif record.state.is_terminal:
-            imgui.text_disabled(f"session {record.state.value} - it can no longer be messaged")
+        elif record.state is AgentState.SPAWNING:
+            # No client yet: the pool answers DROPPED and ``app._send`` gives the
+            # text back with its reason.
+            imgui.text_disabled(
+                f"{record.state.value} - a message sent before the session has "
+                "connected is not delivered and comes back to the box"
+            )
         else:
-            imgui.text_disabled(f"{record.state.value} - a message will be read after this turn")
+            # Mid-turn, in a turn the operator or the CLI itself opened. On CLI
+            # 2.1.300 what follows the hand-over decides it: a prompt handed during
+            # a tool call is attached beside that call's result; one handed during
+            # the turn's last reply runs as a turn of its own (2026-11-30, the A4
+            # "Measured again" paragraph of
+            # planning/2026-11-29-a-session-never-fails-silently.md). Which of the
+            # two comes is not known when it is sent. A notice of pptmstr's held
+            # behind this turn holds the prompt too (``Outbox.admit``), which this
+            # cannot see; its receipt says queued.
+            imgui.text_disabled(
+                f"{record.state.value} - a message sent now joins this turn beside the "
+                "next tool result if the model calls another tool; otherwise, or if a "
+                "notice of pptmstr's is waiting to go first, it gets a turn of its own"
+            )
 
         imgui.spacing()
-        draft = state.replies.get(selected, "")
-        if state.focus_reply:
-            imgui.set_keyboard_focus_here()
-            state.focus_reply = False
+        said_why(state, selected)
 
         disabled = record.state.is_terminal
         if disabled:
             imgui.begin_disabled()
-        submitted, draft = widgets.multiline_input(
-            "##reply",
-            draft,
+        submitted, draft, fresh = reply_box(
+            state,
+            selected,
+            SESSION_BOX,
             # As wide as the log's text, from where the box starts to its right edge.
             imgui.ImVec2(right - imgui.get_cursor_screen_pos().x, 80),
             wrap=wrap,
-            flags=int(imgui.InputTextFlags_.allow_tab_input) | widgets.CTRL_ENTER_SUBMITS,
         )
-        # Stored every frame, not on a change flag: under CTRL_ENTER_SUBMITS the
-        # returned bool reports submission, so there is no per-keystroke signal to
-        # gate on.
-        state.replies[selected] = draft
         imgui.text_disabled("Ctrl+Enter sends, Enter for a new line")
 
         if wants_send(submitted, imgui.button("send"), draft):
-            send(selected, draft.strip())
-            state.replies[selected] = ""
-            # Sending deactivates the box (ImGui clears the active id on validate), and
-            # a reply is rarely the last thing said to a session that is still running.
-            # Put the caret back.
-            state.focus_reply = True
+            if fresh:
+                # Held: the text that came back is on screen from this frame.
+                # Validating deactivated the box, so the caret goes back.
+                state.focus_reply = True
+            else:
+                send(selected, draft.strip())
+                state.sent(selected)
         if disabled:
             imgui.end_disabled()
 

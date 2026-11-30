@@ -35,7 +35,7 @@ from typing import assert_never
 
 from .gate.policy import Policy
 from .grant import Grant
-from .model import EFFORT_LEVELS, Effort
+from .model import EFFORT_LEVELS, MAX_DECISION_OPTIONS, MIN_DECISION_OPTIONS, Effort
 
 # Tool names every role gets regardless of what else it is allowed, because they
 # are how a role participates in the team at all. A worker without read_inbox
@@ -307,52 +307,113 @@ def _wrapped(text: str, width: int = 80) -> list[str]:
 # index: that part of the record's recommendation is superseded
 # (planning/2026-11-25-an-unattended-session-has-memory-it-can-write.md). The
 # coordinator is reached by the link and not named as a role, which no briefing
-# does (planning/2026-11-24-a-lead-proposes-a-session.md, S17).
+# does (planning/2026-11-24-a-lead-proposes-a-session.md, S17). The link is offered
+# on a condition: every lead is offered the peer tools, solo or team, but most hold
+# no link, and a worker never does, since links join leads.
 UNATTENDED_MEMORY_LINES = [
     "",
     "Claude Code's auto memory is off for this session and is not yours to write.",
     "Keep a lesson worth keeping in a note file inside the directory this session",
-    "was launched in, where you can re-read it later, or send it over a link this",
-    "session holds to the session at its other end. Nothing you write is loaded",
-    "into another session's prompt on its own.",
+    "was launched in, where you can re-read it later, or, if you hold a link to",
+    "another session, send it over that link to the session at its other end.",
+    "Nothing you write is loaded into another session's prompt on its own.",
 ]
 
 
-def _unattended_lines(policy: Policy, contained: bool = False, spawns: bool = True) -> list[str]:
+def runs_unattended(policy: Policy, interactive: bool = True) -> bool:
     """
-    What is true of a team nobody is watching, in the words every role is given.
+    Whether nobody answers this session's approvals, decisions and commands: it
+    runs ``AUTONOMOUS``, or no operator is attached to it.
 
-    One block shared by the lead and the workers rather than a paragraph in each,
-    because these are facts about the session and not instructions to a role. Two
-    copies would be two chances to disagree about what the mode grants, and a lead
-    and a worker holding different beliefs about whether a write outside the
-    directory lands is an expensive disagreement to diagnose from the transcript.
+    The one definition, read by the briefings here and by the driver's gate
+    (``driver.AgentSession._unattended``), so a session the gate answers for
+    nobody is a session told so. ``interactive`` is the driver's attribute of
+    that name, fixed when the session is built and so known when its prompts
+    are; a change of mode is a restart, which rebuilds them.
+    """
+    return policy is Policy.AUTONOMOUS or not interactive
 
-    Empty under ``STRICT``, which is what keeps every existing session's prompt
-    byte-identical rather than merely equivalent.
 
-    A ``match`` with ``assert_never`` rather than a truth test on the policy: a
-    third mode added to ``Policy`` and not described here would otherwise ship as a
-    mode whose agents are told an operator is reading, which is the belief that
-    makes an agent wait.
+def _unattended_rule_lines(policy: Policy) -> list[str]:
+    """
+    What every unattended session is told about acting without the operator,
+    solo or team, lead or worker, in one text (the operator on dq-56a9f1f7f574:
+    "they all get the same brief", and "I wonder if this is more about autonomy
+    rather than team structure"). It names no team, board or worker, because a
+    solo session has none; what a team adds is ``_unattended_lines``'.
+
+    What the session settles is bounded in the going-ahead skill's own clauses
+    (already approved, inside the worktree, undoable), and everything else is
+    asked: an unbounded grant here is read as approving a lead's own new
+    behaviour, which is risk 3 of planning/2026-11-30-decisions-reach-the-
+    operator.md C.4, and a second wording of the skill's rule is risk 15. The
+    ``if_unanswered`` rule is said here and not in the skill: only an
+    unattended session's default is what happens, and a worker raises too but
+    reads this block and not the skill. That a wait is a hold is the going-ahead
+    paragraph's, which every session reads, and is not said twice.
+
+    Two sentences are ``AUTONOMOUS``'s alone. That nobody watching is the
+    operator's choice is false of a session with no operator attached, whose
+    gate denies with "no operator is attached" rather than by choice; and an
+    operator writing in the conversation is a pane a headless session lacks.
+
+    Empty for an attended session, which keeps its prompt byte-identical.
+    """
+    autonomous = policy is Policy.AUTONOMOUS
+    chosen = (
+        "This session parks nothing at a person, and that is a choice the operator "
+        "made rather than an accident of how the session was started. "
+        if autonomous
+        else ""
+    )
+    conversation = (
+        " It does not mean nobody is in the conversation: when the operator writes to "
+        "you, scope and priority are theirs, so ask in your reply."
+        if autonomous
+        else ""
+    )
+    return [
+        "",
+        "## This session runs unattended",
+        "",
+        *_wrapped(
+            chosen + "What is yours to settle is how to do work that is already approved, "
+            "inside your worktree, in a way that can be undone: settle it, record the "
+            "decision and the reason where the next reader will meet it, such as wherever "
+            "this tree records decisions, and carry on. Anything else, new behaviour "
+            "above all, is asked at once with `raise_decision`, and the work that waits "
+            "on it waits while the rest goes on. Nobody may be at the pane to answer it: "
+            "what you write in `if_unanswered` is then what happens, so write what you "
+            "will do, and make it something that is yours to settle. A decision the "
+            "operator alone can take has no honest `if_unanswered` but this: it stays "
+            "blocked, and nothing is done in its place."
+        ),
+        "",
+        *_wrapped(
+            "Unattended means nobody answers this session's decision and command rows in "
+            f"the pane.{conversation} What goes ahead without an answer, and what does "
+            f"not, is the `{GOING_AHEAD_SKILL}` skill's rule."
+        ),
+    ]
+
+
+def _unattended_environment_lines(policy: Policy, contained: bool) -> list[str]:
+    """
+    What bounds an unattended session, solo or team: the sandbox, under
+    ``AUTONOMOUS``, and that Claude Code's auto memory is off. Neither is about a
+    team. The memory follows ``runs_unattended``, as ``driver.AUTO_MEMORY_OFF``
+    does; the sandbox is ``AUTONOMOUS``'s alone, since it is the rung that
+    requires containment (``driver.UncontainedAutonomy``) and nothing sandboxes a
+    STRICT or PERMISSIVE session.
 
     ``contained`` changes one sentence: what to do with a step the sandbox
-    denies. Where the session has ``request_command`` the step is asked for
-    (``_command_lines`` says how); where it does not, the step is recorded as
-    blocked, and the tool is not named.
+    denies. Where the session has ``request_command`` the step is asked for, and
+    the sentence points at ``_command_lines``, which every prompt that holds
+    this block and the tool says next, solo or team; where it does not, it is
+    recorded as blocked and the tool is not named.
 
-    ``spawns`` is False for a lead whose sub-agent cap is 0, and drops the
-    paragraph about a spawn refused at the cap: that session's every spawn is
-    refused and none later succeeds. It has no workers, so the block it is
-    given differing from theirs is no disagreement.
+    Called only for a session ``runs_unattended`` holds of; the caller checks.
     """
-    capacity = [
-        "",
-        "`subagent_cap` bounds how many agents run at once. A spawn refused at the cap",
-        "is an answer about capacity rather than about the call — the same spawn",
-        "succeeds once a running agent finishes, and `depends_on` is where an ordering",
-        "belongs when the alternative is holding an agent open to express it.",
-    ]
     if contained:
         denied = [
             "readable. The work is otherwise bounded to that directory, and a step",
@@ -366,39 +427,10 @@ def _unattended_lines(policy: Policy, contained: bool = False, spawns: bool = Tr
             "needed, rather than to attempt another way.",
         ]
     match policy:
-        # ``PERMISSIVE`` is not an unattended session and says nothing here. Writes,
-        # spawns and messages all still park at a person under it, so an agent told
-        # "this session parks nothing at a person" would be told something false --
-        # and it is the belief that makes an agent stop waiting, which is the one
-        # place a wrong word here is expensive. Returning the empty block also keeps
-        # its prompt byte-identical to ``STRICT``'s, which is the right claim: the
-        # rung changes which of its own calls stop, not who is reading.
         case Policy.STRICT | Policy.PERMISSIVE:
-            return []
+            return list(UNATTENDED_MEMORY_LINES)
         case Policy.AUTONOMOUS:
             return [
-                "",
-                "## This session runs unattended",
-                "",
-                "This session parks nothing at a person, and that is a choice the operator",
-                "made rather than an accident of how the session was started. Anything you",
-                "would have asked an operator is the team's to settle: settle it, record the",
-                "decision and the reason where the next reader will meet it — the task's",
-                "detail on the board, a concern to the agent it affects, or wherever this",
-                "tree records decisions — and carry on. A question raised and left is work",
-                "stopped rather than work paused. `raise_decision` is still there, and",
-                "nobody may be at the pane to answer it: what you write in `if_unanswered`",
-                "is then what happens, so write what you will do and do it.",
-                "",
-                "Unattended means nobody answers this session's decision and command rows in",
-                "the pane. It does not mean nobody is in the conversation: when the operator",
-                "writes to you, scope and priority are theirs, so ask in your reply. Settle",
-                "on your own what would otherwise sit stopped, and nothing more.",
-                "",
-                "The premises this session was launched with are the whole of what the",
-                "operator said. They were written before the work began and nothing is added",
-                "to them while it runs, so where they are silent the team decides, and where",
-                "they disagree with the tree the tree is the evidence.",
                 "",
                 *_wrapped(
                     "Writes outside the directory this session was launched in are denied, "
@@ -411,7 +443,98 @@ def _unattended_lines(policy: Policy, contained: bool = False, spawns: bool = Tr
                 "are performed by the CLI process outside it — so documentation is still",
                 *denied,
                 *UNATTENDED_MEMORY_LINES,
-                *(capacity if spawns else []),
+            ]
+    assert_never(policy)
+
+
+def _unattended_lines(
+    policy: Policy, contained: bool = False, spawns: bool = True, interactive: bool = True
+) -> list[str]:
+    """
+    What is true of a team nobody is answering, in the words every role is given:
+    ``_unattended_rule_lines``, which a solo session reads too, then what a team
+    adds to them.
+
+    One block shared by the lead and the workers rather than a paragraph in each,
+    because these are facts about the session and not instructions to a role. Two
+    copies would be two chances to disagree about what the mode grants, and a lead
+    and a worker holding different beliefs about whether a write outside the
+    directory lands is an expensive disagreement to diagnose from the transcript.
+
+    Empty when ``runs_unattended`` is False, which is what keeps every attended
+    session's prompt byte-identical rather than merely equivalent. The sandbox
+    and memory paragraphs are ``_unattended_environment_lines``', and the
+    capacity paragraph ``_capacity_lines``', which a solo session reads too; a
+    team's capacity paragraph adds the board's ``depends_on``.
+
+    ``contained`` is ``_unattended_environment_lines``', whose denied-step
+    sentence points at ``_command_lines``, the section after this block.
+
+    ``spawns`` is False for a lead whose sub-agent cap is 0, and drops the
+    paragraph about a spawn refused at the cap: that session's every spawn is
+    refused and none later succeeds. It has no workers, so the block it is
+    given differing from theirs is no disagreement.
+    """
+    if not runs_unattended(policy, interactive):
+        return []
+    team = [
+        *_unattended_rule_lines(policy),
+        "",
+        *_wrapped(
+            "On a team, a task's work is no exception: being on the board does not "
+            "approve it. A decision may also be recorded in the task's detail on the "
+            "board or in a concern to the agent it affects. The lead loads the skill, "
+            "and a worker's bound is the task it claimed."
+        ),
+        "",
+        "The premises this session was launched with are the whole of what the",
+        "operator said. They were written before the work began and nothing is added",
+        "to them while it runs, so where they are silent the team settles what is",
+        "its to settle and asks the rest, and where they disagree with the tree the",
+        "tree is the evidence.",
+    ]
+    return [
+        *team,
+        *_unattended_environment_lines(policy, contained),
+        *_capacity_lines(policy, spawns, team=True),
+    ]
+
+
+def _capacity_lines(policy: Policy, spawns: bool, team: bool = False) -> list[str]:
+    """
+    What a spawn refused at ``subagent_cap`` means, for an unattended session
+    solo or team: the driver refuses an ``Agent`` call at the cap for every
+    session (``AgentSession._gate_tool_use``, ahead of ``classify``), so the
+    paragraph is not about a team. Its last clause is: ``depends_on`` is a
+    board's, and is said only where ``team`` is.
+
+    ``AUTONOMOUS``'s alone. ``PERMISSIVE`` and ``STRICT`` reach the unattended
+    block only with no operator attached, where writes, spawns and messages
+    all still go to the gate, which denies what it would have parked, so the
+    cap as the volume control is not said. ``spawns`` is False at cap 0, where
+    every spawn is refused and none later succeeds.
+
+    Called only for a session ``runs_unattended`` holds of; the caller checks.
+    """
+    match policy:
+        case Policy.STRICT | Policy.PERMISSIVE:
+            return []
+        case Policy.AUTONOMOUS:
+            if not spawns:
+                return []
+            ordering = (
+                [
+                    "succeeds once a running agent finishes, and `depends_on` is where an ordering",
+                    "belongs when the alternative is holding an agent open to express it.",
+                ]
+                if team
+                else ["succeeds once a running agent finishes."]
+            )
+            return [
+                "",
+                "`subagent_cap` bounds how many agents run at once. A spawn refused at the cap",
+                "is an answer about capacity rather than about the call — the same spawn",
+                *ordering,
             ]
     assert_never(policy)
 
@@ -494,7 +617,15 @@ def _command_lines(contained: bool, grants: Sequence[Grant] = ()) -> list[str]:
     wait, and says what to do when the work ends first: the step is still
     blocked, and the result says so.
 
-    One block for the lead and the workers, on ``_unattended_lines``' grounds.
+    One block for the lead, the workers and a contained solo session, which
+    holds the tool too (``bus.offered_tools``), on ``_unattended_lines``'
+    grounds, so it names no team and says of an end only what holds for every
+    one of them: nothing interrupts a turn
+    for it (the shell holds a wake while its session is mid-turn,
+    ``app._send_wakes``, and a worker is never woken). That the lead is woken
+    once its turn ends is said in the lead's own lines
+    (``_lead_command_lines``), and does not license waiting: the instruction
+    not to end a turn for it is D4's, and holds for a lead that would be woken.
 
     **Git is in this block because the sandbox is the reason it fails.** It is
     not excluded from containment, by decision (2026-09-03 §8b.5: excluding it
@@ -532,12 +663,13 @@ def _command_lines(contained: bool, grants: Sequence[Grant] = ()) -> list[str]:
         "",
         "**Ask, then carry on.** The call returns an id at once. Go on with the work",
         "that does not need the command. Do not end your turn to wait for it, and do",
-        "not call `read_commands` in a loop. Nothing tells you when a command ends, so",
-        "call `read_commands(command_id)` when you reach the work that needs it, and",
-        "again before you finish. Do not ask twice for the same thing: a command you",
-        "asked for stays in front of the operator until `read_commands` says it ended.",
-        "If it has not run by the time you finish, the step is blocked — record it as",
-        "blocked in your result, naming the command you asked for and its id.",
+        "not call `read_commands` in a loop. Nothing interrupts a turn when a command",
+        "ends, so call `read_commands(command_id)` when you reach the work that needs",
+        "it, and again before you finish. Do not ask twice for the same thing: a",
+        "command you asked for stays in front of the operator until `read_commands`",
+        "says it ended. If it has not run by the time you finish, the step is blocked",
+        "— record it as blocked in your result, naming the command you asked for and",
+        "its id.",
         "",
         "**Before asking for a build, ask first for what it needs.** Ask for a command",
         "that checks every dependency the build names — `command -v` and `--version`",
@@ -622,6 +754,72 @@ read from ``plugins``, which resolves its directory through importlib.resources 
 would put a disk reader under the store's imports (tests/test_layers.py);
 tests/test_templates.py holds every skill a briefing names to ``plugins.SKILLS``.
 """
+
+GOING_AHEAD_SKILL = "pptmstr:pptmstr-going-ahead"
+"""
+The shipped going-ahead skill as a ``Skill`` call names it, spelled out for
+``WORKTREES_SKILL``'s reason. It holds the narrowed "go ahead" rule
+(planning/2026-11-30-decisions-reach-the-operator.md C.6), which every lead
+loads at the points ``_going_ahead_lines`` names.
+"""
+
+
+def _raise_field_lines(indent: str) -> list[str]:
+    """
+    What ``raise_decision``'s required fields are for, as the lead and a worker
+    are both told it. ``bus.raise_decision`` refuses a raise missing any of them,
+    so a briefing that spelled the call without them would send an agent to a
+    refusal first (tests/test_templates.py holds every spelling, and the
+    required list below, to the schema). ``sources`` is said to be a JSON list
+    because the string ``"[]"`` is refused.
+    """
+    return textwrap.wrap(
+        "The operator reads it without having seen your work, so `situation` says in "
+        "plain words what is going on, `options` are "
+        f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each with its "
+        "consequence for the operator, and `sources` name what it rests on that the "
+        'operator may not have seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. '
+        "`situation`, `question`, `standing`, `options`, `sources` and `if_unanswered` "
+        "are required, and the rest are optional.",
+        80,
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+
+
+def _going_ahead_lines(contained: bool) -> list[str]:
+    """
+    When a lead loads the going-ahead skill: at launch, before every raise or
+    command request, and before every completion of its own (the lead's decision
+    on skill-ahead, recorded in the design record's C.6).
+
+    Every session gets it, identically, in every mode: a team lead, a requested
+    solo lead, and an ordinary solo session, for which it is the whole briefing
+    while attended (the operator on dq-56a9f1f7f574: "they all get the same brief"; S18's
+    revision in planning/2026-11-24-a-lead-proposes-a-session.md). It varies
+    only with ``contained``, below. The rule grants nothing (the skill says
+    so), so what a STRICT or PERMISSIVE lead's gate parks still parks. Under
+    AUTONOMOUS it replaces the shared block's "settle on your own" line, which
+    now points here (risk 15: one wording, not two). It is the lead's and not a
+    worker's to load, because a worker's tools are its role's and a reviewer has
+    no ``Skill``. ``request_command`` is named only where the session's server
+    holds it.
+
+    A session that opens told to wait (``restart_lines`` after a narrowing) is
+    excepted: loading is a call, and the skill opens with what "goes ahead
+    now", so the load line would otherwise read as leave to resume.
+    """
+    asks = "`raise_decision` or `request_command`" if contained else "`raise_decision`"
+    return _wrapped(
+        f"**Load the `{GOING_AHEAD_SKILL}` skill when your session starts or is "
+        f"resumed, before every {asks}, and before every `complete_task` you make.** "
+        "It says what goes ahead while a question to the operator is open, and what "
+        "does not. Except when your session opens by telling you to wait, as a restart "
+        "that narrowed its mode does: that is a hold, so load nothing, make no call and "
+        "let nothing go ahead until the operator writes again."
+    )
 
 
 def _final_check_lines(spawns: bool) -> list[str]:
@@ -712,6 +910,7 @@ def lead_briefing(
     grants: Sequence[Grant] = (),
     from_request: bool = False,
     subagent_cap: int | None = None,
+    interactive: bool = True,
 ) -> str:
     """
     What the lead is told, on top of its ordinary system prompt.
@@ -738,26 +937,60 @@ def lead_briefing(
     (``_own_worktree_lines``).
     A template with no roles is given the requested half and what to check
     before it promises, relays or asks (``_practice_lines``) when it is set, and
-    nothing at all otherwise; every team lead is given the second too. A
-    request's default template is solo, and its check-in (S18) has no other way
-    to reach a requested solo lead; an ordinary solo session produces exactly
-    what the SDK saw before templates existed, and reads how to ask on
-    ``request_session``'s own description.
+    otherwise only the going-ahead paragraph, followed by the unattended rules
+    when nobody answers it and the command section when it is contained, which
+    hold whatever the team; every team lead is given the second too. A request's
+    default template is solo, and its check-in (S18) has no other way to reach a
+    requested solo lead. An ordinary solo session
+    reads how to ask on ``request_session``'s own description.
 
     ``subagent_cap`` is the cap the session's driver enforces
     (``AgentSession.subagent_cap``), stated in the team section
     (``_research_lines``). None says the briefing does not know it. A cap of 0
     leaves out every instruction to start or wait on an agent and says the lead
-    does the work itself.
+    does the work itself. The driver holds a solo session's spawns to it too, so
+    a solo session unattended under ``AUTONOMOUS`` reads what a refusal at it
+    means (``_capacity_lines``) unless the cap is 0.
+
+    ``interactive`` is ``AgentSession.interactive``: whether an operator is
+    attached. With ``policy`` it decides ``runs_unattended``, and an unattended
+    session, solo included, is told what nobody answering means
+    (``_unattended_rule_lines``) and what bounds it, its sandbox and memory
+    (``_unattended_environment_lines``); a team is told what it adds besides
+    (``_unattended_lines``). It defaults to True, the app's every launch.
     """
     if not template.roles:
+        unattended = (
+            [
+                *_unattended_rule_lines(policy),
+                *_unattended_environment_lines(policy, contained),
+                *_capacity_lines(policy, subagent_cap != 0),
+            ]
+            if runs_unattended(policy, interactive)
+            else []
+        )
+        # After the unattended block, as in a team's prompt, so the sandbox
+        # paragraph's "the next section says how" names this one.
+        commands = _command_lines(contained, grants)
         if not from_request:
-            return template.lead_prompt.strip()
+            return "\n".join(
+                [
+                    template.lead_prompt.strip(),
+                    "",
+                    *_going_ahead_lines(contained),
+                    *unattended,
+                    *commands,
+                ]
+            ).strip()
         return "\n".join(
             [
                 template.lead_prompt.strip(),
                 *_session_request_lines(policy, from_request, contained),
                 *_practice_lines(contained),
+                "",
+                *_going_ahead_lines(contained),
+                *unattended,
+                *commands,
             ]
         ).strip()
 
@@ -916,23 +1149,30 @@ def lead_briefing(
         "  pane. It then reads completed and `closed by the operator`, with their",
         "  reason and no result: the work was not done, what waited on it becomes",
         "  claimable, and work still wanted is declared again under a new id.",
-        "- `raise_decision(question, standing, if_unanswered, blocks, evidence,",
-        "  recommendation, reversible)` puts a decision in front of the operator, who",
-        "  answers it in their own pane. Use it for what the operator alone can",
-        "  settle; for what another agent can answer, post a concern. Work continues",
-        "  while it waits — nothing is parked. `if_unanswered` is required, and",
+        "- `raise_decision(situation, question, standing, options, sources,",
+        "  if_unanswered, blocks, evidence, recommendation, reversible)` puts a",
+        "  decision in front of the operator, who answers it in their own pane. Use it",
+        "  for what the operator alone can settle; for what another agent can answer,",
+        "  post a concern. Work continues while it waits — nothing is parked.",
+        *_raise_field_lines("  "),
         "  `blocks` is a list of task ids from the board and nothing else.",
         "  `read_decisions()` lists every decision raised in your session, your",
         "  workers' included, each marked with who raised it;",
         "  `read_decisions(decision_id)` returns that decision with the operator's",
         "  answer in their words. Read a worker's answer there rather than from the",
-        "  worker's account of it. Nothing tells you when an answer arrives, and a",
-        "  decision is withdrawn by the agent that raised it and by no other.",
+        "  worker's account of it. When the operator answers or dismisses a decision",
+        "  of your session, a worker's included, pptmstr wakes you with a message of",
+        "  its own naming it once any turn in progress ends, and when your session is",
+        "  resumed, again for those not yet read. A worker is not woken for its own:",
+        "  the message names who asked, for you to pass on. Do not end a turn to wait",
+        "  for that message; call `read_decisions(decision_id)` when you reach the",
+        "  work that needs the answer. A decision is withdrawn by the agent that",
+        "  raised it and by no other.",
         *_lead_command_lines(contained),
         "- `post_concern(to, subject, body)` sends a message to a role by name, or to",
         "  `lead` for you. `read_inbox()` collects what has been sent to you.",
         *_concern_audience_lines(policy),
-        *_unattended_lines(policy, contained, spawns),
+        *_unattended_lines(policy, contained, spawns, interactive),
         *_command_lines(contained, grants),
         *_link_lines(),
         *_session_request_lines(policy, from_request, contained),
@@ -949,6 +1189,8 @@ def lead_briefing(
         "marks nothing read: each section names the call that hands its items over.",
         "Reconcile what those return before you act. The board is not in it;",
         "`read_board()` is.",
+        "",
+        *_going_ahead_lines(contained),
         "",
         *(
             [
@@ -1662,9 +1904,13 @@ def _lead_command_lines(contained: bool) -> list[str]:
     """
     Who is told what became of a command, as the lead is told it.
 
-    The asker reads its own outcome and nothing interrupts anybody, so a lead
-    that expects to hear waits for news that does not come; what it has is a
-    read of every command asked in its session.
+    An end orders a wake to its asker's session, a worker's to its lead, who
+    is the only one with a turn to wake into (``store.owing._woken``); the
+    shell sends it once any turn in progress ends, and a session that could
+    not be woken then is woken at its next settle for each end not yet read
+    (``store.waking._own_ended``). So the lead is told it is woken, and that
+    the worker is not, which is why passing it on is the lead's. What it reads
+    is still ``read_commands``: the wake names the command and not its outcome.
     """
     if not contained:
         return []
@@ -1673,9 +1919,11 @@ def _lead_command_lines(contained: bool) -> list[str]:
         "  to run a command outside the sandbox; a section below says how. The outcome",
         "  is read by the agent that asked. `read_commands()` lists every command asked",
         "  in your session, your workers' included, each marked with who asked, and",
-        "  `read_commands(command_id)` returns that command with how it ended. You are",
-        "  not told when a worker's command ends, and a command is withdrawn by the",
-        "  agent that asked for it and by no other.",
+        "  `read_commands(command_id)` returns that command with how it ended. When a",
+        "  command ends, a worker's included, you are woken for it as for an answered",
+        "  decision, and on resume again for each end not yet read; a worker is not",
+        "  woken for its own. A command is withdrawn by the agent that asked for it and",
+        "  by no other.",
         "- **A command that runs code from the repository** — a script, `make`, a",
         "  package's scripts, a build, an interpreter on a file — is read before the",
         "  operator runs it: have an agent of your team other than its asker (your",
@@ -1689,14 +1937,20 @@ def _lead_command_lines(contained: bool) -> list[str]:
 
 
 def _worker_command_lines(contained: bool) -> list[str]:
-    """Who is told what became of a command, as a worker is told it."""
+    """
+    Who is told what became of a command, as a worker is told it.
+
+    A worker has no turn to wake into, so its command's end wakes its lead
+    (``store.owing._woken``); it is told so, and still to say the outcome in
+    its result, which outlives the lead's turn.
+    """
     if not contained:
         return []
     return [
         "",
-        "What became of a command you asked for is yours to read; your lead can read",
-        "it and is not told when it ends. Say in your result what you asked for and",
-        "how it ended.",
+        "What became of a command you asked for is yours to read. You are not woken",
+        "when it ends; your lead is, with a message naming it as yours. Say in your",
+        "result what you asked for and how it ended.",
     ]
 
 
@@ -1706,6 +1960,7 @@ def worker_prompt(
     policy: Policy = Policy.STRICT,
     contained: bool = False,
     grants: Sequence[Grant] = (),
+    interactive: bool = True,
 ) -> str:
     """
     A role's own prompt, plus the part every worker needs.
@@ -1748,13 +2003,13 @@ def worker_prompt(
 
     ``contained`` is ``lead_briefing``'s: whether this session has the command
     tools, which a worker is then told how to use in the lead's own words.
-    ``grants`` is ``lead_briefing``'s too.
+    ``grants`` and ``interactive`` are ``lead_briefing``'s too.
     """
     return "\n".join(
         [
             role.prompt.strip(),
             *_brief_lines(brief),
-            *_unattended_lines(policy, contained),
+            *_unattended_lines(policy, contained, interactive=interactive),
             *_command_lines(contained, grants),
             *_worker_command_lines(contained),
             "",
@@ -1795,14 +2050,16 @@ def worker_prompt(
             "do not rewrite it — `amend_task` is for the agent that declared the task",
             "— post a concern to that agent, naming the task.",
             "",
-            "`raise_decision(question, standing, if_unanswered, ...)` puts a decision",
-            "in front of the operator. Use it for what the operator alone can settle",
-            "— a tradeoff the task did not decide, a choice you took and want",
-            "ratified — and post a concern for what another agent can answer. Keep",
-            "working while it waits: nothing is parked and nothing tells you when the",
-            "answer arrives, so call `read_decisions(decision_id)` with the id it",
-            "gave you when you reach the work it blocks. The answer is handed to",
-            "you; your lead can read it and is not told when it arrives.",
+            "`raise_decision(situation, question, standing, options, sources,",
+            "if_unanswered, ...)` puts a decision in front of the operator. Use it for",
+            "what the operator alone can settle — a tradeoff the task did not decide, a",
+            "choice you took and want ratified — and post a concern for what another",
+            "agent can answer.",
+            *_raise_field_lines(""),
+            "Keep working while it waits: nothing is parked, and you are not woken",
+            "when it is answered — your lead is — so call `read_decisions(decision_id)`",
+            "with the id it gave you when you reach the work it blocks. The answer is",
+            "handed to you, and your lead can read it too.",
             "",
             "Take work with `claim_task()`; call `complete_task(task_id, result)` when",
             "it is done, or `release_task(task_id)` if you cannot proceed, so somebody",

@@ -19,7 +19,7 @@ import pytest
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession
 from pptmstr.figures import fences, mermaid, sanitise
-from pptmstr.templates import FEATURE, lead_briefing, worker_prompt
+from pptmstr.templates import FEATURE, SOLO, lead_briefing, worker_prompt
 from pptmstr.ui.typeset import figure_host as host
 from pptmstr.ui.typeset import views
 
@@ -310,9 +310,19 @@ def text() -> str:
     return made
 
 
-def test_a_fresh_solo_session_carries_the_text(text: str) -> None:
-    append, snapshot = _append(AgentSession(Bridge(), task="t"))
-    assert append == text
+def test_a_fresh_solo_session_carries_the_going_ahead_paragraph_then_the_text(
+    text: str,
+) -> None:
+    """
+    A solo session's briefing is the going-ahead paragraph (dq-56a9f1f7f574:
+    "Let's just be consistent. Meaning they all get the same brief."), and the
+    fence text follows it as it follows a team lead's.
+    """
+    session = AgentSession(Bridge(), task="t")
+    append, snapshot = _append(session)
+    briefing = lead_briefing(SOLO, session.policy, session.contained)
+    assert briefing
+    assert append == f"{briefing}\n\n{text}"
     assert snapshot == "omitted"
 
 
@@ -364,11 +374,26 @@ def test_a_resumed_session_carries_the_same_text_as_a_fresh_one(text: str, templ
     assert snapshot is False
 
 
-def test_with_nothing_drawn_a_solo_launch_has_no_append(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_nothing_drawn_a_solo_launch_appends_the_going_ahead_paragraph_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    dq-56a9f1f7f574 ("Let's just be consistent. Meaning they all get the same
+    brief."): with no fence text a solo launch's append is its briefing, the
+    going-ahead paragraph, and never None or an empty custom prompt.
+    """
     monkeypatch.setattr(fences, "session_prompt", lambda **_: "")
-    assert AgentSession(Bridge(), task="t")._system_prompt() is None
+    fresh = AgentSession(Bridge(), task="t")
+    briefing = lead_briefing(SOLO, fresh.policy, fresh.contained)
+    assert briefing
+    assert fresh._system_prompt() == {"type": "preset", "preset": "claude_code", "append": briefing}
     resumed = AgentSession(Bridge(), task="t", resume=RESUMED)._system_prompt()
-    assert resumed == {"type": "custom", "prompt": "", "snapshot": False}
+    assert resumed == {
+        "type": "preset",
+        "preset": "claude_code",
+        "append": briefing,
+        "snapshot": False,
+    }
 
 
 # -- the text is true --------------------------------------------------------------

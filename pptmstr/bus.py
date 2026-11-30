@@ -85,12 +85,13 @@ import asyncio
 import dataclasses
 import enum
 import hashlib
+import json
 import os
 import time
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, assert_never
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
@@ -219,18 +220,23 @@ from .model import (
     AS_OF_SENT,
     BEFORE_RESTART,
     MAX_BLOCKED_TASKS,
+    MAX_DECISION_CONSEQUENCE_CHARS,
+    MAX_DECISION_OPTIONS,
+    MAX_DECISION_SOURCES,
     MAX_DECISION_TEXT_CHARS,
     MAX_DECISION_UNDO_CHARS,
     MAX_ID_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_PROPERTY_CHARS,
     MAX_WITHDRAWAL_REASON_CHARS,
+    MIN_DECISION_OPTIONS,
     Basis,
     ClaimRefusal,
     Concern,
     ConcernId,
     ConnectorHealth,
     Decision,
+    DecisionOption,
     DecisionRefusal,
     MessageStatus,
     NodeId,
@@ -247,11 +253,17 @@ from .model import (
     is_withdrawal_notice,
     kept_provenance,
     normalised_property,
+    options_read,
     property_overrun,
+    reversible_read,
+    sources_named,
+    sources_read,
+    standing_read,
     stated_flag,
     stated_incident,
     stated_provenance,
     stored_as_sent,
+    taken_irreversibly,
     withdrawal_notice_id,
 )
 from .pending import pending
@@ -715,12 +727,10 @@ class InvalidStanding(Exception):
 
 
 def _stated_standing(raw: object) -> Standing:
-    word = str(raw or "").strip().lower().replace("'", "")
-    if word in ("operators", "operator"):
-        return Standing.OPERATORS
-    if word == "taken":
-        return Standing.TAKEN
-    raise InvalidStanding(raw)
+    standing = standing_read(raw)
+    if standing is None:
+        raise InvalidStanding(raw)
+    return standing
 
 
 def _stated_reversible(raw: object) -> tuple[bool | None, str]:
@@ -729,20 +739,12 @@ def _stated_reversible(raw: object) -> tuple[bool | None, str]:
     for "did not say" -- and a sentence for the asker when it said something that
     is neither.
 
-    Three-valued, so not ``model.stated_flag``, which reads an absent flag as
-    False: here False is the statement "this cannot be undone". An unreadable
-    value is not guessed in either direction. It is stored as unstated, which
-    claims nothing, and said back.
+    Read by ``model.reversible_read``, which the approval gate reads too. An
+    unreadable value is stored as unstated, which claims nothing, and said back.
     """
-    if raw is True or raw is False:
-        return raw, ""
-    word = str("" if raw is None else raw).strip().lower()
-    if word in ("true", "yes"):
-        return True, ""
-    if word in ("false", "no"):
-        return False, ""
-    if word in ("", "none", "null", "unstated"):
-        return None, ""
+    reversible, read = reversible_read(raw)
+    if read:
+        return reversible, ""
     return None, (
         f"reversible was not kept: {str(raw)[:80]!r} is neither true nor false, so the "
         f"operator is shown this decision as 'reversible: unstated'."
@@ -775,6 +777,172 @@ def _stated_blocks(raw: object) -> tuple[tuple[TaskId, ...], str | None]:
             f"{MAX_ID_CHARS}. {_BLOCKS_ARE}"
         )
     return ids, None
+
+
+_OPTIONS_ARE = (
+    f"options is a list of {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each "
+    f'{{"choice": ..., "consequence": ...}}: the consequence is what changes for the '
+    f"operator if it is chosen -- what they must do next, what gets built or stays "
+    f"unbuilt, what it costs, what cannot be undone. For a decision you already "
+    f"took, give 'keep it' and 'reverse it', and say the cost of reversing in the "
+    f"second's consequence."
+)
+
+
+def _stated_options(raw: object) -> tuple[tuple[DecisionOption, ...], str | None]:
+    """
+    The options a raise offers, in the order given, or why they are not
+    accepted. Every one is the asker's words and kept as written, as every other
+    text on a decision is; a blank one is refused rather than dropped, since a
+    choice the operator cannot read is not one they can make.
+
+    What is refused is ``model.options_read``'s, which the approval gate reads
+    too; this words the first of it.
+
+    O2 of the design record: a ratification offers two, keep and reverse, so the
+    cost of reversing is written as a consequence. Which words the two use is
+    not checked -- a word filter teaches agents the words -- so the floor is the
+    count, which every decision meets.
+    """
+    read = options_read(raw)
+    if not read.given:
+        return (), f"options is required. {_OPTIONS_ARE}"
+    if read.offered is None:
+        return (), _OPTIONS_ARE
+    count = len(read.offered)
+    if not read.counted:
+        more = (
+            " Put the comparison in a file and name the path in sources."
+            if count > MAX_DECISION_OPTIONS
+            else ""
+        )
+        return (), (
+            f"options has {count} choice{'' if count == 1 else 's'} and needs "
+            f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}.{more} {_OPTIONS_ARE}"
+        )
+    for n, entry in enumerate(read.offered, start=1):
+        if entry.texts is None:
+            return (), f"options[{n}] is not an object. {_OPTIONS_ARE}"
+        for text in entry.texts:
+            if text.fault == "missing":
+                return (), f"options[{n}] has no {text.key}. {_OPTIONS_ARE}"
+            if text.fault == "too long":
+                too_long = _length_refusal(f"options[{n}].{text.key}", text.text, text.limit)
+                assert too_long is not None, "the model's rule is length_refusal's"
+                return (), too_long
+    options = read.options
+    assert options is not None, "every fault options_read finds is worded above"
+    return options, None
+
+
+# Said with an unknown-source refusal only when an entry would be a path but for
+# beginning with a minted id that names nothing the asker can read
+# (``model.SourceNamed.id_shaped_file``): for one that names a real item, "./"
+# would not get it past that item's rule, so it is not advised.
+_DOT_SLASH = 'A file named like an id is given with "./" before it. '
+
+_SOURCES_ARE = (
+    "sources is a list of what this decision rests on that the operator may not "
+    "have seen: message ids (c-...), decision ids (dq-...), command ids (cmd-...), "
+    "task ids on your board, and file paths. Give [] when it rests on nothing the "
+    "operator did not see."
+)
+
+
+def _stated_sources(raw: object, given: bool) -> tuple[tuple[str, ...], str | None]:
+    """
+    The ids and paths a raise names as its sources, each once and in the order
+    given, or why they are not accepted. ``given`` is whether the argument was
+    there at all.
+
+    Follows ``blocks``: a bare string is one entry, and an empty list is the
+    statement "rests on nothing the operator did not see". Unlike ``blocks`` it
+    is required, so omitting it is refused: ``[]`` has to be the asker's claim,
+    and a null or a blank string, which claims nothing, is refused too. What is
+    refused is ``model.sources_read``'s, which the approval gate reads too.
+    """
+    read = sources_read(raw, given)
+    match read.fault:
+        case None:
+            return read.named, None
+        case "missing":
+            return (), f"sources is required. {_SOURCES_ARE}"
+        case "null" | "blank":
+            return (), f"sources is {read.fault}, which states nothing. {_SOURCES_ARE}"
+        case "not a list":
+            return (), f"sources is not a list. {_SOURCES_ARE}"
+        case "not text":
+            return (), f"an entry of sources is not text. {_SOURCES_ARE}"
+        case "too many":
+            return (), (
+                f"sources names {len(read.named)} items and the limit is "
+                f"{MAX_DECISION_SOURCES}. Name the ones the decision rests on directly, "
+                f"or a file that lists them."
+            )
+        case "too long":
+            return (), (
+                f"an entry of sources is {len(read.longest)} characters and the limit is "
+                f"{MAX_ID_CHARS}. {_SOURCES_ARE}"
+            )
+        case "not an id":
+            return (), (
+                f"sources names {', '.join(_said_id(e) for e in read.sentences)}, which is "
+                f"not an id or a path. {_SOURCES_ARE}"
+            )
+        case _:
+            assert_never(read.fault)
+
+
+def _said_id(entry: str) -> str:
+    """An entry as a refusal names it: bare when it is one token, quoted otherwise."""
+    return entry if entry and not any(c.isspace() for c in entry) else json.dumps(entry)
+
+
+def _sources_refusal(snap: Snapshot, me: NodeId, sources: Sequence[str]) -> str | None:
+    """
+    Why ``sources`` is refused, or None when every entry is one ``me`` can
+    read and none is a decision still open.
+
+    Each entry is what ``model.sources_named`` finds it to be for the asker --
+    the rule the decision pane draws sources by too, and one under which "./"
+    or a stray mark after an id does not take it past that id's rule. One it finds unknown is
+    refused, as an unlisted ``blocks`` id is. A path is not checked: the
+    handler's working directory is not the asker's.
+
+    An unknown entry is said before an open decision, and an open one the asker
+    cannot read is unknown: the refusal says nothing about another agent's
+    decisions it could not already read.
+
+    R8: an open decision is refused as a source. It is already in front of the
+    operator, and a second raise would be a second row for one question, with
+    two answers possible.
+    """
+    read = sources_named(snap, me, sources)
+    unknown = [source for source in read if source.kind == "unknown"]
+    still_open = list(
+        dict.fromkeys(
+            source.named
+            for source in read
+            if source.kind == "decision" and snap.decisions[source.named].is_open
+        )
+    )
+    if unknown:
+        return (
+            f"sources names {', '.join(source.entry for source in unknown)}, and nothing "
+            f"you can read answers to {'that id' if len(unknown) == 1 else 'those ids'}. "
+            f"A task is named as read_board shows it, and a path with its directory or "
+            f"its extension. "
+            f"{_DOT_SLASH if any(source.id_shaped_file for source in unknown) else ''}"
+            f"{_SOURCES_ARE}"
+        )
+    if still_open:
+        return (
+            f"sources names {', '.join(still_open)}, which is already in front of the "
+            f"operator and not yet answered. Name its id in your reply instead of "
+            f"raising a copy: the operator answers it once, in its own row, and "
+            f"read_decisions returns that answer to whoever may read it."
+        )
+    return None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -1751,24 +1919,50 @@ READ_PEER_HISTORY = Tool(
 
 
 async def read_links(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    The reader's links, or the one ``channel`` names, with what pptmstr's own
+    records show of the lead at each one's other end (A5 of
+    planning/2026-11-29-a-session-never-fails-silently.md). This is the
+    liveness check a lead has: no ``ping`` asks the peer's model anything, for
+    the reason recorded there.
+    """
+    named = str(args.get("channel") or "").strip() or None
+    if named is not None:
+        bad = channel_refusal(named)
+        if bad is not None:
+            return f"Nothing was read. {bad}"
     if me[1] is not None:
         return _NOT_A_LEAD_READ
     world = await board_world(bridge, me)
     if world is None:
         return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
-    return links_text(world[1], me[0])
+    return links_text(world[1], me[0], now=time.monotonic(), channel=named)
 
 
 READ_LINKS = Tool(
     "read_links",
-    "List the links your session is on, live and closed: for each, the lead at "
-    "its other end and whether that session is running in this window, how many "
-    "of its messages wait for you, the mail the link holds back either way, and "
-    "the questions owed an answer either way, by id. No message's text: "
-    "read_peer_history returns that. Only your own session's links -- a lead "
-    "asked about the links of the sessions it coordinates asks those leads -- "
-    "and only a lead has links. It marks nothing. " + link_rule_text("read_links"),
-    _schema({}),
+    "List the links your session is on, live and closed, or the one channel "
+    "names: for each, the lead at its other end and what pptmstr's own records "
+    "show of it -- whether its session is running in this window and in what "
+    "state since when, or how it stopped; when it was last active; what became "
+    "of the wake ordered for it on the link; and whether it is unhealthy -- "
+    "then how many of its messages wait for you, the mail the link holds back "
+    "either way, and the questions owed an answer either way, by id. Nothing in "
+    "it comes from that lead's model. No message's text: read_peer_history "
+    "returns that. Only your own session's links -- a lead asked about the "
+    "links of the sessions it coordinates asks those leads -- and only a lead "
+    "has links. It marks nothing. " + link_rule_text("read_links"),
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": (
+                    "A link's name, without the '#', to list only that link. "
+                    "Omit it to list every link."
+                ),
+            }
+        }
+    ),
     read_links,
 )
 
@@ -1795,7 +1989,8 @@ async def read_pending(session: Team, bridge: Bridge, me: NodeId, args: dict[str
     if world is None:
         return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
     _, snap = world
-    return pending_text(snap, pending(snap, me[0], time.monotonic()))
+    now = time.monotonic()
+    return pending_text(snap, pending(snap, me[0], now), now=now)
 
 
 READ_PENDING = Tool(
@@ -3089,7 +3284,9 @@ RELEASE_TASK = Tool(
     "resumed -- and is not running. read_board says so on such a row, and the "
     "release puts it back for another agent to claim; nobody else's claim can be "
     "released for them.",
-    {"task_id": str},
+    # Written out as the SDK expands ``{"task_id": str}``, so what is announced
+    # is unchanged and every schema is JSON (``tool_digest``).
+    _schema({"task_id": {"type": "string"}}, ("task_id",)),
     release_task,
 )
 
@@ -3198,8 +3395,14 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     refused = "The decision was NOT raised."
     texts = {
         name: str(args.get(name) or "")
-        for name in ("question", "if_unanswered", "evidence", "recommendation")
+        for name in ("situation", "question", "if_unanswered", "evidence", "recommendation")
     }
+    if not texts["situation"].strip():
+        return (
+            f"{refused} situation is what this is about, for an operator who saw "
+            f"none of it: what was being done, what happened, and why it reaches "
+            f"them now, with what each id names. You gave none."
+        )
     if not texts["question"].strip():
         return (
             f"{refused} question is what you are asking the operator to decide, "
@@ -3232,6 +3435,18 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     except InvalidStanding as bad:
         return f"{refused} {bad}"
     reversible, unkept = _stated_reversible(args.get("reversible"))
+    if taken_irreversibly(standing, reversible):
+        return (
+            f"{refused} A decision that cannot be undone cannot be ratified after "
+            f"the fact: raise it as 'operators' and wait for the answer before "
+            f"acting on it."
+        )
+    options, unoffered = _stated_options(args.get("options"))
+    if unoffered is not None:
+        return f"{refused} {unoffered}"
+    sources, unsourced = _stated_sources(args.get("sources"), "sources" in args)
+    if unsourced is not None:
+        return f"{refused} {unsourced}"
     # Optional, and kept only with something in it: a blank undo is no undo, and
     # a decision filed reversible without one is filed and said to be claimed.
     undo = str(args.get("undo") or "")
@@ -3251,6 +3466,23 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
         unnamed = channel_refusal(channel)
         if unnamed is not None:
             return f"{refused} {unnamed}"
+    if sources:
+        # Checked here against one read of the store, and not in the arm, which
+        # holds no reply sentence to name an entry with. The read and the raise
+        # are two steps: a decision answered between them is refused as open
+        # once, and the retry passes. No id is removed from the store, so none
+        # is accepted that the arm would not find.
+        world = await board_world(bridge, me)
+        if world is None:
+            return (
+                f"{refused} Its sources were not checked: {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+            )
+        _, snap = world
+        unread = _sources_refusal(snap, me, sources)
+        if unread is not None:
+            return f"{refused} {unread}"
+        # Filed as what each names: "./dq-<id>." is that decision, listed once.
+        sources = tuple(dict.fromkeys(source.named for source in sources_named(snap, me, sources)))
 
     # Minted here and never read from the arguments: the store refuses an id
     # it already holds and cannot tell a minted one from one an agent chose,
@@ -3276,6 +3508,9 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
                 reversible=reversible,
                 raised_at=at,
                 undo=undo if undo.strip() else None,
+                situation=texts["situation"],
+                options=options,
+                sources=sources,
             ),
             request_id=request_id,
             at=at,
@@ -3329,7 +3564,11 @@ RAISE_DECISION = Tool(
     "another agent can answer, post a concern instead. The answer is handed to "
     "you, the agent that asked, when you call read_decisions with the id this "
     "returns, in the operator's words; your session's lead can read it too, and "
-    "no other agent can. It is a question and not a document: each text is at "
+    "no other agent can. The operator reads it without having seen your work: "
+    "situation says what is going on, options what each choice changes for them, "
+    "and sources what it rests on that they did not see. A decision already in "
+    "front of the operator is named by its id in your reply, never raised again. "
+    "It is a question and not a document: each text is at "
     f"most {MAX_DECISION_TEXT_CHARS} characters, so put the long form in a file "
     f"and name its path. You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
@@ -3341,9 +3580,57 @@ RAISE_DECISION = Tool(
     "wherever send_to_peer would be; its answer still waits on nothing.",
     _schema(
         {
+            "situation": {
+                "type": "string",
+                "description": (
+                    "What this is about, for an operator who saw none of it: what "
+                    "was being done, what happened, and why it reaches the operator "
+                    "now. Name what each id is. Shown first, above the question."
+                ),
+            },
             "question": {
                 "type": "string",
                 "description": "What you are asking the operator to decide.",
+            },
+            "options": {
+                # No type, count, entry type or entry ``required``: the server
+                # checks a call against this before the handler, and its
+                # sentences ("[] is too short", "None is not of type ...") do not
+                # name the field. The handler refuses each of those naming it
+                # (``_stated_options``), JSON text included.
+                "items": {
+                    "properties": {
+                        "choice": {"description": "The choice, in a few words."},
+                        "consequence": {
+                            "description": "What changes for the operator if it is chosen."
+                        },
+                    },
+                },
+                "description": (
+                    f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each "
+                    "{choice, consequence}. consequence is what changes for the "
+                    "operator if it is chosen: what they must do next, what gets "
+                    "built or stays unbuilt, what it costs, what cannot be undone; "
+                    f"at most {MAX_DECISION_CONSEQUENCE_CHARS} characters. For "
+                    "'taken', give 'keep it' and 'reverse it', and say the cost of "
+                    "reversing in the second's consequence. More than "
+                    f"{MAX_DECISION_OPTIONS} is a comparison: put it in a file and "
+                    "name the path in sources."
+                ),
+            },
+            "sources": {
+                # No type and no entry type, for ``options``' reason: the handler
+                # names what is wrong (``_stated_sources``), a null included.
+                "description": (
+                    "What this rests on that the operator may not have seen: "
+                    "message ids (c-...), decision ids (dq-...), command ids "
+                    "(cmd-...), task ids on your board, and file paths. Ids only, "
+                    f"at most {MAX_DECISION_SOURCES}; each id is checked against "
+                    "what you can read, and a path is named and not checked. A "
+                    "decision still open is refused: name it in your reply "
+                    "instead. Required: give [] when it rests on nothing the "
+                    "operator did not see; null or a blank string is refused."
+                ),
             },
             "channel": {
                 "type": "string",
@@ -3359,7 +3646,9 @@ RAISE_DECISION = Tool(
                 "description": (
                     "'operators' if nobody has decided and what this blocks is "
                     "waiting for the answer; 'taken' if you already decided, "
-                    "went on, and are asking the operator to ratify it."
+                    "went on, and are asking the operator to ratify it. 'taken' "
+                    "with reversible false is refused: what cannot be undone is "
+                    "asked before it is done."
                 ),
             },
             "if_unanswered": {
@@ -3418,7 +3707,7 @@ RAISE_DECISION = Tool(
                 ),
             },
         },
-        required=("question", "standing", "if_unanswered"),
+        required=("situation", "question", "standing", "if_unanswered", "options", "sources"),
     ),
     raise_decision,
 )
@@ -5013,17 +5302,55 @@ def build_server(
     bridge = session.bridge
     # The session's own answer and no default: a session object that cannot say
     # whether it is contained raises here and is offered nothing.
-    commands: list[Tool[Team]] = []
-    if session.contained:
-        for spec in command_tools:
-            if spec.name != GRANTED_TOOL:
-                commands.append(spec)
-            elif armed:
-                commands.append(_armed_with(spec, armed))
-    offered = (*TOOLS, *commands)
+    offered = [
+        _armed_with(spec, armed) if spec.name == GRANTED_TOOL else spec
+        for spec in served(session.contained, command_tools, bool(armed))
+    ]
     return create_sdk_mcp_server(
         SERVER_NAME, "1.0.0", [_registered(spec, session, bridge) for spec in offered]
     )
+
+
+def served(
+    contained: bool, command_tools: Sequence[Tool[Any]], granted: bool
+) -> tuple[Tool[Any], ...]:
+    """
+    The tools one session's server registers, as written (``build_server``
+    arms ``run_granted`` on top): ``TOOLS``, then ``command_tools`` for a
+    contained session, ``run_granted`` among them only when ``granted``.
+    ``offered_tools`` is the same set by qualified name.
+    """
+    if not contained:
+        return TOOLS
+    return (*TOOLS, *(spec for spec in command_tools if spec.name != GRANTED_TOOL or granted))
+
+
+def tool_digest(spec: Tool[Any]) -> str:
+    """
+    One tool's definition as the model is handed it -- name, description and
+    input schema -- as a SHA-256 hex digest. The schema is serialised with
+    sorted keys, so the order a dict was written in is not a change.
+    """
+    text = json.dumps(
+        {"name": spec.name, "description": spec.description, "schema": spec.schema},
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def tools_fingerprint(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, str]:
+    """
+    Every tool pptmstr defines, by name, to its ``tool_digest``: ``TOOLS`` as
+    the module holds it at the call, then ``command_tools`` (the caller hands
+    ``commandbus.TOOLS``, for ``build_server``'s reason).
+
+    Per tool and not one hash, so a resume can name the tools that changed
+    (``driver.tools_change_notice``). Over every tool defined and not only the
+    ones a session is served, so a session whose containment or grants moved
+    between runs is not told its tools changed when only its offer did.
+    """
+    return {spec.name: tool_digest(spec) for spec in (*TOOLS, *command_tools)}
 
 
 # The tools between leads of linked sessions. On every session's server and

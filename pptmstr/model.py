@@ -16,6 +16,7 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import enum
+import json
 import math
 import posixpath
 import re
@@ -58,7 +59,7 @@ from .command import (
 )
 from .gate.diff import DiffText
 from .gate.policy import Policy
-from .gate.tools import peer_channel
+from .gate.tools import PEER_MESSAGE_TOOL, peer_channel
 from .grant import Grant
 from .transcript import Transcript
 
@@ -149,6 +150,21 @@ class AgentState(enum.Enum):
 
 _ACTIVE_STATES = frozenset({AgentState.THINKING, AgentState.CALLING_TOOL, AgentState.RUNNING_TOOL})
 _TERMINAL_STATES = frozenset({AgentState.DONE, AgentState.FAILED, AgentState.CANCELLED})
+
+# A root in one of these is inside a turn, and the shell keeps every wake for its
+# session until the turn ends (``app._MID_TURN``, which must equal this:
+# ``tests/test_liveness.py`` holds them to it). Here so that what ``read_links``
+# says of a wake ordered and not yet sent is read off the store and agrees with
+# what the shell does with it.
+MID_TURN = frozenset(
+    {
+        AgentState.THINKING,
+        AgentState.CALLING_TOOL,
+        AgentState.AWAITING_APPROVAL,
+        AgentState.RUNNING_TOOL,
+        AgentState.RATE_LIMITED,
+    }
+)
 
 # The ends that cannot be undone by an ordinary status update.
 #
@@ -451,6 +467,11 @@ class ObligationKind(enum.Enum):
     (``PeerQuestionUnanswered``), or peer mail waits for a lead
     on a link that is not live, so nothing will hand it over
     (``PeerMailHeld``). The lead each names may be doing anything.
+
+    ``ABANDONED`` is a call whose wait at the gate ended with nobody answering
+    it -- at the hook's timeout, because the session's run ended, or because the
+    CLI cancelled it (``CallAbandoned``) -- and the operator is told so until they acknowledge
+    it. The agent that made it may be working.
     """
 
     APPROVAL = "approval"
@@ -462,6 +483,7 @@ class ObligationKind(enum.Enum):
     PEER_QUESTION = "unanswered peer question"
     PEER_HELD = "held peer mail"
     CHECK_IN = "check-in due"
+    ABANDONED = "abandoned call"
 
 
 # The kinds that tell the operator about two teams and owe the session they
@@ -575,13 +597,16 @@ MAX_OPEN_DECISIONS_PER_ASKER = 8
 # place.
 MAX_OPEN_SUBAGENT_DECISIONS = 24
 
-# Each text an asker writes on a decision: the question, what happens if it goes
-# unanswered, the evidence and the recommendation. A decision is a question and
-# not a document; the long form belongs in a file the text names.
+# Each text an asker writes on a decision: the situation, the question, what
+# happens if it goes unanswered, the evidence and the recommendation. A decision
+# is a question and not a document; the long form belongs in a file the text
+# names.
 #
 # These three and ``MAX_ANSWER_CHARS`` are sized together. ``read_decisions``
 # returns one decision with all of them whole, and that reply has to fit the
 # bound the bus holds every board read to. tests/test_bus.py holds the sum to it.
+# The situation, the options and the sources are not in that reply, so not in
+# the sum: a reply that adds them adds them to it.
 MAX_DECISION_TEXT_CHARS = 1_000
 
 # A decision's undo path (``Decision.undo``): the steps that reverse it and the
@@ -592,6 +617,26 @@ MAX_DECISION_UNDO_CHARS = 300
 
 # How many tasks a decision may name as blocked.
 MAX_BLOCKED_TASKS = 8
+
+# How many options a decision offers (``Decision.options``). Fewer than two is not
+# a choice. More than four is a design discussion, which belongs in a file the
+# decision's sources name.
+MIN_DECISION_OPTIONS = 2
+MAX_DECISION_OPTIONS = 4
+
+# One option's name, which is a label and not a paragraph, and its consequence for
+# the operator: as long as an undo, so four of them cost about as much reading as
+# one long text.
+MAX_DECISION_CHOICE_CHARS = 200
+MAX_DECISION_CONSEQUENCE_CHARS = MAX_DECISION_UNDO_CHARS
+
+# How many items a decision may name as what it rests on (``Decision.sources``).
+MAX_DECISION_SOURCES = 8
+
+# What a surface says under the heading of a field a decision was raised before
+# (``Decision.predates``): never an empty body, which reads as an asker with
+# nothing to say.
+RAISED_BEFORE_THE_FIELD = "raised before this field existed"
 
 # The operator's answer. Refused past this by the ``DecisionAnswered`` arm, and
 # never cut: an answer is stored byte for byte or not at all. A surface that
@@ -688,6 +733,425 @@ class DecisionRefusal(enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionOption:
+    """
+    One choice a decision offers the operator, and what choosing it changes for
+    them: what they must do next, what gets built or stays unbuilt, what it
+    costs, what cannot be undone. Both are the asker's words.
+    """
+
+    choice: str
+    consequence: str
+
+
+# The two ways an option's text is refused, checked in this order: no text at all
+# (absent, not a string, or blank), then a text over its limit.
+OptionTextFault = Literal["missing", "too long"]
+
+
+@dataclass(frozen=True, slots=True)
+class OptionText:
+    """
+    One text of an offered option, ``key`` naming which, as ``options_read``
+    finds it: ``text`` is what was given when it is a string and "" otherwise,
+    and ``fault`` is what is refused about it, or None.
+    """
+
+    key: Literal["choice", "consequence"]
+    text: str
+    limit: int
+    fault: OptionTextFault | None
+
+
+@dataclass(frozen=True, slots=True)
+class OfferedOption:
+    """
+    One entry of a raise's ``options``: the entry as ``given``, and its choice
+    and consequence in that order, or None for ``texts`` when the entry is not
+    an object.
+    """
+
+    given: object
+    texts: tuple[OptionText, OptionText] | None
+
+    @property
+    def option(self) -> DecisionOption | None:
+        """The option this entry offers, or None when anything in it is refused."""
+        if self.texts is None or any(t.fault is not None for t in self.texts):
+            return None
+        choice, consequence = self.texts
+        return DecisionOption(choice.text, consequence.text)
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsRead:
+    """
+    A raise's ``options`` as the bus files it and the approval gate shows it,
+    before either words a refusal (``options_read``).
+
+    ``given`` is whether anything was given at all; ``offered`` is every entry,
+    or None when what was given is not a list. A count outside
+    ``MIN_DECISION_OPTIONS`` to ``MAX_DECISION_OPTIONS`` is refused
+    (``counted``), and so is any entry whose ``option`` is None. Every entry is
+    read whatever is wrong with the others, because the gate shows each one;
+    the bus words the first fault in entry order.
+    """
+
+    given: bool
+    offered: tuple[OfferedOption, ...] | None
+
+    @property
+    def counted(self) -> bool:
+        """Whether the number of entries is one a raise may offer."""
+        return (
+            self.offered is not None
+            and MIN_DECISION_OPTIONS <= len(self.offered) <= MAX_DECISION_OPTIONS
+        )
+
+    @property
+    def options(self) -> tuple[DecisionOption, ...] | None:
+        """The options as filed, or None when the bus refuses them."""
+        if not self.counted or self.offered is None:
+            return None
+        options: list[DecisionOption] = []
+        for entry in self.offered:
+            if (option := entry.option) is None:
+                return None
+            options.append(option)
+        return tuple(options)
+
+
+def _option_text(
+    entry: Mapping[Any, Any], key: Literal["choice", "consequence"], limit: int
+) -> OptionText:
+    text = entry.get(key)
+    if not isinstance(text, str) or not text.strip():
+        return OptionText(key, text if isinstance(text, str) else "", limit, "missing")
+    return OptionText(key, text, limit, "too long" if len(text) > limit else None)
+
+
+def options_read(raw: object) -> OptionsRead:
+    """
+    ``options`` as a raise gives it, read once for the bus (``bus._stated_options``)
+    and the approval gate (``gate.rows.raised_decision``), so the two agree by
+    construction on what is refused. JSON text is parsed first, since a model
+    may send the list that way; a tuple is a list. Each text is kept as written.
+    Pure.
+    """
+    if raw is None:
+        return OptionsRead(given=False, offered=None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            # json.loads raises RecursionError on text nested past the
+            # interpreter's limit; that is unreadable text, refused like any other.
+            return OptionsRead(given=True, offered=None)
+    if not isinstance(raw, list | tuple):
+        return OptionsRead(given=True, offered=None)
+    return OptionsRead(
+        given=True,
+        offered=tuple(
+            OfferedOption(
+                entry,
+                (
+                    (
+                        _option_text(entry, "choice", MAX_DECISION_CHOICE_CHARS),
+                        _option_text(entry, "consequence", MAX_DECISION_CONSEQUENCE_CHARS),
+                    )
+                    if isinstance(entry, Mapping)
+                    else None
+                ),
+            )
+            for entry in raw
+        ),
+    )
+
+
+# What is refused about a raise's ``sources``, the first that applies in this
+# order: none given; a null or a blank string, which says nothing; a value that
+# is neither a list nor text; an entry that is not text; more entries than
+# ``MAX_DECISION_SOURCES``; one longer than ``MAX_ID_CHARS``; one with whitespace
+# in it, which is a sentence and taken not to be an id or a path.
+SourcesFault = Literal[
+    "missing", "null", "blank", "not a list", "not text", "too many", "too long", "not an id"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SourcesRead:
+    """
+    A raise's ``sources`` as the bus files it and the approval gate shows it,
+    before either words a refusal (``sources_read``).
+
+    ``listed`` is every entry as given, a bare value being one entry and a null
+    or a blank string none. ``named`` is the text entries stripped, blank ones dropped and each
+    once in the order given: what is filed when ``fault`` is None, and empty
+    when an entry is not text. Empty and not refused is the asker's statement
+    that the decision rests on nothing the operator did not see.
+    """
+
+    listed: tuple[object, ...]
+    named: tuple[str, ...]
+    fault: SourcesFault | None
+
+    @property
+    def longest(self) -> str:
+        """The longest named entry, the first of equals, or "" for none."""
+        return max(self.named, key=len, default="")
+
+    @property
+    def sentences(self) -> tuple[str, ...]:
+        """The named entries with whitespace in them."""
+        return tuple(entry for entry in self.named if any(c.isspace() for c in entry))
+
+
+def sources_read(raw: object, given: bool) -> SourcesRead:
+    """
+    ``sources`` as a raise gives it, ``given`` saying whether the argument was
+    there at all; read once for the bus (``bus._stated_sources``) and the
+    approval gate (``gate.rows.raised_decision``). Pure.
+
+    Required, so an absent one is refused, and so is a null or a blank string:
+    each is how JSON says "no value", and only ``[]`` is the asker's statement
+    that the decision rests on nothing the operator did not see. Text that
+    parses as a JSON list is that list, as ``options_read`` reads options;
+    any other text is one entry, so a bare id is one source.
+    """
+    if not given:
+        return SourcesRead((), (), "missing")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            parsed = None
+        if isinstance(parsed, list):
+            raw = parsed
+        elif not raw.strip():
+            return SourcesRead((), (), "blank")
+    if raw is None:
+        return SourcesRead((), (), "null")
+    if not isinstance(raw, list | tuple | str):
+        return SourcesRead((raw,), (), "not a list")
+    listed: tuple[object, ...] = tuple(raw) if isinstance(raw, list | tuple) else (raw,)
+    texts = [entry for entry in listed if isinstance(entry, str)]
+    if len(texts) != len(listed):
+        return SourcesRead(listed, (), "not text")
+    named = tuple(dict.fromkeys(entry.strip() for entry in texts if entry.strip()))
+    read = SourcesRead(listed, named, None)
+    fault: SourcesFault | None = (
+        "too many"
+        if len(named) > MAX_DECISION_SOURCES
+        else (
+            "too long"
+            if len(read.longest) > MAX_ID_CHARS
+            else "not an id" if read.sentences else None
+        )
+    )
+    return dataclasses.replace(read, fault=fault)
+
+
+# What a source names, as ``source_kinds`` finds it for one reader.
+SourceKind = Literal["task", "decision", "command", "message", "path", "unknown"]
+
+# A command id's length: ``ids.COMMAND``'s prefix, ``ids.ID_TIME_FORMAT``'s
+# stamp (``YYYYmmddTHHMMSSZ``), a hyphen, and the hex digits.
+_COMMAND_ID_CHARS = len(ids.COMMAND.prefix) + 16 + 1 + ids.COMMAND.hex_chars
+
+
+def _leading_id(entry: str) -> str | None:
+    """
+    The whole minted id ``entry`` starts with -- a message, decision, task or
+    command id, with or without anything after it -- or None.
+    """
+    if ids.is_command_id(entry[:_COMMAND_ID_CHARS]):
+        return entry[:_COMMAND_ID_CHARS]
+    for form in (ids.CONCERN, ids.DECISION, ids.TASK):
+        head = entry[: len(form.prefix) + form.hex_chars]
+        if form.fits(head):
+            return head
+    return None
+
+
+def _begins_with_an_id(entry: str) -> bool:
+    """
+    Whether ``entry`` starts with a whole minted id. "dq-<id>." is such an
+    entry, and is an id with a dot after it rather than a file.
+    """
+    return _leading_id(entry) is not None
+
+
+def names_a_file_like_an_id(entry: str) -> bool:
+    """
+    Whether ``entry`` would be a path but for beginning with a minted id:
+    "t-<id>.md" is unknown to ``source_kinds``, and "./t-<id>.md" is the path.
+    """
+    return _begins_with_an_id(entry) and ("/" in entry or "." in entry)
+
+
+def concern_citable(reader: NodeId, concern: Concern) -> bool:
+    """
+    Whether ``reader`` may cite ``concern`` as a source: a message inside its
+    team when it is of the reader's session, and a peer message only for that
+    session's lead and only when the session sent or received it -- a lead's
+    own mail, and nothing another channel carried (Decided 12).
+    """
+    sessions = (concern.sender[0], concern.recipient[0])
+    if concern.is_peer:
+        return reader[1] is None and reader[0] in sessions
+    return reader[0] in sessions
+
+
+# What may follow an id by slip -- a sentence's full stop, a list's comma, a
+# directory's slash -- and is not read as part of what the entry names.
+_STRAY_MARKS = ".,;:!?/"
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SourceNamed:
+    """
+    One entry of a raise's sources as ``sources_named`` reads it for a reader.
+
+    ``named`` is what it is filed as: the id it resolves to for a task,
+    decision, command or message, and the entry as given otherwise.
+    ``id_shaped_file`` says the entry is unknown only for beginning with a
+    minted id that names nothing the reader can read, so that "./" before it
+    would make it a path -- the one case a refusal may say so.
+    """
+
+    entry: str
+    kind: SourceKind
+    named: str
+    id_shaped_file: bool = False
+
+
+def sources_named(
+    snap: Snapshot, reader: NodeId, sources: Iterable[str]
+) -> tuple[SourceNamed, ...]:
+    """
+    What each of ``sources`` names for ``reader``, in order: the one rule
+    ``bus.raise_decision`` checks and files a raise's sources by (R3, R8) and
+    the decision pane says which name a file by, so the two cannot disagree.
+
+    An entry is classified by what it resolves to first -- a task on the
+    reader's board, a decision ``Snapshot.decisions_readable_by`` hands it, a
+    command ``commands_readable_by`` does, a message ``concern_citable``
+    allows -- because task ids are free text and "v1.2-fix" is a task before it
+    is anything with a dot in it.
+
+    Then without a leading "./" and any ``_STRAY_MARKS`` after it: an entry
+    that is then exactly such an id is that id, so "./dq-<id>" and "dq-<id>."
+    get the decision's rule, and "./" is not a way to cite an open decision
+    past R8. One that is then exactly a minted id naming nothing the reader can
+    read is unknown, as the bare id is, and never a path: otherwise "./" would
+    pass another agent's open decision unchecked, and refusing it alone would
+    say it exists. An entry whose leading minted id names something the reader can
+    read, with more after it, is a misspelling of that item rather than a file:
+    an open decision's when it is one (R8 refuses it), and unknown otherwise.
+    Only an entry that resolves to none of these is a path, and only when it
+    has a '/' or a '.' and does not begin with a minted id; anything else is
+    unknown. What the reader cannot read is never resolved, so spelling an id
+    differently says nothing about it the bare id would not. Pure.
+    """
+    readable: dict[str, frozenset[str]] = {}
+
+    def among(kind: str) -> frozenset[str]:
+        # Built at most once each and only when an entry gets that far: the pane
+        # classifies every source of every decision it draws.
+        if kind not in readable:
+            records = (
+                snap.decisions_readable_by(reader)
+                if kind == "decision"
+                else snap.commands_readable_by(reader)
+            )
+            readable[kind] = frozenset(r.id for r in records)
+        return readable[kind]
+
+    def resolved(entry: str) -> SourceKind | None:
+        task = snap.tasks.get(entry)
+        if task is not None and task.belongs_to(reader[0]):
+            return "task"
+        if entry in snap.decisions and entry in among("decision"):
+            return "decision"
+        if entry in snap.commands and entry in among("command"):
+            return "command"
+        concern = snap.concerns.get(entry)
+        if concern is not None and concern_citable(reader, concern):
+            return "message"
+        return None
+
+    def named(entry: str) -> SourceNamed:
+        core = entry.removeprefix("./")
+        bare = core.rstrip(_STRAY_MARKS)
+        for candidate in dict.fromkeys((entry, core, bare)):
+            kind = resolved(candidate)
+            if kind is not None:
+                return SourceNamed(entry, kind, candidate)
+        if _leading_id(bare) == bare:
+            # Exactly a minted id the reader cannot read, or one naming nothing:
+            # unknown either way, as the bare id is, so no spelling of another
+            # agent's open decision is a path, and none tells it from no decision.
+            return SourceNamed(entry, "unknown", entry)
+        lead = _leading_id(core)
+        lead_kind = None if lead is None else resolved(lead)
+        if lead is not None and lead_kind is not None:
+            if lead_kind == "decision" and snap.decisions[lead].is_open:
+                return SourceNamed(entry, "decision", lead)
+            return SourceNamed(entry, "unknown", entry)
+        if _begins_with_an_id(entry) or not ("/" in entry or "." in entry):
+            return SourceNamed(entry, "unknown", entry, names_a_file_like_an_id(entry))
+        return SourceNamed(entry, "path", entry)
+
+    return tuple(named(entry) for entry in sources)
+
+
+def source_kinds(snap: Snapshot, reader: NodeId, sources: Iterable[str]) -> tuple[SourceKind, ...]:
+    """What each of ``sources`` is for ``reader``: ``sources_named``'s kinds."""
+    return tuple(source.kind for source in sources_named(snap, reader, sources))
+
+
+def standing_read(raw: object) -> Standing | None:
+    """
+    A raise's ``standing`` as the bus files it and the approval gate shows it,
+    or None for a word that is neither. Quotes and case are not the asker's
+    point, so neither is read.
+    """
+    word = str(raw or "").strip().lower().replace("'", "")
+    if word in ("operators", "operator"):
+        return Standing.OPERATORS
+    if word == "taken":
+        return Standing.TAKEN
+    return None
+
+
+def reversible_read(raw: object) -> tuple[bool | None, bool]:
+    """
+    A raise's ``reversible`` as the bus files it and the approval gate shows
+    it: True, False or None for "did not say", and whether what was given was
+    read at all. Three-valued, so not ``stated_flag``, which reads an absent
+    flag as False: here False is the statement "this cannot be undone", and an
+    unreadable value is not guessed in either direction.
+    """
+    if raw is True or raw is False:
+        return raw, True
+    word = str("" if raw is None else raw).strip().lower()
+    if word in ("true", "yes"):
+        return True, True
+    if word in ("false", "no"):
+        return False, True
+    return None, word in ("", "none", "null", "unstated")
+
+
+def taken_irreversibly(standing: Standing | None, reversible: bool | None) -> bool:
+    """
+    R5: a decision already taken that its asker says cannot be undone, which a
+    raise may not ask to have ratified. Unstated is not refused (the design
+    record's O1): refusing it would teach agents to write true.
+    """
+    return standing is Standing.TAKEN and reversible is False
+
+
+@dataclass(frozen=True, slots=True)
 class Decision:
     """
     Something an agent wants the operator to decide, as a record rather than a
@@ -717,18 +1181,34 @@ class Decision:
     reversibility is claimed with no undo given (``reversible_claimed``).
     Refusing it would teach agents to write filler.
 
+    ``situation``, ``options`` and ``sources`` are what an operator who saw none
+    of the work needs before choosing: what is going on, in the asker's words;
+    the choices with what each changes for the operator (``DecisionOption``);
+    and the ids and paths the decision rests on that the operator may not have
+    seen. A raise is refused without any of them, so each holds its default only
+    on a decision raised before the field -- "" and () cannot be raised, and
+    ``sources`` is None there because ``()`` is the asker's statement "rests on
+    nothing the operator did not see", as an empty ``blocks`` is.
+    ``predates`` names the ones a decision was raised before, and a surface
+    draws ``RAISED_BEFORE_THE_FIELD`` under each, never an empty body.
+
     ``asker`` is the node the gate authenticated and ``raised_at`` the instant the
     reducer filed it; the ``DecisionRaised`` arm writes both, whatever the record
     it was handed says. ``outcome`` and ``first_delivered_at`` are written only by
     the arms for the operator's answer and dismissal, the asker's withdrawal, and
-    the asker's read.
+    the read that hands the answer over.
 
-    ``first_delivered_at`` is when the asker was first handed the operator's
-    answer or dismissal: its own read of this decision by id, which is the one
-    reply that carries the answer. A read by the session's root of a decision
-    another agent raised does not set it, and neither does a list of decisions,
-    which shows no answer. A fact for the pane. Nothing reads it to decide
-    whether to hand the answer over again: the asker is given it on every read.
+    ``first_delivered_at`` is when the operator's answer or dismissal was first
+    handed over by a read of this decision by id, which is the one reply that
+    carries the answer: the asker's own read, or, once a sub-agent asker can no
+    longer run, its session's root's (``store._read_by_whom_it_reaches``). While
+    the sub-agent can still run, the root's read does not set it; no other
+    reader's ever does, and neither does a list of decisions, which shows no
+    answer. Which of the two reads set it is not recorded, so a sub-agent's is
+    never said to be its own read. It decides whether a resumed lead's settle
+    names the decision again (``store.waking._own_ended``), whether
+    ``read_pending`` lists it as unread (``pending``), and what the panes say;
+    the asker is given the answer on every read either way.
 
     ``channel`` is the name of the channel between leads the decision was
     raised on, or None for one inside a team, and ``link`` is the id of the link
@@ -759,6 +1239,9 @@ class Decision:
     channel: str | None = None
     link: ChannelId | None = None
     undo: str | None = None
+    situation: str = ""
+    options: tuple[DecisionOption, ...] = ()
+    sources: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         """
@@ -786,6 +1269,22 @@ class Decision:
     def reversible_claimed(self) -> bool:
         """Filed reversible with no undo given: shown as claimed, not as shown how."""
         return self.reversible is True and not self.undo_given
+
+    @property
+    def predates(self) -> tuple[str, ...]:
+        """
+        The fields this decision was raised before, in the order they are drawn:
+        each holds the value no raise can file (``Decision``'s docstring).
+        """
+        return tuple(
+            name
+            for name, unstated in (
+                ("situation", not self.situation.strip()),
+                ("options", not self.options),
+                ("sources", self.sources is None),
+            )
+            if unstated
+        )
 
     @property
     def is_open(self) -> bool:
@@ -1078,6 +1577,152 @@ class CheckInDue:
         return f"{self.kind.value}:{self.link}"
 
 
+def wait_said(seconds: float) -> str:
+    """How long a call waited at the gate, in hours and minutes."""
+    minutes = int(max(seconds, 0.0) // 60)
+    if minutes < 1:
+        return f"{int(max(seconds, 0.0))} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min"
+
+
+class AbandonCause(enum.Enum):
+    """
+    Why a parked call's wait ended with nobody answering it, as far as the gate
+    can tell (``driver.AgentSession._park``), firmest first.
+
+    - ``RUN_ENDED``: the run had left its body, and closing the client
+      cancelled the hook. The body is left however it ends -- the CLI exiting or
+      dying, or an exception of pptmstr's own, which is reported as the run's
+      failure -- so nothing is said of who ended it. Whether the call ran is not
+      measured.
+    - ``TIMEOUT``: the run was going and the wait reached the hook's timeout.
+      Measured on CLI 2.1.300 (scripts/verify_hook_timeout.failopen.last.txt)
+      for Bash and pptmstr's own tools: such a call is not executed. No other
+      tool was measured, so of those nothing is claimed
+      (``AbandonedCall.ran``).
+    - ``CANCELLED``: neither -- an operator interrupt, or a CLI that clamps the
+      timeout below what was registered. Neither is measured, and nothing is
+      claimed of whether the call ran.
+    """
+
+    TIMEOUT = "timeout"
+    RUN_ENDED = "run ended"
+    CANCELLED = "cancelled"
+
+
+# The tools ``scripts/verify_hook_timeout.py`` measured the CLI not to run at
+# their hook's timeout: Bash, and every tool of pptmstr's own server.
+_TIMEOUT_MEASURED_PREFIX = PEER_MESSAGE_TOOL.rsplit("__", 1)[0] + "__"
+
+
+def _timeout_measured(tool_name: str) -> bool:
+    return tool_name == "Bash" or tool_name.startswith(_TIMEOUT_MEASURED_PREFIX)
+
+
+@dataclass(frozen=True, slots=True)
+class AbandonedCall:
+    """
+    A call whose wait at the gate ended with nobody answering
+    (``intents.ParkAbandoned``), and why (``cause``). Held until the operator
+    acknowledges it (``intents.AbandonedCallAcknowledged``), across a restart:
+    kept in its session's file (``sessionfile.SessionFile.abandoned``).
+
+    ``approval`` is the row as the queue last showed it. ``waited`` is how long
+    it was parked, from the gate's own clock. ``at`` is when the store was told,
+    on the store's clock, which every obligation's ``since`` is read from.
+
+    What is said of whether the call ran depends on ``cause``, and only the
+    timeout's is measured; every surface says it from ``ended_said`` and
+    ``outcome_said``. The default ``cause`` is the one that claims least.
+    """
+
+    approval: PendingApproval
+    waited: float
+    at: float
+    cause: AbandonCause = AbandonCause.CANCELLED
+    # The wall time the gate gave it up, which is what the session's file
+    # records it at (``fleetsync.changes``); None when its emitter read none.
+    wall: float | None = None
+
+    @property
+    def node(self) -> NodeId:
+        return self.approval.node
+
+    @property
+    def ran(self) -> bool | None:
+        """
+        False where the CLI is measured not to have run the call -- a timeout,
+        of a tool the measurement covered -- else None.
+        """
+        if self.cause is AbandonCause.TIMEOUT and _timeout_measured(self.approval.tool_name):
+            return False
+        return None
+
+    @property
+    def ended_said(self) -> str:
+        """How the wait ended, as a clause after "gave up" or "ended"."""
+        if self.cause is AbandonCause.TIMEOUT:
+            return "at its hook timeout"
+        if self.cause is AbandonCause.RUN_ENDED:
+            return "because the session's run ended while it waited"
+        return "because the CLI ended or cancelled it"
+
+    @property
+    def outcome_said(self) -> str:
+        """
+        What is known of what became of the call, as every surface says it.
+        Where to check it differs by reader, so it is said by each surface.
+        """
+        send = self.approval.tool_name == PEER_MESSAGE_TOOL
+        if self.ran is False:
+            return (
+                "the message was not sent: the CLI did not run the call"
+                if send
+                else "the CLI did not run it"
+            )
+        if send:
+            return "whether it ran is not known, so neither is whether the message was sent"
+        if self.cause is AbandonCause.TIMEOUT:
+            return (
+                "whether it ran is not known: the CLI is measured not to run a call at"
+                " its hook timeout only for Bash and pptmstr's own tools"
+            )
+        return "whether it ran is not known"
+
+    @property
+    def marks_unhealthy(self) -> bool:
+        """
+        Whether the call reads as its session being unhealthy. Not for a run
+        that ended under it: that run's stop already reaches its linked leads
+        (``PeerStop``), and the operator's row stands either way.
+        """
+        return self.cause is not AbandonCause.RUN_ENDED
+
+
+@dataclass(frozen=True, slots=True)
+class CallAbandoned:
+    """
+    An ``AbandonedCall`` in front of the operator: one row per call, until
+    acknowledged. Unless its run ended under it (``AbandonedCall.marks_unhealthy``),
+    its session reads as unhealthy to the leads linked to it, and to itself in
+    ``read_pending``, for as long as the row stands -- derived from the record,
+    never stored as a flag.
+    """
+
+    node: NodeId
+    since: float
+    summary: str
+    call: AbandonedCall
+
+    kind: ClassVar[ObligationKind] = ObligationKind.ABANDONED
+
+    @property
+    def key(self) -> str:
+        """Per call: one node can have several abandoned."""
+        return f"{self.kind.value}:{self.call.approval.id}"
+
+
 # A tagged union, not a base class with five subclasses: the inbox renders one row
 # shape for all of them (glyph, identity, wait, summary) and a different body for
 # each when a row expands, and `match` over a union is what makes the store's own
@@ -1092,6 +1737,7 @@ Obligation = (
     | PeerQuestionUnanswered
     | PeerMailHeld
     | CheckInDue
+    | CallAbandoned
 )
 
 
@@ -1966,7 +2612,23 @@ class AgentRecord:
     # nothing, so the one obligation most likely to be forgotten was also the one
     # that could not be sorted by age.
     state_since: float = 0.0
+    # When this node's run last reported anything of its own (``store._is_activity``):
+    # a state, a topic, usage, a tool call, a sub-agent's progress. None until it
+    # has in this process. Stamped by the store from the frame clock, as
+    # ``state_since`` is, and a fact rather than a derivation: ``state_since``
+    # moves only on a change of state, so a lead running tools for an hour in one
+    # state would otherwise read as an hour silent. What pptmstr says of it on its
+    # own account is not its activity: a poll (``ContextPolled``,
+    # ``ConnectorsPolled``), a root's announce, or the state it expects after
+    # handing the session a prompt (``StateChanged.prompted``).
+    active_at: float | None = None
     error: str | None = None
+    # The last end of this node's run handed it to a successor under its id
+    # (``intents.AgentFinished.handed_over``: a mode-change restart, a relaunch,
+    # a resume over a running session), and was not a close. Written by every
+    # end, so it is the last end's word alone. Ask ``Snapshot.restarting``,
+    # which also requires that no run of the session has started since.
+    handed_over: bool = False
     # Set once the operator has cleared this session's failure from the inbox. Only
     # meaningful while state is FAILED.
     acknowledged: bool = False
@@ -3183,6 +3845,95 @@ class CheckInTold:
 
 
 @dataclass(frozen=True, slots=True)
+class PeerStop:
+    """
+    A member session of a link stopped, as the lead at the link's other end
+    is told of it (``PeerWakes.stopped``): ``session_id`` is the session that
+    stopped, ``state`` the state its run ended in, and ``error`` why, when it
+    failed. ``state`` None says its session is not in this window at all:
+    pptmstr restarted since it last ran, or it was never resumed. ``at`` is
+    when, on the store's clock.
+
+    ``untold`` is every other member still to be told of it: set when the stop
+    is recorded, and let go of for a session by its next
+    ``read_peer_messages``, which carries it (``effects.PeerInboxDelivered.stopped``).
+
+    ``running_since`` is set on a stop whose session has run again since the
+    lead at the other end was told of it (``Snapshot.again``), by settling or
+    by its failed run taking up work again: when, on the store's clock. Such
+    a record tells that lead the session is running again, once, on its next
+    read (``effects.PeerInboxDelivered.again``), and orders no wake.
+
+    A run handed over to a successor under its id is not a stop and is never
+    one of these: the root's record says it (``Snapshot.restarting``).
+    """
+
+    session_id: str
+    state: AgentState | None
+    error: str | None
+    at: float
+    untold: frozenset[str] = frozenset()
+    running_since: float | None = None
+    # The stopped run's own ``AgentFinished.ended_at``, on a stop recorded from
+    # one; None on one read back from the told log or recorded at a settle.
+    # With ``state`` and ``error`` it is which end this is: the stream's end
+    # re-asserts a failure with its ``ended_at`` unchanged, and a later failure
+    # of the same run has its own (``store.waking._stopped``).
+    ended_at: float | None = None
+    # Set only on an entry of ``Snapshot.again``, never on a stop on a link nor
+    # in the told log: those among ``untold`` that had been woken for the stop
+    # and had not read it when its failed run took up work again
+    # (``store.waking._ran_again``). The stream's end re-asserting that same
+    # failure hands the stop back to them to read, waking none a second time.
+    unread: frozenset[str] = frozenset()
+
+
+class WakeReason(enum.Enum):
+    """What changed for a session that is woken (``SessionWoken``)."""
+
+    DECISION_ANSWERED = "decision answered"
+    DECISION_DISMISSED = "decision dismissed"
+    COMMAND_ENDED = "command ended"
+    CONCERN_TO_LEAD = "concern to the lead"
+    # A linked lead's message is waiting on a link (Decided 10). The subject is
+    # the link's id, and the wake carries no message text.
+    PEER_MESSAGE = "peer message"
+    # A link's pause reached its check-in and this lead owns it (R10 of
+    # planning/2026-11-20-a-lead-reads-what-is-pending.md). The subject is the
+    # link's id. Ordered once per pause and check-in (``model.CheckInTold``).
+    CHECK_IN = "check-in due"
+    # The lead at the other end of a live link stopped, or is not in this
+    # window at a settle (A1 of planning/2026-11-29-a-session-never-fails-silently.md).
+    # The subject is the link's id. Uncounted, and owed while the woken lead
+    # is still to be told of it (``model.PeerWakes.stopped``).
+    PEER_STOPPED = "peer stopped"
+
+
+@dataclass(frozen=True, slots=True)
+class WakeSpent:
+    """
+    What became of the last wake the shell let go of for one member session
+    on one link (``Snapshot.wakes_spent``), from ``intents.PeerWakeSent``:
+    ``at`` is when, on the store's clock; ``dropped`` is why it did not reach
+    the session, None while nothing says so; ``read_at`` is when that
+    session's lead next read the link, None until it has; ``reasons`` are
+    what it was woken for (``WakeReason``): its mail, a stop of the
+    lead across the link, or the link's pause's check-in.
+
+    ``dropped`` None means handed to its session through the pool
+    (``app._send_wakes``), not that the CLI acted on it. The pool's answer
+    comes after: a wake it had no connected client for is marked dropped
+    then (``PeerWakeSent.undelivered``). What says the lead saw what it was
+    woken for is its read, which is why that is kept beside it.
+    """
+
+    at: float
+    dropped: str | None = None
+    read_at: float | None = None
+    reasons: frozenset[WakeReason] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class PeerWakes:
     """
     What waking has done on one link (Decided 10): an entry of
@@ -3252,6 +4003,15 @@ class PeerWakes:
     (``CheckInTold``), so the shell's word that it passed is acted on once per
     pause and check-in, across frames. ``without`` leaves it, since it was
     told whoever has resumed since.
+
+    ``stopped`` is each member session of a live link whose run stopped, or
+    that a member settled without, and has not run again since (``PeerStop``),
+    one per stopped session, with who is still to be told of it. Kept in the
+    link's told log beside a close's, so a lead not told before pptmstr
+    restarts is told at its settle after it. A stop is said once to each lead
+    and not repeated for a session already recorded stopped; the stopped
+    session's own next ``SessionSettled`` lets it go. ``without`` leaves it:
+    a lead owed a stop is owed it whether or not it was woken.
     """
 
     chain: int = 0
@@ -3264,6 +4024,16 @@ class PeerWakes:
     closed_swept: bool = False
     closed_unknown: bool = False
     check_in: CheckInTold | None = None
+    stopped: tuple[PeerStop, ...] = ()
+
+    @property
+    def stopped_untold(self) -> frozenset[str]:
+        """Every member session still to be told that the other member stopped."""
+        return frozenset(sid for stop in self.stopped for sid in stop.untold)
+
+    def stops_untold_to(self, session_id: str) -> tuple[PeerStop, ...]:
+        """The stops on this link ``session_id`` is still to be told of."""
+        return tuple(stop for stop in self.stopped if session_id in stop.untold)
 
     def is_held(self, session_id: str) -> bool:
         return any(sid == session_id for sid, _ in self.held)
@@ -4671,6 +5441,64 @@ class Snapshot:
     # raised for the lead's session being down and the one raised for the age
     # are dismissed apart. This run's alone.
     questions_dismissed: frozenset[tuple[ConcernId, bool]] = frozenset()
+    # The calls whose wait at the gate ended with nobody answering
+    # (``AbandonedCall``), oldest first, until the operator acknowledges each.
+    # Stored because nothing implies it: the gate's row is gone once the park
+    # ends. Kept in each session's file and recalled with its card
+    # (``intents.SessionRecalled.abandoned``).
+    abandoned: tuple[AbandonedCall, ...] = ()
+    # What became of the last wake the shell let go of on a link, whatever it
+    # was for, per link, live or closed, and member session (``WakeSpent``),
+    # until the next one replaces it. Beside
+    # ``peer_wakes`` and not in it: that is what waking still owes, and this is
+    # a record of what was done, read by ``read_links`` and ``read_pending``.
+    # Written by ``store.waking`` alone. This run's alone, as ``pending`` is.
+    wakes_spent: Mapping[tuple[ChannelId, str], WakeSpent] = field(default_factory=_empty_map)
+    # Each stop a lead was told of whose session has settled again since
+    # (``PeerStop.running_since``), by link, with who is still to be told it
+    # runs again: let go of for a lead by its next ``read_peer_messages``,
+    # which carries it apart from the stops (``effects.PeerInboxDelivered.again``).
+    # Kept apart from ``PeerWakes.stopped`` so that it orders no wake, is not
+    # owed in ``app._still_to_read`` and is never written to the told log. This
+    # run's alone: after a restart the session is not running until resumed.
+    again: tuple[tuple[ChannelId, PeerStop], ...] = ()
+
+    def active_at(self, session_id: str) -> float | None:
+        """
+        When any agent of ``session_id`` last reported activity of its own
+        (``AgentRecord.active_at``), or None when none has in this process.
+        """
+        return max(
+            (
+                r.active_at
+                for nid, r in self.nodes.items()
+                if nid[0] == session_id and r.active_at is not None
+            ),
+            default=None,
+        )
+
+    def wake_spent(self, link_id: ChannelId, session_id: str) -> WakeSpent | None:
+        """What became of the last peer wake let go of for ``session_id`` on the link."""
+        return self.wakes_spent.get((link_id, session_id))
+
+    def again_untold_to(self, session_id: str) -> tuple[tuple[ChannelId, PeerStop], ...]:
+        """Each peer ``session_id``'s lead is still to be told is running again."""
+        return tuple((lid, stop) for lid, stop in self.again if session_id in stop.untold)
+
+    def abandoned_by(self, session_id: str) -> tuple[AbandonedCall, ...]:
+        """
+        The abandoned calls of ``session_id``'s agents still unacknowledged,
+        oldest first.
+        """
+        return tuple(c for c in self.abandoned if c.node[0] == session_id)
+
+    def unhealthy_calls(self, session_id: str) -> tuple[AbandonedCall, ...]:
+        """
+        Those of ``abandoned_by`` that read as ``session_id`` being unhealthy
+        (``AbandonedCall.marks_unhealthy``). A session with any is unhealthy,
+        which is said from this and stored nowhere.
+        """
+        return tuple(c for c in self.abandoned_by(session_id) if c.marks_unhealthy)
 
     @staticmethod
     def empty() -> Snapshot:
@@ -5017,6 +5845,17 @@ class Snapshot:
             sorted(lid for lid, w in self.peer_wakes.items() if session_id in w.closed_untold)
         )
 
+    def stops_untold_to(self, session_id: str) -> tuple[tuple[ChannelId, PeerStop], ...]:
+        """
+        Every stop of a peer on a link ``session_id``'s lead is still to be told
+        of (``PeerWakes.stopped``), by link id, then by the stopped session.
+        """
+        return tuple(
+            (lid, stop)
+            for lid in sorted(self.peer_wakes)
+            for stop in self.peer_wakes[lid].stops_untold_to(session_id)
+        )
+
     def awaiting_answer(self) -> tuple[Concern, ...]:
         """
         Every question between leads that is owed an answer now (Decided 11),
@@ -5123,6 +5962,17 @@ class Snapshot:
             and root.recalled is None
             and root.state not in (AgentState.DONE, AgentState.CANCELLED, AgentState.FAILED)
         )
+
+    def restarting(self, session_id: str) -> bool:
+        """
+        Whether ``session_id`` is between a run handed over to a successor
+        (``AgentRecord.handed_over``) and that successor's start: its root's
+        last end was a hand-over and nothing has made it wakeable since. Read
+        off the root, so it holds for every link the session is on, one made
+        during the hand-over included.
+        """
+        root = self.nodes.get((session_id, None))
+        return root is not None and root.handed_over and not self.wakeable(session_id)
 
     def parked_link(self, pending: PendingApproval) -> ChannelId | None:
         """

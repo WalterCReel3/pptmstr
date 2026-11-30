@@ -35,7 +35,9 @@ FIGURES = "pptmstr-figures"
 
 WORKTREES = "pptmstr-worktrees"
 
-SKILLS = frozenset({f"{NAME}:{FIGURES}", f"{NAME}:{WORKTREES}"})
+GOING_AHEAD = "pptmstr-going-ahead"
+
+SKILLS = frozenset({f"{NAME}:{FIGURES}", f"{NAME}:{WORKTREES}", f"{NAME}:{GOING_AHEAD}"})
 """
 Every skill the shipped plugin holds, as a ``Skill`` call names it
 (``tool_input["skill"]``). ``gate.classify.classify`` admits exactly these, by

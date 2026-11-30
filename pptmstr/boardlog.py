@@ -102,6 +102,7 @@ that value enters the store belongs to whoever wires this.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar, assert_never, get_args
@@ -535,6 +536,21 @@ class Raised:
     # kind: a build older than it ignores the key and restores the decision
     # without its undo, which loses a statement and nothing of the decision.
     undo: str | None = None
+    # The asker's account of what is going on (``model.Decision.situation``); ""
+    # is a record written before the field.
+    situation: str = ""
+    # ``model.Decision.options`` as two lists in step, the n-th consequence
+    # belonging to the n-th choice: the codec carries lists of text and no
+    # nested record. Empty in a record written before the field.
+    choices: tuple[str, ...] = ()
+    consequences: tuple[str, ...] = ()
+    # ``model.Decision.sources``, and beside it whether the asker stated them.
+    # Two fields and not an optional list, which the codec does not carry: an
+    # empty list stated is "rests on nothing the operator did not see", and a
+    # record with no ``sources_stated`` key -- one written before the field --
+    # reads as not stated.
+    sources: tuple[str, ...] = ()
+    sources_stated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -917,6 +933,9 @@ class RestoredDecision:
     # As on ``RestoredTask``.
     contested: bool = False
     undo: str | None = None
+    situation: str = ""
+    options: tuple[model.DecisionOption, ...] = ()
+    sources: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1346,6 +1365,23 @@ def _raised(record: Raised) -> RestoredDecision:
         raised_at=record.at,
         channel=record.channel,
         link=record.link,
+        situation=record.situation,
+        options=_options(record.choices, record.consequences),
+        sources=record.sources if record.sources_stated else None,
+    )
+
+
+def _options(
+    choices: tuple[str, ...], consequences: tuple[str, ...]
+) -> tuple[model.DecisionOption, ...]:
+    """
+    ``Raised``'s two lists as the options they were written from. Lists of
+    unequal length are no writer's; the shorter is filled with "", so no text
+    the record holds is dropped.
+    """
+    return tuple(
+        model.DecisionOption(choice, consequence)
+        for choice, consequence in itertools.zip_longest(choices, consequences, fillvalue="")
     )
 
 

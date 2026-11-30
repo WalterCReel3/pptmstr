@@ -2697,7 +2697,7 @@ def _hands_store(policy: Policy | None, charter: str) -> Store:
 
 
 def _hands_line(store: Store) -> str:
-    text = channel_text.links_text(store.snapshot(), HUB)
+    text = channel_text.links_text(store.snapshot(), HUB, now=time.monotonic())
     (line,) = [ln for ln in text.splitlines() if ln.startswith(("  It is attended", "  It runs"))]
     return line
 
@@ -2712,7 +2712,7 @@ def test_the_report_says_whether_a_peer_is_attended_and_which_connectors_it_repo
     assert unattended.startswith(
         "  It runs unattended (gate: autonomous, contained: unknown): it can make no "
     )
-    text = channel_text.links_text(_hands_store(None, "c").snapshot(), HUB)
+    text = channel_text.links_text(_hands_store(None, "c").snapshot(), HUB, now=time.monotonic())
     assert "grants nothing" in text
 
 
@@ -2740,7 +2740,7 @@ def test_a_peer_not_running_here_is_not_guessed_about() -> None:
     store = Store()
     store.apply(_spawned(HUB, "hub"))
     store.apply(_restored_with_hub())
-    text = channel_text.links_text(store.snapshot(), HUB)
+    text = channel_text.links_text(store.snapshot(), HUB, now=time.monotonic())
     assert "is not known: its session is not running in this window" in text
     assert "attended (gate" not in text
 
@@ -3710,7 +3710,7 @@ def test_a_pause_set_text_cannot_finish_a_line_of_the_reply() -> None:
 
 def test_read_links_and_history_carry_the_pause() -> None:
     snap, _, _ = apply(linked(), _pause(LEAD, trigger="t" * 300))
-    links = channel_text.links_text(snap, S)
+    links = channel_text.links_text(snap, S, now=10.0)
     assert channel_text._QUOTE_LEGEND in links
     assert (
         "Who waits: the lead of " in links
@@ -3727,7 +3727,7 @@ def test_read_links_and_history_carry_the_pause() -> None:
     )
 
     lifted, _, _ = apply(snap, LinkPauseLifted("k1", 9.0))
-    assert "PAUSED." not in channel_text.links_text(lifted, S)
+    assert "PAUSED." not in channel_text.links_text(lifted, S, now=10.0)
     assert "PAUSED." not in channel_text.peer_history_text(lifted, S, "brand")
 
 

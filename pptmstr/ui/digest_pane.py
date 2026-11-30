@@ -67,10 +67,11 @@ from ..board.digest import (
 )
 from ..board.rows import board_concerns, board_tasks, has_board
 from ..command import Command
+from ..fleetsearch import Kind
 from ..model import Answered, Decision, DecisionOwed, Dismissed, Snapshot
 from ..theme import P
-from . import command_view, decision_view, inbox, widgets
-from .board_pane import Line, Tone, absent_line, shows_board, tone_colour
+from . import command_view, decision_view, fleet_find, inbox, widgets
+from .board_pane import Line, Tone, absent_line, bound_rows, shows_board, tone_colour
 from .command_view import command_text, log_path
 from .decision_view import asker_role
 from .focus import FocusState
@@ -108,6 +109,8 @@ def draw(
     """
     node = focus.node(snap)
     if node is None:
+        # No history is drawn, and no session is the operator's to be told in.
+        fleet_find.unshown(_HISTORY_KINDS, None)
         imgui.text_disabled("no session under the cursor")
         return
 
@@ -172,17 +175,39 @@ def draw_history(
     neither is DETAIL's; this is where they are read again, copied, and where a
     draft that outlived its decision is let go of. Under an id of the session's,
     so each session's triangles keep their own open state, as the folded line's do.
+
+    A decision or command chosen elsewhere and kept to reveal is revealed by
+    the list that holds it. One neither list drew is over once they have been
+    drawn (``fleet_find.unshown``): of this session, a dim line says it is not
+    here, and is scrolled to the first time; of another, the operator has
+    moved on and nothing is said.
     """
-    if not decision_view.closed(snap, session_id) and not ended_commands(snap, session_id):
-        return
-    imgui.push_id(f"history-{session_id}")
-    imgui.spacing()
-    imgui.separator()
-    imgui.push_text_wrap_pos(0.0)
-    decision_view.draw_closed(snap, decisions, session_id, now)
-    draw_ended_commands(snap, commands, session_id)
-    imgui.pop_text_wrap_pos()
-    imgui.pop_id()
+    if decision_view.closed(snap, session_id) or ended_commands(snap, session_id):
+        imgui.push_id(f"history-{session_id}")
+        imgui.spacing()
+        imgui.separator()
+        imgui.push_text_wrap_pos(0.0)
+        decision_view.draw_closed(snap, decisions, session_id, now)
+        draw_ended_commands(snap, commands, session_id)
+        imgui.pop_text_wrap_pos()
+        imgui.pop_id()
+    said_now = fleet_find.unshown(_HISTORY_KINDS, session_id)
+    gone = fleet_find.missed(_HISTORY_KINDS, session_id)
+    if gone is not None:
+        imgui.push_text_wrap_pos(0.0)
+        if said_now:
+            imgui.set_scroll_here_y(1.0)
+        imgui.text_colored(P.text_dim.vec4, not_in_history_line(gone))
+        imgui.pop_text_wrap_pos()
+
+
+# What a reveal in the history can name.
+_HISTORY_KINDS = (Kind.DECISION, Kind.COMMAND)
+
+
+def not_in_history_line(item_id: str) -> str:
+    """What the history says of a chosen decision or command it does not hold."""
+    return f"{one_line(item_id)} is not in this session's history: nothing here was opened for it"
 
 
 # -- a session's ended commands ---------------------------------------------------
@@ -209,8 +234,12 @@ def ended_heading(count: int) -> str:
 def unread_command_lines(snap: Snapshot, session_id: str) -> tuple[str, ...]:
     """
     One line for each asker that has not been handed how a command of its ended,
-    drawn above the list and outside its triangle: nothing wakes an asker for a
-    result, so this is where one that sits unread shows.
+    drawn above the list and outside its triangle, because being woken is not
+    reading. An end wakes the asker's session and not a worker asker, whose lead
+    is told instead; a session that is not running is sent nothing; and the
+    asker's own read marks it, or, once a worker asker can no longer run, its
+    lead's read of it (``command_view.delivery_line``). So this is where one
+    that sits unread shows.
 
     A withdrawal is not among them. Its asker made it (``command_view.delivery_line``).
     Nor is a command whose records do not say whether it was read
@@ -221,12 +250,10 @@ def unread_command_lines(snap: Snapshot, session_id: str) -> tuple[str, ...]:
     """
     by_asker: dict[str, list[str]] = {}
     for command in reversed(ended_commands(snap, session_id)):
-        delivery = command_view.delivery_line(command, "")
-        if delivery is None or not command.unread:
+        role = widgets.one_line(inbox.command_role(snap, command))
+        if command_view.delivery_line(command, role) is None or not command.unread:
             continue
-        by_asker.setdefault(widgets.one_line(inbox.command_role(snap, command)), []).append(
-            widgets.one_line(command.id)
-        )
+        by_asker.setdefault(role, []).append(widgets.one_line(command.id))
     return tuple(
         f"ended, not yet read by {role}: {', '.join(ids)}" for role, ids in by_asker.items()
     )
@@ -253,20 +280,35 @@ def draw_ended_commands(snap: Snapshot, rows: inbox.CommandRows | None, session_
     ran, how it ended, the end of what it wrote, where the rest is, and
     whether its asker has read any of that. Every body is
     ``command_view.draw_ended``'s.
+
+    A command the operator chose elsewhere -- a decision's source, a gloss --
+    is revealed here once, as ``decision_view.draw_closed`` reveals a
+    decision: both triangles opened and the command scrolled to. An ended
+    command's body holds no control, so opening it acts on nothing. One older
+    than the ``_MAX_ENDED`` the list draws is drawn after them.
     """
     ended = ended_commands(snap, session_id)
     if not ended:
         return
+    asked = fleet_find.to_reveal(Kind.COMMAND)
+    shown, dropped = bound_rows(ended, _MAX_ENDED, keep=lambda c: c.id == asked)
+    reveal = asked if any(c.id == asked for c in shown) else None
     now = 0.0 if rows is None else rows.now
     imgui.spacing()
     for line in unread_command_lines(snap, session_id):
         imgui.text_colored(P.warn.vec4, line)
     label = f"{ended_heading(len(ended))}###ended-commands"
+    if reveal is not None:
+        imgui.set_next_item_open(True)
     if not imgui.tree_node_ex(label, int(imgui.TreeNodeFlags_.span_avail_width)):
         return
     imgui.push_text_wrap_pos(0.0)
-    for command in ended[:_MAX_ENDED]:
+    for command in shown:
         imgui.push_id(f"ended:{command.id}")
+        if command.id == reveal:
+            imgui.set_scroll_here_y(0.0)
+            imgui.set_next_item_open(True)
+            fleet_find.revealed()
         opened = imgui.tree_node_ex(
             f"{ended_label(snap, command, now)}###body",
             int(imgui.TreeNodeFlags_.span_avail_width),
@@ -280,14 +322,17 @@ def draw_ended_commands(snap: Snapshot, rows: inbox.CommandRows | None, session_
             if said is not None:
                 imgui.text_colored(P.warn.vec4, said)
             command_view.draw_ended(
-                command, role=role, now=now, log_path=log_path(command), restored=restored
+                command,
+                role=role,
+                now=now,
+                log_path=log_path(command),
+                restored=restored,
+                snap=snap,
             )
             imgui.tree_pop()
         imgui.pop_id()
-    if len(ended) > _MAX_ENDED:
-        imgui.text_colored(
-            P.text_dim.vec4, f"... {len(ended) - _MAX_ENDED} earlier ended command(s) not shown"
-        )
+    if dropped:
+        imgui.text_colored(P.text_dim.vec4, f"... {dropped} earlier ended command(s) not shown")
     imgui.pop_text_wrap_pos()
     imgui.tree_pop()
 

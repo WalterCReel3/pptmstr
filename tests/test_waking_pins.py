@@ -30,6 +30,9 @@ _INTENTS = frozenset(member.__name__ for member in typing.get_args(Intent))
 
 PEER_WAKING_HANDLED = frozenset(
     {
+        "AgentFinished",
+        "ApprovalRequested",
+        "ApprovalResolved",
         "BoardRestored",
         "ChannelClosed",
         "ChannelsRestored",
@@ -41,21 +44,23 @@ PEER_WAKING_HANDLED = frozenset(
         "PeerSent",
         "PeerWakeSent",
         "SessionSettled",
+        "StateChanged",
     }
 )
 
 # Wakes come only from mail, a decision, a settle, a restore, a link closed with mail
-# left on it or a pause's check-in coming due, and end only at a send or a read. A
+# left on it, a linked lead's stop or a pause's check-in coming due, and end only at a
+# send or a read; a stop is let go of at its session's settle, or when its failed run
+# takes up work again (a root's StateChanged, or a call parked or resolved on it, off
+# FAILED). A
 # pause or its lift orders and ends none: wakes are ordered as on an unpaused link (R8
 # of planning/2026-11-20-a-lead-reads-what-is-pending.md).
 PEER_WAKING_IGNORED = frozenset(
     {
-        "AgentFinished",
+        "AbandonedCallAcknowledged",
         "AgentRemoved",
         "AgentResumed",
         "AgentSpawned",
-        "ApprovalRequested",
-        "ApprovalResolved",
         "BoardRead",
         "ChannelLinked",
         "CommandApproved",
@@ -91,11 +96,11 @@ PEER_WAKING_IGNORED = frozenset(
         "LinkPauseLifted",
         "LinkPaused",
         "ModelReported",
+        "ParkAbandoned",
         "PeerQuestionAged",
         "PeerQuestionDismissed",
         "SessionDetached",
         "SessionRecalled",
-        "StateChanged",
         "SubagentDelivered",
         "SubagentProgress",
         "TaskAmended",
@@ -134,6 +139,7 @@ MOVED_HANDLED = frozenset(
 MOVED_IGNORED = frozenset(
     {
         "AgentFinished",
+        "AbandonedCallAcknowledged",
         "AgentRemoved",
         "AgentResumed",
         "AgentSpawned",
@@ -173,6 +179,7 @@ MOVED_IGNORED = frozenset(
         "LinkCheckInDue",
         "LinkSwept",
         "ModelReported",
+        "ParkAbandoned",
         "PeerInboxRead",
         "PeerQuestionAged",
         "PeerQuestionDismissed",

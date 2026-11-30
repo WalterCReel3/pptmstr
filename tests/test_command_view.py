@@ -629,7 +629,7 @@ def test_a_result_from_files_that_do_not_record_reads_is_not_said_to_be_unread()
     assert "from before" not in plain.text
     # Read in this window is read, wherever the record came from.
     assert command_view.delivery_line(read, "builder", restored=True) == Line(
-        "read by builder", Tone.DIM
+        "read by builder, or by its lead once builder could no longer run", Tone.DIM
     )
     withdrawn = dataclasses.replace(ended(Withdrawn()), delivery_kept=False)
     assert command_view.delivery_line(withdrawn, "builder", restored=True) is None
@@ -812,7 +812,12 @@ def test_a_result_its_asker_has_not_read_says_so_in_the_warning_colour() -> None
     assert command_view.delivery_line(unread, "builder") == Line(
         "not yet read by builder", Tone.WARN
     )
-    assert command_view.delivery_line(read, "builder") == Line("read by builder", Tone.DIM)
+    assert command_view.delivery_line(read, "builder") == Line(
+        "read by builder, or by its lead once builder could no longer run", Tone.DIM
+    )
+    # A root's is marked by its own read alone, so it is said to be its read.
+    own = dataclasses.replace(read, asker=("s-1", None))
+    assert command_view.delivery_line(own, "lead") == Line("read by lead", Tone.DIM)
     assert command_view.delivery_line(command(), "builder") is None
     assert command_view.delivery_line(ended(Withdrawn()), "builder") is None
 

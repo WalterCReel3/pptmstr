@@ -32,6 +32,9 @@ member's ``created_at`` is printed beside the window.
 output of ``gh pr list --state all --json
 number,url,createdAt,mergedAt,headRefName,author`` for one repository, and
 ``--reading FILE`` is a reading table (``READING_KEYS``). Nothing is fetched.
+M11-M16 (``planning/2026-11-30-decisions-reach-the-operator.md``, B.2) come from
+the same records: a refused ``raise_decision`` is counted from the transcripts'
+tool results, which is the only place it is written.
 A metric whose input is absent says "no input", never zero.
 
 **Every record that cannot be placed is counted** (R8), and printed in its own
@@ -75,12 +78,32 @@ from pptmstr.journal import codec, files  # noqa: E402
 # The reading table's keys, each a column of ``runmetrics.Reading``. A key left
 # out is a column not read; a key not here is refused, since a misspelt column
 # would otherwise read as "not read" with nothing to say so.
-READING_KEYS = ("command_writes", "relays", "corrections", "reversals", "acks", "reasks")
+READING_KEYS = (
+    "command_writes",
+    "relays",
+    "corrections",
+    "reversals",
+    "acks",
+    "reasks",
+    "not_standalone",
+)
 
 # Field names whose float is a wall-clock time, printed as ISO 8601 in the
 # report's zone so a reader can line them up with the transcripts.
 _TIME_FIELDS = frozenset(
-    {"at", "start", "end", "asked_at", "compacted_at", "resumed_at", "created_at"}
+    {
+        "at",
+        "start",
+        "end",
+        "asked_at",
+        "compacted_at",
+        "resumed_at",
+        "created_at",
+        "raised_at",
+        "closed_at",
+        "named_at",
+        "peak_at",
+    }
 )
 
 
@@ -453,6 +476,9 @@ def read_reading(name: str | None) -> runmetrics.Reading | None:
         reversals=_pairs(obj["reversals"], "reversals") if "reversals" in obj else None,
         acks=_ids(obj["acks"], "acks") if "acks" in obj else None,
         reasks=_pairs(obj["reasks"], "reasks") if "reasks" in obj else None,
+        not_standalone=(
+            _ids(obj["not_standalone"], "not_standalone") if "not_standalone" in obj else None
+        ),
     )
 
 
@@ -562,6 +588,9 @@ def _scalar(name: str, value: object, tz: tzinfo) -> str:
     if isinstance(value, runmetrics.Ratio):
         shown = "undefined" if value.value is None else f"{value.value:.2f}"
         return f"{value.numerator}/{value.denominator} = {shown}"
+    if isinstance(value, runmetrics.Rate):
+        shown = "undefined" if value.per_hour is None else f"{value.per_hour:.2f}/h"
+        return f"{value.count} in {value.hours:.2f} h = {shown}"
     return repr(value) if isinstance(value, str) else str(value)
 
 
@@ -586,7 +615,7 @@ def _lines(name: str, value: object, depth: int, tz: tzinfo) -> list[str]:
             head = f"{pad}{name}{mark}: {len(inner)}  [{value.source}]"
             return [head, *_rows(inner, depth + 1, tz)]
         return [f"{pad}{name}{mark}: {_scalar(name, inner, tz)}  [{value.source}]"]
-    if isinstance(value, runmetrics.Ratio):
+    if isinstance(value, runmetrics.Ratio | runmetrics.Rate):
         return [f"{pad}{name}: {_scalar(name, value, tz)}"]
     if _is_row(value):
         out = [f"{pad}{name}:"]
@@ -630,7 +659,9 @@ def report(
         "# Run metrics",
         "",
         f"command: {command}",
-        "planning/2026-11-20-what-a-coordinated-run-measures.md; every figure names its record",
+        "planning/2026-11-20-what-a-coordinated-run-measures.md (M1-M10) and "
+        "planning/2026-11-30-decisions-reach-the-operator.md, B.2 (M11-M16); "
+        "every figure names its record",
         f"G (presence gap): {gap_s / 60:.2f} minutes",
         f"zone: {tz}",
         "",

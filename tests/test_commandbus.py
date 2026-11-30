@@ -548,7 +548,10 @@ def test_a_command_that_ran_is_read_back_whole_with_each_text_behind_its_authors
         "This is the first time you are handed how it ended.",
         "builder has not read how it ended.",
     )
-    assert "builder first read how it ended N ago." in _calm(lead_after)
+    assert (
+        "How it ended was first handed over N ago, to builder or, once that agent could no "
+        "longer run, to you."
+    ) in _calm(lead_after)
 
 
 def test_a_command_run_as_asked_shows_the_string_that_ran_as_the_agents_own() -> None:

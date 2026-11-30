@@ -63,6 +63,12 @@ order the pane lists it in. Recency is each record's own clock: a live record's
 ``Recalled.last_active`` against the wall clock ``wall``, as ``Recalled``'s
 docstring requires; a recalled card whose file gave no time sorts last.
 
+**A decision or command hit opens its row when it has one** (``queue_row``,
+R7 of ``planning/2026-11-30-decisions-reach-the-operator.md``). An open decision
+and an asked or running command are rows of the queue, and choosing the hit puts
+the cursor on that row rather than on its session's oldest. One that has ended
+has left the queue and is read in its session's history; the hit names no row.
+
 **Bounded, and the cut is counted.** At most ``PER_SESSION`` hits of one session and
 ``TOTAL`` in all; what each bound left out is in ``Found``, so "N more" can be said.
 
@@ -78,7 +84,16 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from .board.rows import board_concerns
-from .model import AgentRecord, NodeId, Snapshot, card_title, project_name
+from .model import (
+    AgentRecord,
+    CommandOwed,
+    DecisionOwed,
+    NodeId,
+    Obligation,
+    Snapshot,
+    card_title,
+    project_name,
+)
 
 # ``card_title`` and ``project_name`` are model's, re-exported: ``ui.fleet_find``
 # names a hit's card the way this module searched it, so it reads both from here.
@@ -92,6 +107,7 @@ __all__ = [
     "Hit",
     "Kind",
     "matches",
+    "queue_row",
     "search",
     "words_of",
 ]
@@ -130,6 +146,11 @@ class Hit:
     the note's subject, the decision's question, the asked command, the link's
     name. It is store text, unescaped: draw it through a helper that takes any
     ``str``.
+
+    ``message`` is, on a ``Kind.LINK`` hit, the one message of the thread it
+    names (``label`` is then that message's subject): the thread is opened at
+    it. None everywhere else, and on a hit that names the whole thread, which
+    is every hit ``search`` makes.
     """
 
     session: NodeId
@@ -137,6 +158,7 @@ class Hit:
     item: str | None
     label: str
     field: Field
+    message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +243,22 @@ def search(snap: Snapshot, query: str, now: float, wall: float) -> Found:
         more_total=max(0, len(kept) - TOTAL),
         unloaded=tuple(unloaded),
     )
+
+
+def queue_row(snap: Snapshot, hit: Hit) -> Obligation | None:
+    """
+    The row of the queue ``hit`` names: the open decision or the asked or
+    running command whose id is its item. None for every other kind, and for a
+    decision or command that has left the queue.
+    """
+    for owed in snap.needs_you:
+        if hit.kind is Kind.DECISION and isinstance(owed, DecisionOwed):
+            if owed.decision.id == hit.item:
+                return owed
+        elif hit.kind is Kind.COMMAND and isinstance(owed, CommandOwed):
+            if owed.command.id == hit.item:
+                return owed
+    return None
 
 
 def _age(rec: AgentRecord, now: float, wall: float) -> float:

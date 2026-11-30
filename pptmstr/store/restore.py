@@ -681,6 +681,9 @@ def _restored_decision(
         channel=logged.channel,
         link=logged.link,
         undo=logged.undo,
+        situation=logged.situation,
+        options=logged.options,
+        sources=logged.sources,
     )
 
 

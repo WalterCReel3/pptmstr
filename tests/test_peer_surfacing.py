@@ -174,8 +174,12 @@ def test_exactly_the_cap_is_named_whole_with_no_count() -> None:
     assert message.count("was dismissed") == N
 
 
-def test_the_woken_sessions_own_decisions_are_never_folded() -> None:
-    """Its lead asked them: each is named, and none counts toward the cap."""
+def test_the_woken_sessions_own_decisions_are_capped_apart_from_the_links() -> None:
+    """
+    Its own are named up to ``WAKE_OWN_NAMED`` and the rest counted, apart
+    from the cap on the other lead's: a settle names every answer its session
+    has not read (sf-resume-tell), so a resume can bring a backlog of them.
+    """
     snap = linked()
     mine = [f"d-mine-{n}" for n in range(N + 2)]
     for did in mine:
@@ -189,9 +193,15 @@ def test_the_woken_sessions_own_decisions_are_never_folded() -> None:
 
     message = waketext.wake_message(snap, wakes)
 
-    for did in mine + theirs[:N]:
+    own = waketext.WAKE_OWN_NAMED
+    for did in mine[:own] + theirs[:N]:
         assert f'read_decisions(decision_id="{did}")' in message
-    assert f'read_decisions(decision_id="{theirs[N]}")' not in message
+    for did in mine[own:] + theirs[N:]:
+        assert f'read_decisions(decision_id="{did}")' not in message
+    assert (
+        f"- and {len(mine) - own} more answered or dismissed decision(s) or ended "
+        "command(s) of your session: read_pending() lists them."
+    ) in message.splitlines()
     assert "- and 1 more decision(s)" in message
 
 
@@ -526,7 +536,8 @@ def test_a_question_to_a_session_not_running_is_a_row_at_once(how: AgentState) -
     assert row.summary.endswith("has no answer in this run - its session is not running")
     assert "unanswered" not in row.summary
     assert snap.questions_aged == frozenset()  # not the shell's word: the age has not passed
-    assert woken == []
+    # The asker is told its peer stopped (A1), and woken for nothing else.
+    assert woken == [SessionWoken(S, WakeReason.PEER_STOPPED, "k1")]
 
 
 def test_a_running_recipient_waits_out_the_age() -> None:
@@ -602,7 +613,8 @@ def test_an_unread_question_to_a_session_that_stops_is_a_row_at_once(how: AgentS
     assert (row.running, row.delivered, row.since) == (False, False, 3.0)
     assert row.summary.endswith("is unread and unanswered - its session is not running")
     assert "the subject" not in row.summary and "the body text" not in row.summary
-    assert held_rows(snap) == [] and woken == []
+    # The asker is told its peer stopped (A1), and woken for nothing else.
+    assert held_rows(snap) == [] and woken == [SessionWoken(S, WakeReason.PEER_STOPPED, "k1")]
 
 
 def test_an_unread_question_sent_to_a_session_already_down_is_a_row_at_once() -> None:

@@ -84,14 +84,14 @@ def test_the_line_names_the_level_it_continues_under_and_the_one_it_left(
 
 def test_the_line_ends_the_earlier_runs_turn_and_drops_what_it_never_answered() -> None:
     """
-    The earlier run was cut mid-turn with a prompt queued behind it. Neither
+    The earlier run was cut mid-turn with a prompt joined to it. Neither
     is the successor's: its own notice opens its first turn, and that turn's
     prose is the successor's alone.
     """
     t = Transcript()
     t.append(SegmentKind.SYSTEM, "\nthe task\n")
     t.append(SegmentKind.OUTPUT, "the earlier run's words")
-    t.append(SegmentKind.SYSTEM, "\nqueued behind it\n")
+    t.append(SegmentKind.SYSTEM, "\njoined to it\n")
     assert t.turn_open()
 
     t.append_restart("\n--- restarted under strict (narrowed from permissive) ---\n")
@@ -107,7 +107,7 @@ def test_the_line_ends_the_earlier_runs_turn_and_drops_what_it_never_answered() 
     t.append(SegmentKind.OUTPUT, "the successor's words")
     assert t.turn_prose() == "the successor's words"
     t.end_turn()
-    assert not t.turn_open(), "nothing queued by the earlier run opens a turn now"
+    assert not t.turn_open(), "nothing joined to the earlier run opens a turn now"
 
 
 def test_the_line_is_a_segment_of_its_own_on_either_side() -> None:

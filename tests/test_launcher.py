@@ -6690,8 +6690,17 @@ def test_a_fork_or_retry_and_the_session_file_carry_no_links() -> None:
         task="t", model=DEFAULT_MODEL, cwd="/tmp", links=(LinkAsked(_PEER, "brand", "c"),)
     )
     change = fleetsync.launched(linked, "s", Policy.STRICT, False, 1.0)
-    written = repr(change)
-    assert "brand" not in written and "link" not in written.lower()
+    # The property and not a substring of the change's text: the change carries
+    # the tools' fingerprint, whose names include ``read_links``.
+    keys = (*change.keys, *change.once)
+    values = (*change.keys.values(), *change.once.values())
+    assert not any("link" in key.lower() for key in keys)
+    assert not any(
+        isinstance(value, LinkAsked)
+        or (isinstance(value, (tuple, list)) and any(isinstance(v, LinkAsked) for v in value))
+        for value in values
+    )
+    assert "brand" not in repr(change)
 
 
 def test_the_links_section_draws_its_rows_with_the_link_forms_peer_list(

@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from claude_agent_sdk import ResultMessage, SystemMessage
 
-from pptmstr import app, fleetsync
+from pptmstr import app, bus, commandbus, fleetsync
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession, LastRan, mode_change_notice, restart_notice
 from pptmstr.gate import sandbox
@@ -67,15 +70,17 @@ class _Client:
     async def query(self, prompt: object, session_id: str = "default") -> None:
         self.queries.append(prompt)
 
-    async def get_context_usage(self) -> dict:
+    async def get_context_usage(self) -> dict[str, Any]:
         raise RuntimeError("no CLI attached")
 
-    async def receive_messages(self):
+    async def receive_messages(self) -> AsyncIterator[object]:
         for message in self._messages:
             yield message
 
 
-def _drive(session: AgentSession, monkeypatch, messages: list[object] | None = None) -> _Client:
+def _drive(
+    session: AgentSession, monkeypatch: pytest.MonkeyPatch, messages: list[object] | None = None
+) -> _Client:
     client = _Client([_init(), _result()] if messages is None else messages)
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
@@ -102,7 +107,7 @@ def _restarted(was: Policy, now: Policy, **over: object) -> AgentSession:
 @pytest.mark.parametrize("now", LADDER)
 @pytest.mark.parametrize("was", LADDER)
 def test_a_restart_sends_its_notice_and_nothing_else(
-    was: Policy, now: Policy, monkeypatch, tmp_path
+    was: Policy, now: Policy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
     One query, pptmstr's, and never the task: sent again, it would read as the
@@ -122,7 +127,9 @@ def test_a_restart_sends_its_notice_and_nothing_else(
     assert sent == restart_notice(session.message, now, session.contained, region)  # type: ignore[arg-type]
 
 
-def test_the_notice_is_pptmstrs_line_and_the_task_is_never_the_operators(monkeypatch) -> None:
+def test_the_notice_is_pptmstrs_line_and_the_task_is_never_the_operators(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     session = _restarted(Policy.AUTONOMOUS, Policy.STRICT)
     client = _drive(session, monkeypatch)
     (sent,) = client.queries
@@ -132,7 +139,9 @@ def test_the_notice_is_pptmstrs_line_and_the_task_is_never_the_operators(monkeyp
     assert not any("> the session's original task" in text for _, text in texts)
 
 
-def test_the_run_is_said_started_when_the_notice_is_handed_over(monkeypatch) -> None:
+def test_the_run_is_said_started_when_the_notice_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Once, and at the hand-over: ``on_started`` is what writes the session's
     file for the run (``app._note_started``), and a restart has no other
@@ -167,7 +176,9 @@ def test_the_run_is_said_started_when_the_notice_is_handed_over(monkeypatch) -> 
     assert AgentState.THINKING in states
 
 
-def test_a_restart_that_never_connects_is_never_said_started(monkeypatch) -> None:
+def test_a_restart_that_never_connects_is_never_said_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A client whose query raises hands nothing over, so nothing is said started."""
     session = _restarted(Policy.STRICT, Policy.PERMISSIVE)
     told: list[bool] = []
@@ -186,7 +197,9 @@ def test_a_restart_that_never_connects_is_never_said_started(monkeypatch) -> Non
 # -- what an opening still sends -----------------------------------------------------
 
 
-def test_a_resume_with_an_opening_sends_exactly_what_it_did(monkeypatch) -> None:
+def test_a_resume_with_an_opening_sends_exactly_what_it_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The must-not-break: the mode notice when the gate moved, then the message."""
     session = AgentSession(
         Bridge(),
@@ -203,7 +216,7 @@ def test_a_resume_with_an_opening_sends_exactly_what_it_did(monkeypatch) -> None
     ]
 
 
-def test_a_fresh_launch_still_opens_with_its_task(monkeypatch) -> None:
+def test_a_fresh_launch_still_opens_with_its_task(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AgentSession(Bridge(), task="do the work")
     assert _drive(session, monkeypatch, [_init(), _result()]).queries == ["do the work"]
 
@@ -240,6 +253,52 @@ def test_the_notice_says_the_change_what_ended_and_to_wait_after_a_narrowing(
     # Wait after a narrowing, and only then.
     assert (WAIT in text) is narrowed
     assert ("Carry on" in text) is not narrowed
+
+
+def _changed_tools() -> dict[str, str]:
+    """A recorded fingerprint naming one tool whose digest is not this build's."""
+    return {**bus.tools_fingerprint(commandbus.TOOLS), "request_session": "0" * 64}
+
+
+def test_the_tools_text_sits_between_the_gate_and_the_closing_line() -> None:
+    """
+    Under the one ``PPTMSTR_SAYS`` and after the gate, so the instruction the
+    notice closes with is still its last line, however long the tools text is.
+    """
+    tools = PPTMSTR_SAYS + "\n- a tools line\n  an indented line of a description"
+    restart = Restart(Policy.AUTONOMOUS, True)
+    bare = restart_notice(restart, Policy.STRICT, False).splitlines()
+    told = restart_notice(restart, Policy.STRICT, False, tools=tools).splitlines()
+    assert told == [
+        *bare[:-1],
+        "- a tools line",
+        "  an indented line of a description",
+        bare[-1],
+    ]
+    assert restart_notice(restart, Policy.STRICT, False, tools=None).splitlines() == bare
+
+
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [(was, now) for was in LADDER for now in LADDER if LADDER.index(now) < LADDER.index(was)],
+)
+def test_a_narrowing_restart_whose_tools_changed_ends_with_the_wait(
+    was: Policy, now: Policy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    The change is told once, and the wait stays the opening's last line: a
+    block of tool definitions after "make no calls" would be the last thing the
+    session reads before it decides what to do.
+    """
+    session = _restarted(was, now, cwd=str(tmp_path), tools_recorded=_changed_tools())
+    (sent,) = _drive(session, monkeypatch).queries
+    assert isinstance(sent, str)
+    _, _, then = restart_lines(was, now)
+    assert WAIT in then
+    assert sent.endswith("\n- " + then)
+    assert sent.count(PPTMSTR_SAYS) == 1
+    assert sent.count("`mcp__pptmstr__request_session` changed") == 1
+    assert sent.index("`mcp__pptmstr__request_session` changed") < sent.index(then)
 
 
 def test_the_notice_comes_from_the_templates_wording() -> None:

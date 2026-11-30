@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_agent_sdk.types import PreToolUseHookInput
 
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession
@@ -131,7 +132,7 @@ def _args(tool: str, target: str | Path) -> dict[str, Any]:
 
 
 def _gate(session: AgentSession, tool: str, target: str | Path) -> dict[str, Any]:
-    hook_input = {
+    hook_input: PreToolUseHookInput = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": _args(tool, target),

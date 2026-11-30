@@ -42,6 +42,8 @@ from .command import Command, CommandId, End
 from .gate.policy import Policy
 from .grant import Grant
 from .model import (
+    AbandonCause,
+    AbandonedCall,
     AgentState,
     Basis,
     Concern,
@@ -55,11 +57,13 @@ from .model import (
     Effort,
     MessageStatus,
     NodeId,
+    PeerStop,
     PendingApproval,
     Recalled,
     Task,
     TaskId,
     UsageRollup,
+    WakeReason,
 )
 from .transcript import Transcript
 
@@ -126,6 +130,12 @@ class StateChanged:
     # pytest"), so they travel as one intent rather than two -- two would let a
     # frame land between them and render a state with the previous topic.
     topic: str | None = None
+    # The state is what pptmstr expects of the session right after handing it a
+    # prompt (the operator's, or a wake of its own), not anything the session
+    # reported: it moves the card, and not the session's last activity
+    # (``AgentRecord.active_at``), which would otherwise read fresh for a peer
+    # whose CLI never answers the wake.
+    prompted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,11 +277,52 @@ class ApprovalResolved:
 
 
 @dataclass(frozen=True, slots=True)
+class ParkAbandoned:
+    """
+    A parked call's wait ended with nobody having answered it: the gate's
+    coroutine was cancelled and its session's teardown was not asked for
+    (``driver.AgentSession._park``). Emitted before the ``ApprovalResolved``
+    that clears the row, so the store files the row as the queue showed it.
+    ``pending`` is the gate's copy, used only when the store no longer holds
+    the row. ``waited`` is how long it was parked. ``cause`` is what the gate
+    could tell of why (``model.AbandonCause``); its default claims least.
+    """
+
+    node_id: NodeId
+    pending: PendingApproval
+    waited: float
+    cause: AbandonCause = AbandonCause.CANCELLED
+    # The wall-clock time the gate gave the call up, read by the gate: what the
+    # session's file records it at (``fleetsync.changes``), since the store reads
+    # no clock and no monotonic value is written. None from an emitter with none.
+    at_wall: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AbandonedCallAcknowledged:
+    """
+    The operator acknowledged a ``model.CallAbandoned`` row: the abandoned call
+    ``pending_id`` is dropped, and with it the unhealthy mark it gave its
+    session. Nothing is resent.
+    """
+
+    pending_id: str
+    # No node: an operator's act.
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AgentFinished:
     node_id: NodeId
     state: AgentState
     ended_at: float
     error: str | None = None
+    # The run was ended to make way for a successor under its id
+    # (``SessionPool.submit``: a mode-change restart, a relaunch, a resume over
+    # a running session), not closed. A peer is told nothing of it unless no
+    # successor settles, and then of what did happen
+    # (``store.waking._stopped``).
+    handed_over: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1076,11 +1127,14 @@ class DecisionsRead:
 
     A read, a mark and a question at once, for ``InboxRead``'s reason. The mark
     is ``Decision.first_delivered_at``, and it is set on ``decision_id`` alone:
-    the one decision whose answer the reply will carry, and only when the reader
-    is the agent that raised it and the operator has answered or dismissed it.
-    A read that names none is a list, which shows no answer and marks nothing;
-    the root reading another agent's decision marks nothing either. It is set
-    once and gates nothing: the same answer is in the reply to every later read.
+    the one decision whose answer the reply will carry, and only when the
+    operator has answered or dismissed it and the reader is the agent that
+    raised it, or is its session's root and the sub-agent that raised it can no
+    longer run (``Snapshot.of_earlier_run``), when the root's read is the only
+    delivery left. A read that names none is a list, which shows no answer and
+    marks nothing; the root reading the decision of a sub-agent that can still
+    run marks nothing either, nor does anyone else's read. It is set once and
+    gates nothing: the same answer is in the reply to every later read.
 
     ``node_id`` is the gate's, so no argument an agent writes widens what it is
     shown. ``decision_id`` is the agent's, and names only which of those to mark.
@@ -1320,9 +1374,12 @@ class CommandsRead:
 
     A read, a mark and a question at once, as ``DecisionsRead`` is. The mark is
     ``Command.first_delivered_at``, set once, on ``command_id`` alone and only
-    when the reader asked for that command and it has ended: the one reply the
-    result is in. A read that names none is a list and marks nothing, and the
-    root reading another agent's command marks nothing either.
+    when it has ended and the reader asked for it, or is its session's root and
+    its asker is a sub-agent that can no longer run: the one reply the result
+    is in. A read that names none is a list and marks nothing, and the root
+    reading the command of a sub-agent that can still run marks nothing
+    either. What it marked is said in ``CommandsDelivered.marked``, for the
+    shell to keep on disk.
 
     ``node_id`` is the gate's, so no argument an agent writes widens what it is
     shown.
@@ -1396,6 +1453,11 @@ class SessionRecalled:
     # No node: nothing an agent did, and the record it makes carries no stamp of
     # this process's clock.
     node_id: NodeId | None = None
+    # The session's calls the file says are abandoned and unacknowledged
+    # (``fleetsync.recall``), put on the store's clock by the shell. Placed
+    # whether or not the card is built -- an abandoned call always reaches the
+    # operator -- and only under an id the store does not already hold.
+    abandoned: tuple[AbandonedCall, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1663,6 +1725,13 @@ class ChannelsRestored:
     # marked none (``store.waking``): it is ``PeerWakes.check_in`` carried
     # across a restart, so the shell's word that it passed tells nobody again.
     checked_in: tuple[tuple[ChannelId, float, float, bool], ...] = ()
+    # Each live link's stops of a member still to be told to the lead at its
+    # other end, as its told log folds (``channels.facts.stopped``), by link id,
+    # each stop's ``at`` put on this run's clock. Taken only for a link the
+    # store holds live, a session the link joins, and where this run has
+    # recorded no stop of that session (``store.waking``): it is
+    # ``PeerWakes.stopped`` carried across a restart.
+    stopped: tuple[tuple[ChannelId, PeerStop], ...] = ()
     # Each link's contracts as their journals fold (``channels.contracts.read``),
     # by link id, read beside its conversation. Placed as ``ContractsRead`` places
     # them, and only for a link the store holds after this step.
@@ -1777,6 +1846,17 @@ class PeerWakeSent:
     ``told`` is the same for the decisions raised on the link that the sent
     line named (``model.PeerWakes.untold``): each is no longer owed a wake,
     and one raised between the send and the apply is woken for again.
+
+    ``reasons`` are what the session was woken for on the link
+    (``model.WakeReason``): its mail, a stop of the lead across it, or its
+    pause's check-in. Only a wake for its mail is the one the store holds
+    pending, so only one among them lets go of what the link owed it; the
+    others are recorded (``model.WakeSpent``) and nothing more.
+
+    ``undelivered`` is the pool's later word on a wake an earlier one of
+    these said was handed over: no session took it (``SessionPool.wake``
+    answered False, or raised), and ``dropped`` says why. It marks only what
+    became of that wake, and nothing the link owes.
     """
 
     session_id: str
@@ -1785,6 +1865,14 @@ class PeerWakeSent:
     told: frozenset[DecisionId] = frozenset()
     # No node: the shell's, as ``SessionSettled`` is.
     node_id: NodeId | None = None
+    # Why the shell let the wake go unsent, in its words, or None when it was
+    # handed to the pool. Said rather than read off ``covered``: a wake sent
+    # only for the questions its lead owes (``PeerWakes.owing``) covers and
+    # tells nothing either, and ``read_links`` says which it was
+    # (``model.WakeSpent``).
+    dropped: str | None = None
+    reasons: frozenset[WakeReason] = frozenset({WakeReason.PEER_MESSAGE})
+    undelivered: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1874,6 +1962,8 @@ Intent = (
     | CompactionObserved
     | ApprovalRequested
     | ApprovalResolved
+    | ParkAbandoned
+    | AbandonedCallAcknowledged
     | AgentFinished
     | SubagentProgress
     | SubagentDelivered

@@ -1581,7 +1581,9 @@ def test_an_unmarked_row_is_drawn_as_unstated_and_never_as_a_member(monkeypatch)
 _HELD = "A row is never dropped to make the board fit."
 
 
-def _property_run(monkeypatch, task: Task, *, opened: bool) -> tuple[list[str], MagicMock]:
+def _property_run(
+    monkeypatch: pytest.MonkeyPatch, task: Task, *, opened: bool
+) -> tuple[list[str], MagicMock]:
     """One row drawn natively with its triangle open or closed: its lines and the fake."""
     snap = board_snapshot(task)
     fake = MagicMock()
@@ -1593,7 +1595,7 @@ def _property_run(monkeypatch, task: Task, *, opened: bool) -> tuple[list[str], 
 
 
 def test_a_property_is_drawn_whole_and_first_under_the_title_of_an_opened_row(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     held = "p" * 300
     task = Task(id="t1", title="do t1", detail="the specification", declared_by=ROOT, property=held)
@@ -1603,7 +1605,9 @@ def test_a_property_is_drawn_whole_and_first_under_the_title_of_an_opened_row(
     assert "the specification" in lines
 
 
-def test_a_row_nobody_opened_draws_no_property_and_no_empty_qualifier_line(monkeypatch) -> None:
+def test_a_row_nobody_opened_draws_no_property_and_no_empty_qualifier_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The property is behind the triangle. A closed row with nothing else to say
     under its title says nothing there: no line, and no indent pushed for one.
@@ -1618,7 +1622,9 @@ def test_a_row_nobody_opened_draws_no_property_and_no_empty_qualifier_line(monke
     fake.indent.assert_not_called()
 
 
-def test_a_closed_row_with_a_property_still_draws_its_other_qualifiers(monkeypatch) -> None:
+def test_a_closed_row_with_a_property_still_draws_its_other_qualifiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     task = Task(
         id="t1",
         title="do t1",

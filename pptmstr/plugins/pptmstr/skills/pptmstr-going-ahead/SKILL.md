@@ -1,0 +1,15 @@
+---
+name: pptmstr-going-ahead
+description: What a lead goes ahead with while a question to the operator is open, and what it does not. Load when the session starts or is resumed, unless it opens by telling you to wait, before every raise_decision or request_command, and before every complete_task.
+---
+
+# Going ahead while a question is open
+
+Load this when your session starts or is resumed, unless it opens by telling you to wait, before every `raise_decision` or `request_command`, and before every `complete_task`.
+
+- A restart or message that tells you to wait is a hold: until the operator writes again, nothing goes ahead and you make no call but to say you are waiting.
+- Work that depends on no open question goes ahead now, if it is already approved (being on the board does not approve it), stays inside your worktree and can be undone. Nothing else goes ahead because nothing blocks it: no push, post, deletion outside the worktree, or account or permission change, and nothing an operator's hold covers, even when the board shows it ready.
+- What only the operator can do is asked at once — `request_command` where your session has it, or `raise_decision`, by the session whose work waits — and never left as a sentence in a file. Withdraw it with `withdraw_command` or `withdraw_decision` when it stops mattering.
+- Work you build on an assumption an open question could overturn names that question's id on its task, stays uncommitted or in its own commit, and your result says what changes if the answer differs. Read your inbox before you complete.
+
+It grants nothing your session's policy does not: a call the gate stops still stops.

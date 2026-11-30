@@ -47,7 +47,7 @@ from pptmstr.model import (
     Standing,
 )
 from pptmstr.store import Store
-from pptmstr.ui import decision_view, inbox, review
+from pptmstr.ui import decision_view, inbox, review, widgets
 from pptmstr.ui.compose import ComposeState
 from pptmstr.ui.focus import FocusState, OnObligation
 from tests.conftest import draw_through
@@ -259,6 +259,7 @@ class _Frames:
 
         draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(inbox, "multiline_input", noting(inbox.multiline_input))
+        self._monkeypatch.setattr(widgets, "multiline_input", noting(widgets.multiline_input))
         self._monkeypatch.setattr(
             decision_view, "multiline_input", noting(decision_view.multiline_input)
         )

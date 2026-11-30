@@ -29,6 +29,7 @@ from pptmstr.channels import facts as channel_facts
 from pptmstr.channels.records import EVERY_CHANNEL, Channel
 from pptmstr.command import Command, End, Exited, Granted, Lapsed, Run
 from pptmstr.intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -78,6 +79,7 @@ from pptmstr.intents import (
     LinkPauseLifted,
     LinkSwept,
     ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -558,6 +560,25 @@ def _resolved(r: random.Random, snap: Snapshot) -> ApprovalResolved:
     )
 
 
+def _abandoned(r: random.Random, snap: Snapshot, now: float) -> ParkAbandoned:
+    """
+    Mostly the CLI giving up a call that is parked; sometimes one the store
+    holds no row for, which files the gate's copy.
+    """
+    parked = [(node, p) for node, rec in snap.nodes.items() for p in rec.pending]
+    if parked and r.random() < 0.9:
+        node, pending = r.choice(parked)
+    else:
+        node = _who(r)
+        pending = _pending(r, node, now)
+    return ParkAbandoned(node, pending, waited=259_200.0)
+
+
+def _acknowledged(r: random.Random, snap: Snapshot) -> AbandonedCallAcknowledged:
+    held = [c.approval.id for c in snap.abandoned]
+    return AbandonedCallAcknowledged(r.choice(held) if held and r.random() < 0.9 else "p-none")
+
+
 def _edited(r: random.Random, snap: Snapshot) -> ConcernEdited:
     return ConcernEdited(_concern_id(r, snap), r.choice(("as posted", "rewritten")))
 
@@ -729,6 +750,8 @@ _MAKERS: dict[type, Maker] = {
     PeerQuestionAged: lambda r, s, now: PeerQuestionAged(
         r.choice([c.id for c in s.awaiting_answer()] or sorted(s.concerns) or ["c-0"])
     ),
+    ParkAbandoned: _abandoned,
+    AbandonedCallAcknowledged: lambda r, s, now: _acknowledged(r, s),
     HeldMailDismissed: lambda r, s, now: HeldMailDismissed(
         frozenset(c.id for c in s.peer_held() if r.random() < 0.5)
     ),
@@ -816,6 +839,8 @@ _LIFECYCLE_EVERY = 7
 _SURFACING: tuple[type, ...] = (
     PeerQuestionAged,
     HeldMailDismissed,
+    ParkAbandoned,
+    AbandonedCallAcknowledged,
     PeerQuestionDismissed,
     DecisionWakeSent,
     ConnectorsPolled,

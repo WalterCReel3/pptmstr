@@ -251,6 +251,21 @@ class Bridge:
         self.loop.call_soon_threadsafe(_settle, fut, decision)
         return True
 
+    def unpark(self, pending_id: str, fut: asyncio.Future[Decision]) -> None:
+        """
+        Forget a park whose waiter was cancelled. Called from the asyncio thread.
+
+        Answers nothing (I8: a cancel is re-raised by the gate, never answered).
+        It only takes the entry out of ``parked_count``, which the lost-approval
+        watchdog, the status bar and the drain watchdog's reset compare with the
+        queue: a cancelled park left here reads as an approval the operator can
+        never reach, for good. Only ``fut`` itself is removed, so a later park
+        registered under the same id stays.
+        """
+        with self._pending_lock:
+            if self._pending.get(pending_id) is fut:
+                del self._pending[pending_id]
+
     # -- bus plumbing ------------------------------------------------------------
     #
     # A third crossing, and the one that is easiest to mistake for the second. An

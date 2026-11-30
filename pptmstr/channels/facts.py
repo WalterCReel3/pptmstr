@@ -40,6 +40,7 @@ from typing import Any, ClassVar, TypedDict, assert_never, get_args, get_type_hi
 
 from .. import boardlog
 from ..intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -89,6 +90,7 @@ from ..intents import (
     LinkPauseLifted,
     LinkSwept,
     ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -114,7 +116,17 @@ from ..intents import (
 )
 from ..journal import codec
 from ..journal.codec import RecordingStopped, Unrecognised
-from ..model import Basis, Concern, ConcernState, LeftOn, MessageStatus, NodeId, Snapshot
+from ..model import (
+    AgentState,
+    Basis,
+    Concern,
+    ConcernState,
+    LeftOn,
+    MessageStatus,
+    NodeId,
+    PeerStop,
+    Snapshot,
+)
 from .records import (
     LINK_MEMBERS,
     THE_OPERATOR,
@@ -487,7 +499,71 @@ class LinkCheckInTold:
     to_operator: bool
 
 
-TellFact = LinkLeftUntold | LinkCloseTold | LinkLiftUntold | LinkLiftTold | LinkCheckInTold
+# The tell of a stop is kept there too: who is still to be told that the lead at
+# a live link's other end stopped (``model.PeerWakes.stopped``), so a lead not
+# told before pptmstr restarts is told at its settle after it.
+
+
+@dataclass(frozen=True, slots=True)
+class LinkStopUntold:
+    """
+    ``session_id``, a member, stopped: its run ended in ``state`` (an
+    ``AgentState`` value), or ``state`` None when a member settled with it not
+    in the window at all; ``error`` is why it failed, when it did. ``members``
+    are to be told. It replaces any stop of ``session_id`` not yet told on the
+    link. ``at`` is wall-clock, and is when the stop was recorded.
+    """
+
+    KIND: ClassVar[str] = "link-stop-untold"
+
+    at: float
+    channel_id: str
+    session_id: str
+    state: str | None
+    error: str | None
+    members: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LinkStopTold:
+    """
+    ``reader``'s lead read its peer messages and was told there that
+    ``session_id`` stopped (``effects.PeerInboxDelivered.stopped``). ``at`` is
+    wall-clock.
+    """
+
+    KIND: ClassVar[str] = "link-stop-told"
+
+    at: float
+    channel_id: str
+    session_id: str
+    reader: str
+
+
+@dataclass(frozen=True, slots=True)
+class LinkStopEnded:
+    """
+    ``session_id`` settled again, so its stop is told to nobody any more.
+    ``at`` is wall-clock.
+    """
+
+    KIND: ClassVar[str] = "link-stop-ended"
+
+    at: float
+    channel_id: str
+    session_id: str
+
+
+TellFact = (
+    LinkLeftUntold
+    | LinkCloseTold
+    | LinkLiftUntold
+    | LinkLiftTold
+    | LinkCheckInTold
+    | LinkStopUntold
+    | LinkStopTold
+    | LinkStopEnded
+)
 # What a link's told directory holds, as read: a tell fact, or a record of any other
 # kind, carried and counted.
 Telling = TellFact | Unrecognised
@@ -1055,6 +1131,8 @@ def outcomes(
             | PeerQuestionAged()
             | HeldMailDismissed()
             | PeerQuestionDismissed()
+            | ParkAbandoned()
+            | AbandonedCallAcknowledged()
         ):
             # A restore is read back from these logs, so it writes nothing to
             # them, and a sweep's close and tell are already in its link's log,
@@ -1577,7 +1655,13 @@ def told_facts(
     A pause set again drops a lift not yet told and writes nothing: the next
     start finds the newer pause in force, which no lift of an older one is
     told against (``remembered``).
+
+    A stop (``PeerWakes.stopped``) is written when a root's end or a settle
+    records it, told when a read lets its lead go, and ended when its
+    session's settle lets it go (``_stop_facts``).
     """
+    if isinstance(intent, AgentFinished | SessionSettled):
+        return _stop_facts(before, after, at, None)
     match intent:
         case LinkPauseLifted():
             cid = intent.channel_id
@@ -1645,9 +1729,130 @@ def told_facts(
                 and reader not in after.lift_untold.get(cid, frozenset())
                 and (link := after.channels.get(cid)) is not None
             )
-            return (*closes, *lifts)
+            return (*closes, *lifts, *_stop_facts(before, after, at, reader))
         case _:
             return ()
+
+
+def _stop_facts(
+    before: Snapshot, after: Snapshot, at: float, reader: str | None
+) -> tuple[tuple[LinkKey, TellFact], ...]:
+    """
+    The tell facts of the stops one step changed on live links: a stop
+    recorded or replaced (``LinkStopUntold``); with ``reader``, each stop the
+    read told it of (``LinkStopTold``); and a stop let go of because its
+    session settled (``LinkStopEnded``). Read off the two snapshots.
+    """
+    found: list[tuple[LinkKey, TellFact]] = []
+    for cid in sorted(set(before.peer_wakes) | set(after.peer_wakes)):
+        link = after.channels.get(cid)
+        if link is None or not link.live:
+            continue
+        was = {s.session_id: s for s in _stops(before, cid)}
+        now = {s.session_id: s for s in _stops(after, cid)}
+        key = LinkKey(link.name, cid)
+        for sid, stop in sorted(now.items()):
+            had = was.get(sid)
+            if had is None or (had.state, had.error, had.at) != (stop.state, stop.error, stop.at):
+                found.append(
+                    (
+                        key,
+                        LinkStopUntold(
+                            at,
+                            cid,
+                            sid,
+                            None if stop.state is None else stop.state.value,
+                            stop.error,
+                            tuple(sorted(stop.untold)),
+                        ),
+                    )
+                )
+            elif reader is not None and reader in had.untold and reader not in stop.untold:
+                found.append((key, LinkStopTold(at, cid, sid, reader)))
+        found.extend((key, LinkStopEnded(at, cid, sid)) for sid in sorted(set(was) - set(now)))
+    return tuple(found)
+
+
+def _stops(snap: Snapshot, cid: ChannelId) -> tuple[PeerStop, ...]:
+    """
+    The stops on ``cid`` the told log keeps.
+    """
+    owed = snap.peer_wakes.get(cid)
+    return () if owed is None else owed.stopped
+
+
+@dataclass(frozen=True, slots=True)
+class StopsUntold:
+    """
+    One link's tells of a stop, folded: each member's stop that some other
+    member is still to be told of, as written (its ``at`` wall-clock), and how
+    many records could not be applied -- a fact about another link, a
+    session or a reader the link does not have, a state this build does not
+    know, or a tell of a stop not waiting to be told.
+    """
+
+    stops: tuple[PeerStop, ...] = ()
+    unplaced: int = 0
+
+
+def stops_untold(link: LinkKey, read: Iterable[Telling], members: frozenset[str]) -> StopsUntold:
+    """
+    Who of ``members`` is still to be told that the other member of ``link``
+    stopped, from its tell facts in the order appended. Pure.
+
+    A later ``LinkStopUntold`` of a session replaces its earlier one, as a
+    later stop is of a later run; a ``LinkStopTold`` lets its reader go; a
+    ``LinkStopEnded`` lets the stop go, its session having run again. The
+    tells of a close, a lift and a check-in are passed over here.
+    """
+    held: dict[str, PeerStop] = {}
+    unplaced = 0
+    for fact in read:
+        if isinstance(fact, Unrecognised) or fact.channel_id != link.link_id:
+            unplaced += 1
+            continue
+        match fact:
+            case (
+                LinkLeftUntold()
+                | LinkCloseTold()
+                | LinkLiftUntold()
+                | LinkLiftTold()
+                | LinkCheckInTold()
+            ):
+                continue
+            case LinkStopUntold():
+                named = frozenset(fact.members)
+                state = _agent_state(fact.state)
+                if (
+                    fact.session_id not in members
+                    or not named <= members - {fact.session_id}
+                    or isinstance(state, Malformed)
+                ):
+                    unplaced += 1
+                    continue
+                held[fact.session_id] = PeerStop(fact.session_id, state, fact.error, fact.at, named)
+            case LinkStopTold():
+                had = held.get(fact.session_id)
+                if had is None or fact.reader not in had.untold:
+                    unplaced += 1
+                    continue
+                held[fact.session_id] = dataclasses.replace(had, untold=had.untold - {fact.reader})
+            case LinkStopEnded():
+                if held.pop(fact.session_id, None) is None:
+                    unplaced += 1
+            case _:
+                assert_never(fact)
+    return StopsUntold(tuple(held[sid] for sid in sorted(held) if held[sid].untold), unplaced)
+
+
+def _agent_state(value: str | None) -> AgentState | None | Malformed:
+    """A stop's state as written, or ``Malformed`` for one this build does not know."""
+    if value is None:
+        return None
+    try:
+        return AgentState(value)
+    except ValueError:
+        return Malformed(f"no such state: {value}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1699,7 +1904,14 @@ def untold(link: LinkKey, read: Iterable[Telling], members: frozenset[str]) -> U
             unplaced += 1
             continue
         match fact:
-            case LinkLiftUntold() | LinkLiftTold() | LinkCheckInTold():
+            case (
+                LinkLiftUntold()
+                | LinkLiftTold()
+                | LinkCheckInTold()
+                | LinkStopUntold()
+                | LinkStopTold()
+                | LinkStopEnded()
+            ):
                 continue
             case LinkLeftUntold():
                 named = frozenset(fact.members)
@@ -1758,7 +1970,13 @@ def remembered(link: LinkKey, read: Iterable[Telling], members: frozenset[str]) 
             unplaced += 1
             continue
         match fact:
-            case LinkLeftUntold() | LinkCloseTold():
+            case (
+                LinkLeftUntold()
+                | LinkCloseTold()
+                | LinkStopUntold()
+                | LinkStopTold()
+                | LinkStopEnded()
+            ):
                 continue
             case LinkLiftUntold():
                 named = frozenset(fact.members)

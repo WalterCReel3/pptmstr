@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
 from ..board.words import basis_label, incident_marker, property_label
 from ..channels.records import Charter
@@ -21,16 +21,27 @@ from ..checkin import CheckInRefusal, check_in_read, check_in_said
 from ..commandtext import visible
 from ..effects import between_quotes
 from ..model import (
+    MAX_DECISION_OPTIONS,
+    MAX_DECISION_SOURCES,
+    MAX_DECISION_TEXT_CHARS,
+    MAX_ID_CHARS,
+    MIN_DECISION_OPTIONS,
     Basis,
     Provenance,
     kept_provenance,
     normalised_property,
+    options_read,
+    reversible_read,
+    sources_read,
+    standing_read,
     stated_flag,
     stated_incident,
     stated_provenance,
+    taken_irreversibly,
 )
 from .tools import (
     _BUS_AMEND,
+    _BUS_DECIDE,
     _BUS_DECLARE,
     _BUS_FORWARD_CONTRACT,
     _BUS_PAUSE,
@@ -308,9 +319,15 @@ def compose(
         # A decision the other link's lead reads. It parks only for that
         # reader, so the row leads with the channel and whom it reaches, then
         # the question.
+        # The options are counted only where they can be: what they are, and
+        # any the bus refuses, is DETAIL's block (``raised_decision``).
         channel = str(tool_input.get("channel") or "").strip()
+        offered = options_read(tool_input.get("options")).offered
+        count = "" if offered is None else f" · {len(offered)} option{_plural(len(offered))}"
         return reaching(
-            f"decision read by the lead on #{channel}", ": ", str(tool_input.get("question") or "")
+            f"decision read by the lead on #{channel}",
+            f"{count}: ",
+            str(tool_input.get("question") or ""),
         )
     if tool_name == _BUS_DECLARE:
         # The question at this row is "should this work exist", so it leads with the
@@ -487,6 +504,241 @@ def _row_provenance(tool_input: Mapping[str, Any]) -> str:
     if asked is None:
         return ""
     return f"; charter: {asked.inside_charter.value} on #{asked.channel}"
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionLine:
+    """
+    One line of the block a parked ``raise_decision`` is laid out as
+    (``raised_decision``), at ``depth`` steps of indent.
+
+    ``kind`` says whose words ``text`` is: ``"said"`` is the asker's, as it
+    wrote it, line breaks and all, and nothing else is; ``"heading"``,
+    ``"note"`` and ``"refused"`` are this tool's, the last saying what the bus
+    will refuse. A surface draws the four apart, so an asker's text written to
+    look like a heading still reads as the asker's.
+    """
+
+    kind: Literal["heading", "said", "note", "refused"]
+    depth: int
+    text: str
+
+
+_REFUSES = ", which the bus refuses"
+_NONE_GIVEN = "none given" + _REFUSES
+_NO_SOURCES = "none: the raiser states it rests on nothing you have not seen"
+# Said under any sources this block lists. R3 and R8 are checked against the
+# store when the raise is handled, and a pure row reads no store.
+SOURCES_CHECKED_LATER = (
+    "checked only when it is raised, and not here: an id the raiser cannot read "
+    "(unknown) or a decision still open is refused then"
+)
+
+
+def _plural(count: int) -> str:
+    return "" if count == 1 else "s"
+
+
+def _over_limit(what: str, text: str, limit: int) -> str:
+    """``launchrequest.length_refusal``'s first sentence, for a text over ``limit``."""
+    return (
+        f"{what} is {len(text)} characters and the limit is {limit}{_REFUSES}; "
+        "it is whole in the arguments below"
+    )
+
+
+def _too_long(what: str, text: str, limit: int) -> str | None:
+    """``launchrequest.length_refusal``'s rule and its first sentence."""
+    return None if len(text) <= limit else _over_limit(what, text, limit)
+
+
+def _text_lines(name: str, label: str, raw: object) -> list[DecisionLine]:
+    """
+    A text field under its heading: the asker's text whole, or why the bus
+    refuses it. One over the limit is not drawn here, since the handler refuses
+    it and the arguments below list it uncut.
+    """
+    text = str(raw or "")
+    lines = [DecisionLine("heading", 0, label)]
+    too_long = _too_long(name, text, MAX_DECISION_TEXT_CHARS)
+    if not text.strip():
+        lines.append(DecisionLine("refused", 1, _NONE_GIVEN))
+    elif too_long is not None:
+        lines.append(DecisionLine("refused", 1, too_long))
+    else:
+        lines.append(DecisionLine("said", 1, text))
+    return lines
+
+
+def _option_lines(raw: object) -> list[DecisionLine]:
+    """
+    Each option under its own heading, its consequence under "if chosen", and
+    whatever the bus refuses about them said where it applies.
+
+    What is refused is ``model.options_read``'s, the reading ``bus._stated_options``
+    words its refusals from, so the gate and the handler cannot disagree on it.
+    """
+    read = options_read(raw)
+    if not read.given:
+        return [DecisionLine("heading", 0, "options"), DecisionLine("refused", 1, _NONE_GIVEN)]
+    if read.offered is None:
+        return [
+            DecisionLine("heading", 0, "options"),
+            DecisionLine("refused", 1, "options is not a list of choices" + _REFUSES),
+            DecisionLine("said", 2, raw if isinstance(raw, str) else repr(raw)),
+        ]
+    count = len(read.offered)
+    # Every option under the one heading, so a refusal of their count stands
+    # over all of them.
+    lines = [DecisionLine("heading", 0, "options")]
+    depth = 1
+    if not read.counted:
+        lines.append(
+            DecisionLine(
+                "refused",
+                1,
+                f"options has {count} choice{_plural(count)} and needs "
+                f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}{_REFUSES}",
+            )
+        )
+    for n, entry in enumerate(read.offered, start=1):
+        lines.append(DecisionLine("heading", depth, f"option {n} of {count}"))
+        if entry.texts is None:
+            lines.append(
+                DecisionLine("refused", depth + 1, f"options[{n}] is not an object{_REFUSES}")
+            )
+            lines.append(DecisionLine("said", depth + 2, str(entry.given)))
+            continue
+        for text in entry.texts:
+            at = depth + 1
+            if text.key == "consequence":
+                lines.append(DecisionLine("heading", at, "if chosen"))
+                at += 1
+            if text.fault == "missing":
+                lines.append(
+                    DecisionLine("refused", at, f"options[{n}] has no {text.key}{_REFUSES}")
+                )
+            elif text.fault == "too long":
+                lines.append(
+                    DecisionLine(
+                        "refused",
+                        at,
+                        _over_limit(f"options[{n}].{text.key}", text.text, text.limit),
+                    )
+                )
+            else:
+                lines.append(DecisionLine("said", at, text.text))
+    return lines
+
+
+def _source_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+    """
+    The sources as the handler files them: each once, stripped, in the order
+    given. A refused list is shown entry for entry under the reason, since
+    which entry is wrong is what the operator would look for. What is refused
+    is ``model.sources_read``'s, which ``bus._stated_sources`` words too; a
+    list it accepts is said to be checked only when raised.
+    """
+    lines = [DecisionLine("heading", 0, "sources")]
+    read = sources_read(tool_input.get("sources"), "sources" in tool_input)
+    refusal: str | None
+    match read.fault:
+        case "missing":
+            return lines + [DecisionLine("refused", 1, _NONE_GIVEN)]
+        case "null" | "blank":
+            return lines + [
+                DecisionLine(
+                    "refused", 1, f"sources is {read.fault}{_REFUSES}: only [] states none"
+                )
+            ]
+        case "not a list":
+            return lines + [
+                DecisionLine("refused", 1, "sources is not a list" + _REFUSES),
+                *(DecisionLine("said", 1, repr(entry)) for entry in read.listed),
+            ]
+        case "not text":
+            return lines + [
+                DecisionLine("refused", 1, "an entry of sources is not text" + _REFUSES),
+                *(DecisionLine("said", 1, str(entry)) for entry in read.listed),
+            ]
+        case None if not read.named:
+            return lines + [DecisionLine("note", 1, _NO_SOURCES)]
+        case None:
+            refusal = None
+        case "too many":
+            refusal = (
+                f"sources names {len(read.named)} items and the limit is "
+                f"{MAX_DECISION_SOURCES}" + _REFUSES
+            )
+        case "too long":
+            refusal = (
+                f"an entry of sources is {len(read.longest)} characters and the limit is "
+                f"{MAX_ID_CHARS}" + _REFUSES
+            )
+        case "not an id":
+            refusal = "an entry of sources is not an id or a path" + _REFUSES
+        case _:
+            assert_never(read.fault)
+    if refusal is not None:
+        lines.append(DecisionLine("refused", 1, refusal))
+    lines += [DecisionLine("said", 1, entry) for entry in read.named]
+    return (
+        lines if refusal is not None else lines + [DecisionLine("note", 1, SOURCES_CHECKED_LATER)]
+    )
+
+
+def _standing_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+    """
+    R5 from the arguments alone, by the readings the handler refuses by: a
+    decision already taken that cannot be undone. Nothing for any other
+    standing, which the pane's facts and the arguments below show.
+    """
+    standing = standing_read(tool_input.get("standing"))
+    reversible, _ = reversible_read(tool_input.get("reversible"))
+    if not taken_irreversibly(standing, reversible):
+        return []
+    return [
+        DecisionLine("heading", 0, "standing"),
+        DecisionLine(
+            "refused",
+            1,
+            f"'taken' with reversible false{_REFUSES}: what cannot be undone is asked "
+            "before it is done",
+        ),
+    ]
+
+
+def raised_decision(
+    tool_name: str, tool_input: Mapping[str, Any]
+) -> tuple[DecisionLine, ...] | None:
+    """
+    A ``raise_decision`` laid out for the operator approving it, or None for
+    any other call: situation, question, what happens if nobody answers, each
+    option with its consequence, and the sources -- the decision pane's order
+    (``ui.decision_view``) up to the evidence, which the arguments below list.
+    A standing R5 refuses is said before the options.
+
+    DETAIL's block, drawn above the arguments, which still list every one
+    uncut; the queue row cannot lay out options and only counts them.
+
+    **Read before the handler is.** A channel raise parks ahead of the bus, so
+    nothing here may assume the handler's refusals have happened: a field that
+    is missing, blank or of a shape the bus refuses is said to be refused,
+    never drawn as an empty heading -- approving that call raises nothing.
+    Every text the asker wrote is on a ``"said"`` line, whole and as written,
+    and only there.
+    """
+    if tool_name != _BUS_DECIDE:
+        return None
+    lines = [
+        *_text_lines("situation", "situation", tool_input.get("situation")),
+        *_text_lines("question", "question", tool_input.get("question")),
+        *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
+        *_standing_lines(tool_input),
+        *_option_lines(tool_input.get("options")),
+        *_source_lines(tool_input),
+    ]
+    return tuple(lines)
 
 
 @dataclass(frozen=True, slots=True)

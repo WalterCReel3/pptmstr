@@ -163,6 +163,28 @@ class SessionFile:
     from_request: bool = False
     cost_usd: float | None = None
     error: str | None = None
+    # pptmstr's tools as the session's last started run was served them, by
+    # name to digest (``bus.tools_fingerprint``), written at every started run
+    # (``fleetsync.launched``). None where the file has no such key -- an older
+    # build wrote it -- or a value that is not a map of text to text: a resume
+    # then cannot say which tools changed, only that they may have
+    # (``driver.tools_change_notice``). Never hashed: the record is compared,
+    # not kept in a set.
+    tools: dict[str, str] | None = None
+    # The session's calls whose wait at the gate ended unanswered and that the
+    # operator has not acknowledged (``model.AbandonedCall``), oldest first, as
+    # JSON objects of ``ABANDONED_KEYS``: written whole at every change to them
+    # (``fleetsync.changes``) and read back at startup (``fleetsync.recall``).
+    # ``at`` is wall-clock. ``cause`` is kept as written, so a value a later
+    # build wrote is read by whoever translates it. None where the file has no
+    # such key, or a value that is not a list. An entry that is not such an
+    # object is left out here and kept on disk (``update``).
+    abandoned: list[dict[str, Any]] | None = None
+    # Not a key: why each part of ``abandoned`` that could not be read was not,
+    # one reason per entry, or one for a value that is not a list. An
+    # abandoned call is the operator's to be shown, so its reader logs these
+    # (``fleetsync.recall``) rather than lose a call without a word.
+    abandoned_unread: tuple[str, ...] = ()
 
     @property
     def writable(self) -> bool:
@@ -258,6 +280,72 @@ def _level(value: object) -> Any:
     return value if isinstance(value, str) and value in EFFORT_LEVELS else jsonfields.BAD
 
 
+def _digests(value: object) -> Any:
+    if isinstance(value, dict) and all(
+        isinstance(name, str) and isinstance(digest, str) for name, digest in value.items()
+    ):
+        return dict(value)
+    return jsonfields.BAD
+
+
+# Each entry of ``abandoned``, by key, and how its value is read. Keys beyond
+# these are dropped on read, and so on the next write of the list.
+ABANDONED_KEYS: dict[str, Callable[[object], Any]] = {
+    "id": jsonfields.text,
+    "agent": lambda v: None if v is None else jsonfields.text(v),
+    "tool": jsonfields.text,
+    "tool_use_id": jsonfields.text,
+    "summary": jsonfields.text,
+    "waited": jsonfields.number,
+    "at": jsonfields.number,
+    "cause": jsonfields.text,
+}
+
+
+def _abandoned_entry(entry: object) -> dict[str, Any] | str:
+    """
+    One entry of ``abandoned`` holding every ``ABANDONED_KEYS`` key with its
+    type, or why it does not: an entry with a part missing cannot be shown as
+    the call.
+    """
+    if not isinstance(entry, dict):
+        return f"not an object but {_kind(entry)}"
+    read: dict[str, Any] = {}
+    for key, read_value in ABANDONED_KEYS.items():
+        if key not in entry:
+            return f"no {key!r}"
+        got = read_value(entry[key])
+        if got is jsonfields.BAD:
+            return f"{key!r} is {jsonfields.shown(entry[key])}"
+        read[key] = got
+    return read
+
+
+def _abandoned(value: object) -> Any:
+    """
+    The entries of a list that each read (``_abandoned_entry``), or ``BAD`` for
+    a value that is not a list. **One malformed entry costs itself and no
+    other**, where a wrong type costs any other key whole: each entry is a call
+    the operator is owed a row for. ``_abandoned_unread`` names what was left.
+    """
+    if not isinstance(value, list):
+        return jsonfields.BAD
+    return [read for read in map(_abandoned_entry, value) if not isinstance(read, str)]
+
+
+def _abandoned_unread(value: object) -> tuple[str, ...]:
+    """Why each part of an ``abandoned`` value that ``_abandoned`` left out was."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        return (f"'abandoned' is not a list but {_kind(value)}",)
+    return tuple(
+        f"'abandoned' entry {at}: {read}"
+        for at, read in enumerate(map(_abandoned_entry, value))
+        if isinstance(read, str)
+    )
+
+
 def _or_null(inner: Callable[[object], Any]) -> Callable[[object], Any]:
     return lambda value: None if value is None else inner(value)
 
@@ -286,6 +374,8 @@ _FIELDS: dict[str, tuple[Callable[[object], Any], Any]] = {
     "from_request": (_flag, False),
     "cost_usd": (_or_null(jsonfields.number), None),
     "error": (_or_null(jsonfields.text), None),
+    "tools": (_or_null(_digests), None),
+    "abandoned": (_or_null(_abandoned), None),
 }
 
 
@@ -333,6 +423,9 @@ def decode(obj: object, *, session_id: str) -> SessionFile | Unreadable:
             values[key] = UnknownPolicy(obj[key] if isinstance(obj[key], str) else None)
         else:
             values[key] = default
+    unread = _abandoned_unread(obj.get("abandoned"))
+    if unread:
+        values["abandoned_unread"] = unread
     return SessionFile(session_id=session_id, format=fmt, **values)
 
 
@@ -488,11 +581,21 @@ def _checked(changes: Mapping[str, object]) -> dict[str, Any] | Unwritten:
                 f"{jsonfields.shown(key)} is not a key of {FILE_NAME} this build writes"
             )
         decoded = _FIELDS[key][0](given.value if isinstance(given, Policy) else given)
-        if decoded is jsonfields.BAD:
+        if decoded is jsonfields.BAD or (key == "abandoned" and _abandoned_unread(given)):
             return Unwritten(f"{key!r} cannot be {jsonfields.shown(given)}")
         # As it reads back: a whole number given for a time is written as a float.
         out[key] = decoded.value if isinstance(decoded, Policy) else decoded
     return out
+
+
+def _unread_entries(held: object) -> list[object]:
+    """
+    The entries of an ``abandoned`` value on disk that this build cannot read,
+    as they are: kept by a write of the list, as a key it does not know is.
+    """
+    if not isinstance(held, list):
+        return []
+    return [entry for entry in held if isinstance(_abandoned_entry(entry), str)]
 
 
 def update(
@@ -526,6 +629,10 @@ def update(
       has one that is not empty, it is never overwritten.
     - ``last_message`` longer than ``MAX_LAST_MESSAGE`` characters is not
       stored, and neither is a part of it: the file keeps the one it had.
+
+    **One key is merged.** ``abandoned`` replaces the entries this build reads
+    and keeps, after them, every entry of the file's list it cannot read: each
+    may be a call the operator is owed, and only a person can say it is not.
 
     Flushed to the device before it is named, so the file survives the machine as
     well as the process. The directory entry is not flushed: losing it leaves the
@@ -568,6 +675,8 @@ def _update(
                 skipped.append(key)
             elif key == "last_message" and value is not None and len(value) > MAX_LAST_MESSAGE:
                 skipped.append(key)
+            elif key == "abandoned" and value is not None:
+                raw[key] = [*value, *_unread_entries(raw.get(key))]
             else:
                 raw[key] = value
         raw.setdefault("format", FORMAT)

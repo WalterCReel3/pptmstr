@@ -179,6 +179,7 @@ _OWED: dict[ObligationKind, str] = {
     ObligationKind.PEER_QUESTION: "peer question unanswered",
     ObligationKind.PEER_HELD: "peer mail held",
     ObligationKind.CHECK_IN: "check-in due",
+    ObligationKind.ABANDONED: "a call given up at the gate, not acknowledged",
 }
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -97,7 +98,7 @@ def test_every_fact_is_the_live_sessions() -> None:
 
 
 def test_the_cwd_and_base_are_the_sessions_and_never_the_launchers(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The 2026-10-07 O1 defect was a resume started in the launcher's

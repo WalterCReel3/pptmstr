@@ -21,6 +21,7 @@ from .model import (
     MAX_ID_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_OPEN_SUBAGENT_DECISIONS,
+    RAISED_BEFORE_THE_FIELD,
     Answered,
     Decision,
     DecisionRefusal,
@@ -77,7 +78,16 @@ _MAX_QUESTION_LINE_CHARS = 300
 #                                      29,994  <=  30,000
 #
 # tests/test_bus.py computes the sum from the constants and builds that reply.
+#
+# The situation, the options and the sources are not in that sum: at their
+# largest they would take it past the bound. They are fitted into what the rest
+# of the reply leaves (``_fields_fitted``), so "this" holds only the least they
+# cost -- one cut notice, or a decision raised before them -- and that reply
+# in tests/test_bus.py is one where they are cut.
 _DECISION_FRAME_CHARS = 1_850
+
+# The fields in the order they are drawn, which is ``Decision.predates``'s.
+_FIELD_NAMES = ("situation", "options", "sources")
 
 
 _REVERSIBLE_SAID: dict[bool | None, str] = {True: "yes", False: "no", None: "unstated"}
@@ -289,6 +299,93 @@ def _own_block(heading: str, text: str) -> list[str]:
     return [f"{heading}:", *_quoted(text, len(text), "")[0]]
 
 
+def _fields_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[str]]:
+    """
+    The situation, the options and the sources, each whole as the lines it is
+    drawn on, heading first; ``by`` is the asker as the reader names it.
+
+    A field the decision was raised before is one line that says so
+    (``RAISED_BEFORE_THE_FIELD``), never an empty body. Sources stated as ``()``
+    are the asker's statement and are said as one. A source is a name, drawn
+    as ``blocks``' ids are and cut to an id's length: the raise checked it is
+    one, and a restored record was not checked.
+    """
+    predates = decision.predates
+    before = f"({RAISED_BEFORE_THE_FIELD})"
+
+    situation = (
+        [f"Situation: {before}"]
+        if "situation" in predates
+        else ["Situation:", *_quoted(decision.situation, len(decision.situation), "")[0]]
+    )
+
+    options = [f"Options: {before}"] if "options" in predates else ["Options:"]
+    for n, option in enumerate(decision.options, start=1):
+        options += [
+            f"Option {n}, the choice:",
+            *_quoted(option.choice, len(option.choice), "")[0],
+            f"What choosing option {n} changes for the operator:",
+            *_quoted(option.consequence, len(option.consequence), "")[0],
+        ]
+
+    if decision.sources is None:
+        sources = [f"Sources: {before}"]
+    elif not decision.sources:
+        sources = [
+            f"Sources: none -- {by} stated that it rests on nothing the operator did not see."
+        ]
+    else:
+        sources = ["Sources:", *(f"- {_named(s[:MAX_ID_CHARS])}" for s in decision.sources)]
+    return situation, options, sources
+
+
+def _cut_notice(first: int, dropped: int) -> str:
+    """
+    What stands where the fields stopped fitting: ``first`` indexes
+    ``_FIELD_NAMES`` at the field that was cut, and every later one was left out
+    with it. ``dropped`` counts the lines not shown.
+    """
+    named = [f"the {name}" for name in _FIELD_NAMES[first:]]
+    which = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+    return (
+        f"... {dropped} more line(s) of {which} did not fit in this reply, which "
+        f"keeps the operator's answer and every other text whole."
+    )
+
+
+def _fields_fitted(
+    decision: Decision, by: str, room: int | None
+) -> tuple[list[str], list[str], list[str]]:
+    """
+    ``_fields_laid``, cut to cost at most ``room`` (``_cost``) when it would
+    cost more, or whole when ``room`` is None.
+
+    Filled in drawing order, so the situation is the last thing cut. The cut is
+    one notice (``_cut_notice``) where the fields stop, naming every field it
+    reached, and the fields after it are left out heading and all; room for the
+    notice is kept back before anything is filled, so the cut never costs more
+    than ``room``. Line by line, not character by character: with every text at
+    its cap and few line breaks a read by id is about two thirds of the bound,
+    so only texts made mostly of line breaks reach a cut, and their lines are
+    short.
+    """
+    laid = _fields_laid(decision, by)
+    if room is None or sum(_cost(lines) for lines in laid) <= room:
+        return laid
+    total = sum(len(lines) for lines in laid)
+    left = room - _cost([_cut_notice(0, total)])
+    fitted: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for at, lines in enumerate(laid):
+        for n, line in enumerate(lines):
+            if _cost([line]) > left:
+                dropped = len(lines) - n + sum(len(rest) for rest in laid[at + 1 :])
+                fitted[at].append(_cut_notice(at, dropped))
+                return fitted
+            fitted[at].append(line)
+            left -= _cost([line])
+    return fitted  # pragma: no cover - the laid lines cost more than room
+
+
 def _state_word(decision: Decision) -> str:
     match decision.outcome:
         case None:
@@ -319,9 +416,28 @@ def _headline(decision: Decision, asker: str | None) -> str:
     return f"{line}; raised by {asker}, not by you: you can read it and cannot withdraw it"
 
 
-def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[str]:
+def _to_worker_or_you(worker: str) -> str:
     """
-    One decision with everything on it, as the read by id returns it.
+    Whom a sub-agent's item was first handed over to, said to its session's
+    lead -- the one reader of a sub-agent's item that is not the sub-agent
+    (``Snapshot.decisions_readable_by``, ``commands_readable_by``).
+
+    The stamp is the sub-agent's own read, or the lead's once the sub-agent can
+    no longer run (``store._read_by_whom_it_reaches``), and the record does not
+    say which, so neither is named alone. A root's item is stamped by its own
+    read only, and is said to be read by it.
+    """
+    return f"to {worker} or, once that agent could no longer run, to you"
+
+
+def _decision_whole(
+    decision: Decision, now: float, asker: str | None, budget: int | None = None
+) -> list[str]:
+    """
+    One decision with everything on it, as the read by id returns it, in the
+    order the operator's pane draws it: the situation, the question, what
+    happens if it goes unanswered, the options, the sources, the evidence and
+    the recommendation.
 
     **The operator's answer is whole on every read**, behind its own mark
     (``_answer_lines``), whether this is the first read or the fortieth. It has
@@ -330,6 +446,12 @@ def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[s
     and the reply fits because each thing in it was bounded where it was
     accepted (``_DECISION_FRAME_CHARS``).
 
+    **The situation, the options and the sources are the exception**, and the
+    only one: at their largest they do not fit beside the rest, so they are
+    fitted into what the rest leaves of ``budget`` -- what the returned lines
+    may cost (``_cost``) -- and cut with a notice when they do not fit
+    (``_fields_fitted``). None lays them out whole.
+
     **The evidence and the recommendation are two blocks and are never joined**:
     they are held apart on the record so that what is known can be read before
     what the asker wants done with it, and a reply that ran them together would
@@ -337,13 +459,14 @@ def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[s
 
     The asker's texts are quoted like any agent's (``_quoted``): this reply may
     be passed on, and they are still not the tool's words. ``asker`` is as on
-    ``_headline``; a reader that is not the asker is told whether the asker has
-    read the answer, because nothing hands it to the asker but its own read.
+    ``_headline``; a reader that is not the asker is told whether the answer has
+    been handed over, and to whom it can say (``_to_worker_or_you``).
     """
     mine = asker is None
-    by = "you" if mine else asker
+    by = "you" if asker is None else asker
     named = _named(decision.id)
     lines = [_headline(decision, asker)]
+    at_situation = len(lines)
     lines += _own_block(f"Question, as {by} asked it", decision.question)
 
     read_at = decision.first_delivered_at
@@ -353,12 +476,12 @@ def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[s
             if read_at is None
             else f"first delivered {_age(now - read_at)} ago"
         )
+    elif read_at is None:
+        delivery = f"which {by} has not read"
+    elif decision.asker[1] is not None:
+        delivery = f"first handed over {_age(now - read_at)} ago, {_to_worker_or_you(by)}"
     else:
-        delivery = (
-            f"which {by} has not read"
-            if read_at is None
-            else f"which {by} first read {_age(now - read_at)} ago"
-        )
+        delivery = f"which {by} first read {_age(now - read_at)} ago"
     match decision.outcome:
         case None:
             if not mine and decision.channel is not None:
@@ -409,9 +532,20 @@ def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[s
     lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
     if decision.undo is not None:
         lines += _own_block(f"How to undo it, as {by} stated it", decision.undo)
+    at_options = len(lines)
     lines += ["", *_own_block(f"Evidence, as {by} gave it", decision.evidence)]
     lines += ["", *_own_block(f"Recommendation, as {by} gave it", decision.recommendation)]
-    return lines
+
+    room = None if budget is None else budget - _cost(lines)
+    situation, options, sources = _fields_fitted(decision, by, room)
+    return [
+        *lines[:at_situation],
+        *situation,
+        *lines[at_situation:at_options],
+        *options,
+        *sources,
+        *lines[at_options:],
+    ]
 
 
 def _decision_listed(decision: Decision, now: float, asker: str | None) -> list[str]:
@@ -422,7 +556,7 @@ def _decision_listed(decision: Decision, now: float, asker: str | None) -> list[
     that returns it, and the store records an answer as read only for that read.
     """
     mine = asker is None
-    by = "you" if mine else asker
+    by = "you" if asker is None else asker
     named = _named(decision.id)
     by_id = f"read_decisions(decision_id={_argument(named)})"
     flat = _one_line(decision.question)
@@ -456,12 +590,16 @@ def _decision_listed(decision: Decision, now: float, asker: str | None) -> list[
                     f"{_age(now - read_at)} ago: {by_id} returns it again, whole."
                 )
             else:
-                seen = (
-                    "has not read the answer"
-                    if read_at is None
-                    else f"first read the answer {_age(now - read_at)} ago"
-                )
-                lines.append(f"The operator answered, and {by} {seen}: {by_id} returns it whole.")
+                if read_at is None:
+                    seen = f"{by} has not read the answer"
+                elif decision.asker[1] is not None:
+                    seen = (
+                        f"the answer was first handed over {_age(now - read_at)} ago, "
+                        f"{_to_worker_or_you(by)}"
+                    )
+                else:
+                    seen = f"{by} first read the answer {_age(now - read_at)} ago"
+                lines.append(f"The operator answered, and {seen}: {by_id} returns it whole.")
         case Dismissed():
             lines.append(
                 "The operator closed it without answering. No answer exists: go on as "
@@ -519,7 +657,9 @@ def _decisions_text(
         if chosen is None:
             return _unknown_decision_text(wanted, root)
         legend = f"{_QUOTE_LEGEND} {_ANSWER_LEGEND}"
-        return "\n".join([legend, "", *_decision_whole(chosen, now, asker(chosen))])
+        # "\n".join([legend, "", *lines]) is len(legend) + 1 + _cost(lines) long.
+        budget = _MAX_BOARD_CHARS - len(legend) - 1
+        return "\n".join([legend, "", *_decision_whole(chosen, now, asker(chosen), budget)])
 
     if not shown:
         whose = "in your session" if root else "for you"

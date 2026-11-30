@@ -9,6 +9,7 @@ its tool list omitted the bus, and a default that quietly stops being solo.
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import subprocess
@@ -41,12 +42,346 @@ def test_solo_is_first_so_teams_are_opt_in() -> None:
 
 
 @pytest.mark.parametrize("contained", [False, True])
-@pytest.mark.parametrize("policy", list(Policy))
-def test_solo_briefs_nothing(policy: Policy, contained: bool) -> None:
-    # No roles, no briefing, no system-prompt append -- a lone agent must behave
-    # exactly as it did before templates existed. It reads how to ask for a
-    # session on request_session's own description.
-    assert lead_briefing(SOLO, policy, contained) == ""
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
+def test_an_attended_solo_session_briefs_the_going_ahead_paragraph_and_its_command_section(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    The operator, answering dq-56a9f1f7f574 (whether an ordinary solo session is
+    told to load the going-ahead skill too): "Let's just be consistent. Meaning
+    they all get the same brief." So an ordinary solo session gets the paragraph
+    every lead gets, and S18's solo rule otherwise stands: no team, no board, no
+    job, no asking section. It reads how to ask for a session on
+    request_session's own description.
+
+    brief-solo-env2: a contained session holds ``request_command`` whatever its
+    team (``bus.offered_tools``), so it is told how to use it in the words a team
+    is; an uncontained one's briefing is the paragraph alone, as before.
+    """
+    assert lead_briefing(SOLO, policy, contained) == "\n".join(
+        [*templates._going_ahead_lines(contained), *templates._command_lines(contained)]
+    )
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(
+    ("policy", "interactive"),
+    [(Policy.AUTONOMOUS, True), (Policy.AUTONOMOUS, False)]
+    + [(policy, False) for policy in (Policy.STRICT, Policy.PERMISSIVE)],
+)
+def test_an_unattended_solo_session_briefs_the_paragraph_then_the_unattended_rules(
+    policy: Policy, interactive: bool, contained: bool
+) -> None:
+    """
+    brief-by-mode: dq-56a9f1f7f574's "they all get the same brief", and its "I
+    wonder if this is more about autonomy rather than team structure". A solo
+    session nobody answers is told what every unattended team is told about
+    acting without the operator, and nothing about a team it does not have.
+    brief-solo-env2 adds the capacity paragraph and the command section, in the
+    order a team reads them.
+    """
+    assert (
+        lead_briefing(SOLO, policy, contained, interactive=interactive)
+        == "\n".join(
+            [
+                *templates._going_ahead_lines(contained),
+                *templates._unattended_rule_lines(policy),
+                *templates._unattended_environment_lines(policy, contained),
+                *templates._capacity_lines(policy, spawns=True),
+                *templates._command_lines(contained),
+            ]
+        ).strip()
+    )
+
+
+_SANDBOX_PARAGRAPH = "Writes outside the directory this session was launched in are denied"
+_MEMORY_SAID = "auto memory is off for this session and is not yours to write"
+
+# Every unattended pair of policy and interactive, as ``_UNATTENDED_CASES`` below.
+_UNATTENDED_CASES_SOLO = [
+    (Policy.AUTONOMOUS, True),
+    (Policy.AUTONOMOUS, False),
+    (Policy.STRICT, False),
+    (Policy.PERMISSIVE, False),
+]
+
+
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(("policy", "interactive"), _UNATTENDED_CASES_SOLO)
+def test_an_unattended_solo_session_is_told_its_sandbox_and_that_memory_is_off(
+    policy: Policy, interactive: bool, contained: bool, from_request: bool
+) -> None:
+    """
+    brief-solo-env. ``driver._environment`` turns auto memory off on
+    ``runs_unattended`` whatever the team, and the sandbox bounds an
+    ``AUTONOMOUS`` session by its level and not by its team, so a solo session
+    is told both, once each, as a team lead is. The sandbox paragraph stays
+    ``AUTONOMOUS``'s: nothing sandboxes a headless STRICT or PERMISSIVE session.
+    """
+    flat = _flat(
+        lead_briefing(SOLO, policy, contained, from_request=from_request, interactive=interactive)
+    )
+    assert flat.count(_MEMORY_SAID) == 1
+    assert flat.count(_SANDBOX_PARAGRAPH) == (1 if policy is Policy.AUTONOMOUS else 0)
+    if policy is Policy.AUTONOMOUS:
+        assert templates.SANDBOX_WORKTREE_WRITES in flat
+
+
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+def test_an_unattended_solo_session_is_sent_to_the_command_section_for_a_denied_step(
+    contained: bool, from_request: bool
+) -> None:
+    """
+    brief-solo-env2: a contained solo session is briefed the command section a
+    team is, so its sandbox paragraph sends a denied step to "the next section"
+    as a team's does, and that section is the next one. One that is not
+    contained is told to record the step as blocked and is not told of a tool
+    it lacks.
+    """
+    briefing = lead_briefing(SOLO, Policy.AUTONOMOUS, contained, from_request=from_request)
+    flat = _told(briefing)
+    if contained:
+        assert flat.count("the next section says how") == 1
+        after = briefing.split("the next", 1)[1]
+        assert after.split("\n## ", 1)[1].startswith(COMMAND_HEADING.removeprefix("## "))
+    else:
+        assert "the next section says how" not in flat
+        assert "a step to record as blocked, naming what it needed" in flat
+        assert "request_command" not in flat
+    assert "a step to ask the operator to run with request_command" not in flat
+
+
+_SOLO_CASES = [(Policy.STRICT, True), (Policy.PERMISSIVE, True), *_UNATTENDED_CASES_SOLO]
+
+
+@pytest.mark.parametrize("granted", [False, True])
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(("policy", "interactive"), _SOLO_CASES)
+def test_a_contained_solo_session_is_told_how_to_ask_for_a_command_once(
+    policy: Policy, interactive: bool, contained: bool, from_request: bool, granted: bool
+) -> None:
+    """
+    brief-solo-env2. ``bus.offered_tools`` gives ``request_command`` to every
+    contained session, solo or team, attended or not, and ``run_granted`` to one
+    with grants armed; a tool held and never explained is learnt from its
+    description alone. So every contained solo briefing carries the command
+    section once, and the granted block once where there are grants. An
+    uncontained one names neither tool.
+    """
+    grants = _granted() if granted else ()
+    briefing = lead_briefing(
+        SOLO, policy, contained, grants, from_request=from_request, interactive=interactive
+    )
+    told = _told(briefing)
+    if contained:
+        assert briefing.count(COMMAND_HEADING) == 1
+        assert told.count("Ask, then carry on.") == 1
+        assert briefing.count(templates.GRANTED_HEADING) == (1 if granted else 0)
+        assert ("run_granted" in told) is granted
+    else:
+        assert COMMAND_HEADING not in briefing
+        assert templates.GRANTED_HEADING not in briefing
+        assert "request_command" not in told
+        assert "run_granted" not in told
+
+
+@pytest.mark.parametrize("granted", [False, True])
+def test_the_command_section_a_solo_session_reads_names_no_team(granted: bool) -> None:
+    """
+    The section is one text for every session, so the words a solo session reads
+    there must not send it to workers, a board or a lead it does not have.
+    """
+    grants = _granted() if granted else ()
+    for policy, interactive in _SOLO_CASES:
+        section = _told(
+            _command_block(lead_briefing(SOLO, policy, True, grants, interactive=interactive))
+        )
+        lowered = section.lower()
+        for word in ("worker", "claim_task", "board", "team", "the lead", "complete_task"):
+            assert word not in lowered, (policy, interactive, word)
+
+
+_CAPACITY_SAID = "an answer about capacity rather than about the call"
+
+
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("cap", [None, 0, 1, 8])
+@pytest.mark.parametrize(("policy", "interactive"), _SOLO_CASES)
+def test_a_solo_session_under_a_cap_is_told_a_refused_spawn_is_about_capacity_once(
+    policy: Policy, interactive: bool, cap: int | None, contained: bool, from_request: bool
+) -> None:
+    """
+    brief-solo-env2. The driver holds every session's ``Agent`` calls to
+    ``subagent_cap`` (``AgentSession._gate_tool_use``'s at-cap deny, ahead of
+    ``classify``), solo or team, so the paragraph a team reads is a solo
+    session's too. Its keying is otherwise the team's: ``AUTONOMOUS`` alone,
+    since a STRICT or PERMISSIVE session's spawns go to the gate, and never at
+    cap 0, where no refused spawn later succeeds.
+    """
+    flat = _flat(
+        lead_briefing(
+            SOLO,
+            policy,
+            contained,
+            from_request=from_request,
+            subagent_cap=cap,
+            interactive=interactive,
+        )
+    )
+    expected = 1 if policy is Policy.AUTONOMOUS and cap != 0 else 0
+    assert flat.count(_CAPACITY_SAID) == expected
+    assert "depends_on" not in flat
+    for word in ("worker", "claim_task", "board"):
+        assert word not in "\n".join(templates._capacity_lines(policy, spawns=True)).lower()
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(("policy", "interactive"), _UNATTENDED_CASES_SOLO)
+def test_the_memory_paragraph_is_true_of_a_session_that_holds_no_link(
+    policy: Policy, interactive: bool, contained: bool
+) -> None:
+    """
+    Every session is offered the peer tools (``bus.offered_tools``), so a solo
+    lead can be linked, but most hold no link and a worker never does: links
+    join leads. The paragraph offers the link only on that condition, rather
+    than asserting this session holds one.
+    """
+    for who, prompt in _every_prompt(policy, contained, interactive):
+        flat = _flat(prompt)
+        assert flat.count(_MEMORY_SAID) == 1, who
+        assert "if you hold a link to another session, send it over that link" in flat, who
+        assert "a link this session holds" not in flat, who
+
+
+@pytest.mark.parametrize(
+    ("policy", "interactive", "unattended"),
+    [
+        (Policy.STRICT, True, False),
+        (Policy.PERMISSIVE, True, False),
+        (Policy.AUTONOMOUS, True, True),
+        (Policy.STRICT, False, True),
+        (Policy.PERMISSIVE, False, True),
+        (Policy.AUTONOMOUS, False, True),
+    ],
+)
+def test_runs_unattended_is_autonomous_or_nobody_attached(
+    policy: Policy, interactive: bool, unattended: bool
+) -> None:
+    """
+    The one definition the briefing and the driver's gate both read
+    (``driver.AgentSession._unattended``), so a session the gate answers for
+    nobody is a session told so.
+    """
+    assert templates.runs_unattended(policy, interactive) is unattended
+
+
+# Every briefing kind there is: an ordinary and a requested solo lead, and a
+# team lead and its workers, requested or not.
+def _every_prompt(policy: Policy, contained: bool, interactive: bool) -> list[tuple[str, str]]:
+    prompts = []
+    for template in (SOLO, FEATURE, RESEARCH):
+        for from_request in (False, True):
+            prompts.append(
+                (
+                    f"{template.name} lead from_request={from_request}",
+                    lead_briefing(
+                        template,
+                        policy,
+                        contained,
+                        from_request=from_request,
+                        interactive=interactive,
+                    ),
+                )
+            )
+        for role in template.roles:
+            prompts.append(
+                (
+                    f"{template.name} {role.name}",
+                    worker_prompt(role, "/briefs/s1", policy, contained, interactive=interactive),
+                )
+            )
+    return prompts
+
+
+_UNATTENDED_CASES = [(Policy.AUTONOMOUS, True), (Policy.AUTONOMOUS, False)] + [
+    (policy, False) for policy in (Policy.STRICT, Policy.PERMISSIVE)
+]
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(("policy", "interactive"), _UNATTENDED_CASES)
+def test_every_unattended_session_reads_the_same_rules_exactly_once(
+    policy: Policy, interactive: bool, contained: bool
+) -> None:
+    """
+    brief-by-mode, the operator on dq-56a9f1f7f574: "they all get the same
+    brief". What an unattended session is told about acting without the
+    operator is one text, byte for byte, solo or team, lead or worker. The
+    clauses it bounds settling by are in it, so a solo session gets them too.
+    """
+    rules = "\n".join(templates._unattended_rule_lines(policy)).strip()
+    told = _told(rules)
+    for said in (
+        "What is yours to settle is how to do work that is already approved",
+        "inside your worktree, in a way that can be undone",
+        "Anything else, new behaviour above all, is asked at once with raise_decision",
+        "what you write in if_unanswered is then what happens",
+        _OPERATOR_ONLY_DEFAULT,
+        "Unattended means nobody answers this session's decision and command rows",
+        f"is the {templates.GOING_AHEAD_SKILL} skill's rule",
+    ):
+        assert said in told, said
+    for who, prompt in _every_prompt(policy, contained, interactive):
+        assert prompt.count(rules) == 1, who
+        assert prompt.count(_UNATTENDED_HEADING) == 1, who
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize(("policy", "interactive"), _UNATTENDED_CASES)
+def test_an_unattended_solo_session_is_told_nothing_about_a_team(
+    policy: Policy, interactive: bool, contained: bool
+) -> None:
+    """
+    A solo session has no workers, board or claims, and a briefing that names
+    them sends it looking for tools it was never given. The whole of an
+    ordinary solo briefing is checked; a requested one's request and practice
+    sections are their own, so there it is the rules it shares with a team.
+    """
+    for told in (
+        lead_briefing(SOLO, policy, contained, interactive=interactive),
+        "\n".join(templates._unattended_rule_lines(policy)),
+    ):
+        lowered = _told(told).lower()
+        for word in ("worker", "claim_task", "board", "team", "the lead"):
+            assert word not in lowered, word
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
+def test_a_headless_session_is_not_told_its_mode_was_chosen_or_sandboxed(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    With no operator attached the gate denies rather than parks ("no operator is
+    attached"), and nothing sandboxes a STRICT or PERMISSIVE session. What only
+    AUTONOMOUS makes true -- that nobody watching is the operator's choice, that
+    the operator may still write in the conversation, the sandbox's shape, the
+    cap as the one volume control -- is not said to it.
+    """
+    for who, prompt in _every_prompt(policy, contained, interactive=False):
+        flat = _flat(prompt)
+        assert _UNATTENDED_HEADING in prompt, who
+        for absent in (
+            "a choice the operator made rather than an accident",
+            "It does not mean nobody is in the conversation",
+            "Writes outside the directory this session was launched in are denied",
+            "an answer about capacity rather than about the call",
+        ):
+            assert absent not in flat, (who, absent)
 
 
 @pytest.mark.parametrize("contained", [False, True])
@@ -57,8 +392,10 @@ def test_a_requested_solo_lead_is_briefed_on_its_check_in_and_nothing_else(
     """
     A request's default template is solo, and S18's check-in has no other way
     to reach a requested solo lead: it is told that, that it cannot ask, and
-    what to check before it promises, relays or asks, and nothing a team lead
-    is told about its team, board or job.
+    what to check before it promises, relays or asks, and when to load the
+    going-ahead skill (skill-ahead), and, unattended, the rules every unattended
+    session reads (brief-by-mode), and nothing a team lead is told about its
+    team, board or job.
     """
     briefing = lead_briefing(SOLO, policy, contained, from_request=True)
     assert (
@@ -67,6 +404,18 @@ def test_a_requested_solo_lead_is_briefed_on_its_check_in_and_nothing_else(
             [
                 *templates._session_request_lines(policy, True, contained),
                 *templates._practice_lines(contained),
+                "",
+                *templates._going_ahead_lines(contained),
+                *(
+                    [
+                        *templates._unattended_rule_lines(policy),
+                        *templates._unattended_environment_lines(policy, contained),
+                        *templates._capacity_lines(policy, spawns=True),
+                    ]
+                    if policy is Policy.AUTONOMOUS
+                    else []
+                ),
+                *templates._command_lines(contained),
             ]
         ).strip()
     )
@@ -165,6 +514,8 @@ _ALLOWED_COUNTS = (
     "there is one check per worktree",
     # The sandbox's refusal quoted as it reads, which counts nothing.
     "read-only file system",
+    # When an operator-only question is asked, which counts nothing.
+    "is asked at once with",
 )
 
 
@@ -898,7 +1249,7 @@ def test_an_unattended_team_is_told_memory_is_not_its_to_write(
         block = _flat(_unattended_block(prompt))
         assert "auto memory is off for this session and is not yours to write" in block
         assert "note file inside the directory this session was launched in" in block
-        assert "send it over a link this session holds" in block
+        assert "if you hold a link to another session, send it over that link" in block
         assert "MEMORY.md" not in prompt
         assert ".claude/projects" not in prompt
         assert "/memory" not in prompt
@@ -1046,18 +1397,30 @@ The first agent in a role is addressed by the bare role name, the second as
   pane. It then reads completed and `closed by the operator`, with their
   reason and no result: the work was not done, what waited on it becomes
   claimable, and work still wanted is declared again under a new id.
-- `raise_decision(question, standing, if_unanswered, blocks, evidence,
-  recommendation, reversible)` puts a decision in front of the operator, who
-  answers it in their own pane. Use it for what the operator alone can
-  settle; for what another agent can answer, post a concern. Work continues
-  while it waits — nothing is parked. `if_unanswered` is required, and
+- `raise_decision(situation, question, standing, options, sources,
+  if_unanswered, blocks, evidence, recommendation, reversible)` puts a
+  decision in front of the operator, who answers it in their own pane. Use it
+  for what the operator alone can settle; for what another agent can answer,
+  post a concern. Work continues while it waits — nothing is parked.
+  The operator reads it without having seen your work, so `situation` says in
+  plain words what is going on, `options` are 2 to 4 choices, each with its
+  consequence for the operator, and `sources` name what it rests on that the
+  operator may not have seen, as a JSON list: `[]` for nothing, and not the
+  string `"[]"`. `situation`, `question`, `standing`, `options`, `sources` and
+  `if_unanswered` are required, and the rest are optional.
   `blocks` is a list of task ids from the board and nothing else.
   `read_decisions()` lists every decision raised in your session, your
   workers' included, each marked with who raised it;
   `read_decisions(decision_id)` returns that decision with the operator's
   answer in their words. Read a worker's answer there rather than from the
-  worker's account of it. Nothing tells you when an answer arrives, and a
-  decision is withdrawn by the agent that raised it and by no other.
+  worker's account of it. When the operator answers or dismisses a decision
+  of your session, a worker's included, pptmstr wakes you with a message of
+  its own naming it once any turn in progress ends, and when your session is
+  resumed, again for those not yet read. A worker is not woken for its own:
+  the message names who asked, for you to pass on. Do not end a turn to wait
+  for that message; call `read_decisions(decision_id)` when you reach the
+  work that needs the answer. A decision is withdrawn by the agent that
+  raised it and by no other.
 - `post_concern(to, subject, body)` sends a message to a role by name, or to
   `lead` for you. `read_inbox()` collects what has been sent to you.
 - Messages between agents are reviewed by the operator before they arrive, so
@@ -1298,6 +1661,13 @@ decisions whose end or answer you have not read — and your inbox's size. It
 marks nothing read: each section names the call that hands its items over.
 Reconcile what those return before you act. The board is not in it;
 `read_board()` is.
+
+**Load the `pptmstr:pptmstr-going-ahead` skill when your session starts or is
+resumed, before every `raise_decision`, and before every `complete_task` you
+make.** It says what goes ahead while a question to the operator is open, and
+what does not. Except when your session opens by telling you to wait, as a
+restart that narrowed its mode does: that is a hold, so load nothing, make no
+call and let nothing go ahead until the operator writes again.
 
 Break the work into tasks and put them on the board, then start the workers
 the board needs — one per independent task, not one per role. Then **wait**
@@ -1634,7 +2004,8 @@ def test_every_agent_is_told_when_to_raise_a_decision_and_that_work_goes_on(
         assert "`read_decisions(decision_id)`" in prompt
         assert "if_unanswered" in prompt
     assert "post a concern for what another agent can answer" in worker
-    assert "The answer is handed to you; your lead can read it and is not told" in worker
+    assert "you are not woken when it is answered — your lead is" in worker
+    assert "The answer is handed to you, and your lead can read it too." in worker
     assert "for what another agent can answer, post a concern" in lead
     assert "`read_decisions()` lists every decision raised in your session" in lead
     assert "rather than from the worker's account of it" in lead
@@ -1656,7 +2027,7 @@ def test_an_unattended_team_is_told_what_an_unanswered_decision_comes_to() -> No
         for prompt in (lead_briefing(FEATURE, policy), worker_prompt(role, None, policy)):
             assert (said in _flat(prompt)) is (policy is Policy.AUTONOMOUS), policy
             if policy is Policy.AUTONOMOUS:
-                assert "nobody may be at the pane to answer it" in _flat(prompt)
+                assert "Nobody may be at the pane to answer it" in _flat(prompt)
     for name in ("raise_decision", "read_decisions", "withdraw_decision"):
         assert f"mcp__pptmstr__{name}" in BUS_TOOL_NAMES
 
@@ -1882,20 +2253,21 @@ def test_the_lead_and_its_workers_are_told_the_same_thing_about_asking(
         worker = _command_block(worker_prompt(role, "/briefs/s1", policy, True))
         assert worker.startswith(lead.rstrip("\n")), role.name
         assert _flat(worker.removeprefix(lead.rstrip("\n"))) == (
-            "What became of a command you asked for is yours to read; your lead can "
-            "read it and is not told when it ends. Say in your result what you asked "
-            "for and how it ended."
+            "What became of a command you asked for is yours to read. You are not "
+            "woken when it ends; your lead is, with a message naming it as yours. "
+            "Say in your result what you asked for and how it ended."
         )
 
 
 @pytest.mark.parametrize("policy", list(Policy))
-def test_a_lead_is_told_who_reads_a_commands_outcome_and_that_nobody_is_told(
+def test_a_lead_is_told_who_reads_a_commands_outcome_and_that_it_is_woken_for_each_end(
     policy: Policy,
 ) -> None:
     """
-    Nothing interrupts anybody when a command ends. A lead that expects to hear
-    waits for news that does not come, so it is told what it has instead: a read
-    of every command asked in its session.
+    An end orders a wake to the asker's session, a worker's to its lead
+    (``store.owing._woken``), and a settle names each end not yet read
+    (``store.waking._own_ended``). The lead is told that, and that the worker
+    is not, so it knows the relay is its own.
     """
     lead = _flat(lead_briefing(FEATURE, policy, True))
 
@@ -1904,11 +2276,81 @@ def test_a_lead_is_told_who_reads_a_commands_outcome_and_that_nobody_is_told(
         "to run a command outside the sandbox; a section below says how. The outcome is "
         "read by the agent that asked. `read_commands()` lists every command asked in "
         "your session, your workers' included, each marked with who asked, and "
-        "`read_commands(command_id)` returns that command with how it ended. You are "
-        "not told when a worker's command ends, and a command is withdrawn by the "
-        "agent that asked for it and by no other."
+        "`read_commands(command_id)` returns that command with how it ended. When a "
+        "command ends, a worker's included, you are woken for it as for an answered decision, "
+        "and on resume again for each end not yet read; a worker is not woken for its "
+        "own. A command is withdrawn by the agent that asked for it and by no other."
     ) in lead
     assert lead.index("a section below says how") < lead.index(_flat(COMMAND_HEADING))
+
+
+# What the briefings said before an answer and an end woke the asker's lead.
+# Each is false of a lead, which is woken for both, and "Nothing tells you" is
+# false of a lead in the block it shares with its workers.
+_WAKES_NOBODY = (
+    "nothing tells you when",
+    "is not told when",
+    "not told when a worker's",
+)
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+@pytest.mark.parametrize("from_request", [False, True])
+def test_no_prompt_says_a_lead_is_not_woken_for_an_answer_or_an_end(
+    template: WorkTemplate, policy: Policy, contained: bool, from_request: bool
+) -> None:
+    lead = lead_briefing(template, policy, contained, from_request=from_request)
+    prompts = [lead] + [worker_prompt(r, "/briefs/s1", policy, contained) for r in template.roles]
+    for prompt in prompts:
+        flat = _flat(prompt).lower()
+        for old in _WAKES_NOBODY:
+            assert old not in flat, old
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+def test_the_command_block_a_lead_shares_says_only_what_holds_for_both(policy: Policy) -> None:
+    """
+    A wake is held while its session is mid-turn (``app._send_wakes``) and a
+    worker is never woken, so "nothing interrupts a turn" is true of both; that
+    the lead is woken after is the lead's own line. The instruction not to
+    wait is kept for both (the break-glass record, D4).
+    """
+    block = _flat(_command_block(lead_briefing(FEATURE, policy, True)))
+
+    assert "Do not end your turn to wait for it" in block
+    assert "Nothing interrupts a turn when a command ends, so call " in block
+    assert "`read_commands(command_id)` when you reach the work that needs it" in block
+
+
+def test_what_the_briefings_say_about_wakes_is_what_the_store_and_waketext_do() -> None:
+    """
+    The lead is told its worker's answer and end wake it, named with who asked,
+    for it to pass on. Pinned against the code that orders and words it, so
+    neither can change without this saying so.
+    """
+    from pptmstr import waketext
+    from pptmstr.effects import SessionWoken, WakeReason
+    from pptmstr.store.owing import _woken
+
+    worker_asked = ("s1", "builder-1")
+    for reason in (
+        WakeReason.COMMAND_ENDED,
+        WakeReason.DECISION_ANSWERED,
+        WakeReason.DECISION_DISMISSED,
+    ):
+        assert _woken(worker_asked, reason, "x") == (SessionWoken("s1", reason, "x"),)
+    assert "(it is not woken; pass it on)" in inspect.getsource(waketext._relayed)
+
+    lead = _flat(lead_briefing(FEATURE, Policy.STRICT, True))
+    assert "the message names who asked, for you to pass on" in lead
+    assert "a worker is not woken for its own" in lead.lower()
+    assert "when your session is resumed, again for those not yet read" in lead
+    assert "Do not end a turn to wait for that message" in lead
+    worker = _flat(worker_prompt(FEATURE.roles[0], None, Policy.STRICT, True))
+    assert "You are not woken when it ends; your lead is" in worker
+    assert "you are not woken when it is answered — your lead is" in worker
 
 
 @pytest.mark.parametrize("policy", list(Policy))
@@ -2907,7 +3349,9 @@ def test_unattended_is_the_rows_and_not_the_conversation(template: WorkTemplate)
         "Unattended means nobody answers this session's decision and command rows in the pane",
         "It does not mean nobody is in the conversation",
         "when the operator writes to you, scope and priority are theirs, so ask in your reply",
-        "Settle on your own what would otherwise sit stopped, and nothing more",
+        f"What goes ahead without an answer, and what does not, is the "
+        f"{templates.GOING_AHEAD_SKILL} skill's rule",
+        "The lead loads the skill, and a worker's bound is the task it claimed",
     ):
         assert said in told, said
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
@@ -3030,8 +3474,8 @@ def test_a_lead_that_may_spawn_keeps_every_spawning_instruction(
     assert capacity is (policy is Policy.AUTONOMOUS)
 
 
-def test_an_ordinary_solo_session_is_still_handed_nothing_with_a_cap() -> None:
-    assert lead_briefing(SOLO, subagent_cap=5) == SOLO.lead_prompt.strip()
+def test_an_ordinary_solo_session_is_handed_nothing_more_with_a_cap() -> None:
+    assert lead_briefing(SOLO, subagent_cap=5) == lead_briefing(SOLO)
 
 
 @pytest.mark.parametrize("cap", [0, 2, 8])
@@ -3187,6 +3631,309 @@ def test_a_requested_team_lead_is_sent_up_its_link_for_a_separate_session(
     assert "request_session is for" not in told
 
 
+@pytest.mark.parametrize("cap", [None, 0, 1])
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_every_lead_is_told_when_to_load_the_going_ahead_skill(
+    policy: Policy, contained: bool, from_request: bool, cap: int | None
+) -> None:
+    """
+    skill-ahead: the operator's "into every lead as a built-in skill and
+    invoked" (c-60da04d6d003), at the points the lead chose: launch, before a
+    raise or a command request, and before every completion. Every mode, once.
+    request_command is on a contained session's server only, so it is named to
+    a contained lead and to no other. An ordinary solo session is told too
+    (dq-56a9f1f7f574: "they all get the same brief").
+    """
+    for template in (SOLO, FEATURE, RESEARCH):
+        briefing = lead_briefing(
+            template, policy, contained, from_request=from_request, subagent_cap=cap
+        )
+        told = _told(briefing)
+        asks = "raise_decision or request_command" if contained else "raise_decision"
+        load = (
+            f"Load the {templates.GOING_AHEAD_SKILL} skill when your session starts or "
+            f"is resumed, before every {asks}, and before every complete_task you make."
+        )
+        assert told.count(load) == 1, (template.name, told)
+        assert told.count(f"Load the {templates.GOING_AHEAD_SKILL} skill") == 1
+
+
+def _going_ahead_paragraph(briefing: str) -> str:
+    """
+    The paragraph of ``briefing`` that opens with the load instruction, up to
+    the next blank line or the end.
+    """
+    start = briefing.index(f"**Load the `{templates.GOING_AHEAD_SKILL}` skill")
+    end = briefing.find("\n\n", start)
+    return briefing[start:] if end == -1 else briefing[start:end]
+
+
+@pytest.mark.parametrize("cap", [None, 0, 1])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_every_session_kind_gets_the_identical_going_ahead_paragraph(
+    policy: Policy, contained: bool, cap: int | None
+) -> None:
+    """
+    The operator, answering dq-56a9f1f7f574: "Let's just be consistent. Meaning
+    they all get the same brief." An ordinary solo session, a requested solo
+    lead and a team lead, requested or not, read the same paragraph byte for
+    byte, whatever the mode. The one thing it varies on is ``contained``, which
+    decides whether ``request_command`` is on the session's server at all.
+    """
+    want = "\n".join(templates._going_ahead_lines(contained))
+    kinds = [
+        (template, from_request)
+        for template in (SOLO, FEATURE, RESEARCH)
+        for from_request in (False, True)
+    ]
+    for template, from_request in kinds:
+        briefing = lead_briefing(
+            template, policy, contained, from_request=from_request, subagent_cap=cap
+        )
+        assert _going_ahead_paragraph(briefing) == want, (template.name, from_request)
+        assert briefing.count(want) == 1, (template.name, from_request)
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_no_prompt_keeps_the_settle_on_your_own_line(policy: Policy, contained: bool) -> None:
+    """
+    Risk 15 of the design record's C.4: the skill replaces the AUTONOMOUS line
+    rather than sitting beside it, so no agent reads two wordings of one rule.
+    """
+    for template in (SOLO, FEATURE, RESEARCH):
+        prompts = [lead_briefing(template, policy, contained)] + [
+            worker_prompt(role, "/briefs/s1", policy, contained) for role in template.roles
+        ]
+        for prompt in prompts:
+            assert "Settle on your own" not in _flat(prompt)
+            assert "what would otherwise sit stopped" not in _flat(prompt)
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_worker_is_not_told_to_load_a_skill_its_role_may_lack(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    A worker's tools are its role's (a reviewer has no Skill), so the skill is
+    the lead's to load. An unattended worker reads, in the shared block, that the
+    rule exists and that its own bound is its claimed task.
+    """
+    for template in (FEATURE, RESEARCH):
+        for role in template.roles:
+            prompt = worker_prompt(role, "/briefs/s1", policy, contained)
+            assert f"Load the {templates.GOING_AHEAD_SKILL}" not in _told(prompt)
+            assert (templates.GOING_AHEAD_SKILL in prompt) is (policy is Policy.AUTONOMOUS)
+
+
+def _raise_spellings(text: str) -> list[list[str]]:
+    """
+    Every ``raise_decision(...)`` spelling in ``text`` that lists parameters,
+    as the names it lists. ``raise_decision(..., channel)`` names one parameter
+    and elides the rest, and is not a signature.
+    """
+    found = re.findall(r"raise_decision\(([^)]*)\)", _told(text))
+    return [
+        [name.strip() for name in inside.split(",")]
+        for inside in found
+        if not inside.strip().startswith("...")
+    ]
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_every_raise_decision_spelling_names_the_required_fields(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    dq-fields made situation, options and sources required. A briefing that
+    spells the call without them sends an agent to a refusal, so every spelling
+    names every required field and nothing the schema does not hold.
+    """
+    from pptmstr import bus
+
+    schema = bus.RAISE_DECISION.schema
+    required = set(schema["required"])
+    known = set(schema["properties"]) | {"..."}
+    for template in (SOLO, FEATURE, RESEARCH):
+        prompts = [lead_briefing(template, policy, contained)] + [
+            worker_prompt(role, "/briefs/s1", policy, contained) for role in template.roles
+        ]
+        for prompt in prompts:
+            spellings = _raise_spellings(prompt)
+            assert spellings or template is SOLO, template.name
+            for names in spellings:
+                assert required <= set(names), (required - set(names), names)
+                assert set(names) <= known, set(names) - known
+
+
+def test_the_new_raise_fields_are_said_what_they_are_for() -> None:
+    for prompt in (
+        lead_briefing(FEATURE, Policy.STRICT),
+        worker_prompt(FEATURE.roles[0], "/briefs/s1", Policy.STRICT),
+    ):
+        told = _told(prompt)
+        assert "situation says in plain words what is going on" in told
+        assert "options are 2 to 4 choices, each with its consequence for the operator" in (told)
+        assert "sources name what it rests on that the operator may not have seen" in told
+
+
+def _said_required(prompt: str) -> list[set[str]]:
+    """
+    Every set of fields a prompt says are required, one per sentence saying so.
+    """
+    found = re.findall(r"((?:`\w+`, )*`\w+` and `\w+`) are required", _flat(prompt))
+    return [set(re.findall(r"`(\w+)`", names)) for names in found]
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_the_raise_field_line_names_exactly_the_required_fields(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    skill-ahead2 item 3: "Those three and if_unanswered are required" left
+    question and standing reading as optional. The line names every field the
+    schema requires and no other.
+    """
+    from pptmstr import bus
+
+    required = set(bus.RAISE_DECISION.schema["required"])
+    for prompt in (
+        lead_briefing(FEATURE, policy, contained),
+        worker_prompt(FEATURE.roles[0], "/briefs/s1", policy, contained),
+    ):
+        assert _said_required(prompt) == [required]
+        assert "Those three" not in prompt
+
+
+def test_sources_is_told_as_a_json_list_and_not_a_string() -> None:
+    """
+    reviewer-25: a model that sends the string "[]" is refused, since sources is
+    read as a list (dq-fields2 owns the parser side), so the briefing says a
+    JSON list.
+    """
+    for prompt in (
+        lead_briefing(FEATURE, Policy.STRICT),
+        worker_prompt(FEATURE.roles[0], "/briefs/s1", Policy.STRICT),
+    ):
+        told = _flat(prompt)
+        assert 'as a JSON list: `[]` for nothing, and not the string `"[]"`' in told
+
+
+_SETTLED = (
+    "What is yours to settle is how to do work that is already approved, inside "
+    "your worktree, in a way that can be undone"
+)
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_the_unattended_block_settles_only_what_is_already_approved(
+    template: WorkTemplate, contained: bool
+) -> None:
+    """
+    skill-ahead2 item 1 (risk 3, the design record's most serious): the block
+    no longer hands the team "anything you would have asked an operator". It
+    says what the going-ahead skill says, the lead's and the worker's alike:
+    approved, local and undoable work is settled and recorded, and the rest is
+    asked at once.
+    """
+    prompts = [lead_briefing(template, Policy.AUTONOMOUS, contained)] + [
+        worker_prompt(role, "/briefs/s1", Policy.AUTONOMOUS, contained) for role in template.roles
+    ]
+    for prompt in prompts:
+        told = _told(_unattended_block(prompt))
+        assert "would have asked an operator is the team's to settle" not in told
+        assert "where they are silent the team decides," not in told
+        for said in (
+            _SETTLED,
+            "settle it, record the decision and the reason where the next reader will meet it",
+            "Anything else, new behaviour above all, is asked at once with raise_decision, "
+            "and the work that waits on it waits while the rest goes on",
+            "make it something that is yours to settle",
+            "being on the board does not approve it",
+            "where they are silent the team settles what is its to settle and asks the rest",
+        ):
+            assert said in told, said
+
+
+def test_the_unattended_block_says_the_skills_rule_in_the_skills_words() -> None:
+    """
+    Risk 15: one wording, not two. Each clause the block bounds settling by is
+    the skill's own.
+    """
+    from pptmstr import plugins
+
+    skill = _told((plugins.root() / "skills" / "pptmstr-going-ahead" / "SKILL.md").read_text())
+    block = _told(_unattended_block(lead_briefing(FEATURE, Policy.AUTONOMOUS)))
+    for clause in (
+        "already approved",
+        "being on the board does not approve it",
+        "inside your worktree",
+        "can be undone",
+        "asked at once",
+    ):
+        assert clause in block, clause
+        assert clause in skill, clause
+
+
+_OPERATOR_ONLY_DEFAULT = (
+    "A decision the operator alone can take has no honest if_unanswered but this: "
+    "it stays blocked, and nothing is done in its place."
+)
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_an_operator_only_decision_defaults_to_staying_blocked(
+    template: WorkTemplate, contained: bool
+) -> None:
+    """
+    skill-ahead3: "make it something that is the team's to settle" implied, and
+    did not say, that an unanswered operator-only decision acts on nothing. It
+    is said outright, once, beside the if_unanswered rule it bounds: the shared
+    block, which a worker reads too and the skill does not reach.
+    """
+    from pptmstr import plugins
+
+    prompts = [lead_briefing(template, Policy.AUTONOMOUS, contained)] + [
+        worker_prompt(role, "/briefs/s1", Policy.AUTONOMOUS, contained) for role in template.roles
+    ]
+    for prompt in prompts:
+        told = _told(prompt)
+        assert told.count(_OPERATOR_ONLY_DEFAULT) == 1
+        assert _OPERATOR_ONLY_DEFAULT in _told(_unattended_block(prompt))
+        assert told.count("honest if_unanswered") == 1
+    skill = _told((plugins.root() / "skills" / "pptmstr-going-ahead" / "SKILL.md").read_text())
+    assert "if_unanswered" not in skill
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_lead_told_to_wait_does_not_load_the_skill_and_go_ahead(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    skill-ahead2 item 2: a narrowing restart says to make no calls and wait,
+    and the load line said "when your session starts or is resumed". The load
+    line excepts a session told to wait, as the restart's words say it.
+    """
+    told = _told(lead_briefing(FEATURE, policy, contained))
+    assert (
+        "Except when your session opens by telling you to wait, as a restart that "
+        "narrowed its mode does: that is a hold, so load nothing, make no call and "
+        "let nothing go ahead until the operator writes again."
+    ) in told
+    narrowed = templates.restart_lines(Policy.AUTONOMOUS, Policy.STRICT)[2]
+    assert "wait for the operator's next message" in narrowed
+    assert "make no calls" in narrowed
+
+
 @pytest.mark.parametrize("contained", [False, True])
 @pytest.mark.parametrize("policy", list(Policy))
 def test_no_solo_lead_is_told_about_worktrees_of_its_own(policy: Policy, contained: bool) -> None:
@@ -3326,14 +4073,14 @@ def test_every_team_lead_is_told_what_to_check_before_it_promises_relays_or_asks
 
 @pytest.mark.parametrize("contained", [False, True])
 @pytest.mark.parametrize("policy", list(Policy))
-def test_a_requested_solo_lead_is_told_the_practice_and_an_ordinary_one_nothing(
+def test_a_requested_solo_lead_is_told_the_practice_and_an_ordinary_one_is_not(
     policy: Policy, contained: bool
 ) -> None:
     requested = lead_briefing(SOLO, policy, contained, from_request=True)
     told = _told(_practice(requested))
     for said in _PRACTICE_SAID:
         assert said in told, said
-    assert lead_briefing(SOLO, policy, contained) == ""
+    assert templates.PRACTICE_HEADING not in lead_briefing(SOLO, policy, contained)
 
 
 @pytest.mark.parametrize("template", [FEATURE, RESEARCH])

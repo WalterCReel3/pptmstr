@@ -79,10 +79,118 @@ class SegmentKind(enum.Enum):
 
 PROMPT_KINDS = frozenset({SegmentKind.SYSTEM, SegmentKind.NOTICE})
 """
-The kinds whose append is a message sent to the session, each answered by a
-turn of its own: the operator's prompt and pptmstr's notice. Each opens a turn,
-or waits behind the open one (``Transcript._prompt_locked``).
+The kinds whose append is a message sent to the session: the operator's prompt
+and pptmstr's notice. Written between turns, each opens a turn. Written while one
+is open, it joins that turn and opens none of its own (``Transcript._prompt_locked``).
+
+Joining is where it starts, not always where it ends. On CLI 2.1.300 a prompt
+handed mid-turn joins that turn only if a tool result follows it: handed during
+the turn's last reply, it runs next as a turn of its own (measured 2026-11-30,
+``scripts/verify_mid_turn_query.py --mode order`` and ``--mode last-reply``, logs
+in ``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``). The driver
+settles which at the turn's result (``driver.Outbox``, rule D): one that runs as
+its own is taken out of the ending turn (``Transcript.hold_prompt``) and opens
+its turn at that turn's first message, its ``init`` (``Transcript.hand_prompt``),
+as a prompt the driver held back does.
 """
+
+
+class Receipt(enum.Enum):
+    """
+    What pptmstr saw become of one operator prompt (``AgentSession.send``),
+    kept on its line (``Transcript.mark_prompt``). Only what pptmstr observes:
+    whether the model read a prompt is not observable.
+
+    A prompt handed while a turn of the session's was open is ``MID_TURN``
+    until the stream shows where it went (rule D, ``driver.Outbox``; measured on
+    CLI 2.1.300, ``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``).
+    A tool result read after it makes it ``JOINED``: the CLI put it beside that
+    result in the running turn, and the model may never act on it
+    (``scripts/verify_mid_turn_query.last.txt``). The turn ending is no evidence
+    that it was read, so it is never marked ``ANSWERED``. The turn's result with
+    no tool result between makes it ``HANDED``: it runs next as a turn of its
+    own, as a prompt handed between turns does. Only a ``HANDED`` prompt is
+    marked ``ANSWERED``, by the good result of that turn of its own.
+    """
+
+    QUEUED = "queued"
+    HANDED = "handed"
+    MID_TURN = "mid-turn"
+    JOINED = "joined"
+    ANSWERED = "answered"
+    # Handed between turns, and the run ended before the turn it opened did.
+    UNANSWERED = "unanswered"
+    # Handed during a running turn, and the run ended before it was known
+    # taken in: inside that turn, or after a turn it joined that never took it.
+    UNCONFIRMED = "unconfirmed"
+    # Never reached the CLI: still held at run end, or its hand-over raised.
+    NOT_SENT = "not sent"
+
+    @property
+    def undelivered(self) -> bool:
+        """Whether a prompt with this receipt is given back to the operator."""
+        return self in _UNDELIVERED
+
+
+_UNDELIVERED = frozenset({Receipt.UNANSWERED, Receipt.UNCONFIRMED, Receipt.NOT_SENT})
+
+
+def receipt_line(status: Receipt, why: str = "") -> str:
+    """
+    The receipt as the operator reads it. It opens with one of four words:
+    queued, handed, answered or not delivered. ``why`` is a ``NOT_SENT``'s
+    reason.
+    """
+    match status:
+        case Receipt.QUEUED:
+            return "queued: held until pptmstr's own notice to the session has had its turn"
+        case Receipt.HANDED:
+            return "handed: the CLI took it, and it runs as a turn of its own"
+        case Receipt.MID_TURN:
+            return (
+                "handed during a running turn: it joins that turn if a tool result "
+                "follows, and otherwise runs after it as a turn of its own"
+            )
+        case Receipt.JOINED:
+            return (
+                "handed during a running turn: the CLI put it beside a tool result in "
+                "that turn, and whether the model acted on it is not known"
+            )
+        case Receipt.ANSWERED:
+            return "answered: the turn it opened has ended"
+        case Receipt.UNANSWERED:
+            return "not delivered: the session ended before it answered; back in the box"
+        case Receipt.UNCONFIRMED:
+            return (
+                "not delivered: handed during a running turn, and the session ended "
+                "inside it, so whether it was read is not known; back in the box"
+            )
+        case Receipt.NOT_SENT:
+            return f"not delivered: not sent: {why or 'it never reached the CLI'}; back in the box"
+
+
+@dataclass(frozen=True, slots=True)
+class PromptReceipt:
+    """One prompt's receipt: the end of its line (``append``'s answer) and the mark."""
+
+    line: int
+    status: Receipt
+    why: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class GivenBack:
+    """
+    A prompt that was not delivered, as the operator typed it, for the compose
+    box (``ui.compose.ComposeState.settle``). ``why`` is its receipt line;
+    ``status`` and ``reason`` are the mark it was given, which a successor's
+    transcript carries it under (``Transcript.carry_given_back``).
+    """
+
+    text: str
+    why: str
+    status: Receipt
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +333,13 @@ class Transcript:
         "_turn_starts",
         "_turn_ends",
         "_turn_owners",
-        "_queued",
+        "_joined",
+        "_prompt_ends",
+        "_receipts",
+        "_receipt_lines",
+        "_given_back",
+        "_given_back_count",
+        "_given_taken",
     )
 
     def __init__(self) -> None:
@@ -250,9 +364,24 @@ class Transcript:
         # For each turn, the end of the prompt line it answers, or None for a turn
         # no prompt opened: what ``withdraw_prompt`` finds a prompt's turn by.
         self._turn_owners: list[int | None] = []
-        # The ends of the prompt lines written while a turn was open, each still
-        # waiting for the turn it opens (``end_turn``), oldest first.
-        self._queued: list[int] = []
+        # The ends of the prompt lines written while the open turn was open, which
+        # joined it, oldest first: what takes its place if the prompt that
+        # opened it is withdrawn (``withdraw_prompt``).
+        self._joined: list[int] = []
+        # The end of every SYSTEM line, the only lines a receipt may be kept on.
+        self._prompt_ends: set[int] = set()
+        # Line end -> its latest mark. Marks move (queued, then handed, then
+        # answered), so this is the one part of the transcript that is not
+        # append-only; the bytes it is about are.
+        self._receipts: dict[int, PromptReceipt] = {}
+        # The keys of ``_receipts``, sorted: a span query is a bisect.
+        self._receipt_lines: list[int] = []
+        # Every prompt given back, in the order it was, and how many of them
+        # have been taken (``take_given_back``): by the compose box, or by the
+        # transcript of a run that replaced this one's (``carry_given_back``).
+        self._given_back: list[GivenBack] = []
+        self._given_back_count = 0
+        self._given_taken = 0
 
     # -- writer side (asyncio thread) -------------------------------------------
 
@@ -271,7 +400,33 @@ class Transcript:
             _, end = self._append_locked(kind, data, meta)
             if kind in PROMPT_KINDS:
                 self._prompt_locked(end)
+            if kind is SegmentKind.SYSTEM:
+                self._prompt_ends.add(end)
         return end
+
+    def mark_prompt(
+        self, end: int, status: Receipt, why: str = "", *, give_back: str | None = None
+    ) -> None:
+        """
+        Mark the operator's prompt whose line ends at ``end`` with ``status``,
+        over any mark it had. ``give_back`` is the prompt's text as it was
+        typed, given for an undelivered one that is to go back to the compose
+        box. The line's bytes are the drawable copy and not the text.
+
+        Raises ``ValueError`` for an ``end`` that is not a SYSTEM line's.
+        """
+        with self._lock:
+            if end not in self._prompt_ends:
+                raise ValueError(f"no prompt line ends at {end}")
+            if end not in self._receipts:
+                bisect.insort(self._receipt_lines, end)
+            self._receipts[end] = PromptReceipt(end, status, why)
+            if give_back is not None and status.undelivered:
+                self._given_back.append(
+                    GivenBack(give_back, receipt_line(status, why), status, why)
+                )
+                # Published last, as ``_published_len`` is.
+                self._given_back_count = len(self._given_back)
 
     def _append_locked(
         self, kind: SegmentKind, data: bytes, meta: tuple[tuple[str, str], ...]
@@ -342,12 +497,45 @@ class Transcript:
     def _prompt_locked(self, end: int) -> None:
         """
         A prompt ending at ``end`` was written: it opens a turn there, or, while a
-        turn is open, waits for that turn to end.
+        turn is open, joins it and opens none of its own (``PROMPT_KINDS``).
         """
-        if self._turn_ends and self._turn_ends[-1] is None:
-            self._queued.append(end)
+        if self._last_turn_open_locked():
+            self._joined.append(end)
         else:
             self._open_turn_locked(end, end)
+
+    def _last_turn_open_locked(self) -> bool:
+        return bool(self._turn_ends) and self._turn_ends[-1] is None
+
+    def hold_prompt(self, end: int) -> None:
+        """
+        The prompt whose line ends at ``end`` is in no turn until it goes
+        (``hand_prompt``): the driver holds it (``driver.Outbox``), or it was
+        handed during the turn now ending and runs next as a turn of its own
+        (rule D, ``PROMPT_KINDS``). Undo the turn its line opened, while that
+        is open, or its place in the open one.
+        """
+        with self._lock:
+            opened = bool(self._turn_owners) and self._turn_owners[-1] == end
+            if end in self._joined:
+                self._joined.remove(end)
+            elif opened and self._last_turn_open_locked():
+                self._turn_starts.pop()
+                self._turn_ends.pop()
+                self._turn_owners.pop()
+
+    def hand_prompt(self, end: int) -> None:
+        """
+        The prompt whose line ends at ``end`` (``hold_prompt``) starts now: a
+        held one is handed over, or one that runs as its own turn reached that
+        turn's ``init``. It opens a turn here, where the session starts on it,
+        and not where its line was written; or, while a turn is open, joins it.
+        """
+        with self._lock:
+            if self._last_turn_open_locked():
+                self._joined.append(end)
+            else:
+                self._open_turn_locked(len(self._buf), end)
 
     def _open_turn_locked(self, at: int, owner: int | None) -> None:
         self._turn_starts.append(at)
@@ -357,16 +545,16 @@ class Transcript:
     def withdraw_prompt(self, end: int) -> None:
         """
         The prompt whose line ends at ``end`` was never taken -- its send raised --
-        so no result will answer it: undo the turn it opened or the place it held
-        in the queue. Its line stays where it was written.
+        so no result will answer it: undo the turn it opened or its place in the
+        turn it joined. Its line stays where it was written.
 
-        A turn it opened that has prompts queued behind it hands its place to the
-        oldest of them, whose turn starts at that prompt's own line: the session
-        is answering it now, and nothing ran between.
+        A turn it opened that prompts joined hands its place to the oldest of
+        them, whose turn starts at that prompt's own line: the CLI took that one,
+        and it is what the session is answering.
         """
         with self._lock:
-            if end in self._queued:
-                self._queued.remove(end)
+            if end in self._joined:
+                self._joined.remove(end)
                 return
             if not self._turn_owners or self._turn_owners[-1] != end:
                 return
@@ -375,18 +563,19 @@ class Transcript:
             self._turn_starts.pop()
             self._turn_ends.pop()
             self._turn_owners.pop()
-            if self._queued:
-                after = self._queued.pop(0)
+            if self._joined:
+                after = self._joined.pop(0)
                 self._open_turn_locked(after, after)
 
     def end_turn(self) -> None:
         """
         The open turn ended here: what the driver calls when its result arrives.
 
-        A prompt written while it ran opens the next turn here, where the turn it
-        waited behind ended, and not where its line was written. No prompt at all
-        (a transcript nothing ever sent to) is a turn from the start of the buffer,
-        and ends here as well. A turn already ended stays as it ended.
+        The prompts that joined it end with it and open nothing, but for those
+        the driver took out first because they run next (``PROMPT_KINDS``).
+        No prompt at all (a transcript nothing ever sent to) is a turn from the
+        start of the buffer, and ends here as well. A turn already ended stays as
+        it ended.
         """
         with self._lock:
             at = len(self._buf)
@@ -395,23 +584,18 @@ class Transcript:
                 self._turn_ends[-1] = at
             elif self._turn_ends[-1] is None:
                 self._turn_ends[-1] = at
-            # Nothing is queued behind an ended turn: a prompt written after it
-            # opened its own.
-            if self._queued:
-                self._open_turn_locked(at, self._queued.pop(0))
+            self._joined.clear()
 
     def append_restart(self, text: str) -> None:
         """
         Mark where a restarted session's run begins in the transcript it was
         handed by the run it replaced (``app._carried_transcript``): end that
-        run's turn here, forget the prompts still queued behind it, and write
-        ``text`` as a line of its own.
+        run's turn here, with the prompts that joined it, and write ``text`` as a
+        line of its own.
 
         The turn is ended because the process answering it is gone, and the
         successor's own opening (its notice, a prompt kind) has to open a turn
-        of its own rather than queue behind one nothing will end. The queued
-        prompts go for the same reason: they were written to a process that
-        never answered them, and the successor is not sent them.
+        of its own rather than join one nothing will end.
 
         Written as ``COMPACTION``, the kind already drawn as a discontinuity in
         the session (a warning-coloured line pptmstr wrote, not the agent),
@@ -421,7 +605,7 @@ class Transcript:
         with self._lock:
             if self._turn_ends and self._turn_ends[-1] is None:
                 self._turn_ends[-1] = len(self._buf)
-            self._queued.clear()
+            self._joined.clear()
             self._close_open_locked()
             self._append_locked(SegmentKind.COMPACTION, data, ())
             self._close_open_locked()
@@ -470,6 +654,83 @@ class Transcript:
                 out.append(seg if seg.end <= cap else Segment(seg.kind, seg.start, cap, seg.meta))
         return tuple(out)
 
+    def receipts(self, start: int = 0, end: int | None = None) -> tuple[PromptReceipt, ...]:
+        """
+        The receipts of the prompts whose lines end in ``(start, end]``, in
+        buffer order: what a renderer calls with a SYSTEM run's byte span. A
+        line ends after its newline, so its end is past its span's start.
+        """
+        with self._lock:
+            lines = self._receipt_lines
+            low = bisect.bisect_right(lines, start)
+            high = len(lines) if end is None else bisect.bisect_right(lines, end)
+            return tuple(self._receipts[line] for line in lines[low:high])
+
+    @property
+    def given_back_count(self) -> int:
+        """
+        How many prompts have been given back. O(1), and read with no lock as
+        ``published_length`` is: what the UI thread checks every frame before
+        it takes any (``given_back``).
+        """
+        return self._given_back_count
+
+    def given_back(self, since: int) -> tuple[GivenBack, ...]:
+        """The prompts given back after the first ``since`` of them, oldest first."""
+        with self._lock:
+            return tuple(self._given_back[since:])
+
+    @property
+    def given_taken(self) -> int:
+        """
+        How many given-back prompts have been taken (``take_given_back``).
+        Read with no lock, beside ``given_back_count``, to skip a frame's take.
+        """
+        return self._given_taken
+
+    def take_given_back(self) -> tuple[GivenBack, ...]:
+        """
+        The given-back prompts nothing has taken yet, oldest first, and now
+        taken: each is answered once, whichever of two threads asks first.
+
+        Two takers race for them, which is why the count is kept here and not
+        by either. The compose box takes them each frame
+        (``ComposeState.settle``), and a run that replaces this one's under
+        the same node takes them onto its own transcript before it is announced
+        (``carry_given_back``), because the announce takes this transcript off
+        the card before any frame need have read it.
+        """
+        with self._lock:
+            taken = tuple(self._given_back[self._given_taken :])
+            self._given_taken = len(self._given_back)
+            return taken
+
+    def carry_given_back(self, earlier: Transcript) -> None:
+        """
+        Take what ``earlier`` gave back and nothing took, onto this transcript:
+        each prompt's line, as the driver writes one (``AgentSession.send``),
+        under the mark it was given, and given back again from here. The
+        transcript of a resume that replaced a live run is this, and
+        ``earlier`` is that run's, which leaves the card at the announce.
+
+        The lines open no turn and join none: they are a record of the run
+        before, not prompts to this one. Nothing for a transcript carried
+        whole (a restart's): it is ``earlier``.
+        """
+        if earlier is self:
+            return
+        carried = earlier.take_given_back()
+        if not carried:
+            return
+        with self._lock:
+            for each in carried:
+                _, end = self._append_locked(SegmentKind.SYSTEM, _encoded(f"\n> {each.text}\n"), ())
+                self._prompt_ends.add(end)
+                bisect.insort(self._receipt_lines, end)
+                self._receipts[end] = PromptReceipt(end, each.status, each.reason)
+                self._given_back.append(each)
+            self._given_back_count = len(self._given_back)
+
     def tool_entry(self, tool_use_id: str) -> ToolEntry | None:
         """The entry for one call, with its result if that has arrived."""
         with self._lock:
@@ -504,8 +765,8 @@ class Transcript:
     def turn(self, limit: int | None = None) -> tuple[int, bool]:
         """
         ``turn_start`` and ``turn_open`` read under one lock: what a reader that
-        needs both takes, since ``end_turn`` can open a queued turn between two
-        reads without moving the published length.
+        needs both takes, since ``end_turn`` and ``hand_prompt`` can end or open
+        a turn between two reads without moving the published length.
         """
         with self._lock:
             cap = self._published_len if limit is None else limit
@@ -525,8 +786,8 @@ class Transcript:
     def turn_start(self, limit: int | None = None) -> int:
         """
         Where the turn going on at ``limit`` (the published length by default)
-        began: the end of the prompt that opened it, or of the turn a queued prompt
-        waited behind. 0 where no prompt had opened one.
+        began: the end of the prompt that opened it, or where a held prompt was
+        handed (``hand_prompt``). 0 where no prompt had opened one.
 
         A turn ended or opened at ``limit`` is read as having been: ``end_turn``
         writes no bytes, so a length is all a frame can pin, and the boundary at
@@ -543,6 +804,28 @@ class Transcript:
         """
         with self._lock:
             return self._turn_open_locked(self._published_len if limit is None else limit)
+
+    def turn_opened_by(self) -> SegmentKind | None:
+        """
+        The kind of the prompt line that opened the turn still open now:
+        ``NOTICE`` for a notice of pptmstr's, ``SYSTEM`` for the operator's.
+        None when no turn is open, or the open one no prompt opened.
+
+        Read from ``_turn_owners``, the line each turn answers, so it stays
+        true for whatever turn model decides where a turn opens and who owns
+        it. What the compose box says of a message sent now rests on it
+        (``ui.compose.draw_conversation``).
+        """
+        with self._lock:
+            if not self._last_turn_open_locked():
+                return None
+            owner = self._turn_owners[-1]
+            if owner is None:
+                return None
+            # The segment holding the line's last byte: a line can share a
+            # segment with the one before it of the same kind (``append``).
+            at = bisect.bisect_right(self._segments, owner - 1, key=lambda s: s.start) - 1
+            return self._segments[at].kind if at >= 0 else None
 
     def text(self, limit: int | None = None) -> str:
         """Whole transcript up to ``limit``. For tests and export, not per-frame use."""

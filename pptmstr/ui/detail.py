@@ -97,7 +97,7 @@ from ..checkin import check_in_said
 from ..command import CommandId
 from ..effects import peer_identity, peer_text
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, declared_provenance
+from ..gate.rows import command_shown, declared_provenance, raised_decision
 from ..gate.tools import (
     PEER_DECISION_TOOL,
     PEER_FORWARD_TOOL,
@@ -109,6 +109,7 @@ from ..ids import is_concern_id
 from ..model import (
     Answered,
     ApprovalNeeded,
+    CallAbandoned,
     CheckInDue,
     CommandOwed,
     Concern,
@@ -138,7 +139,16 @@ from ..pending import version_note
 from ..pendingtext import version_words
 from ..theme import OBLIGATION_GLYPH, Color, P
 from ..transcript import SegmentKind, Transcript
-from . import command_view, decision_view, inbox, review, rich_pane, typeset, widgets
+from . import (
+    command_view,
+    decision_view,
+    fleet_find,
+    inbox,
+    review,
+    rich_pane,
+    typeset,
+    widgets,
+)
 from .blocks import Block, BlockCursor
 from .clip import clip
 from .effort_text import effort_line as effort_line
@@ -197,7 +207,11 @@ _KIND_LABEL: dict[ObligationKind, str] = {
     ObligationKind.PEER_QUESTION: "has a peer question unanswered",
     ObligationKind.PEER_HELD: "has peer mail held",
     ObligationKind.CHECK_IN: "has a pause's check-in due",
+    ObligationKind.ABANDONED: "had a call given up at the gate",
 }
+# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
+# the asker's words in the body ink, this tool's headings and notes apart from them.
+_DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
 # A header tooltip's wrap width, in font heights.
 _TOOLTIP_EMS = 36.0
 # How many of a link's rows its thread draws, the newest kept; the rest are
@@ -580,6 +594,10 @@ def draw(
                 # Renewed or lifted from the link's menu; nothing dismisses it.
                 widgets.section("check-in due")
                 imgui.text(obligation.summary)
+            case CallAbandoned():
+                # Acknowledged from its row in NEEDS YOU (``inbox._expand_abandoned``).
+                widgets.section("abandoned call")
+                imgui.text(obligation.summary)
             case _:
                 assert_never(obligation)
         imgui.pop_text_wrap_pos()
@@ -631,7 +649,12 @@ def thread(
     **A text is read by** ``typeset.prose_parts`` where ``pane`` is given, which
     is where typeset text is on: the rule every pane that shows a body uses, set
     inside the same bar (``_ThreadQuote``). With no ``pane`` it is ImGui's text,
-    as written.
+    as written. Under each, a link per id it names says what that id names and
+    opens it (``fleet_find.draw_glosses``), outside the bar.
+
+    **A thread chosen at one message** (``fleet_find.to_open_at``: a message's
+    gloss was clicked) scrolls to that message once; one it does not draw is
+    said on a line of its own.
 
     **Each message carries the marks every read gives it**
     (planning/2026-11-20-a-message-says-what-it-supersedes.md, R6, R11): its
@@ -643,7 +666,7 @@ def thread(
     against ``now_wall``, the wall clock, since its time is wall-clock
     (``Concern.as_of_wall``).
     """
-    quote = _ThreadQuote(pane, thread_subject(link))
+    quote = _ThreadQuote(pane, thread_subject(link), snap)
     # The header's whose-move line and the thread's rows read this one index.
     peers = snap.peer_index()
     held = snap.thread(link, peers)
@@ -678,10 +701,17 @@ def thread(
     later = {old: new.id for old, new in snap.superseded().items()}
     if len(held.rows) > len(rows):
         imgui.text_disabled(f"{len(held.rows) - len(rows)} earlier row(s) on this link not shown")
+    open_at = fleet_find.to_open_at(link.id)
+    if open_at is not None:
+        fleet_find.opened_at()
+        if not any(isinstance(r, ThreadMessage) and r.message.id == open_at for r in rows):
+            imgui.text_disabled(thread_not_shown_line(open_at))
     for row in rows:
         imgui.spacing()
         match row:
             case ThreadMessage():
+                if row.message.id == open_at:
+                    imgui.set_scroll_here_y(0.0)
                 _thread_message(snap, quote, row, now, later.get(row.message.id), now_wall)
             case ThreadDecision():
                 _thread_decision(quote, row.decision, now)
@@ -902,6 +932,14 @@ def _thread_decision(quote: _ThreadQuote, decision: Decision, now: float) -> Non
         quote.text((decision.id, "answer"), decision.answer, "(empty)")
 
 
+def thread_not_shown_line(message: ConcernId) -> str:
+    """
+    What the thread says when it was opened at a message it does not draw: one
+    older than the rows it keeps, or one the store no longer files on this link.
+    """
+    return f"message {drawable.text(message)} is not among the rows shown here"
+
+
 def thread_held_line(why: str) -> str:
     """Why a posted message's link will not hand it over, in NEEDS YOU's words."""
     return f"the link {why}, so nothing hands it over"
@@ -1003,6 +1041,7 @@ class _ThreadQuote:
 
     pane: DetailState | None
     subject: Hashable
+    snap: Snapshot
 
     def text(self, part: tuple[str, ...], text: str, empty: str) -> None:
         if not text:
@@ -1017,6 +1056,9 @@ class _ThreadQuote:
             author_document(self.pane.views, (self.subject, *part), parts)
         if dropped:
             imgui.text_disabled(f"... {dropped} more character(s) not shown")
+        # Under the text as drawn, in the pane's own link ink and outside the
+        # bar: what each id it names is, read now, never written into it.
+        fleet_find.draw_glosses(self.snap, kept, ":".join(map(str, (self.subject, *part))))
 
 
 def _head(session: str) -> str:
@@ -1420,6 +1462,20 @@ def _approval(
     dropped = inbox.edit_provenance(state, pending) if edited else None
     if dropped is not None:
         imgui.text_colored(P.warn.vec4, dropped)
+    # A decision is laid out as the operator will be asked it, above the
+    # arguments, which still list every field uncut. The agent's words and
+    # this tool's are drawn apart (``DecisionLine.kind``).
+    laid_out = raised_decision(pending.tool_name, pending.args)
+    if laid_out is not None:
+        widgets.section("decision")
+        for line in laid_out:
+            # indent(0.0) is ImGui's default step, not none.
+            step = 12.0 * line.depth
+            if step:
+                imgui.indent(step)
+            imgui.text_colored(getattr(P, _DECISION_INK[line.kind]).vec4, line.text)
+            if step:
+                imgui.unindent(step)
     # A unified string of white space holds no row and is headed as no diff,
     # whoever would have drawn it.
     has_diff = bool(pending.diff and pending.diff.strip())
@@ -1996,7 +2052,13 @@ def plain_text(
             parts += command_view.command_text(
                 command, inbox.command_role(snap, command), restored=command.id in restored
             )
-        case WakeChainHeld() | PeerQuestionUnanswered() | PeerMailHeld() | CheckInDue():
+        case (
+            WakeChainHeld()
+            | PeerQuestionUnanswered()
+            | PeerMailHeld()
+            | CheckInDue()
+            | CallAbandoned()
+        ):
             parts.append(obligation.summary)
         case _:
             assert_never(obligation)

@@ -30,10 +30,17 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TypeVar, assert_never
 
-from .channels.records import THE_OPERATOR, Channel, MoveOwner, WhoseMove
-from .channels.text import PAUSE_TEXT_CLIPPED, lift_words, pause_words
+from .channels.records import THE_OPERATOR, WITHDRAW_PEER_TOOL, Channel, MoveOwner, WhoseMove
+from .channels.text import (
+    PAUSE_TEXT_CLIPPED,
+    lift_words,
+    liveness_said,
+    pause_words,
+    unhealthy_said,
+)
 from .effects import between_quotes, peer_identity, peer_text
-from .model import Answered, ForwardedBehind, NodeId, Snapshot
+from .gate.tools import PEER_DECISION_TOOL, PEER_MESSAGE_TOOL
+from .model import AbandonedCall, Answered, ForwardedBehind, NodeId, Snapshot, wait_said
 from .pending import Aged, Asked, HeldWake, LinkLine, Newer, Pending, Unread, VersionNote
 from .replies import _QUOTE_LEGEND, _age, _argument, _named
 
@@ -258,8 +265,23 @@ def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
             f"wakes nobody there until the operator acts."
         )
 
+    def abandoned(c: AbandonedCall) -> str:
+        return (
+            f"{_named(c.approval.tool_name)}, {_by(c.node, p.session_id)}, waited "
+            f"{wait_said(c.waited)} with nobody answering and its wait ended {c.ended_said}; "
+            f"{c.outcome_said}, so {_remake_said(c)}: {_clipped(c.approval.summary)}"
+        )
+
+    health = unhealthy_said(snap.unhealthy_calls(p.session_id))
     body = (
         _listed(
+            "Your session's calls whose wait at the gate ended unanswered, until the "
+            "operator acknowledges them",
+            snap.abandoned_by(p.session_id),
+            abandoned,
+            "the operator's queue shows every one.",
+        )
+        + _listed(
             "Your session's commands asked or running",
             p.commands_open,
             lambda c: f"{_named(c.id)}, {_by(c.asker, p.session_id)}: {c.state.value}",
@@ -308,6 +330,17 @@ def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
             "read_decisions() lists every one.",
         )
         + _listed(
+            "Decisions the lead across one of your links raised on it that the operator "
+            "answered or dismissed and you have not been told of",
+            p.decisions_across_ended,
+            lambda d: (
+                f"{_named(d.id)} on #{_named(d.channel or '')} by {_session(snap, d.session_id)}: "
+                f"{'answered' if isinstance(d.outcome, Answered) else 'dismissed'}; "
+                f"read_decisions(decision_id={_argument(_named(d.id))}) reads it"
+            ),
+            "read_decisions() lists every one.",
+        )
+        + _listed(
             "Wakes held on your links until the operator acts",
             p.wakes_held,
             wake,
@@ -317,9 +350,38 @@ def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
     if not body:
         return [
             "THE OPERATOR'S: nothing. No command or decision of your session is open "
-            "or unread, none is open across your links, and no wake is held on them."
+            "or unread, no decision the lead across one of your links raised on it is "
+            "open, or answered or dismissed without your being told, no wake is held on "
+            "them, and no call of yours was given up at the gate."
         ]
-    return ["THE OPERATOR'S:", *body]
+    head = "THE OPERATOR'S:" if health is None else f"THE OPERATOR'S: your session is {health}."
+    return [head, *body]
+
+
+def _remake_said(call: AbandonedCall) -> str:
+    """
+    What the model is told to do about a call whose wait ended unanswered. One
+    the CLI did not run can be made again as it was; one that may have run may
+    do its work twice, so it is checked first, by the read that shows it where
+    pptmstr has one.
+    """
+    if call.ran is False:
+        return "make it again if it is still wanted"
+    check = "check whether it took effect before making it again"
+    tool = call.approval.tool_name
+    if tool in (PEER_MESSAGE_TOOL, WITHDRAW_PEER_TOOL):
+        return f'{check} (read_peer_history(channel="...") shows what the link holds)'
+    if tool == PEER_DECISION_TOOL:
+        return f"{check} (read_decisions() lists your session's decisions)"
+    if tool == _BUS_PREFIX + "request_command":
+        return f"{check} (read_commands() lists your session's commands)"
+    if tool.startswith(_BUS_PREFIX) and (tool.endswith("_task") or tool.endswith("_concern")):
+        return f"{check} (read_board() shows the board)"
+    return check
+
+
+# The prefix every pptmstr bus tool's name has, as the CLI names it.
+_BUS_PREFIX = PEER_MESSAGE_TOOL.rsplit("__", 1)[0] + "__"
 
 
 def _move(snap: Snapshot, move: WhoseMove, session_id: str) -> str:
@@ -333,7 +395,9 @@ def _move(snap: Snapshot, move: WhoseMove, session_id: str) -> str:
         case MoveOwner.UNREACHABLE:
             if move.session == session_id:
                 return "your move, and your session is not running"
-            return f"{_session(snap, move.session or '')}'s move, and its session is not running"
+            # That its session is not running, and how it stopped, is the
+            # line's "That lead:" clause (``channels.text.liveness_said``).
+            return f"{_session(snap, move.session or '')}'s move"
         case MoveOwner.PAUSED:
             assert move.pause is not None
             owner = move.pause.owner
@@ -348,12 +412,17 @@ def _move(snap: Snapshot, move: WhoseMove, session_id: str) -> str:
             assert_never(move.owner)
 
 
-def _your_links(snap: Snapshot, p: Pending) -> list[str]:
+def _your_links(snap: Snapshot, p: Pending, now: float) -> list[str]:
     def link(line: LinkLine) -> str:
+        # A5: what pptmstr's records say of the lead across the link, after
+        # everything else the line says, and the one place the line says
+        # whether that lead's session runs.
+        return f"{_link_said(line)} That lead: {liveness_said(snap, line.peer, line.link.id, now)}."
+
+    def _link_said(line: LinkLine) -> str:
         state = "live" if line.link.live else "closed"
-        running = "running" if line.peer_running else "not running"
         said = (
-            f"{_link(line.link)} ({state}) to {_session(snap, line.peer)} ({running}): "
+            f"{_link(line.link)} ({state}) to {_session(snap, line.peer)}: "
             f"{_move(snap, line.move, p.session_id)}"
         )
         if line.held_to_you or line.held_from_you:
@@ -411,12 +480,16 @@ def _your_inbox(p: Pending) -> list[str]:
     return [f"YOUR INBOX: {p.inbox} concern(s) from your team wait; read_inbox() returns them."]
 
 
-def pending_text(snap: Snapshot, p: Pending) -> str:
+def pending_text(snap: Snapshot, p: Pending, now: float) -> str:
     """
     A ``read_pending`` reply for ``p``, which must be ``pending.pending`` of
     ``snap``; ``snap`` is read to name sessions and for the pause in force on
     each link listed (``Snapshot.pause_on``). Says that it marked nothing
     read, and what each empty section means.
+
+    ``now`` is the instant ``p`` was taken at, on the store's clock, and each
+    link listed says at it what pptmstr's records show of the lead across it
+    (``channels.text.liveness_said``).
     """
     paused = any(snap.pause_on(line.link.id) is not None for line in p.links[:MAX_LISTED]) or bool(
         snap.lifts_untold_to(p.session_id)
@@ -434,7 +507,7 @@ def pending_text(snap: Snapshot, p: Pending) -> str:
         "",
         *_the_operators(snap, p),
         "",
-        *_your_links(snap, p),
+        *_your_links(snap, p, now),
         "",
         *_your_inbox(p),
     ]

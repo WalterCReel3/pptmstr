@@ -10,6 +10,7 @@ them. Pure: no SDK, no clock, no IO.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import assert_never
@@ -18,25 +19,38 @@ from .. import drawable
 from ..board.text import _edited_note, _refusal_text
 from ..board.words import basis_label
 from ..checkin import check_in_said
-from ..effects import PeerInboxDelivered, between_quotes, peer_identity, peer_text
+from ..effects import (
+    PeerInboxDelivered,
+    StopTold,
+    WakeReason,
+    between_quotes,
+    peer_identity,
+    peer_text,
+)
 from ..gate.policy import Policy
 from ..model import (
+    MID_TURN,
+    AbandonedCall,
+    AgentState,
     Basis,
     Concern,
     ConcernId,
     ConcernState,
     LeftOn,
     MessageStatus,
+    PeerStop,
     Snapshot,
     TaskRefusal,
     contract_marked,
+    wait_said,
 )
-from ..replies import _ANSWER, _MAX_BOARD_CHARS, _QUOTE_LEGEND, _named, _quoted
+from ..replies import _ANSWER, _MAX_BOARD_CHARS, _QUOTE_LEGEND, _age, _named, _quoted
 from .records import (
     AS_OF_OTHER_LINK_REF,
     ON_MISMATCH,
     THE_OPERATOR,
     Channel,
+    ChannelId,
     CitedQuestion,
     Pause,
     PauseParty,
@@ -293,6 +307,244 @@ def peer_said(peer: PeerIdentity) -> str:
     name a session alike.
     """
     return peer_text(peer)
+
+
+# How much of a stopped session's error a stop's words quote, before saying it
+# was cut: the error is pptmstr's record of why the run ended, and can carry a
+# whole exception's text.
+STOP_ERROR_CLIPPED = 300
+
+# A session between a run handed over to a successor and that successor's
+# start (``Snapshot.restarting``), as the lead across a link is told of it.
+RESTARTING_SAID = "is restarting: its run ended to make way for the next run of the same session"
+
+
+def stop_said(stop: PeerStop) -> str:
+    """
+    What became of a lead's session, as the lead at a link's other end is told
+    of it (``model.PeerStop``): how it stopped, and the error it failed with,
+    quoted and cut. The error is pptmstr's record of why the run ended, and
+    may quote the Claude Code process.
+
+    A stop whose session has run again since (``PeerStop.running_since``)
+    is said as running again, with the stop the lead was told of after it.
+    """
+    if stop.running_since is not None:
+        was = stop_said(dataclasses.replace(stop, running_since=None))
+        return f"is running again: its session has run in this window since you were told it {was}"
+    match stop.state:
+        case None:
+            return (
+                "is not running in this window: pptmstr restarted since its session "
+                "last ran, or it was not resumed"
+            )
+        case AgentState.DONE:
+            return "stopped: the operator closed its session"
+        case AgentState.CANCELLED:
+            return "stopped: its session was cancelled"
+        case AgentState.FAILED:
+            if not stop.error:
+                return "stopped: its session failed"
+            error = " ".join(stop.error.split())
+            shown = error[:STOP_ERROR_CLIPPED]
+            cut = f" (cut at {STOP_ERROR_CLIPPED} characters)" if shown != error else ""
+            return f"stopped: its session failed with the error {between_quotes(shown)}{cut}"
+        case _:
+            return f"stopped ({stop.state.value})"
+
+
+def unhealthy_said(calls: tuple[AbandonedCall, ...]) -> str | None:
+    """
+    A session's health, as a lead reads it of itself or of the lead across a
+    link: None while none of its calls stands abandoned for a cause that marks
+    it unhealthy (``Snapshot.unhealthy_calls``), and "unhealthy" with the
+    longest wait while the operator has not acknowledged them. The call's text is not said: it is
+    the session's own, and the operator's row shows it.
+    """
+    if not calls:
+        return None
+    longest = wait_said(max(c.waited for c in calls))
+    if len(calls) == 1:
+        return f"unhealthy: a call waited {longest} at its gate and was dropped unanswered"
+    return (
+        f"unhealthy: {len(calls)} calls waited at its gate and were dropped unanswered, "
+        f"the longest after {longest}"
+    )
+
+
+# A running session's state, as a lead reads it of the lead across a link.
+_STATE_SAID = {
+    AgentState.SPAWNING: "starting",
+    AgentState.THINKING: "thinking",
+    AgentState.CALLING_TOOL: "calling a tool",
+    AgentState.AWAITING_APPROVAL: "parked at its gate",
+    AgentState.RUNNING_TOOL: "running a tool",
+    AgentState.SUPERVISING: "waiting on its agents",
+    AgentState.AWAITING_INPUT: "waiting for input",
+    AgentState.RATE_LIMITED: "rate limited",
+}
+
+
+def liveness_said(snap: Snapshot, peer: str, link_id: ChannelId, now: float) -> str:
+    """
+    What pptmstr's records say of ``peer``, the lead at the other end of
+    ``link_id``, at ``now`` on the store's clock (A5 of
+    planning/2026-11-29-a-session-never-fails-silently.md), as clauses joined
+    by "; ": whether its session runs, in which state and for how long, or
+    how it stopped (``stop_said``, so a stop is said one way); when it was
+    last active (``Snapshot.active_at``); what became of the wake ordered for
+    it on the link (``_wake_said``); and its health (``unhealthy_said``).
+
+    **Read off the snapshot alone.** Nothing is asked of the peer or its
+    model, so what is said is what pptmstr did and saw, which is all
+    ``read_links`` claims.
+    """
+    root = snap.nodes.get((peer, None))
+    if snap.wakeable(peer) and root is not None:
+        state = _STATE_SAID.get(root.state, root.state.value)
+        said = [
+            f"its session is running in this window: {state} for " f"{_age(now - root.state_since)}"
+        ]
+    else:
+        said = [_not_running_said(snap, peer, link_id, now)]
+    active = snap.active_at(peer)
+    said.append(
+        "no activity of its own reported in this window"
+        if active is None
+        else f"last active {_age(now - active)} ago"
+    )
+    said.append(f"wake: {_wake_said(snap, peer, link_id, now)}")
+    health = unhealthy_said(snap.unhealthy_calls(peer))
+    if health is not None:
+        said.append(health)
+    return "; ".join(said)
+
+
+def _not_running_said(snap: Snapshot, peer: str, link_id: ChannelId, now: float) -> str:
+    """
+    A peer that cannot be woken: restarting when its root's last end handed
+    it to a successor (``Snapshot.restarting``), whatever stop of an earlier
+    end the link still holds; else, through ``stop_said``, the stop recorded
+    on the link when there is one, else what its record says, else that it
+    is not in this window. The age is said only of a stop with a time pptmstr
+    saw it happen at.
+    """
+    if snap.restarting(peer):
+        handed = snap.nodes[(peer, None)]
+        return f"it {RESTARTING_SAID}, {_age(now - handed.state_since)} ago"
+    owed = snap.peer_wakes.get(link_id)
+    stop = next((s for s in (() if owed is None else owed.stopped) if s.session_id == peer), None)
+    if stop is None:
+        root = snap.nodes.get((peer, None))
+        if root is None or root.recalled is not None:
+            stop = PeerStop(peer, None, None, now)
+        else:
+            stop = PeerStop(peer, root.state, root.error, root.state_since)
+    if stop.state is None:
+        return f"it {stop_said(stop)}"
+    return f"it {stop_said(stop)}, {_age(now - stop.at)} ago"
+
+
+def _wake_said(snap: Snapshot, peer: str, link_id: ChannelId, now: float) -> str:
+    """
+    The wake ordered for ``peer`` on the link and not yet let go of, then what
+    became of the last one the shell let go of (``Snapshot.wake_spent``).
+
+    One ordered and not sent while its session is mid-turn is said held until
+    the turn ends: the shell keeps a session's wakes while its root is in
+    ``model.MID_TURN`` or starting (``app._send_wakes``), and the store keeps
+    it pending until the shell lets go of it, so the two read together are
+    the shell's hold.
+    """
+    owed = snap.peer_wakes.get(link_id)
+    root = snap.nodes.get((peer, None))
+    now_said: str | None = None
+    if owed is not None and owed.is_held(peer):
+        at = next(at for sid, at in owed.held if sid == peer)
+        now_said = (
+            f"held for the operator for {_age(now - at)}: the link's wakes reached their "
+            "bound, and the operator's act on it sends it"
+        )
+    elif owed is not None and peer in owed.pending:
+        if root is not None and root.state in MID_TURN:
+            now_said = f"held until its turn ends ({_STATE_SAID[root.state]})"
+        elif root is not None and root.state is AgentState.SPAWNING:
+            now_said = "held until its session has started"
+        else:
+            now_said = "ordered, not yet sent"
+    spent = snap.wake_spent(link_id, peer)
+    if spent is None:
+        last = None
+    else:
+        why = " and ".join(_WAKE_FOR_SAID[r] for r in _WAKE_FOR_SAID if r in spent.reasons)
+        why = f" ({why})" if why else ""
+        if spent.dropped is not None:
+            last = f"NOT SENT {_age(now - spent.at)} ago{why}: {spent.dropped}"
+        elif spent.read_at is not None:
+            last = (
+                f"handed to its session {_age(now - spent.at)} ago{why}; its lead read the "
+                f"link {_age(now - spent.read_at)} ago"
+            )
+        else:
+            last = f"handed to its session {_age(now - spent.at)} ago{why}, not read since"
+    if now_said is None:
+        # Only what is recorded: a wake for a stop or a check-in the shell still
+        # holds is in no record until it lets go of it.
+        return last or "none sent or dropped on this link in this run"
+    return now_said if last is None else f"{now_said}; the one before it was {last}"
+
+
+# What a wake on a link was for (``model.WakeSpent.reasons``), in the order said.
+_WAKE_FOR_SAID = {
+    WakeReason.PEER_MESSAGE: "for mail on this link",
+    WakeReason.PEER_STOPPED: "to tell it a lead on this link stopped",
+    WakeReason.CHECK_IN: "for the check-in of this link's pause",
+}
+
+
+def _stopped_lines(answer: PeerInboxDelivered, peers: Mapping[str, PeerIdentity]) -> list[str]:
+    """
+    Each stop of the lead at the other end of a live link the reader is told
+    of once (``effects.PeerInboxDelivered.stopped``): which link, which lead,
+    how it stopped, and how long before this read. Then each of those leads
+    running again since (``effects.PeerInboxDelivered.again``), under a
+    heading of its own.
+    """
+    stops = answer.stopped
+    back = answer.again
+    lines: list[str] = []
+    if stops:
+        lines += [
+            "",
+            f"{len(stops)} lead(s) at the other end of your links stopped; you are "
+            f"told once. {_PEER_LEGEND}",
+        ]
+    for told in stops:
+        lines += ["", _stop_line(told, peers)]
+    if back:
+        lines += [
+            "",
+            f"{len(back)} lead(s) you were told stopped are running again; you are told "
+            f"once. {_PEER_LEGEND}",
+        ]
+    for told in back:
+        lines += ["", _stop_line(told, peers)]
+    return lines
+
+
+def _stop_line(told: StopTold, peers: Mapping[str, PeerIdentity]) -> str:
+    sid = told.stop.session_id
+    peer = peers.get(sid, PeerIdentity(session=sid))
+    if told.stop.running_since is not None:
+        return (
+            f"#{_named(told.name)}: the lead of {peer_said(peer)} {stop_said(told.stop)}; "
+            f"it settled {_age(told.ago)} before this read."
+        )
+    return (
+        f"#{_named(told.name)}: the lead of {peer_said(peer)} {stop_said(told.stop)}, "
+        f"{_age(told.ago)} before this read. A message you send it waits on the link, "
+        "and wakes it when its session is resumed, which only the operator can do."
+    )
 
 
 def _lead_of(peer: PeerIdentity | None) -> str:
@@ -738,6 +990,7 @@ def _peer_messages_text(
         ]
     for left in answer.closed:
         lines += ["", *_closed_lines(left, peers)]
+    lines += _stopped_lines(answer, peers)
     held: dict[str, int] = {}
     for c in answer.held:
         held[c.channel or ""] = held.get(c.channel or "", 0) + 1
@@ -857,7 +1110,7 @@ def _ids(concerns: list[Concern]) -> str:
     return ", ".join(_named(c.id) for c in concerns)
 
 
-def links_text(snap: Snapshot, reader: str) -> str:
+def links_text(snap: Snapshot, reader: str, now: float, channel: str | None = None) -> str:
     """
     A ``read_links`` reply: every link the reader's session is a member of,
     live or closed, and on each the lead at its other end, whether that
@@ -866,6 +1119,10 @@ def links_text(snap: Snapshot, reader: str) -> str:
     it, whole (``pause_words``). Only the reader's own
     links (planning/2026-11-20-a-link-owns-its-conversation.md, E3: a
     coordinator builds the graph by asking its leads). No message's text.
+
+    ``now`` is the store's clock as ``bus.read_links`` reads it, and each
+    peer's liveness is said at it (``liveness_said``), its health included.
+    ``channel`` narrows the reply to the reader's links of that name.
     """
     links = _own_links(snap, reader)
     if not links:
@@ -873,6 +1130,13 @@ def links_text(snap: Snapshot, reader: str) -> str:
             "Your session is on no link. The operator links two leads; nothing you "
             "call makes one."
         )
+    if channel is not None:
+        links = [link for link in links if link.name == channel]
+        if not links:
+            return (
+                f"Your session is on no link named #{_named(channel)}. "
+                "read_links() lists every link you are on."
+            )
     owed = snap.awaiting_answer()
     unread_questions = snap.questions_unread()
     held = snap.peer_held()
@@ -882,15 +1146,10 @@ def links_text(snap: Snapshot, reader: str) -> str:
     for link in links:
         peer = _peer_of(link, reader)
         state = "live" if link.live else "closed"
-        running = (
-            "its session is running in this window"
-            if snap.wakeable(peer)
-            else "its session is not running in this window"
-        )
         lines += [
             "",
             f"- #{_named(link.name)} ({state}, link {_named(link.id)}): the lead of "
-            f"{peer_said(peer_identity(snap, peer))}; {running}.",
+            f"{peer_said(peer_identity(snap, peer))}; {liveness_said(snap, peer, link.id, now)}.",
             *_can_do_lines(snap, peer),
         ]
         pause = snap.pause_on(link.id)

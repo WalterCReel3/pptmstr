@@ -24,6 +24,7 @@ from pptmstr.intents import AgentFinished, AgentSpawned
 from pptmstr.log import LOG, Level
 from pptmstr.model import AgentState
 from pptmstr.pool import SessionPool
+from pptmstr.transcript import Transcript
 
 TIMEOUT = 5.0
 
@@ -31,7 +32,8 @@ TIMEOUT = 5.0
 class StubSession:
     """
     Looks enough like AgentSession for the pool: announce(), run(), node_id,
-    on_discarded.
+    on_discarded, and the transcript a successor carries undelivered prompts
+    from (``Transcript.carry_given_back``).
     """
 
     def __init__(self, name: str, hold: asyncio.Event | None = None) -> None:
@@ -44,6 +46,7 @@ class StubSession:
         self.finished = False
         self.interrupted = False
         self.sent: list[str] = []
+        self.transcript = Transcript()
         self._hold = hold
 
     def announce(self) -> None:
@@ -700,8 +703,11 @@ def test_closing_a_session_held_behind_an_ending_run_means_it_never_starts(
     bridge: Bridge,
 ) -> None:
     """
-    The held session has no row of its own, so closing it says nothing: the run it
-    waited on ends the row they share, once.
+    The held session has no row of its own, and the run it waited on ends the row
+    they share. The close is said for that row as well: the ending run's own end
+    says it was handed over to the held session (``AgentFinished.handed_over``),
+    which a linked lead is told nothing of, and with that session discarded what
+    happened is the operator's close. Both ends are DONE, so the row reads the same.
     """
     pool = SessionPool(bridge, cap=2)
     old = ReportingSession(bridge, "resumed", "old")
@@ -721,7 +727,7 @@ def test_closing_a_session_held_behind_an_ending_run_means_it_never_starts(
 
     run_on(bridge, _set(old.unwound))
     wait_until(lambda: live_run_tasks(bridge) == 0)
-    assert lifecycle(bridge) == ["spawned old", "finished DONE"]
+    assert lifecycle(bridge) == ["spawned old", "finished DONE", "finished DONE"]
     assert not (dropped.announced or dropped.started)
     assert pool.running_count == 0
 
@@ -1577,14 +1583,14 @@ async def _nothing_first(pool: SessionPool, session, client: _OpenClient) -> Non
 
 # How the run ends, what the builder is settled as, and which of the two then owes
 # the operator a failure row. One end is one row: where the root fails the row is
-# the root's and the builder ends with its session, and where the root does not --
-# a stream that closes with no failure standing ends it DONE -- the builder's is
-# the only record that anything went wrong, so it keeps it.
+# the root's and the builder ends with its session. A stream that closes with
+# nobody having asked for the close fails the root too (A1 of
+# planning/2026-11-29-a-session-never-fails-silently.md).
 _RUN_ENDS = {
     "closed by the operator": (_close_the_session, AgentState.CANCELLED, None),
     "relaunched over while live": (_nothing_first, AgentState.CANCELLED, None),
     "cancelled by nobody": (_cancel_unasked, AgentState.CANCELLED, "root"),
-    "the stream closed mid-turn": (_close_the_stream, AgentState.FAILED, "builder"),
+    "the stream closed mid-turn": (_close_the_stream, AgentState.CANCELLED, "root"),
     "the read raised": (_die_in_the_read, AgentState.CANCELLED, "root"),
 }
 

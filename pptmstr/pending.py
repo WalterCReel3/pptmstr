@@ -226,14 +226,15 @@ class HeldWake:
 @dataclass(frozen=True, slots=True)
 class LinkLine:
     """
-    One of the lead's links as the links section shows it: its peer, whether
-    that session is running, whose move it is (``Snapshot.whose_move``) and the
-    mail held back each way (``Snapshot.peer_held``).
+    One of the lead's links as the links section shows it: its peer, whose
+    move it is (``Snapshot.whose_move``) and the mail held back each way
+    (``Snapshot.peer_held``). Whether the peer's session runs is not kept
+    here: the text says it once, with how it stopped, from the snapshot
+    (``channels.text.liveness_said``).
     """
 
     link: Channel
     peer: str
-    peer_running: bool
     move: WhoseMove
     held_to_you: int
     held_from_you: int
@@ -259,8 +260,10 @@ class Pending:
     ``commands_unknown`` (ended, and nothing records whether the end was handed
     over), ``decisions_open``, ``decisions_unread``
     (answered or dismissed, not read by id), ``decisions_across`` (open
-    decisions the lead across one of the lead's links raised on it) and
-    ``wakes_held`` (either member's, on the lead's links).
+    decisions the lead across one of the lead's links raised on it),
+    ``decisions_across_ended`` (those the operator answered or dismissed and
+    this lead has not been told of, ``_across_ended``) and ``wakes_held``
+    (either member's, on the lead's links).
 
     *Your links*: ``links``, live ones and closed ones that still hold mail.
 
@@ -280,6 +283,7 @@ class Pending:
     decisions_open: tuple[Decision, ...]
     decisions_unread: tuple[Decision, ...]
     decisions_across: tuple[Decision, ...]
+    decisions_across_ended: tuple[Decision, ...]
     wakes_held: tuple[HeldWake, ...]
     links: tuple[LinkLine, ...]
     inbox: int
@@ -296,6 +300,40 @@ def _own_links(snap: Snapshot, session_id: str) -> list[Channel]:
 def _peer_of(link: Channel, session_id: str) -> str:
     others = sorted(link.members - {session_id})
     return others[0] if others else session_id
+
+
+def _across_ended(snap: Snapshot, session_id: str) -> tuple[Decision, ...]:
+    """
+    Every decision the lead across one of ``session_id``'s live links raised on
+    it, that the operator answered or dismissed, that ``session_id``'s lead may
+    read, and that it has not been told of in this run (``PeerWakes.heard``),
+    oldest ending first: what ``store.waking._unheard`` names at its settle.
+    A decision has no read receipt for the lead across the link, so "not told"
+    is the nearest truth. One whose wake the shell dropped unsent is still
+    listed, as ``_unheard`` names it again; one handed to a session the pool
+    then had no client for is taken as told (``app._say_decisions_named``).
+    """
+    ended: list[tuple[float, Decision]] = []
+    for d in snap.decisions.values():
+        match d.outcome:
+            case Answered(at=at) | Dismissed(at=at):
+                pass
+            case _:
+                continue
+        link = None if d.link is None else snap.channels.get(d.link)
+        if (
+            link is None
+            or not link.live
+            or session_id not in link.members
+            or d.session_id == session_id
+            or not snap.channel_decision_readable(d, session_id)
+        ):
+            continue
+        told = snap.peer_wakes.get(link.id)
+        if told is not None and (session_id, d.id) in told.heard:
+            continue
+        ended.append((at, d))
+    return tuple(d for _, d in sorted(ended, key=lambda e: (e[0], e[1].id)))
 
 
 def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
@@ -375,11 +413,7 @@ def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
         if not link.live and not (to_you or from_you):
             continue
         peer = _peer_of(link, session_id)
-        lines.append(
-            LinkLine(
-                link, peer, snap.wakeable(peer), snap.whose_move(link, index), to_you, from_you
-            )
-        )
+        lines.append(LinkLine(link, peer, snap.whose_move(link, index), to_you, from_you))
 
     return Pending(
         session_id=session_id,
@@ -399,6 +433,7 @@ def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
             if isinstance(d.outcome, Answered | Dismissed) and d.first_delivered_at is None
         ),
         decisions_across=tuple(across),
+        decisions_across_ended=_across_ended(snap, session_id),
         wakes_held=tuple(held_wakes),
         links=tuple(lines),
         inbox=len(snap.inbox_of(lead)),

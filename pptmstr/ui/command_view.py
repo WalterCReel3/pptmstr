@@ -37,7 +37,11 @@ onto the screen:
   pptmstr's own -- that its reading cannot confirm "nothing" (``unconfirmed``)
   -- is a ``Line``, and holds no word of the asker's;
 - a program's output, drawn only by ``process_output``, under a legend that says
-  it is nobody's instruction.
+  it is nobody's instruction;
+- under the reason and the expectation, each id in them that the store resolves,
+  as a link of this application's saying what it names
+  (``fleet_find.draw_glosses``), when the caller hands a snapshot; the asker's
+  text above it is drawn as written.
 
 **No key acts.** Dear ImGui's keyboard navigation activates a focused button on
 Space and on Enter, so every button here answers a mouse release only
@@ -115,8 +119,9 @@ from ..command import (
 from ..commandbus import read_scripts
 from ..commandrun import PROFILE_WARNING
 from ..ids import ID_HEX_CHARS
+from ..model import Snapshot
 from ..theme import Color, P, hint_colour
-from . import board_pane, decision_view, widgets
+from . import board_pane, decision_view, fleet_find, widgets
 from .clip import clip
 from .widgets import author_text, format_elapsed, help_mark, multiline_input, one_line
 
@@ -1143,7 +1148,17 @@ def delivery_line(command: Command, role: str, *, restored: bool = False) -> Lin
     Whether the asker has been handed how it ended. None while it is open, and
     for a withdrawal, which its asker made.
 
-    Unread is the warning colour: nothing wakes an asker for a result.
+    Unread is the warning colour, because a wake is not a read. A run's end and
+    the operator's refusal wake the asker's session, never the asker itself
+    when it is a worker: its lead is sent the message, and the worker is not
+    woken (``store.owing._woken``). The message waits out a turn in progress and
+    is not sent at all to a session that is closed, done, cancelled, failed or
+    off the fleet (``app._send_wakes``). Only the asker's own ``read_commands``
+    marks the end read while the asker can still run, so a worker's command can
+    stay unread after its lead was told. Once a worker can no longer run, its
+    lead's read by id marks it (``store._read_by_whom_it_reaches``), and the
+    record does not say which read it was, so a worker's read line names both.
+    A root's is marked by its own read alone.
 
     Whether "not yet read" can be said is the record's own
     (``Command.unread``): a command from files that did not record reads says
@@ -1152,6 +1167,8 @@ def delivery_line(command: Command, role: str, *, restored: bool = False) -> Lin
     """
     if command.end is None or isinstance(command.end.outcome, Withdrawn):
         return None
+    if command.first_delivered_at is not None and command.asker[1] is not None:
+        return Line(f"read by {role}, or by its lead once {role} could no longer run", Tone.DIM)
     if command.first_delivered_at is not None:
         return Line(f"read by {role}", Tone.DIM)
     if command.unread:
@@ -1508,7 +1525,7 @@ def _command(command: Command, text: str, role: str, heading: str) -> None:
     _hidden(text)
 
 
-def _authored(text: str) -> None:
+def _authored(text: str, snap: Snapshot | None = None, key: str = "") -> None:
     if not text.strip():
         imgui.text_disabled(NOTHING_WRITTEN)
         return
@@ -1516,18 +1533,28 @@ def _authored(text: str) -> None:
     board_pane.author(shown)
     if dropped:
         imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown")
+    _glosses(snap, shown, key)
 
 
-def _asker_texts(command: Command, role: str) -> None:
+def _glosses(snap: Snapshot | None, shown: str, key: str) -> None:
+    """
+    Under one of the asker's texts as shown, each id in it the store resolves
+    (``fleet_find.draw_glosses``); nothing where the caller handed no snapshot.
+    """
+    if snap is not None:
+        fleet_find.draw_glosses(snap, shown, key)
+
+
+def _asker_texts(command: Command, role: str, snap: Snapshot | None = None) -> None:
     imgui.spacing()
     _writes(command, command.asked if command.run is None else command.run.text, role)
     if granted(command):
         imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
         return
     imgui.text_colored(P.text_dim.vec4, f"why {role} asks, in its words:")
-    _authored(command.reason)
+    _authored(command.reason, snap, f"{command.id}:reason")
     imgui.text_colored(P.text_dim.vec4, f"what {role} expects it to change, in its words:")
-    _authored(command.expects)
+    _authored(command.expects, snap, f"{command.id}:expects")
 
 
 def asker_value(text: str) -> str:
@@ -1550,6 +1577,7 @@ def _body(
     *,
     running: bool = False,
     roots: tuple[str, ...] = (),
+    snap: Snapshot | None = None,
 ) -> None:
     """
     The body of a run, as a Bash approval's body is drawn: a bordered box with
@@ -1576,7 +1604,9 @@ def _body(
             imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
         else:
             imgui.text_colored(P.text.vec4, f"{REASON_FIELD} {asker_value(command.reason)}")
+            _glosses(snap, clip(command.reason, _ASKER_CHARS)[0], f"{command.id}:reason")
             imgui.text_colored(P.text.vec4, f"{EXPECTS_FIELD} {asker_value(command.expects)}")
+            _glosses(snap, clip(command.expects, _ASKER_CHARS)[0], f"{command.id}:expects")
         imgui.pop_text_wrap_pos()
     imgui.end_child()
 
@@ -1618,6 +1648,7 @@ def draw_row(
     among: Among | None = None,
     restored: bool = False,
     presses: bool = True,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     The row for a command, whatever state it is in: ``CLOSED`` under its
@@ -1632,6 +1663,10 @@ def draw_row(
     (``identity_line``), and ``restored`` whether its record came from a file
     (``delivery_line``). ``presses`` False draws the body and no button and no
     box: DETAIL's copy, which is read and not acted from.
+
+    ``snap`` is what an id in the asker's reason and expectation is resolved
+    against, each glossed under its text (``fleet_find.draw_glosses``); None, as
+    from a caller with no snapshot, draws no gloss.
     """
     role = one_line(role)
     state.lapse(int(imgui.get_frame_count()))
@@ -1646,11 +1681,11 @@ def draw_row(
         return
     match command.state:
         case CommandState.ASKED:
-            _asked(state, command, role, where, actions, wrap, among, now, presses)
+            _asked(state, command, role, where, actions, wrap, among, now, presses, snap)
         case CommandState.RUNNING:
-            _running(state, command, role, where, actions, now, among, presses)
+            _running(state, command, role, where, actions, now, among, presses, snap)
         case CommandState.ENDED:
-            _ended(command, role, now, log_path, restored)
+            _ended(command, role, now, log_path, restored, snap)
         case _:
             assert_never(command.state)
     imgui.pop_text_wrap_pos()
@@ -1667,6 +1702,7 @@ def _asked(
     among: Among | None,
     now: float,
     presses: bool,
+    snap: Snapshot | None = None,
 ) -> None:
     frozen = state.frozen_run(command.id)
     text = state.candidate(command) if frozen is None else frozen.text
@@ -1681,7 +1717,7 @@ def _asked(
         # What the box holds now, which is what run would freeze this frame.
         text = state.candidate(command)
     else:
-        _body(command, text, role, roots=where.roots)
+        _body(command, text, role, roots=where.roots, snap=snap)
     _reviews(command, now)
     if presses:
         imgui.spacing()
@@ -1808,6 +1844,7 @@ def _running(
     now: float,
     among: Among | None,
     presses: bool,
+    snap: Snapshot | None = None,
 ) -> None:
     run = command.run
     if run is None:
@@ -1820,7 +1857,7 @@ def _running(
         f"glass:{command.id}",
         explanations(run.text, ran_in),
     )
-    _body(command, run.text, role, running=True, roots=ran_in.roots)
+    _body(command, run.text, role, running=True, roots=ran_in.roots, snap=snap)
     _reviews(command, now)
     if not presses or command.stop_asked_at is not None:
         return
@@ -1842,21 +1879,28 @@ def draw_ended(
     now: float,
     log_path: str | None = None,
     restored: bool = False,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     DETAIL's body for a command that has ended: how, what ran, what the asker
     wrote, and the end of what the process wrote. Draws nothing for one that
-    has not ended, and no control but the copy of the log's path.
+    has not ended, and no control but the copy of the log's path. ``snap`` is
+    ``draw_row``'s.
     """
     if command.end is None:
         return
     imgui.push_id(f"command:{command.id}")
-    _ended(command, one_line(role), now, log_path, restored)
+    _ended(command, one_line(role), now, log_path, restored, snap)
     imgui.pop_id()
 
 
 def _ended(
-    command: Command, role: str, now: float, log_path: str | None, restored: bool = False
+    command: Command,
+    role: str,
+    now: float,
+    log_path: str | None,
+    restored: bool = False,
+    snap: Snapshot | None = None,
 ) -> None:
     end = command.end
     if end is None:
@@ -1871,7 +1915,7 @@ def _ended(
         imgui.text_colored(P.text_dim.vec4, f"what {role} asked to run - it did not run:")
         command_block(command.asked, dim=True)
         _hidden(command.asked)
-    _asker_texts(command, role)
+    _asker_texts(command, role, snap)
     _reviews(command, now)
     if ran(end.outcome):
         imgui.spacing()

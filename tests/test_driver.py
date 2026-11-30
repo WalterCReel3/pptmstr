@@ -390,13 +390,14 @@ def test_error_result_finishes_failed_with_the_status() -> None:
     [result(), result(is_error=True, errors=["overloaded"])],
     ids=["ok", "error"],
 )
-def test_a_result_ends_the_transcripts_turn_and_opens_the_one_sent_during_it(
+def test_a_result_ends_the_transcripts_turn_and_the_ones_sent_during_it_with_it(
     message: ResultMessage,
 ) -> None:
     """
     The ResultMessage is the one place a turn's end is known, so the translator
-    tells the transcript there; a prompt ``send`` wrote while the turn ran opens
-    its turn at that end. An error's own line belongs to the turn it ended.
+    tells the transcript there. A prompt ``send`` wrote while the turn ran joined
+    it (CLI 2.1.300, ``PROMPT_KINDS``) and opens nothing at that end. An error's
+    own line belongs to the turn it ended.
     """
     tr, transcript = make()
     transcript.append(SegmentKind.SYSTEM, "\n> build it\n")
@@ -404,14 +405,13 @@ def test_a_result_ends_the_transcripts_turn_and_opens_the_one_sent_during_it(
     assert not transcript.turn_open()
     ended = transcript.published_length
 
-    transcript.append(SegmentKind.SYSTEM, "\n> again\n")
+    again = transcript.append(SegmentKind.SYSTEM, "\n> again\n")
     transcript.append(SegmentKind.OUTPUT, "working")
     transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
     assert transcript.turn_open() and transcript.turn_start() < transcript.published_length
     tr.handle(message)
-    assert transcript.turn_open()
-    assert transcript.turn_start() == transcript.published_length > ended
-    assert transcript.turn_prose() == ""
+    assert transcript.turn() == (again, False) and again > ended
+    assert transcript.turn_prose() == "working"
 
 
 def test_cost_is_emitted_as_a_delta() -> None:
@@ -2071,22 +2071,79 @@ def test_a_sessions_process_is_given_pptmstrs_environment_and_nothing_of_the_dri
     assert options.env == GIT_STATUS_OFF == {"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1"}
 
 
-def test_a_lone_agent_configures_no_team() -> None:
+def test_a_lone_agent_configures_no_team_and_appends_only_the_going_ahead_paragraph() -> None:
+    """
+    The operator on dq-56a9f1f7f574: "Let's just be consistent. Meaning they
+    all get the same brief." So a solo session's system prompt is the
+    going-ahead paragraph, then what the reply pane draws, and nothing else;
+    it is never None.
+    """
     from pptmstr.bridge import Bridge
     from pptmstr.driver import AgentSession
     from pptmstr.figures import fences
+    from pptmstr.templates import SOLO, lead_briefing
 
-    options = AgentSession(Bridge(), task="t")._options()
+    session = AgentSession(Bridge(), task="t")
+    options = session._options()
 
     # None, not an empty dict. Solo must produce exactly the agents the SDK saw
     # before templates existed, or every existing session changes shape at once.
-    # Its system prompt carries what the reply pane draws and nothing else.
     assert options.agents is None
-    drawn = fences.session_prompt()
-    if drawn:
-        assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": drawn}
-    else:
-        assert options.system_prompt is None
+    briefing = lead_briefing(SOLO, session.policy, session.contained)
+    assert briefing
+    append = "\n\n".join(t for t in (briefing, fences.session_prompt()) if t)
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": append}
+
+
+_UNATTENDED_HEADING = "## This session runs unattended"
+
+
+@pytest.mark.parametrize("template", ["solo", "feature"])
+def test_a_session_nobody_answers_is_briefed_as_unattended_whatever_its_team(
+    template: str,
+) -> None:
+    """
+    brief-by-mode: the operator on dq-56a9f1f7f574, "I wonder if this is more
+    about autonomy rather than team structure". A session with no operator
+    attached is one the gate answers for nobody (``_unattended``), so its lead
+    and every worker are told so, under a mode the briefing would otherwise
+    read as attended.
+    """
+    from pptmstr.figures import fences
+    from pptmstr.templates import by_name, lead_briefing
+
+    shape = by_name(template)
+    assert shape is not None
+    session = AgentSession(Bridge(), task="t", template=shape, interactive=False)
+    options = session._options()
+
+    briefing = lead_briefing(
+        shape,
+        session.policy,
+        session.contained,
+        session.grants,
+        subagent_cap=session.subagent_cap,
+        interactive=False,
+    )
+    assert _UNATTENDED_HEADING in briefing
+    append = "\n\n".join(t for t in (briefing, fences.session_prompt()) if t)
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": append}
+    for definition in (options.agents or {}).values():
+        assert _UNATTENDED_HEADING in definition.prompt
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_the_gate_and_the_briefing_read_one_definition_of_unattended(
+    policy: Policy, interactive: bool
+) -> None:
+    from pptmstr.templates import runs_unattended
+
+    containment = "{}" if requires_containment(policy) else None
+    session = AgentSession(
+        Bridge(), task="t", policy=policy, interactive=interactive, containment=containment
+    )
+    assert session._unattended(None) is runs_unattended(policy, interactive)
 
 
 def test_a_template_becomes_agent_definitions() -> None:
@@ -2294,25 +2351,38 @@ def test_a_resumed_launch_asks_for_its_own_briefing_and_not_the_recorded_one() -
     assert prompt["snapshot"] is False
 
 
-def test_a_resumed_launch_with_no_briefing_still_drops_the_recorded_one(monkeypatch) -> None:
+def test_a_solo_resume_replaces_the_recorded_briefing_with_the_going_ahead_paragraph(
+    monkeypatch,
+) -> None:
     """
-    The hazard is a session started with a team and resumed solo. This launch builds
-    no append and configures no agents, and with the key omitted the model would go
-    on answering to a team briefing naming roles nothing can spawn. No append at all
-    is a solo launch where nothing installed draws a fence (``fences.session_prompt``).
+    The hazard is a session started with a team and resumed solo: with the
+    snapshot key omitted the model would go on answering to a team briefing
+    naming roles nothing can spawn. Since dq-56a9f1f7f574 ("Let's just be
+    consistent. Meaning they all get the same brief.") a solo launch always has
+    an append, the going-ahead paragraph, even where nothing installed draws a
+    fence (``fences.session_prompt``). So the resume carries it with the
+    snapshot off, and only the snapshot key differs from a fresh solo launch.
     """
     from pptmstr.figures import fences
+    from pptmstr.templates import SOLO, lead_briefing
 
     monkeypatch.setattr(fences, "session_prompt", lambda: "")
-    resumed = AgentSession(Bridge(), task="t", resume=_RESUMED_ID)._options().system_prompt
+    session = AgentSession(Bridge(), task="t", resume=_RESUMED_ID)
+    resumed = session._options().system_prompt
+    briefing = lead_briefing(SOLO, session.policy, session.contained)
 
-    assert isinstance(resumed, dict)
-    assert resumed["snapshot"] is False
-    # The empty custom prompt is what a fresh solo launch's None becomes on argv
-    # (`--system-prompt ""`); only the snapshot key may differ between the two.
-    assert resumed["type"] == "custom"
-    assert resumed["prompt"] == ""
-    assert AgentSession(Bridge(), task="t")._options().system_prompt is None
+    assert resumed == {
+        "type": "preset",
+        "preset": "claude_code",
+        "append": briefing,
+        "snapshot": False,
+    }
+    assert "## Your team" not in briefing
+    assert AgentSession(Bridge(), task="t")._options().system_prompt == {
+        "type": "preset",
+        "preset": "claude_code",
+        "append": briefing,
+    }
 
 
 @pytest.mark.parametrize("version", ["2.1.257", "2.1.292 (Claude Code)", "2.2", "3.0.1"])
@@ -2733,16 +2803,22 @@ async def _settle(turns: int = 3) -> None:
         await asyncio.sleep(0)
 
 
-def _drive(messages: list[object], monkeypatch, **kwargs) -> tuple[Store, list[Snapshot]]:
+def _drive(
+    messages: list[object], monkeypatch, closed: bool = False, **kwargs
+) -> tuple[Store, list[Snapshot]]:
     """
     Run one session against a fake client, applying every intent to a real Store.
 
     Asserting on the drained intents instead would pass while a later
     AgentFinished(DONE) overwrote the state under test: only the record says
     whether a decision stood.
+
+    ``closed`` says the operator asked for the close the stream's end then is
+    (``AgentSession.teardown_requested``); without it the end is a failure.
     """
     bridge = Bridge()
     session = AgentSession(bridge, task="do a thing")
+    session.teardown_requested = closed
     store = Store()
     frames: list[Snapshot] = []
 
@@ -2786,14 +2862,45 @@ def test_a_failed_turn_stays_failed(monkeypatch) -> None:
 def test_a_recovered_session_can_still_be_closed_normally(monkeypatch) -> None:
     """
     The standing failure is per result, not latched. A session that errored and then
-    took another turn successfully is an ordinary session again, so the stream
-    closing behind it means DONE.
+    took another turn successfully is an ordinary session again, so the operator
+    closing it means DONE.
     """
     store, _ = _drive(
         [result(is_error=True, errors=["overloaded"]), result(terminal_reason="completed")],
         monkeypatch,
+        closed=True,
     )
 
+    assert _record(store).state is AgentState.DONE
+
+
+def test_a_close_whose_stream_ends_cleanly_over_a_standing_failure_is_the_close(
+    monkeypatch,
+) -> None:
+    """
+    The operator closed a session while a failure stood, and the stream ended
+    rather than the run being cancelled (the SDK absorbed the cancel). The
+    cancellation arm rules that DONE wins over a standing FAILED for a teardown
+    somebody asked for; the stream-end path agrees, so the close is not told to
+    the card, or to a linked lead, as the failure.
+    """
+    from pptmstr.intents import AgentFinished
+
+    bridge = Bridge()
+    session = AgentSession(bridge, task="do a thing")
+    session.teardown_requested = True
+    monkeypatch.setattr(
+        "pptmstr.driver.ClaudeSDKClient",
+        lambda **_: _FakeClient([result(is_error=True, errors=["overloaded"])]),
+    )
+    asyncio.run(session.run())
+
+    emitted = bridge.drain()
+    finished = [i for i in emitted if isinstance(i, AgentFinished) and i.node_id == session.node_id]
+    # The error result's own FAILED, then the close.
+    assert [f.state for f in finished] == [AgentState.FAILED, AgentState.DONE]
+    store = Store()
+    store.apply_all(emitted)
     assert _record(store).state is AgentState.DONE
 
 
@@ -4204,6 +4311,7 @@ def _briefing_spy(monkeypatch) -> dict[str, list]:
     Whether the session said it is contained is recorded beside it, under
     ``contained``: one entry for each call of either builder, in call order. The
     grants it was handed are recorded the same way under ``grants``.
+    ``interactive`` is passed through unrecorded.
     """
     from pptmstr import driver as driver_mod
 
@@ -4223,6 +4331,7 @@ def _briefing_spy(monkeypatch) -> dict[str, list]:
         grants=(),
         from_request=False,
         subagent_cap=None,
+        interactive=True,
     ):
         seen["lead"].append(policy)
         seen["contained"].append(contained)
@@ -4235,13 +4344,16 @@ def _briefing_spy(monkeypatch) -> dict[str, list]:
             grants,
             from_request=from_request,
             subagent_cap=subagent_cap,
+            interactive=interactive,
         )
 
-    def worker(role, brief=None, policy=Policy.STRICT, contained=False, grants=()):
+    def worker(
+        role, brief=None, policy=Policy.STRICT, contained=False, grants=(), interactive=True
+    ):
         seen["worker"].append(policy)
         seen["contained"].append(contained)
         seen["grants"].append(tuple(grants))
-        return real_worker(role, brief, policy, contained, grants)
+        return real_worker(role, brief, policy, contained, grants, interactive=interactive)
 
     monkeypatch.setattr(driver_mod, "lead_briefing", lead)
     monkeypatch.setattr(driver_mod, "worker_prompt", worker)
@@ -5579,6 +5691,8 @@ def test_a_tool_result_far_over_the_sdks_default_limit_is_delivered(monkeypatch,
         return handle(self, message)
 
     monkeypatch.setattr(Translator, "handle", measuring)
+    # The operator's close ends the stream, so a failure could only be the read's.
+    session.teardown_requested = True
 
     snap = _run_fed(monkeypatch, session, _turn(session.session_id, size), ())
 
@@ -5798,6 +5912,8 @@ def test_a_start_callback_that_raises_does_not_end_the_run(monkeypatch) -> None:
         raise OSError("the disk is full")
 
     session.on_started = told
+    # The operator's close ends the stream, so a failure could only be the callback's.
+    session.teardown_requested = True
     store = Store()
     heard = _run_hearing(session, [result(terminal_reason="completed")], monkeypatch)
     store.apply_all(bridge.drain())
@@ -6512,7 +6628,7 @@ def test_a_send_that_raised_opens_no_turn_and_the_next_prompt_owns_the_answer(
     behind: bool,
 ) -> None:
     """
-    A prompt line opens a turn (or waits behind the one going on), and only the
+    A prompt line opens a turn (or joins the one going on), and only the
     result of a prompt the CLI took ends one. A send whose ``query`` raised must
     leave the turns as they were, or every later prompt reads the turn before its
     own. Its line stays in the log, where the operator wrote it, with the
@@ -6525,11 +6641,11 @@ def test_a_send_that_raised_opens_no_turn_and_the_next_prompt_owns_the_answer(
     if behind:
         t.append(SegmentKind.SYSTEM, "\n> earlier\n")
         t.append(SegmentKind.OUTPUT, "working")
-    turns = (list(t._turn_starts), list(t._turn_ends), list(t._queued))
+    turns = (list(t._turn_starts), list(t._turn_ends), list(t._joined))
 
     with pytest.raises(BrokenPipeError):
         asyncio.run(session.send("lost"))
-    assert (list(t._turn_starts), list(t._turn_ends), list(t._queued)) == turns
+    assert (list(t._turn_starts), list(t._turn_ends), list(t._joined)) == turns
     assert "> lost" in t.text() and "not sent" in t.text()
 
     if behind:
@@ -7355,9 +7471,11 @@ def test_a_root_turn_that_answers_while_the_lead_waits_clears_a_standing_failure
 ) -> None:
     """
     The other half of holding it as ``run`` does: a good result read in the
-    drain clears the failure an earlier one left standing, so the session ends
-    DONE.
+    drain clears the failure an earlier one left standing, so what ends the
+    session is the stream's own end, nobody having closed it, and not that
+    failure.
     """
+    from pptmstr.driver import _UNASKED_EXIT
     from pptmstr.intents import AgentFinished, StateChanged
 
     failed = result(session_id=_RESUMED_ID, is_error=True, subtype="error_during_execution")
@@ -7365,7 +7483,8 @@ def test_a_root_turn_that_answers_while_the_lead_waits_clears_a_standing_failure
 
     root = [i for i in session.bridge.drain() if i.node_id == session.node_id]
     finished = [i for i in root if isinstance(i, AgentFinished)]
-    assert [f.state for f in finished] == [AgentState.FAILED, AgentState.DONE]
+    assert [f.state for f in finished] == [AgentState.FAILED, AgentState.FAILED]
+    assert finished[-1] is not finished[0] and finished[-1].error == _UNASKED_EXIT
     # The good result, with the worker still live, moves the row off FAILED to
     # SUPERVISING, as ``run``'s loop says it after a lead turn that leaves workers.
     after_failure = root[root.index(finished[0]) + 1 :]
@@ -7412,19 +7531,23 @@ def test_a_stream_that_ends_while_the_lead_waits_ends_the_run_on_that_one_end(
 ) -> None:
     """
     drain-eos: the drain takes the stream's end, and ``run`` goes to its close
-    without reading again, so the session ends DONE and its worker FAILED, once.
+    without reading again, so the session ends once: FAILED, nobody having
+    closed it, and its worker with it.
     """
+    from pptmstr.driver import _UNASKED_EXIT
+
     session = _closed_with_a_worker_live(monkeypatch, result(session_id=_RESUMED_ID), [])
 
     emitted = session.bridge.drain()
     root = [i for i in emitted if isinstance(i, AgentFinished) and i.node_id == session.node_id]
-    assert [f.state for f in root] == [AgentState.DONE]
+    assert [(f.state, f.error) for f in root] == [(AgentState.FAILED, _UNASKED_EXIT)]
     (worker,) = [
         i
         for i in emitted
         if isinstance(i, AgentFinished) and i.node_id == (session.session_id, "worker")
     ]
-    assert worker.state is AgentState.FAILED
+    # The root's failure is the one row: the worker ends with its session.
+    assert worker.state is AgentState.CANCELLED
     assert worker.error is not None and "closed" in worker.error
     assert session._live_subagents == set() and session._given_up == {}
 
@@ -7770,13 +7893,23 @@ def test_a_notice_due_while_the_session_is_idle_goes_at_once(
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
 
-def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
+def test_a_result_the_cli_marks_as_its_own_still_ends_the_turn_in_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    A result whose ``origin`` names something other than a human answers a turn
-    the CLI injected (a background task's notification), not the prompt handed
-    to it, so the notice still waits for the operator's turn to end.
+    An injected turn's result (its ``origin`` names a task-notification) ends
+    the turn in progress, the operator's here, and the notice held behind it
+    goes. On CLI 2.1.300 a prompt handed while a turn runs joins it if a tool result
+    follows, and otherwise runs next as a turn of its own (measured 2026-11-30,
+    ``scripts/verify_mid_turn_query.py --mode order`` and ``--mode last-reply``,
+    cmd-20261130T154732Z-ccc5e6ec3c34). So a result ends the turn in progress
+    whatever its origin, and where our prompt went is settled by what was read
+    after its hand-over (rule D, ``Outbox``), not by the result's origin. Kept
+    by origin, a prompt that joined an injected turn would be owed a result
+    forever (rv-sf-outbox), and one did: handed after a task-notification turn's
+    ``init`` and before its tool call, a prompt joined that turn and its one
+    result carried the injected ``origin`` (``--mode injected``,
+    cmd-20261130T195428Z-fe2a4b99b24a).
     """
     from pptmstr.waketext import PPTMSTR_SAYS
 
@@ -7785,10 +7918,8 @@ def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
         await _quiet()
         session.set_policy(Policy.STRICT)
         await _quiet()
+        assert client.asked == ["first"], "sb-4: not into the operator's turn"
         await client.feed.put(result(origin={"kind": "task-notification"}))
-        await _quiet()
-        assert client.asked == ["first"]
-        await client.feed.put(result())
         await _quiet()
         assert client.asked[1].startswith(PPTMSTR_SAYS)
 
@@ -7938,29 +8069,34 @@ def test_what_became_of_a_send_is_no_truth_value() -> None:
         bool(Sent.HELD)
 
 
-def test_a_notice_due_behind_a_queued_operator_prompt_waits_for_that_prompts_turn(
+def test_a_notice_due_behind_a_joined_operator_prompt_goes_at_the_turns_one_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    The operator's second message, typed mid-turn, went to the CLI's queue as it
-    always has. The notice due after it must wait for the turn that message will
-    get, not only the one under way, or the two sit in the queue together.
+    The operator's second message, typed during a tool call, joined the turn
+    under way beside its tool result (CLI 2.1.300, ``Outbox``): the CLI sends one
+    result for both. The notice due after it waits for that result, so it does
+    not join the operator's turn, and goes then, not at a second result that
+    never comes. The stream is the measured joined shape (``--mode order``): a
+    prompt with no tool result after it runs as its own turn instead (rule D).
     """
     from pptmstr.waketext import PPTMSTR_SAYS
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
-        await client.feed.put(_working())
+        await client.feed.put(
+            AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="Read", input={"file_path": "/w/x"})],
+                model="m",
+            )
+        )
         await _quiet()
         assert await session.send("second") is Sent.HANDED
         session.set_policy(Policy.STRICT)
         await _quiet()
         assert client.asked == ["first", "second"]
 
-        await client.feed.put(result())
-        await _quiet()
-        assert client.asked == ["first", "second"], "'second' is still in the queue"
-
-        await client.feed.put(_working("answering second"))
+        await client.feed.put(UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="x")]))
+        await client.feed.put(_working("went on"))
         await client.feed.put(result())
         await _quiet()
         assert client.asked[2].startswith(PPTMSTR_SAYS)

@@ -552,9 +552,19 @@ def _ended(snap: Snapshot, session: str) -> Snapshot:
     return snap
 
 
+def _mail_wakes(snap: Snapshot, link: str = "k1") -> PeerWakes | None:
+    """
+    What ``snap`` holds on ``link`` apart from its stops (``PeerWakes.stopped``,
+    ``tests/test_peer_stopped.py``), None when that is nothing.
+    """
+    owed = snap.peer_wakes.get(link)
+    rest = None if owed is None else dataclasses.replace(owed, stopped=())
+    return None if rest == PeerWakes() else rest
+
+
 def test_a_lead_not_running_is_not_woken_and_nothing_is_left_pending() -> None:
     snap, woken = step(_ended(linked(), Z), sent())
-    assert woken == [] and "k1" not in snap.peer_wakes
+    assert woken == [] and _mail_wakes(snap) is None
 
 
 def test_a_lead_that_ends_with_a_wake_pending_lets_it_go() -> None:
@@ -841,7 +851,7 @@ def test_the_shell_says_a_peer_wake_it_drops_with_nothing_covered(shell: Any) ->
 
     said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
 
-    assert said == [PeerWakeSent(Z, "k1", frozenset())]
+    assert said == [PeerWakeSent(Z, "k1", frozenset(), dropped=app._NOTHING_LEFT)]
 
 
 def test_through_the_shell_a_lead_that_never_reads_is_woken_for_each_message(
@@ -1104,7 +1114,7 @@ def test_a_decision_withdrawn_before_its_wake_went_is_owed_no_longer() -> None:
 
 def test_a_raise_to_a_lead_not_running_wakes_nobody_and_is_named_at_its_resume() -> None:
     snap, woken = step(_ended(linked(), Z), raise_on(did="d-1"))
-    assert woken == [] and "k1" not in snap.peer_wakes
+    assert woken == [] and _mail_wakes(snap) is None
 
     snap, _ = step(snap, _spawned(Z_LEAD, None))
     snap, settled = step(snap, SessionSettled(Z))
@@ -1275,7 +1285,7 @@ def test_the_shell_drops_a_decision_wake_once_the_decision_is_withdrawn(shell: A
 
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
     said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-    assert said == [PeerWakeSent(Z, "k1")]
+    assert said == [PeerWakeSent(Z, "k1", dropped=app._NOTHING_LEFT)]
 
 
 # -- RV-W12 1: an answer a lead was down for is named at its resume (Decided 12) ----
@@ -1337,7 +1347,13 @@ def test_an_answer_named_at_one_resume_is_not_named_at_the_next_in_the_same_run(
     assert [w for w in second if w.subject_id == "d-1"] == []
 
 
-def test_a_resume_names_no_ended_decision_the_lead_raised_or_that_was_withdrawn() -> None:
+def test_a_resume_names_its_own_unread_answer_and_no_withdrawn_decision() -> None:
+    """
+    A channel decision the lead raised itself and has not read the answer to
+    is named at its settle, as its own session's (``store.waking._own_ended``):
+    its answer's wake was dropped while it was down, and nothing else would
+    tell it (chk-resume-answers). A withdrawn one names nothing.
+    """
     snap = _ended(linked(), Z)
     snap, _ = step(snap, raise_on(did="d-withdrawn"))
     snap, _ = step(snap, DecisionWithdrawn(LEAD, "d-withdrawn", request_id="rw", at=4.0))
@@ -1346,7 +1362,9 @@ def test_a_resume_names_no_ended_decision_the_lead_raised_or_that_was_withdrawn(
 
     _, settled = _resumed(snap)
 
-    assert [w for w in settled if w.reason is not WakeReason.PEER_MESSAGE] == []
+    assert [w for w in settled if w.reason is not WakeReason.PEER_MESSAGE] == [
+        SessionWoken(Z, WakeReason.DECISION_ANSWERED, "d-mine")
+    ]
 
 
 def test_a_resume_names_no_answer_on_a_link_since_closed() -> None:
@@ -1462,6 +1480,7 @@ def test_the_shell_says_the_decisions_a_sent_wake_named(shell: Any) -> None:
     ]
 
     assert sent_to[0] == Z_LEAD
+    app._read_wake_outcomes(state)
     assert DecisionWakeSent(Z, frozenset({"d-1"})) in _decision_words(state)
 
 
@@ -1510,7 +1529,9 @@ def test_without_a_pool_no_decision_is_said_named_and_the_peer_wake_is_said_drop
     said = state.bridge.drain()
 
     assert [i for i in said if isinstance(i, DecisionWakeSent)] == []
-    assert [i for i in said if isinstance(i, PeerWakeSent)] == [PeerWakeSent(Z, "k1")]
+    assert [i for i in said if isinstance(i, PeerWakeSent)] == [
+        PeerWakeSent(Z, "k1", dropped="no session pool")
+    ]
     assert Z not in state.wakes
 
 
@@ -1539,6 +1560,7 @@ def test_a_wake_the_bridge_refuses_is_kept_and_nothing_is_said(
     woken = frame(due + app.WAKE_WINDOW_S)
 
     assert any(root == Z_LEAD and "d-1" in text for root, text in woken)
+    app._read_wake_outcomes(state)
     assert DecisionWakeSent(Z, frozenset({"d-1"})) in _decision_words(state)
 
 
@@ -1568,7 +1590,7 @@ def test_the_shell_sends_nothing_for_quiet_mail_left_after_a_withdrawal(shell: A
 
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
     said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-    assert said == [PeerWakeSent(Z, "k1")]
+    assert said == [PeerWakeSent(Z, "k1", dropped=app._NOTHING_LEFT)]
 
 
 # -- RV-W12 needs-a-run: the shell's "sendable" and the store's "wakeable" agree ----
@@ -1614,7 +1636,7 @@ def test_a_detached_session_with_mail_is_not_re_asked_toward_the_bound() -> None
         assert woken == []
         snap, again = step(snap, PeerWakeSent(Z, "k1"))
         assert again == []
-    assert "k1" not in snap.peer_wakes and held(snap) == []
+    assert _mail_wakes(snap) is None and held(snap) == []
 
 
 # -- Round four, 2: a question read and never answered is named at a settle ----------
@@ -3091,3 +3113,49 @@ def test_a_check_in_told_to_the_operator_before_a_restart_is_its_row_again_after
     assert (row.node, row.link) == (LEAD, "k1")
     again, woken = step(second, due(second))
     assert woken == [] and check_in_rows(again) == [row]
+
+
+def test_the_shell_says_a_check_in_dropped_for_a_lifted_pause_was_for_the_pause(
+    shell: Any,
+) -> None:
+    """
+    A check-in has nothing to read, so its drop says its pause moved on, not
+    that the link had nothing left to read.
+    """
+    state, frame = shell
+    frame(99.0, _running(Z), pause(10.0))
+    frame(100.0, due(state.store.snapshot()))
+    assert Z in state.wakes
+    frame(100.5, LinkPauseLifted("k1", 12.0))
+    assert frame(100.0 + app.WAKE_WINDOW_S) == []
+
+    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
+
+    assert said == [
+        PeerWakeSent(Z, "k1", dropped=app._PAUSE_MOVED, reasons=frozenset({WakeReason.CHECK_IN}))
+    ]
+
+
+@pytest.mark.parametrize("let_go", ["read", "ran again"])
+def test_the_shell_says_a_stop_wake_dropped_once_its_stop_was_let_go_of_was_for_the_stop(
+    shell: Any, let_go: str
+) -> None:
+    """
+    A stop wake is let go of when its lead reads the stop or the stopped
+    session runs again, and the drop says that, not that the link had nothing
+    left to read.
+    """
+    state, frame = shell
+    frame(99.0, _running(Z))
+    frame(100.0, AgentFinished(LEAD, AgentState.FAILED, 100.0, error="boom"))
+    assert Z in state.wakes
+    frame(100.5, read() if let_go == "read" else _running(S))
+    assert frame(100.0 + app.WAKE_WINDOW_S) == []
+
+    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
+
+    assert said == [
+        PeerWakeSent(
+            Z, "k1", dropped=app._STOP_LET_GO, reasons=frozenset({WakeReason.PEER_STOPPED})
+        )
+    ]

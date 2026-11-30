@@ -68,6 +68,20 @@ digest is the DIGEST pane's (``digest_pane``), which is docked with this one and
 gates on the same ``shows_board``. It borrows ``Line``, ``tone_colour`` and
 ``author`` from here so that a quoted body looks the same in both.
 
+**A note's ids are glossed** (R6, A.3 of
+``planning/2026-11-30-decisions-reach-the-operator.md``): under a concern's
+subject in the log, under an opened typeset concern, and under a note on a
+task's row, a link per id its shown text names says what it names and opens
+it (``fleet_find.draw_glosses``). The author's text is drawn as it always was.
+
+**A note chosen elsewhere is opened in the log** (R7): a gloss or fleet-search
+hit on a team concern asks for its row as a task hit does (``open_row``), and
+the reveal ``fleet_find`` keeps says the id is the note's. The log draws it even
+when it is older than the rows the log keeps, opens it (under the typeset seam,
+where a concern has a triangle), scrolls to it once, and the reveal is over. A
+note this board does not hold is said in a dim line above the rows until the
+operator moves on (``fleet_find.missed``), and nothing is opened for it.
+
 Bounded like every other pane here, and it announces every bound when it bites.
 
 ## With the typeset seam on
@@ -147,6 +161,7 @@ from ..board.rows import (
 )
 from ..board.words import basis_label, incident_marker, not_run_label, property_label
 from ..bridge import Bridge
+from ..fleetsearch import Kind as HitKind
 from ..intents import TaskAmended, TaskClosed
 from ..model import (
     MAX_CLOSE_REASON_CHARS,
@@ -164,7 +179,7 @@ from ..model import (
     property_overrun,
 )
 from ..theme import Color, P
-from . import typeset, widgets
+from . import fleet_find, typeset, widgets
 from .clip import clip
 from .focus import FocusState
 from .typeset import Kind, Part, Weight
@@ -303,7 +318,8 @@ class BoardState:
     def open_row(self, session_id: str, task_id: str) -> None:
         """
         Open the row of ``task_id`` on ``session_id``'s board in the next draw,
-        once. That draw consumes the request whatever it shows: a board for
+        once: a task's, or the note's that ``fleet_find`` keeps to reveal when
+        it names that id. That draw consumes the request whatever it shows: a board for
         another session, or none, means the cursor has moved on, and a request
         left waiting would open the row whenever the operator next came back.
         """
@@ -421,6 +437,9 @@ def draw(
     """
     node = focus.node(snap)
     opening = pane.take_opening(None if node is None else node[0])
+    opening, noting = _asked_note(snap, None if node is None else node[0], opening)
+    # Asked of every draw, so a board drawn for another session lets it go.
+    gone = fleet_find.missed((HitKind.NOTE,), None if node is None else node[0])
     if pane.missed is not None and (node is None or pane.missed[0] != node[0]):
         pane.missed = None
     if node is None:
@@ -458,6 +477,10 @@ def draw(
         if len(visible) < len(rows):
             imgui.text_colored(P.text_dim.vec4, showing_label(len(visible), len(rows)))
     _missed_line(pane, session_id, rows, opening)
+    if gone is not None:
+        imgui.push_text_wrap_pos(0.0)
+        imgui.text_colored(P.text_dim.vec4, note_not_here_line(gone))
+        imgui.pop_text_wrap_pos()
     # Drafts for tasks that have left the board keep no value and would otherwise
     # accumulate for the life of the process.
     _prune(pane, {r.id for r in rows})
@@ -471,14 +494,42 @@ def draw(
         imgui.push_text_wrap_pos(0.0)
         pane.shown = set()
         if typeset.enabled(typeset.Pane.BOARD):
-            _typeset_tasks(session_id, visible, {c.id: c for c in concerns}, pane, bridge, opening)
-            _typeset_concerns(session_id, concerns, pane)
+            _typeset_tasks(
+                session_id, visible, {c.id: c for c in concerns}, pane, bridge, opening, snap
+            )
+            _typeset_concerns(session_id, concerns, pane, snap, noting)
         else:
-            _tasks(visible, {c.id: c for c in concerns}, pane, bridge, opening)
-            _concerns(concerns)
+            _tasks(visible, {c.id: c for c in concerns}, pane, bridge, opening, snap)
+            _concerns(concerns, snap, noting)
         _release(pane, snap, session_id)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+
+
+def _asked_note(
+    snap: Snapshot, session_id: str | None, opening: str | None
+) -> tuple[str | None, str | None]:
+    """
+    The row this draw opens, split: the task's, and the note's to reveal in the
+    log. An opening is the note's when it is the id ``fleet_find`` keeps to
+    reveal. A note this board holds is revealed by this draw; the reveal is
+    over either way (``fleet_find.unshown``), so a note it does not hold is
+    said once asked and never opened later.
+    """
+    note = fleet_find.to_reveal(HitKind.NOTE)
+    if note is None or note != opening or session_id is None:
+        fleet_find.unshown((HitKind.NOTE,), None)
+        return opening, None
+    if any(c.id == note for c in board_concerns(snap, session_id)):
+        fleet_find.revealed()
+        return None, note
+    fleet_find.unshown((HitKind.NOTE,), session_id)
+    return None, None
+
+
+def note_not_here_line(concern_id: str) -> str:
+    """What the board says of a chosen note it does not hold."""
+    return f"{one_line(concern_id)} is not on this board"
 
 
 def _prune(pane: BoardState, live: set[str]) -> None:
@@ -599,10 +650,11 @@ def _tasks(
     pane: BoardState,
     bridge: Bridge,
     opening: str | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     shown, dropped = bound_rows(rows, _MAX_BOARD_TASKS)
     for row in shown:
-        _task_row(row, by_id, pane, bridge, opening)
+        _task_row(row, by_id, pane, bridge, opening, snap)
     if dropped:
         imgui.text_colored(P.text_dim.vec4, f"... {dropped} more task(s) not shown")
 
@@ -634,10 +686,12 @@ def _task_row(
     pane: BoardState,
     bridge: Bridge,
     opening: str | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     One task: a headline that is always visible, and the rest behind a triangle.
     ``opening`` is the task a search hit asked to open this frame (``_open_if``).
+    ``snap`` is what a note's ids are glossed against (``_gloss_note``).
 
     What goes in the headline is what an operator scanning for trouble needs
     without opening anything -- who holds it, whether that owner has stopped, what
@@ -748,6 +802,9 @@ def _task_row(
             author(body)
             if dropped:
                 imgui.text_colored(P.text_dim.vec4, f"... {dropped} more character(s) not shown")
+        else:
+            body = ""
+        _gloss_note(snap, (row.id, reason.id), reason.subject, body)
     if row.result:
         # Ahead of the specification and outside the editing branch: on a finished
         # row this is what the row was opened for, and amending what was asked does
@@ -989,12 +1046,24 @@ def _close_editor(row: BoardTask, pane: BoardState, bridge: Bridge) -> None:
         pane.stop_closing()
 
 
-def _concerns(rows: Sequence[BoardConcern]) -> None:
+def _concerns(
+    rows: Sequence[BoardConcern], snap: Snapshot | None = None, revealing: str | None = None
+) -> None:
+    """
+    The concern log, natively: each concern's participants and subject. ``snap``
+    is what a subject's ids are glossed against; None glosses nothing.
+    ``revealing`` is the note chosen elsewhere, drawn past the bound if it lies
+    there and scrolled to.
+    """
     if not rows:
         return
-    shown, dropped = bound_rows(rows, _MAX_BOARD_CONCERNS, tail=True)
+    shown, dropped = bound_rows(
+        rows, _MAX_BOARD_CONCERNS, tail=True, keep=lambda r: r.id == revealing
+    )
     section("concerns")
     for row in shown:
+        if row.id == revealing:
+            imgui.set_scroll_here_y(0.0)
         # Participants and subject on separate lines, for the reason the task
         # qualifiers are: the subject is the long part, and anything placed after it
         # with ``same_line`` inherits whatever width the wrap left behind.
@@ -1009,6 +1078,7 @@ def _concerns(rows: Sequence[BoardConcern]) -> None:
             # it is drawn as one: a subject can otherwise open with the marker
             # above, or with anything else this list says in its own voice.
             author(row.subject, P.warn if row.incident else None)
+            _gloss_note(snap, ("log", row.id), row.subject, "")
         else:
             imgui.text_colored(P.text_dim.vec4, NO_SUBJECT)
         about = about_label(row)
@@ -1075,11 +1145,12 @@ def _typeset_tasks(
     pane: BoardState,
     bridge: Bridge,
     opening: str | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     shown, dropped = bound_rows(rows, _MAX_BOARD_TASKS)
     columns = _task_columns(shown)
     for row in shown:
-        _typeset_task_row(row, session_id, by_id, columns, pane, bridge, opening)
+        _typeset_task_row(row, session_id, by_id, columns, pane, bridge, opening, snap)
     if dropped:
         typeset.label(
             f"... {dropped} more task(s) not shown", weight=Weight.REGULAR, colour=P.text_dim
@@ -1094,6 +1165,7 @@ def _typeset_task_row(
     pane: BoardState,
     bridge: Bridge,
     opening: str | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     One task: glyph, state, id and title on a line, and the rest behind the triangle.
@@ -1159,6 +1231,9 @@ def _typeset_task_row(
             # Keyed by the row as well: the same concern is drawn again in the log
             # below, and one view cannot be in two places.
             _note(pane, (session_id, "reason", row.id, reason.id), reason.body)
+        _gloss_note(
+            snap, (row.id, reason.id), reason.subject, clip(reason.body, _MAX_CONCERN_CHARS)[0]
+        )
     if row.result:
         heading_colour = P.text_dim if row.unworked else _basis_colour(row.result_basis, P.accent)
         imgui.text_colored(heading_colour.vec4, result_heading(row))
@@ -1267,10 +1342,18 @@ def _fitted(text: str, width: float, *, whole: str = "", colour: Color | None = 
     return cut
 
 
-def _typeset_concerns(session_id: str, rows: Sequence[BoardConcern], pane: BoardState) -> None:
+def _typeset_concerns(
+    session_id: str,
+    rows: Sequence[BoardConcern],
+    pane: BoardState,
+    snap: Snapshot | None = None,
+    revealing: str | None = None,
+) -> None:
     if not rows:
         return
-    shown, dropped = bound_rows(rows, _MAX_BOARD_CONCERNS, tail=True)
+    shown, dropped = bound_rows(
+        rows, _MAX_BOARD_CONCERNS, tail=True, keep=lambda r: r.id == revealing
+    )
     section("concerns")
     glyph = max(imgui.calc_text_size(g).x for g in _CONCERN_GLYPHS)
     with typeset.font(Weight.REGULAR):
@@ -1279,7 +1362,7 @@ def _typeset_concerns(session_id: str, rows: Sequence[BoardConcern], pane: Board
             max(imgui.calc_text_size(r.sender).x for r in shown),
         )
     for row in shown:
-        _typeset_concern_row(row, session_id, glyph, people, pane)
+        _typeset_concern_row(row, session_id, glyph, people, pane, snap, row.id == revealing)
     if dropped:
         typeset.label(
             f"... {dropped} earlier concern(s) not shown", weight=Weight.REGULAR, colour=P.text_dim
@@ -1287,10 +1370,17 @@ def _typeset_concerns(session_id: str, rows: Sequence[BoardConcern], pane: Board
 
 
 def _typeset_concern_row(
-    row: BoardConcern, session_id: str, glyph: float, people: tuple[float, float], pane: BoardState
+    row: BoardConcern,
+    session_id: str,
+    glyph: float,
+    people: tuple[float, float],
+    pane: BoardState,
+    snap: Snapshot | None = None,
+    revealing: bool = False,
 ) -> None:
     """
     One concern: who to whom and the subject on a line, the finding behind the triangle.
+    ``revealing``: it was chosen elsewhere, so it is opened and scrolled to.
 
     ``people`` is the width of the widest "sender -> recipient" among the rows, and
     of the widest sender.
@@ -1299,7 +1389,10 @@ def _typeset_concern_row(
     closed. It is the one qualifier here that nothing clears, and it is rare enough
     that the line is paid only where it is owed.
     """
+    if revealing:
+        imgui.set_next_item_open(True)
     opened = imgui.tree_node_ex(f"###concern-{row.id}", int(imgui.TreeNodeFlags_.span_avail_width))
+    _scroll_if(revealing)
     subject = row.subject or "(no subject)"
     cut = (opened or imgui.is_item_visible()) and _concern_headline(row, subject, glyph, people)
     if row.task_missing:
@@ -1321,6 +1414,7 @@ def _typeset_concern_row(
     )
     if row.body:
         _note(pane, (session_id, "concern", row.id), row.body)
+    _gloss_note(snap, ("log", row.id), row.subject, clip(row.body, _MAX_CONCERN_CHARS)[0])
     imgui.tree_pop()
 
 
@@ -1359,6 +1453,19 @@ def _concern_headline(
             mark, weight=Weight.REGULAR, colour=P.warn if row.incident else getattr(P, role)
         )
     return cut
+
+
+def _gloss_note(snap: Snapshot | None, key: tuple[str, ...], subject: str, body: str) -> None:
+    """
+    Under a note as it was drawn: a link for each id its subject and the shown
+    part of its body name (``fleet_find.draw_glosses``), each once. The texts
+    are read and never changed; a body the row does not draw is not read.
+    ``snap`` None is a caller with nothing to resolve against, and glosses
+    nothing; ``draw`` always hands it.
+    """
+    if snap is None:
+        return
+    fleet_find.draw_glosses(snap, f"{subject}\n{body}" if body else subject, ":".join(key))
 
 
 def _note(pane: BoardState, key: _Key, body: str, limit: int = _MAX_CONCERN_CHARS) -> None:
@@ -2230,7 +2337,13 @@ def clipped_parts(text: str, limit: int) -> tuple[Part, ...]:
     return parts
 
 
-def bound_rows(rows: Sequence[_T], limit: int, *, tail: bool = False) -> tuple[tuple[_T, ...], int]:
+def bound_rows(
+    rows: Sequence[_T],
+    limit: int,
+    *,
+    tail: bool = False,
+    keep: Callable[[_T], bool] | None = None,
+) -> tuple[tuple[_T, ...], int]:
     """
     Bound a list of rows, reporting how many were dropped.
 
@@ -2238,8 +2351,17 @@ def bound_rows(rows: Sequence[_T], limit: int, *, tail: bool = False) -> tuple[t
     are head-anchored: the board is read in declaration order and the oldest rows are
     the ones with dependents. The concern log is tail-anchored, because an audit trail
     is read from its recent end.
+
+    ``keep`` names a row the operator asked to see. The first one the bound would
+    drop is kept as well, on the dropped side of the rows shown -- it is past them
+    in the list's order -- and is not counted as dropped.
     """
     if len(rows) <= limit:
         return tuple(rows), 0
     dropped = len(rows) - limit
-    return (tuple(rows[dropped:]) if tail else tuple(rows[:limit])), dropped
+    shown = tuple(rows[dropped:]) if tail else tuple(rows[:limit])
+    beyond = rows[:dropped] if tail else rows[limit:]
+    kept = next((r for r in beyond if keep(r)), None) if keep is not None else None
+    if kept is None:
+        return shown, dropped
+    return ((kept, *shown) if tail else (*shown, kept)), dropped - 1

@@ -69,6 +69,8 @@ _PLANNED = (
     "from_request",
     "cost_usd",
     "error",
+    "tools",
+    "abandoned",
 )
 
 # One value of the right type for every key ``update`` takes.
@@ -93,6 +95,19 @@ _FULL: dict[str, Any] = {
     "from_request": True,
     "cost_usd": 1.25,
     "error": "the CLI exited 1",
+    "tools": {"read_inbox": "0" * 64},
+    "abandoned": [
+        {
+            "id": "p1",
+            "agent": None,
+            "tool": "Write",
+            "tool_use_id": "tu",
+            "summary": "Write /x",
+            "waited": 259_200.0,
+            "at": 1_760_000_400.0,
+            "cause": "timeout",
+        }
+    ],
 }
 
 
@@ -127,9 +142,14 @@ def _written(result: object) -> Written:
 # -- the record -------------------------------------------------------------------
 
 
+# Fields of ``SessionFile`` that are not keys of the file: what a read could not
+# take from it, said so that whoever reads the record can say so in turn.
+_NOT_KEYS = ("abandoned_unread",)
+
+
 def test_the_record_has_the_planned_fields_and_the_table_reads_every_one() -> None:
     names = [f.name for f in dataclasses.fields(SessionFile)]
-    assert sorted(names) == sorted(_PLANNED)
+    assert sorted(names) == sorted((*_PLANNED, *_NOT_KEYS))
     assert sorted(sessionfile._FIELDS) == sorted(set(_PLANNED) - {"format", "session_id"})
     assert sorted(_FULL) == sorted(sessionfile._FIELDS)
 
@@ -188,6 +208,7 @@ def test_unknown_keys_are_ignored_on_read() -> None:
         ("cost_usd", float("inf")),
         ("cost_usd", 10**400),
         ("error", 2),
+        ("abandoned", {}),
     ],
 )
 def test_a_known_key_of_the_wrong_type_reads_as_its_default(key: str, value: object) -> None:
@@ -195,6 +216,64 @@ def test_a_known_key_of_the_wrong_type_reads_as_its_default(key: str, value: obj
     assert getattr(read, key) == sessionfile._FIELDS[key][1]
     # One bad value costs its own key and no other.
     assert read.template == "team"
+
+
+_GOOD = _FULL["abandoned"][0]
+
+
+@pytest.mark.parametrize(
+    ("bad", "said"),
+    [
+        ("p1", "not an object"),
+        ({**_GOOD, "id": "p2", "waited": "long"}, "'waited'"),
+        ({k: v for k, v in _GOOD.items() if k != "cause"}, "'cause'"),
+    ],
+)
+def test_one_unreadable_abandoned_entry_costs_itself_and_no_other(bad: object, said: str) -> None:
+    """
+    An abandoned call is one the operator has to be shown, so one malformed
+    entry does not take the others with it; it is named, for the reader to log.
+    """
+    later = {**_GOOD, "id": "p3"}
+    read = _record(sessionfile.decode({"abandoned": [_GOOD, bad, later]}, session_id=SID))
+    assert read.abandoned == [_GOOD, later]
+    (reason,) = read.abandoned_unread
+    assert "entry 1" in reason and said in reason
+
+
+def test_an_abandoned_key_that_is_not_a_list_is_named_as_unread() -> None:
+    read = _record(sessionfile.decode({"abandoned": {"id": "p1"}}, session_id=SID))
+    assert read.abandoned is None
+    (reason,) = read.abandoned_unread
+    assert "not a list" in reason
+    assert _record(sessionfile.decode({}, session_id=SID)).abandoned_unread == ()
+    assert _record(sessionfile.decode({"abandoned": None}, session_id=SID)).abandoned_unread == ()
+
+
+def test_a_write_of_the_abandoned_list_keeps_every_entry_it_could_not_read(
+    tmp_path: Path,
+) -> None:
+    """
+    As a key this build does not know is written back untouched, so is an entry
+    of ``abandoned`` it cannot read: the list the store writes replaces the
+    entries it can, and the others stay, after them.
+    """
+    bad = {**_GOOD, "id": "p2", "waited": "long", "from_a_later_build": [1]}
+    _put(tmp_path, SID, {"abandoned": [_GOOD, bad]})
+    newer = {**_GOOD, "id": "p9"}
+    written = _written(sessionfile.update(SID, {"abandoned": [newer]}, tmp_path))
+    assert _raw(tmp_path)["abandoned"] == [newer, bad]
+    assert written.record.abandoned == [newer]
+    assert len(written.record.abandoned_unread) == 1
+    # An empty list -- every call acknowledged -- keeps it too.
+    _written(sessionfile.update(SID, {"abandoned": []}, tmp_path))
+    assert _raw(tmp_path)["abandoned"] == [bad]
+
+
+def test_an_unreadable_abandoned_entry_is_refused_on_the_way_out(tmp_path: Path) -> None:
+    result = sessionfile.update(SID, {"abandoned": [{**_GOOD, "waited": "long"}]}, tmp_path)
+    assert isinstance(result, Unwritten)
+    assert not (tmp_path / SID).exists()
 
 
 @pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}, 0.0])

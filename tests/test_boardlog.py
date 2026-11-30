@@ -244,6 +244,11 @@ _GENERATORS: dict[type, Callable[[random.Random], Record]] = {
         channel=_maybe(r, r.choice(("brand", "café \ud800"))),
         link=_maybe(r, "k-1"),
         undo=_maybe(r, r.choice(("git revert abc; needs push", "none: sent \ud800"))),
+        situation=_text(r),
+        choices=r.choice(((), ("keep it", "reverse it"))),
+        consequences=r.choice(((), ("nothing", "one command \ud800"))),
+        sources=_some(r, (*_TASK_IDS, "planning/x.md")),
+        sources_stated=r.random() < 0.5,
     ),
     Answered: lambda r: Answered(
         at=r.choice(_TIMES), decision_id=r.choice(_DECISION_IDS), answer=_text(r)
@@ -2308,6 +2313,11 @@ _FULL_DECISION: tuple[Record, ...] = (
         channel="brand",
         link="k1",
         undo="revert the root back; needs push to main",
+        situation="two roots were found and one was picked",
+        choices=("keep it", "reverse it"),
+        consequences=("nothing", "the other root is used; one command"),
+        sources=("t-1", "planning/roots.md"),
+        sources_stated=True,
     ),
     Answered(at=11.0, decision_id="d-1", answer=" yes \n"),
     AnswerDelivered(at=12.0, decision_id="d-1"),
@@ -2328,6 +2338,15 @@ _DECISION_FACTS: dict[str, tuple[str, object]] = {
     "channel": ("channel", "brand"),
     "link": ("link", "k1"),
     "undo": ("undo", "revert the root back; needs push to main"),
+    "situation": ("situation", "two roots were found and one was picked"),
+    "options": (
+        "options",
+        (
+            model.DecisionOption("keep it", "nothing"),
+            model.DecisionOption("reverse it", "the other root is used; one command"),
+        ),
+    ),
+    "sources": ("sources", ("t-1", "planning/roots.md")),
 }
 
 
@@ -2733,3 +2752,38 @@ def test_a_decision_raised_before_undo_existed_restores_without_one_and_as_logge
         assert isinstance(record, Raised) and record.undo is None
         (decision,) = boardlog.restore((record,)).decisions
         assert decision.undo is None and decision.reversible is reversible
+
+
+def test_a_decision_raised_before_its_situation_options_and_sources_restores_as_such() -> None:
+    """
+    A ``decision-raised`` with none of the three keys reads as "", () and None:
+    the values no raise can file, which is what lets a surface say the decision
+    predates them rather than draw an empty body. ``sources`` stated empty is a
+    different record and restores as ().
+    """
+    old = (
+        '{"kind": "decision-raised", "at": 10, "decision_id": "d-1", "asker": "builder", '
+        '"question": "q", "standing": "operators"}\n'
+    )
+    record = codec.decode(old, boardlog.KINDS)
+    assert isinstance(record, Raised)
+    (decision,) = boardlog.restore((record,)).decisions
+    assert (decision.situation, decision.options, decision.sources) == ("", (), None)
+
+    stated = dataclasses.replace(record, sources=(), sources_stated=True)
+    (decision,) = boardlog.restore((stated,)).decisions
+    assert decision.sources == ()
+
+
+def test_options_written_out_of_step_restore_with_no_text_dropped() -> None:
+    """
+    No writer puts more choices than consequences in a record, so a log that
+    does was written by hand; what it holds is kept, the missing half blank.
+    """
+    record = _raised(choices=("a", "b", "c"), consequences=("x", "y"))
+    (decision,) = boardlog.restore((record,)).decisions
+    assert decision.options == (
+        model.DecisionOption("a", "x"),
+        model.DecisionOption("b", "y"),
+        model.DecisionOption("c", ""),
+    )

@@ -7,11 +7,32 @@ unclipped. Both draw it through here, so the two cannot word a standing or a
 reversibility differently.
 
 **Whose words a line is.** Every text on a ``Decision`` is its asker's: the
-question, what it blocks, what happens if it goes unanswered, the evidence and
-the recommendation. Each is drawn by ``board_pane.author``, behind the bar that
+situation, the question, what happens if it goes unanswered, what it blocks,
+each option and its consequence, its sources, the evidence and the
+recommendation. Each is drawn by ``board_pane.author``, behind the bar that
 marks a line as not this application's own, and under a heading that is. The
 headings, the standing, the reversibility and what became of the asker are
 composed here from the record's structure and hold none of its sentences.
+Under each text, each id in it that the store resolves is a link of the
+application's own, saying what the id names (``fleet_find.draw_glosses``, R6 of
+``planning/2026-11-30-decisions-reach-the-operator.md``); the text above it is
+handed to the bar as it was written.
+
+**The order is the one an absent reader needs** (A.2 and A.4 of
+``planning/2026-11-30-decisions-reach-the-operator.md``): what is going on, the
+question, what happens if the operator does not answer -- directly under the
+question, since in an unattended session it is what will happen -- the tasks it
+blocks, each option with what choosing it changes, an undo where one was given,
+what it rests on that the operator may not have seen, the evidence, and the
+recommendation. Each source is glossed as the id it is and opens its item
+(``fleet_find.draw_sources``); a path among them is said to be named and not
+checked, because nothing here can read the asker's files. Which sources are
+paths is ``model.source_kinds``' to say, the rule the bus checked them by.
+
+**A decision raised before a field existed says so.** ``Decision.predates`` names
+the fields it lacks; each is drawn as ``RAISED_BEFORE_THE_FIELD`` under its
+heading, never as an empty text, and ``predates_line`` lists them among the facts.
+Sources stated as none (``()``) are the asker's claim and are drawn as that.
 
 **The recommendation is its own block, drawn last.** The record holds it apart
 from the evidence so that what is known can be read before what the asker wants
@@ -41,7 +62,20 @@ DETAIL's list is the only place it is read: the standing, the reversibility and
 everything its asker wrote is there, and ``closed_text`` puts the whole of one on the
 clipboard, the answer included. What the operator sent and its asker has not
 read is said above that list, outside the triangle, and on the asker's card in
-the rail -- nothing wakes an asker for an answer, so one can sit.
+the rail: a wake names an answer and does not hand it over, so one can sit.
+
+**Who an answer wakes, and what this module says of it.** Answering or
+dismissing orders a wake of the asker's session (``store.decisions._decided``),
+which the shell sends its lead once that lead's turn is over, and drops for a
+session that is gone, closed, done, cancelled, failed or off the fleet
+(``app._send_wakes``, ``app._sendable``). So a lead whose turn has ended is
+woken by the answer and is told nothing of it after it stops; a sub-agent is
+never woken itself, and the message to its lead says to pass the answer on
+(``waketext._relayed``). For a decision raised on a channel the lead across the
+link is woken too while the link carries it, and named it at its next settle
+if it was down. ``fate_line`` and ``fate_clause`` say this by the asker's fate
+and whether it is a lead, and a line is the warning colour only where the
+answer will not reach the asker by itself.
 """
 
 from __future__ import annotations
@@ -56,9 +90,11 @@ from imgui_bundle import imgui
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..effects import peer_identity, peer_text
+from ..fleetsearch import Kind
 from ..intents import DecisionAnswered, DecisionDismissed
 from ..model import (
     MAX_ANSWER_CHARS,
+    RAISED_BEFORE_THE_FIELD,
     Answered,
     AskerFate,
     Decision,
@@ -69,9 +105,10 @@ from ..model import (
     Snapshot,
     Standing,
     Withdrawn,
+    source_kinds,
 )
 from ..theme import P
-from . import board_pane, widgets
+from . import board_pane, fleet_find, widgets
 from .clip import clip
 from .widgets import format_elapsed, multiline_input
 
@@ -169,15 +206,29 @@ class Line:
 NOTHING_WRITTEN = "(its asker left this empty)"
 
 
+# Under a field the decision was raised before (``Decision.predates``).
+BEFORE_THE_FIELD = f"({RAISED_BEFORE_THE_FIELD})"
+# Under sources stated as none: the asker's claim, said as the asker's.
+SOURCES_NONE = "(its asker says this rests on nothing you have not seen)"
+
+
 @dataclass(frozen=True, slots=True)
 class Section:
-    """One of the asker's texts, under the heading this module gives it."""
+    """
+    One of the asker's texts, under the heading this module gives it.
+
+    ``ids`` is set for a list its asker gave as ids, one to a line of ``text``:
+    each is glossed as written (``fleet_find.draw_sources``) rather than
+    searched for in the text. ``note`` is a line of this module's own under it.
+    """
 
     heading: str
     # The asker's, whole. Never drawn but through ``board_pane.author``.
     text: str
     # What this module says in its place when there is nothing in it to read.
     empty: str = NOTHING_WRITTEN
+    ids: tuple[str, ...] | None = None
+    note: str | None = None
 
 
 def asker_role(snap: Snapshot, decision: Decision) -> str:
@@ -223,32 +274,70 @@ def reversible_line(reversible: bool | None, undo: str | None = None) -> Line:
     return Line("its asker did not say whether this can be undone", dim=True)
 
 
-def fate_line(fate: AskerFate) -> Line | None:
+def fate_line(fate: AskerFate, asker: NodeId) -> Line | None:
     """
     What an answer will meet, when its asker is not running. None when it is.
+
+    ``asker`` says whether the asker is its session's lead, the one agent an
+    answer wakes (the module docstring). A lead whose turn has ended is woken by
+    the answer, so its line is plain; every other line is a warning.
 
     Closed by ``assert_never``: a fate with no arm here would otherwise draw as
     no line at all, which is what a running asker draws.
     """
+    lead = asker[1] is None
     match fate:
         case AskerFate.LIVE:
             return None
+        case AskerFate.IDLE if lead:
+            return Line(
+                "its asker has ended its turn: answering wakes it, with a message"
+                " from pptmstr naming this decision"
+            )
         case AskerFate.IDLE:
             return Line(
-                "its asker has ended its turn: nothing wakes it for an answer, which is"
-                " read only once you send that session a prompt",
+                "its asker has ended its turn and is not woken for an answer: pptmstr"
+                " sends its lead a wake instead, asking the lead to pass it on",
+                warn=True,
+            )
+        case AskerFate.STOPPED if lead:
+            return Line(
+                "its asker has stopped: nothing wakes it for an answer, which it reads"
+                " only if its session is resumed and asks for it",
                 warn=True,
             )
         case AskerFate.STOPPED:
-            return Line("its asker has stopped: an answer is read only if it is woken", warn=True)
+            return Line(
+                "its asker has stopped: pptmstr sends its lead a wake asking it to pass"
+                " an answer on, which the asker reads only if it is woken",
+                warn=True,
+            )
         case AskerFate.UNANNOUNCED:
             return Line(
                 "its asker has not been reported as started: it may be working, and"
                 " nothing here can say whether it will read an answer",
                 warn=True,
             )
+        case AskerFate.FAILED if lead:
+            return Line(
+                "its asker failed: nothing wakes it, and an answer may never be read",
+                warn=True,
+            )
         case AskerFate.FAILED:
-            return Line("its asker failed: an answer may never be read", warn=True)
+            return Line(
+                "its asker failed and will not read an answer: pptmstr sends its lead"
+                " a wake, and the lead can read it",
+                warn=True,
+            )
+        case AskerFate.GONE if not lead:
+            # Of an earlier run under a root that is running now, or of a
+            # session that has left the store, whose lead nothing wakes.
+            return Line(
+                "its asker is of an earlier run, or its session has left the store, and"
+                " will not read an answer: pptmstr sends its session's lead a wake if"
+                " that lead is running, and it can read it; dismiss closes this",
+                warn=True,
+            )
         case AskerFate.GONE:
             return Line(
                 "its asker's session was closed: nothing will read an answer,"
@@ -263,7 +352,7 @@ def recommendation_line(decision: Decision) -> Line:
     """
     Whether the asker recommended anything, said where it cannot scroll away.
 
-    The recommendation is the last of five blocks and the row's body is a fixed
+    The recommendation is the last block and the row's body is a fixed
     height, so without this its existence is below the fold of every decision
     with evidence worth reading.
     """
@@ -286,11 +375,28 @@ def blocks_text(decision: Decision) -> str:
     return "\n".join(board_pane.one_line(task_id) for task_id in decision.blocks)
 
 
+def predates_line(decision: Decision) -> Line | None:
+    """
+    Which of the fields ``raise_decision`` requires the decision was raised
+    before, in the order they are drawn; None for one that has them all. Dim:
+    it explains an absence and asks nothing of the operator.
+    """
+    missing = decision.predates
+    if not missing:
+        return None
+    return Line(f"raised before these fields existed: {', '.join(missing)}", dim=True)
+
+
 def standing_facts(decision: Decision, role: str) -> tuple[Line, ...]:
-    """What is true of a decision open or closed: whose it is, and whether it undoes."""
+    """
+    What is true of a decision open or closed: whose it is, whether it undoes,
+    and which fields it was raised before.
+    """
+    before = predates_line(decision)
     return (
         standing_line(decision.standing, role),
         reversible_line(decision.reversible, decision.undo),
+        *(() if before is None else (before,)),
     )
 
 
@@ -298,7 +404,7 @@ def facts(owed: DecisionOwed, role: str) -> tuple[Line, ...]:
     """The lines above the asker's texts, for an open decision."""
     decision = owed.decision
     lines = [*standing_facts(decision, role), recommendation_line(decision)]
-    fate = fate_line(owed.asker)
+    fate = fate_line(owed.asker, decision.asker)
     if fate is not None:
         lines.append(fate)
     return tuple(lines)
@@ -412,28 +518,82 @@ def channel_marker(snap: Snapshot, decision: Decision) -> str | None:
     return f"#{name} · {why}: only its asker's side reads the answer"
 
 
-def sections(decision: Decision, role: str) -> tuple[Section, ...]:
+def _options(decision: Decision, role: str) -> tuple[Section, ...]:
+    """Each option and what choosing it changes, or that the decision predates them."""
+    if not decision.options:
+        return (Section(f"the options {role} offers:", "", BEFORE_THE_FIELD),)
+    count = len(decision.options)
+    parts: list[Section] = []
+    for number, option in enumerate(decision.options, start=1):
+        parts.append(Section(f"option {number} of {count}, as {role} words it:", option.choice))
+        parts.append(
+            Section(
+                f"what choosing option {number} changes for you, as {role} states it:",
+                option.consequence,
+            )
+        )
+    return tuple(parts)
+
+
+def _sources(snap: Snapshot, decision: Decision, role: str) -> Section:
     """
-    The asker's four texts and the tasks it names, in reading order, each under
-    its own heading.
+    What the decision rests on that the operator may not have seen, one to a
+    line. A source is a file when it resolves to nothing its asker can read
+    (``model.source_kinds``), so a task id with a dot in it is not one.
+    """
+    heading = f"what this rests on that you may not have seen, as {role} names it:"
+    if decision.sources is None:
+        return Section(heading, "", BEFORE_THE_FIELD)
+    kinds = source_kinds(snap, decision.asker, decision.sources)
+    files = sum(1 for kind in kinds if kind == "path")
+    note = (
+        None
+        if not files
+        else f"{files} of these name{'s' if files == 1 else ''} a file: named, not checked"
+    )
+    return Section(
+        heading,
+        "\n".join(board_pane.one_line(source) for source in decision.sources),
+        SOURCES_NONE,
+        ids=decision.sources,
+        note=note,
+    )
+
+
+# Where the question stands in ``sections``: after the situation, which orients
+# the reader before it. The closed list draws it apart, as what it is scanned for.
+_QUESTION_AT = 1
+
+
+def sections(snap: Snapshot, decision: Decision, role: str) -> tuple[Section, ...]:
+    """
+    The asker's texts and the tasks it names, in reading order, each under its
+    own heading (the module docstring gives the order and why).
 
     The evidence and the recommendation are two entries and the recommendation
     is the last: what is known, then what the asker wants done with it. An undo,
-    where the asker gave one, follows what happens unanswered, under a heading
-    that carries ``UNDO_QUESTION``.
+    where the asker gave one, follows the options, under a heading that carries
+    ``UNDO_QUESTION``. A field the decision was raised before is a section with
+    no text, which says ``BEFORE_THE_FIELD``.
     """
     undo = (
         ()
         if decision.undo is None
         else (Section(f"how {role} says to undo it. {UNDO_QUESTION}", decision.undo),)
     )
+    situation_empty = BEFORE_THE_FIELD if "situation" in decision.predates else NOTHING_WRITTEN
     return (
+        Section(f"what is going on, as {role} tells it:", decision.situation, situation_empty),
         Section(f"what {role} asks:", decision.question),
+        Section(
+            f"if you do not answer, what happens, as {role} states it:", decision.if_unanswered
+        ),
         Section(
             f"the tasks it blocks, as {role} names them:", blocks_text(decision), BLOCKS_NOTHING
         ),
-        Section(f"what happens if you do not answer, as {role} states it:", decision.if_unanswered),
+        *_options(decision, role),
         *undo,
+        _sources(snap, decision, role),
         Section(f"the evidence {role} gives:", decision.evidence),
         Section(
             f"what {role} recommends -- its view, apart from the evidence above:",
@@ -460,8 +620,13 @@ def delivery_label(decision: Decision, role: str, now: float) -> Line | None:
     Whether the asker has been handed what the operator did. None for a
     decision the operator did nothing to: one still open, and one withdrawn.
 
-    Unread is the warning colour. Nothing wakes an asker for an answer, so an
-    answer can sit: this line is the only place that shows.
+    Unread is the warning colour. A wake names an answer and does not hand it
+    over, and a sub-agent's reaches it only through its lead, so an answer can
+    sit: this line is the only place that shows.
+
+    A sub-agent's is stamped by its own read, or by its lead's once it can no
+    longer run (``store._read_by_whom_it_reaches``), and the record does not say
+    which, so the line names both. A root's is stamped by its own read alone.
     """
     outcome = decision.outcome
     if isinstance(outcome, Answered):
@@ -473,6 +638,11 @@ def delivery_label(decision: Decision, role: str, now: float) -> Line | None:
     if decision.first_delivered_at is None:
         return Line(f"{what} not yet read by {role}", warn=True)
     age = format_elapsed(now - decision.first_delivered_at)
+    if decision.asker[1] is not None:
+        return Line(
+            f"{what} first handed over {age} ago, to {role} or, once {role} could no longer"
+            f" run, to its lead"
+        )
     return Line(f"{what} first read by {role} {age} ago")
 
 
@@ -580,45 +750,55 @@ CONFIRM = {Act.SEND: "send", Act.DISMISS: "dismiss"}
 BACK = "keep editing"
 
 
-def fate_clause(fate: AskerFate, role: str) -> str | None:
+def fate_clause(fate: AskerFate, role: str, asker: NodeId) -> str | None:
     """
     What an answer or a dismissal will meet, said at the second press in one
-    short clause. None when its asker is running, which is the case where an
-    answer is read as soon as it is sent.
+    short clause. None when it reaches its asker by itself: a running asker
+    reads it when it next asks, and a lead whose turn has ended is woken by it.
 
     Shorter than ``fate_line``, which says the same thing among the facts and
     may have scrolled out of the row's body by the time the operator presses.
     """
+    lead = asker[1] is None
     match fate:
         case AskerFate.LIVE:
             return None
+        case AskerFate.IDLE if lead:
+            return None
         case AskerFate.IDLE:
-            return f"{role} has ended its turn and reads this only once you prompt it"
+            return f"{role} has ended its turn and is not woken; its lead is, to pass this on"
+        case AskerFate.STOPPED if lead:
+            return f"{role} has stopped, is not woken, and reads this only if resumed"
         case AskerFate.STOPPED:
-            return f"{role} has stopped and reads this only if it is woken"
+            return f"{role} has stopped; pptmstr wakes its lead to pass this on"
         case AskerFate.UNANNOUNCED:
             return f"{role} has not been reported as started, and may not read this"
+        case AskerFate.FAILED if lead:
+            return f"{role} failed, is not woken, and may never read this"
         case AskerFate.FAILED:
-            return f"{role} failed, and may never read this"
+            return f"{role} failed and will not read this; pptmstr wakes its lead, which can"
+        case AskerFate.GONE if not lead:
+            return f"{role} is gone and will not read this; its lead can, if it is running"
         case AskerFate.GONE:
             return f"{role}'s session is closed, and nothing will read this"
         case _:
             assert_never(fate)
 
 
-def confirm_lines(act: Act, role: str, fate: AskerFate) -> tuple[Line, ...]:
+def confirm_lines(act: Act, role: str, fate: AskerFate, asker: NodeId) -> tuple[Line, ...]:
     """
     What the second press is about to do: one line, in the text colour.
 
     The finality is said here and nowhere before the first press. A second line,
-    in the warning colour, only when the asker is not running -- that is the one
-    thing at this step the operator may not already know.
+    in the warning colour, only when what is sent will not reach the asker by
+    itself (``fate_clause``) -- that is the one thing at this step the operator
+    may not already know.
     """
     if act is Act.SEND:
         ask = Line(f"send this to {role}? answers can't be changed.")
     else:
         ask = Line(f"dismiss without answering? {role} is told.")
-    news = fate_clause(fate, role)
+    news = fate_clause(fate, role, asker)
     return (ask,) if news is None else (ask, Line(news, warn=True))
 
 
@@ -640,11 +820,13 @@ def _marked(text: str, mark: str) -> list[str]:
     return [f"{mark}{line}" for line in board_pane.author_text(text).splitlines()]
 
 
-def _section_text(decision: Decision, role: str) -> list[str]:
+def _section_text(snap: Snapshot, decision: Decision, role: str) -> list[str]:
     parts: list[str] = []
-    for part in sections(decision, role):
+    for part in sections(snap, decision, role):
         parts += ["", part.heading]
         parts += _marked(part.text, ASKER_MARK) if part.text.strip() else [part.empty]
+        if part.note is not None:
+            parts.append(part.note)
     return parts
 
 
@@ -657,7 +839,7 @@ def plain_text(snap: Snapshot, owed: DecisionOwed) -> list[str]:
     """
     role = asker_role(snap, owed.decision)
     lines = (*channel_facts(snap, owed.decision, role), *facts(owed, role))
-    return [line.text for line in lines] + _section_text(owed.decision, role)
+    return [line.text for line in lines] + _section_text(snap, owed.decision, role)
 
 
 def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
@@ -671,7 +853,7 @@ def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
     if delivery is not None:
         parts.append(delivery.text)
     parts += [line.text for line in standing_facts(decision, role)]
-    parts += _section_text(decision, role)
+    parts += _section_text(snap, decision, role)
     answer = decision.answer
     if answer is not None:
         parts += ["", YOUR_ANSWER]
@@ -693,8 +875,22 @@ def _line(line: Line) -> None:
     imgui.text_colored(colour.vec4, line.text)
 
 
-def _authored(text: str, limit: int, rest: str, empty: str = NOTHING_WRITTEN) -> None:
-    """One of the asker's texts, behind the bar, with its bound announced."""
+def _authored(
+    snap: Snapshot,
+    key: str,
+    text: str,
+    limit: int,
+    rest: str,
+    empty: str = NOTHING_WRITTEN,
+    ids: tuple[str, ...] | None = None,
+) -> None:
+    """
+    One of the asker's texts, behind the bar, with its bound announced, and under
+    it each id in what was shown that the store resolves (``fleet_find
+    .draw_glosses``), or each of ``ids`` when the text is a list of them
+    (``fleet_find.draw_sources``). ``key`` tells this text's glosses from
+    another's.
+    """
     if not text.strip():
         imgui.text_disabled(empty)
         return
@@ -702,6 +898,10 @@ def _authored(text: str, limit: int, rest: str, empty: str = NOTHING_WRITTEN) ->
     board_pane.author(shown)
     if dropped:
         imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown here - {rest}")
+    if ids is not None:
+        fleet_find.draw_sources(snap, ids, key)
+    else:
+        fleet_find.draw_glosses(snap, shown, key)
 
 
 def draw_body(snap: Snapshot, owed: DecisionOwed, *, limit: int, rest: str) -> None:
@@ -715,10 +915,12 @@ def draw_body(snap: Snapshot, owed: DecisionOwed, *, limit: int, rest: str) -> N
     # The channel first: who else reads the answer is read before the answer is written.
     for fact in (*channel_facts(snap, owed.decision, role), *facts(owed, role)):
         _line(fact)
-    _sections(sections(owed.decision, role), limit=limit, rest=rest)
+    _sections(snap, owed.decision, sections(snap, owed.decision, role), limit=limit, rest=rest)
 
 
-def _sections(parts: tuple[Section, ...], *, limit: int, rest: str) -> None:
+def _sections(
+    snap: Snapshot, decision: Decision, parts: tuple[Section, ...], *, limit: int, rest: str
+) -> None:
     """Each of the asker's texts under its heading, the last behind a rule."""
     for index, part in enumerate(parts):
         imgui.spacing()
@@ -727,7 +929,10 @@ def _sections(parts: tuple[Section, ...], *, limit: int, rest: str) -> None:
             # evidence's last paragraph.
             imgui.separator()
         imgui.text_colored(P.text_dim.vec4, part.heading)
-        _authored(part.text, limit, rest, part.empty)
+        key = f"{decision.id}:sources" if part.ids is not None else f"{decision.id}:{part.heading}"
+        _authored(snap, key, part.text, limit, rest, part.empty, part.ids)
+        if part.note is not None:
+            imgui.text_disabled(part.note)
 
 
 def draw_row(
@@ -809,7 +1014,7 @@ def draw_answer_box(
     else:
         # Above the buttons and not beside them: the second press's button is
         # never where the first press's was, so a double click is one press.
-        for line in confirm_lines(pending, role, owed.asker):
+        for line in confirm_lines(pending, role, owed.asker, decision.asker):
             _line(line)
         if imgui.button(CONFIRM[pending]):
             # node_id stays None on both: that is what marks them as the
@@ -863,16 +1068,28 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
 
     This is where an answered decision is read after its row has left the queue:
     the question, the answer as it was sent, and whether its asker has read it.
+
+    A decision the operator chose elsewhere -- a source's link, a gloss -- is
+    revealed here once (``fleet_find.to_reveal``): the list and its own
+    "everything its asker wrote" are opened and it is scrolled to. One older
+    than the ``_MAX_CLOSED`` the list draws is drawn after them. Only when it is
+    one of this session's; otherwise it is left to ``digest_pane.draw_history``,
+    which settles a reveal its lists did not draw.
     """
     ended = closed(snap, session_id)
     if not ended:
         return
+    asked = fleet_find.to_reveal(Kind.DECISION)
+    shown, dropped = board_pane.bound_rows(ended, _MAX_CLOSED, keep=lambda d: d.id == asked)
+    reveal = asked if any(d.id == asked for d in shown) else None
     imgui.spacing()
     # Outside the triangle, which starts shut: an answer its asker has not read
     # is the one fact about a closed decision that is still the operator's to act on.
     for line in unread_lines(snap, session_id):
         _line(line)
     label = f"{closed_heading(len(ended))}###closed-decisions"
+    if reveal is not None:
+        imgui.set_next_item_open(True)
     if not imgui.tree_node_ex(label, int(imgui.TreeNodeFlags_.span_avail_width)):
         return
     imgui.push_text_wrap_pos(0.0)
@@ -883,7 +1100,7 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
         for decision in ended:
             whole += [*closed_text(snap, decision, now), "", "----", ""]
         imgui.set_clipboard_text("\n".join(whole))
-    for decision in ended[:_MAX_CLOSED]:
+    for decision in shown:
         role = asker_role(snap, decision)
         imgui.push_id(f"closed:{decision.id}")
         imgui.spacing()
@@ -893,9 +1110,19 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
             _line(delivery)
         if widgets.small_button(COPY):
             imgui.set_clipboard_text("\n".join(closed_text(snap, decision, now)))
-        parts = sections(decision, role)
-        imgui.text_colored(P.text_dim.vec4, parts[0].heading)
-        _authored(decision.question, ROW_CHARS, "copy puts the whole on the clipboard")
+        if decision.id == reveal:
+            imgui.set_scroll_here_y(0.0)
+            fleet_find.revealed()
+        parts = sections(snap, decision, role)
+        question = parts[_QUESTION_AT]
+        imgui.text_colored(P.text_dim.vec4, question.heading)
+        _authored(
+            snap,
+            f"closed:{decision.id}",
+            decision.question,
+            ROW_CHARS,
+            "copy puts the whole on the clipboard",
+        )
         answer = decision.answer
         if answer is not None:
             imgui.text_colored(P.text_dim.vec4, YOUR_ANSWER)
@@ -908,16 +1135,24 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
         _unsent(state, decision)
         # The rest of what the open decision showed, one press away so the list
         # stays a list: the question and the answer are what it is scanned for.
+        if decision.id == reveal:
+            imgui.set_next_item_open(True)
         if imgui.tree_node_ex(EVERYTHING_ASKED, int(imgui.TreeNodeFlags_.span_avail_width)):
             for fact in standing_facts(decision, role):
                 _line(fact)
-            _sections(parts[1:], limit=ROW_CHARS, rest="copy puts the whole on the clipboard")
+            _sections(
+                snap,
+                decision,
+                parts[:_QUESTION_AT] + parts[_QUESTION_AT + 1 :],
+                limit=ROW_CHARS,
+                rest="copy puts the whole on the clipboard",
+            )
             imgui.tree_pop()
         imgui.pop_id()
-    if len(ended) > _MAX_CLOSED:
+    if dropped:
         imgui.text_colored(
             P.text_dim.vec4,
-            f"... {len(ended) - _MAX_CLOSED} earlier closed decision(s) not shown"
+            f"... {dropped} earlier closed decision(s) not shown"
             f" - {copy_all(len(ended))} has them",
         )
     imgui.pop_text_wrap_pos()

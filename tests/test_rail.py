@@ -41,10 +41,12 @@ from pptmstr.intents import (
     TaskReleased,
 )
 from pptmstr.model import (
+    AbandonedCall,
     AgentRecord,
     AgentState,
     ApprovalNeeded,
     AskerFate,
+    CallAbandoned,
     CheckInDue,
     CommandOwed,
     Decision,
@@ -194,6 +196,13 @@ def check_in_due(node: NodeId = ROOT) -> CheckInDue:
     )
 
 
+def abandoned(node: NodeId = ROOT) -> CallAbandoned:
+    call = AbandonedCall(approval=approval(node).approval, waited=259_200.0, at=8.0)
+    return CallAbandoned(
+        node=node, since=8.0, summary="gave up unanswered: Write /tmp/x", call=call
+    )
+
+
 ONE_OF_EACH: dict[ObligationKind, Obligation] = {
     ObligationKind.APPROVAL: approval(),
     ObligationKind.QUESTION: question(),
@@ -204,6 +213,7 @@ ONE_OF_EACH: dict[ObligationKind, Obligation] = {
     ObligationKind.PEER_QUESTION: peer_question(),
     ObligationKind.PEER_HELD: peer_held(),
     ObligationKind.CHECK_IN: check_in_due(),
+    ObligationKind.ABANDONED: abandoned(),
 }
 
 
