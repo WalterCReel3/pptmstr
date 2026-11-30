@@ -405,6 +405,33 @@ in sequence. The order puts the format decisions first.
     - W3b's 0.49 ms was measured on a mostly-team table (P-reducer-perf, run).
     - **Not fixed,** because it's not a regression. The candidate fix is the same per-step index
       for the reducer. Revisit if real boards approach that size.
+    - **Re-measured (2026-11-22, perf-1, run), after msg-1's `superseded()` and close-1/link-2.**
+      Run at HEAD a28f951 plus that round's working tree. The script is
+      `scripts/measure_reducer_step.py`, and the 10-18 scratch script was not in the tree. It
+      sends N messages through `_apply` over 10 links (20 roots) as alternating turns, with
+      every fourth a question, the next its answer, and every tenth a `supersedes`. It then times
+      a `StateChanged` on a root in no link, n=30 per size. Times are median / p95 in ms:
+
+      | messages | read every 25 turns (default) | never read (`--read-every 0`) |
+      |---:|---:|---:|
+      | 0 | 0.066 / 0.081 | 0.059 / 0.101 |
+      | 500 | 0.806 / 0.838 | 1.564 / 1.667 |
+      | 2000 | 1.324 / 1.540 | 5.646 / 6.107 |
+      | 5000 | 4.299 / 5.640 | 15.405 / 16.034 |
+
+      - **At 2000 the step is under the 10 ms line in both shapes, so nothing was built.** The
+        delivered case is cheaper than the 2.7–5.2 ms above, and the never-read case sits at the
+        top of that range. The two fixtures differ, so this is not evidence of a speed-up.
+      - **The cost grows with undelivered mail.** With mostly delivered mail, `_owing_peer_mail`
+        is about 88% of the step (cProfile, `--profile 2000`). Inside it, `superseded()` runs
+        twice a step and sorts the whole concern table each time, about 37%. Never read, most of
+        it is `_peer_waking` → `_still_owed` → `peer_unread` → `peer_deliverable`. That is 20
+        scans of the table a step, one per link member, plus `peer_held` and
+        `peer_inbox_of`/`_waiting_for`.
+      - **A step passes 10 ms at about 3300 never-read messages, by linear interpolation.** If
+        that happens, the fix is still the per-step index above. It would cover the per-member
+        unread scan and `superseded()`. Caching the latter alone would not reach the
+        never-read cost.
 
 **Found in round three, for later:**
 - The store's `ConcernEdited`/`ConcernWithdrawn` arms apply an agent's edit or withdrawal of a

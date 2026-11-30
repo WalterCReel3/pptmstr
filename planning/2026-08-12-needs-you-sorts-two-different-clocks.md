@@ -1,6 +1,10 @@
 # The inbox claims "oldest first" and sorts two different clocks
 
-**Dated:** 2026-08-12 · **Status:** open, defect, not started ·
+**Dated:** 2026-08-12 · **Status:** fixed in `014bc01` (2026-08-22): `requested_at` is stamped from
+`time.monotonic()` in `driver.py` and `fake_driver.py`, with the asked-for test
+(`test_store.py`'s `test_an_approval_and_a_question_are_aged_and_sorted_on_one_clock`) and a
+source pin over every construction (`test_every_parked_call_is_stamped_from_the_monotonic_clock`).
+Nothing in this record is left unbuilt ·
 **Affects:** step 6 onwards — the inbox has been ordered wrong since it shipped
 
 `_needs_you` (`store.py`) builds one list across all three obligation kinds and

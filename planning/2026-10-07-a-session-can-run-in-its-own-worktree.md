@@ -3,7 +3,8 @@
 **Dated:** 2026-10-07 · **Status:** scope for work not started; eight operator decisions, the
 rest recommendation or open — nothing built except the probe script and, from 2026-10-10,
 the operator's bootstrap script (D6), and from 2026-10-15 sequence step 2 (O1 and O4 answered
-by the 2026-10-15 UI-rework record) · **Found by:** operator
+by the 2026-10-15 UI-rework record), and from 2026-11-20 sequence step 3 as D6's fixed notice
+only, without the (R) derivation (see step 3) · **Found by:** operator
 request — "multiple sessions/agent-teams can work independently on different features that could
 normally be merged via normal git PRs" · **Sibling:**
 [`2026-10-07-a-session-can-continue-under-a-different-mode.md`](2026-10-07-a-session-can-continue-under-a-different-mode.md),
@@ -646,6 +647,29 @@ Per D8, operator-initiated only.
 2. Detection, the launcher control, creation and placement. **Built 2026-10-15**, on
    W1-W7 of [`2026-10-15-ui-rework.md`](2026-10-15-ui-rework.md); see "Step 2 as built" below.
 3. The missing-paths notice.
+
+   **Built 2026-11-20 as a fixed text (board task wt-1, in the working tree, not yet committed
+   at the time of this note).** `ui/launcher.WORKTREE_UNSET`, with `WORKTREE_UNSET_HELP` behind
+   it, says that git carries none of the main checkout's git-ignored files (a virtualenv, local
+   config) into a linked worktree, so it may need setting up before tests or builds run. It shows
+   in two places. `worktree_notices` puts it in New Task as a QUIET line for a `NewWorktree` plan,
+   between "runs in a new worktree at" and the uncommitted-changes warning; a `WorktreeHeld` plan
+   gets none. `ui/session_details._setup_row` puts it in the Details view as a "setting up" row
+   after "git layout". It names no command, reads nothing in the project, and never checks whether
+   setup was done.
+
+   The Details row shows for every `LinkedWorktree`, not only worktrees the launcher made.
+   Nothing records which ones it made (`from_record` drops `LaunchSpec.worktree`), so the operator's
+   own worktrees, including ones `scripts/worktree.py` set up, show it too. The wording ("may
+   need") is true of any linked worktree.
+
+   D6's **(R) derivation** (list the ignored paths present in the launching checkout and absent
+   from the worktree) **was not built.** On 2026-11-20 the operator (`dq-61b8d2b311ef`, quoted in
+   [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md)
+   E4) ruled: "pptmstr still guesses nothing." The inventory's reading is that the fixed notice
+   "holds under every reading" of that ruling. The derivation does not: listing what is missing
+   means pptmstr reads the project to say what setup it lacks. That reading is the builders'. The
+   operator has not ruled on the derivation by name, so it stays unbuilt and (R).
 4. The end-of-session summary and the ref sensor.
 5. Removal.
 

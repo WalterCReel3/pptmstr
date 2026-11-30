@@ -1,6 +1,14 @@
 # A research phase that does not park on every orienting call
 
-**Dated:** 2026-08-11 · **Status:** proposed, not built · **Found by:** dogfooding
+**Dated:** 2026-08-11 · **Status:** the mechanism is built and this record's `RESEARCH` preset is not, by
+decision. Built in `ac60013` (merged as PR #15, `5f33e9f`): §1's `Policy` as a parameter of
+`classify` (now `gate/policy.py`, `gate/classify.py`), §5's policy on the session with a launcher
+choice, §2(b)'s whole-command Bash allowlist as `shellscan.py`, and §3's explicit operator revoke
+(`AgentSession.revoke_policy`). Not built, each declined in writing by
+[`2026-09-17-a-research-policy-reduces-the-orienting-burst.md`](2026-09-17-a-research-policy-reduces-the-orienting-burst.md):
+the shipped rung is the egress-denied `PERMISSIVE`, so `WebFetch` and `WebSearch` still park
+(its first amendment); §3's automatic revoke was removed (its 2026-09-21 amendment); §4's
+non-inheritance was reversed for `PERMISSIVE` in `0ca926d` (its 2026-09-24 amendment) · **Found by:** dogfooding
 
 ## What was observed
 

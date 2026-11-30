@@ -1,7 +1,18 @@
 # Two leads in one window share a channel
 
-**Dated:** 2026-10-17 · **Status:** scope for work not started; nothing boarded. The operator:
-"write up this planning but do not board anything. I'm going to start a new session for this."
+**Dated:** 2026-10-17 · **Status:** the channel is built and the deliverables exchange is not. Built in PR #23
+(`b72a48a`), checked in the tree: Session ▸ Link leads, `send_to_peer` / `read_peer_messages`,
+the link log (`pptmstr/channels/`), channel decisions readable by both leads
+(`Snapshot.decisions_readable_by`), and the unanswered-question row (`PeerQuestionUnanswered`,
+`Settings.peer_answer_age_s`). The rest of Decided 1–13 is recorded built by
+`2026-11-06-refactor-graph/planning-status.csv` and was not re-checked here. Not built: proposal item 1's other half, naming an existing session
+in the launcher (B7 of `2026-11-20-the-coordinator-retrospective-against-the-tree.md`), and the
+deliverables exchange (`publish` / `read_deliverable`; no such tool is in `pptmstr/`), which
+`2026-11-20-a-provider-publishes-its-contract.md` takes up as a design, not built and not decided
+by the operator. Decided 6 and 9 are
+partly superseded by `2026-11-20-a-link-owns-its-conversation.md`; the notes are inline. When
+written, the operator said: "write up this planning but do not board anything. I'm going to start
+a new session for this."
 · **Builds on:** [`2026-10-12-wiring-the-inter-team-record.md`](2026-10-12-wiring-the-inter-team-record.md)
 (the request channel left unbuilt, decision 4 on delivery) and
 [`2026-10-16-an-answer-wakes-its-asker.md`](2026-10-16-an-answer-wakes-its-asker.md) (the wake path).
@@ -162,6 +173,10 @@ with or without the channel.
 6. **A held message is safe on disk and is delivered when its *sender's* session resumes**
    (operator, 2026-10-17: "The rx'er has no responsibility to the sender"). This is what the tree
    already does (`r5_probe_a.py`, run).
+   - **Superseded 2026-11-20** for where a message is stored and when it is visible: the link owns
+     its conversation, and mail is visible whichever side resumes
+     ([`2026-11-20-a-link-owns-its-conversation.md`](2026-11-20-a-link-owns-its-conversation.md),
+     D1, D3). That the recipient has no responsibility to the sender stands.
    - A message is filed in the sender's log.
    - Resuming the sender brings it back into the store, delivered or waiting, whether or not the
      recipient is running at that moment. Once the recipient is running, the message is in its
@@ -319,7 +334,9 @@ with or without the channel.
      (run, Q5 C). Full account: [`q5-link-home.md`](2026-10-17-sqlite-inspection/q5-link-home.md).
    - **Rules that come with it:**
      - linking requires both members running and recording, and unlinking is allowed whenever the
-       link is visible;
+       link is visible (the recording half is superseded 2026-11-20:
+       [`2026-11-20-a-link-owns-its-conversation.md`](2026-11-20-a-link-owns-its-conversation.md),
+       R1);
      - unlinking closes a channel and doesn't delete it;
      - a channel name can't be renamed, because the name is its directory;
      - peer messages are never pushed when a session comes up, only read

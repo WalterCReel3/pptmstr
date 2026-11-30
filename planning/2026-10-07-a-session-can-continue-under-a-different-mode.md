@@ -353,6 +353,72 @@ the `rc=0` on that step is `git status`'s, not `git add`'s; the unsandboxed host
 error). The cause — non-regular stubs the sandbox places in cwd — is inferred from the `??`
 listing, not established.
 
+**R5 as built (2026-11-20, tasks sb-1 and sb-2; see
+[`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md)
+item D4).** A resumed or continued session whose policy, containment or write region differs from
+its last run is sent a notice before its opening text, and a running session is sent one when the
+operator changes its policy live. Each opens with "This message is from pptmstr, not from the
+operator." and is sent as a wake, not as an operator message. Known gaps, not built:
+- **Denied paths are not compared.** The sandbox's denied paths come from the build
+  (`gate.sandbox.containment_settings`) and are not recorded in the session file, so a session
+  resumed under a build with different denials (e.g. gate-1's `channels/`) is not told.
+- **A notice queued behind a running turn** is sent with `client.query` mid-turn. The SDK documents
+  that as supported; what the CLI does with it has not been watched (sb-3 measures only the
+  notice-then-opening case at connect).
+
+*2026-11-22, sb-4: the case at connect was measured, and changed.* sb-3's probe ran
+(cmd-20261120T212908Z-3047b53297ee, CLI 2.1.300) with the notice and the opening sent back to
+back. The resumed session's CLI transcript
+(`~/.claude/projects/-tmp-pptmstr-notice-probe-qy5zskxa/60fe3c15-….jsonl`, read only) shows the
+following. Both prompts were enqueued 2 ms apart (23:39:06.495Z and .497Z) and dequeued together
+(.808Z). The CLI recorded them as **one** user entry: the notice's text, a newline, then the
+opening's, with `promptIndex` 0. That entry is the parent of the one assistant reply, "BANANA", the
+opening's canary. So the notice did reach the model, in the same input as the opening. But the
+entry opens with "This message is from pptmstr, not from the operator.", and the metrics rule
+([`2026-11-20-what-a-coordinated-run-measures.md`](2026-11-20-what-a-coordinated-run-measures.md))
+counts such an entry as pptmstr's, so it read the operator's opening as pptmstr's. The request
+record (`api-request`) holds digests only, so the model's input was read off the entry it
+answered, not off the request.
+
+**As built now:** at connect the opening is held until the notice's turn has a result, and is then
+sent as its own query (`driver.AgentSession.run`). That gives two turns and two entries, the
+notice's first, and the operator's text is never in an entry that opens with pptmstr's sentence.
+Of the three options weighed, this is the one the measurement supports:
+- Two queries back to back is what merged.
+- Folding the notice into the opening, behind a separator, needs the metrics rule taught to split
+  an entry, and an entry that opens with pptmstr's sentence would still carry the operator's
+  words.
+The cost is one model turn spent on the notice alone before the operator's text, and an opening
+that waits on it. If the notice's turn parks a tool call, the opening waits for the operator. If
+the stream ends inside that turn, no opening is sent. A session sent no notice is unchanged: its
+opening goes at once.
+
+Not changed, and still unwatched: a live notice (`_tell_policy`) or a connect-time move told just
+after the opening can be queued beside an operator prompt and merged the same way.
+
+*2026-11-22, sb-5/sb-6: the probe again, on the outbox build.* sb-5 moved the hold above into one
+place, `driver.Outbox`, which every prompt into a session goes through: a prompt of one author is
+not handed over while one of the other's may still be waiting in the CLI's queue. sb-3's probe
+(`scripts/verify_notice_then_opening.py`) ran against that build as operator command
+cmd-20261122T161825Z-596e926ff383. As lead read its output (relayed, not re-read here), it exited 0
+with the verdict **TWO-TURNS-IN-ORDER**: notice
+answered first, opening second, both clean. The log shows "operator prompt held until the CLI's
+queue is clear", turn 1 answering the notice, and turn 2 answering only the opening's canary. The
+run before sb-4 had printed MERGED. This covers the resume-notice path at connect only. The
+mid-run notice (`_tell_policy`, the scenario sb-5 fixed) has had no real-CLI probe; only the fake
+client in `tests/test_driver.py` covers it.
+- The probe's turn summary prints turn 2's text as "BANANA BANANA" while the stream shows one
+  BANANA. That is the probe's own join, not the CLI's: `Turn.text()` joins the assistant text
+  blocks and the result's `result` text, which carries the turn's final text again (read in the
+  script, not measured). It does not change
+  the verdict, which only asks which turn holds the canary.
+- sb-6: a held operator message is noted as sent (`app._send`: `last_sent`, `fleetsync.sent`)
+  only when the outbox hands it to the CLI (`AgentSession.send`'s `on_handed`, answering
+  `driver.Sent.HELD` until then), and never if the run ends while it waits.
+- **O1 shows through it.** The picker resumes in the launcher's cwd field rather than the recorded
+  cwd (O1 above), so a contained resume into a different directory is told its write region moved.
+  That is true, and it is a visible symptom of O1.
+
 Open, and R5 does not answer them:
 
 - The resume path already has a first message: `spec.task` is "sent to it as the next message"

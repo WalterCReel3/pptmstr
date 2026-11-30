@@ -62,9 +62,23 @@ decision made away from the session that benefits from it.
 
 Worth stating because the two look alike and are not. An admitted connector's tools
 arrive as `mcp__<server>__<name>`, which reaches `approval.classify`'s **fail-closed
-fallthrough**. They park in front of the operator at every policy, `AUTONOMOUS` included,
-and no rung widens that. What admission changes is whether the tool is *reachable*, not
-whether it is *gated*.
+fallthrough**. ~~They park in front of the operator at every policy, `AUTONOMOUS` included,
+and no rung widens that.~~ *(Superseded 2026-11-20; see the note below.)* What admission
+changes is whether the tool is *reachable*, not whether it is *gated*.
+
+**Correction, 2026-11-20.** The struck sentence was not what the code did. An admitted
+connector's call is gated at every policy and no rung auto-approves it, but under
+`AUTONOMOUS` it is **refused, not parked**: `classify` answers `REQUIRE_APPROVAL`
+(`gate/classify.py`, the final fallthrough), and `AgentSession`'s gate then denies it through
+`_no_reviewer_reason` (`driver.py`) with "needs approval and this session is running
+unattended by choice" before `_park` is reached, per
+[2026-09-03-a-dangerously-autonomous-mode.md](2026-09-03-a-dangerously-autonomous-mode.md) §12
+("a call that still needs approval is denied with a reason rather than parked at a human who
+is not there"). The same function also refuses it in a headless session with no operator
+attached. It parks only where an operator is attached and the policy is not `AUTONOMOUS`.
+The operator ruled on 2026-11-20 (dq-9db2baeaa1e5), asked whether such a call in an
+unattended session should be refused or wait: "Keep refusing. That's the point of "hands"
+with coordinator linkages."
 
 ## 5. A live SDK gap, recorded so the workaround can be removed
 
