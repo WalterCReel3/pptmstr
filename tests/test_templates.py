@@ -1180,9 +1180,9 @@ and they may edit it there first. Nothing but the operator's approve
 starts a session: who asked for it, a ruling the brief quotes and an
 earlier approval make no request pre-approved, and a batch approve never
 sends a request. The new session may be asked for at any rung, `autonomous`
-included: a rung above your own is always contained, and so is every
-session you ask for while you are contained. A step its sandbox denies goes
-to a lead over its link, or to the operator as a command request. It has
+included. Like every session, it is contained when its rung is
+`autonomous` and at no other, whatever your own is. A step its sandbox denies
+goes to a lead over its link, or to the operator as a command request. It has
 no grants and may run no more sub-agents than you may. Its worktree starts
 from the checkout's HEAD as it was when you asked, and a commit made while
 the request waits refuses the launch. A session started from a request
@@ -1255,6 +1255,8 @@ check in: say so in your result, with its id.
 a task counts on a commit, docker or the network, read the target repository's
 committed `.claude/settings.json`: a rule under `permissions.ask` or
 `permissions.deny` that matches is a refusal here, where the CLI asks nobody.
+The row of a `request_session` lists those rules to the operator before they
+approve it; you do not see that row, so read them yourself.
 
 **Pass on a rule with a way to keep it.** A rule against commits in business
 hours is kept by waiting until after hours and committing with real
@@ -1271,10 +1273,14 @@ that session may be stuck.
 
 **A refusal's text says which layer refused:**
 - `[pptmstr gate]` at its start: pptmstr's gate; its reason is below the line.
+  `protected path:` there is a Write, Edit, MultiEdit or NotebookEdit
+  under your `.claude/`, which the CLI would refuse anyway: the operator edits
+  that file, so say what it should hold and carry on.
 - `don't ask mode`: the CLI's own check, which would have asked and which
-  pptmstr runs asking nobody. A project `permissions.ask` rule and a write
-  under `.claude/` both read this way: check the committed settings for the
-  first; the second is the operator's to edit.
+  pptmstr runs asking nobody. A project `permissions.ask` rule reads this way,
+  and so does a write to a path the CLI protects that the gate does not, such
+  as `.git/hooks`, `.git/config` or `.mcp.json`: check the committed settings
+  for the first; the second is the operator's to edit.
 
 **A repository you made has no git identity.** Before committing in it, run
 `git config user.email`. If it prints nothing, read `user.name` and
@@ -2627,8 +2633,8 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
         "make no request pre-approved",
         "a batch approve never sends a request",
         "may be asked for at any rung, autonomous included",
-        "a rung above your own is always contained",
-        "every session you ask for while you are contained",
+        "Like every session, it is contained when its rung is autonomous and at no "
+        "other, whatever your own is.",
         "to a lead over its link, or to the operator as a command request",
         "It has no grants",
         "no more sub-agents than you may",
@@ -3264,7 +3270,9 @@ _PRACTICE_SAID = (
     # D1
     "Before a brief or a task counts on a commit, docker or the network, read the target "
     "repository's committed .claude/settings.json: a rule under permissions.ask or "
-    "permissions.deny that matches is a refusal here, where the CLI asks nobody.",
+    "permissions.deny that matches is a refusal here, where the CLI asks nobody. The row "
+    "of a request_session lists those rules to the operator before they approve it; you "
+    "do not see that row, so read them yourself.",
     # D2, the brief's own example
     "A rule against commits in business hours is kept by waiting until after hours and "
     "committing with real timestamps; say that much whenever you hand a rule on.",
@@ -3277,9 +3285,12 @@ _PRACTICE_SAID = (
     "answer, tell the operator that session may be stuck.",
     # D5
     "[pptmstr gate] at its start: pptmstr's gate",
+    "protected path: there is a Write, Edit, MultiEdit or NotebookEdit under your "
+    ".claude/, which the CLI would refuse anyway: the operator edits that file",
     "don't ask mode: the CLI's own check, which would have asked and which pptmstr runs "
-    "asking nobody. A project permissions.ask rule and a write under .claude/ both read "
-    "this way",
+    "asking nobody. A project permissions.ask rule reads this way, and so does a write to "
+    "a path the CLI protects that the gate does not, such as .git/hooks, .git/config or "
+    ".mcp.json",
     # C4
     "Before committing in it, run git config user.email. If it prints nothing, read "
     "user.name and user.email from a repository the operator already commits in and "
@@ -3345,6 +3356,26 @@ def test_the_gate_refusal_mark_is_how_the_gate_starts_every_refusal() -> None:
     denied = driver._deny("Write", "because")
     reason = denied["hookSpecificOutput"]["permissionDecisionReason"]  # type: ignore[typeddict-item]
     assert reason.startswith(templates.GATE_REFUSAL_MARK)
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+def test_the_claude_dir_mark_starts_the_gates_reason_for_each_write_tool_it_names(
+    tool: str, tmp_path: Path
+) -> None:
+    """
+    The briefing says a write tool's target under ``.claude/`` reads as the gate's,
+    with ``CLAUDE_DIR_REFUSAL_MARK`` below the line, and that the other protected
+    paths it names are left to the CLI (``don't ask mode``). Both halves are held
+    to ``gate.classify.claude_dir_written`` here.
+    """
+    from pptmstr.gate.classify import claude_dir_written
+
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    target = str(tmp_path / ".claude" / "settings.json")
+    reason = claude_dir_written(tool, {key: target}, cwd=str(tmp_path))
+    assert reason is not None and reason.startswith(templates.CLAUDE_DIR_REFUSAL_MARK + " ")
+    for other in (".git/hooks/pre-commit", ".git/config", ".mcp.json"):
+        assert claude_dir_written(tool, {key: str(tmp_path / other)}, cwd=str(tmp_path)) is None
 
 
 def test_the_cli_is_run_asking_nobody_as_the_briefing_says() -> None:

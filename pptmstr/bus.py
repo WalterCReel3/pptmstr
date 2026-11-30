@@ -4842,8 +4842,8 @@ REQUEST_SESSION = Tool(
     "batch approve never sends it, and where nobody attends it is refused at once. On "
     "approval pptmstr makes the worktree and starts the session, and the reply says "
     "what came of it: the session's id, or why none was started. The new session may run "
-    "under any rung, autonomous included; one above your own rung, or any that needs it, "
-    "is contained, as is every one you request while contained. It has no grants, and a "
+    "under any rung, autonomous included, and like every session it is contained exactly "
+    "when its rung is autonomous, whatever yours is. It has no grants, and a "
     "session running autonomous cannot request one. The operator approving is the only "
     "thing that starts one. When a request "
     "is refused, say in your result what session you asked for, its branch, its task "
@@ -4890,7 +4890,8 @@ REQUEST_SESSION = Tool(
                 "type": "string",
                 "description": (
                     "The rung the session runs under: strict (the default), permissive "
-                    "or autonomous. One above your own is started contained."
+                    "or autonomous. Autonomous, and only autonomous, is started "
+                    "contained."
                 ),
             },
             "links": {
@@ -4903,9 +4904,10 @@ REQUEST_SESSION = Tool(
                     "Who the new session is linked to, each as the name of one of "
                     f"your own live links (its peer is linked), or {launchrequest.SELF} "
                     "for yourself. Omit it for one link to you; [] for none. Asking "
-                    "with a brief another lead sent you, name your link to that lead, "
-                    f"and {launchrequest.SELF} too if you want a link: omitted, the "
-                    "session is linked to you and not to the brief's author. pptmstr "
+                    "with a brief another lead sent you, name your link to that lead "
+                    f"and no other, adding {launchrequest.SELF} only when that lead or "
+                    "the operator asks for a link to you: omitted, the session is "
+                    "linked to you and not to the brief's author. pptmstr "
                     "names each link; the operator may add others on the row."
                 ),
             },

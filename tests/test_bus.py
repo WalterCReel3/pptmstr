@@ -8098,8 +8098,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "19f4fdbdaf775ec7e3a620aa77182c0723c9a1c0babbf59747b84e5abdaf9cb4",
-    True: "37c33542149968bcecf3e6a63eefc539413de01815eaa590952428781a4fff56",
+    False: "acd41f9bdaae98662022730e5beff480fd0b2cefcba533f981ed1b589337482e",
+    True: "5ef53bf1db1f22de3c145c6606625e84df33385672c38cc497fe5a0c1deaad81",
 }
 
 
@@ -10677,7 +10677,12 @@ def test_request_sessions_description_offers_only_what_its_refusals_allow() -> N
     (tool,) = [spec for spec in TOOLS if spec.name == "request_session"]
     policy = tool.schema["properties"]["policy"]["description"]
     assert "strict (the default), permissive or autonomous" in policy
-    assert "One above your own is started contained" in policy
+    assert "Autonomous, and only autonomous, is started contained." in policy
+    links = " ".join(tool.schema["properties"]["links"]["description"].split())
+    assert (
+        f"name your link to that lead and no other, adding {launchrequest.SELF} only when "
+        "that lead or the operator asks for a link to you"
+    ) in links
     for said in (
         "a session started from a request may not",
         "it asks the session that requested it, over its link",
@@ -10685,7 +10690,8 @@ def test_request_sessions_description_offers_only_what_its_refusals_allow() -> N
         "in another repository",
         "the size of a lead's work",
         "may run under any rung, autonomous included",
-        "one above your own rung, or any that needs it, is contained",
+        "like every session it is contained exactly when its rung is autonomous, whatever "
+        "yours is",
         "a session running autonomous cannot request one",
         "The operator approving is the only thing that starts one",
         "its branch, its task and why",

@@ -1288,13 +1288,15 @@ def _session_request_lines(
     told not to call it and what to put in its result instead, in the refusal's
     own words, and that a lead on its links whose session is attended can ask
     for it (S14). Briefing it how to ask would cost turns on a call that cannot
-    succeed. Any lead that may ask is told the rung rule as built (S19): any
-    rung, contained above the requester's.
+    succeed. Any lead that may ask is told the rung rule as built (S19,
+    ``launchrequest.contained``): any rung, contained exactly when that rung is
+    ``AUTONOMOUS``, whatever the requester's rung or containment.
 
-    **``contained`` changes a sentence of the requested half**: where the
-    requested session has a sandbox, a step it denies is asked of a lead over
-    the link or of the operator with ``request_command``, which only a
-    contained session's server holds.
+    **``contained`` changes a sentence of the requested half**: it is this
+    session's own containment, not its requester's, so where this requested
+    session has a sandbox (it runs ``AUTONOMOUS``), a step it denies is asked
+    of a lead over the link or of the operator with ``request_command``, which
+    only a contained session's server holds.
 
     **What every lead that may ask is told besides** (brief B, `c-f9b953dcd735`,
     and the operator's direction 2, `c-561dba70981d`, both relayed): to check
@@ -1367,9 +1369,9 @@ def _session_request_lines(
                 "starts a session: who asked for it, a ruling the brief quotes and an",
                 "earlier approval make no request pre-approved, and a batch approve never",
                 "sends a request. The new session may be asked for at any rung, `autonomous`",
-                "included: a rung above your own is always contained, and so is every",
-                "session you ask for while you are contained. A step its sandbox denies goes",
-                "to a lead over its link, or to the operator as a command request. It has",
+                "included. Like every session, it is contained when its rung is",
+                "`autonomous` and at no other, whatever your own is. A step its sandbox denies",
+                "goes to a lead over its link, or to the operator as a command request. It has",
                 "no grants and may run no more sub-agents than you may. Its worktree starts",
                 "from the checkout's HEAD as it was when you asked, and a commit made while",
                 "the request waits refuses the launch. A session started from a request",
@@ -1488,6 +1490,11 @@ PRACTICE_HEADING = "## Before you promise, pass on or ask"
 # not (tests/test_layers.py). tests/test_templates.py holds the two equal.
 GATE_REFUSAL_MARK = "[pptmstr gate]"
 
+# The start of the gate's reason for a write tool's target under the session's
+# ``.claude`` (``gate.classify.claude_dir_written``), spelled out for the same
+# reason; tests/test_templates.py holds it to that function's text.
+CLAUDE_DIR_REFUSAL_MARK = "protected path:"
+
 
 def _practice_lines(contained: bool) -> list[str]:
     """
@@ -1496,16 +1503,27 @@ def _practice_lines(contained: bool) -> list[str]:
     relayed). Said to every team lead and to a requested solo lead, and to no
     worker and no ordinary solo lead (``lead_briefing``).
 
-    **The refusal layers are told by their text, and three share one.** pptmstr
+    **The refusal layers are told by their text, and two share one.** pptmstr
     launches every session with ``permission_mode="dontAsk"`` (``driver``), so
     whatever the CLI would have asked about is refused in its words: a project's
-    committed ``permissions.ask`` rule and a write under ``.claude/`` both arrive
-    as "don't ask mode" (the brief's evidence log, run; ``driver``'s measured
-    note on protected writes). The briefing says so rather than inventing a
-    difference the text does not carry, and names where to look to tell them
-    apart. The sandbox's bullet is said only where there is a sandbox: its
-    "Read-only file system" for a write and ``<sandbox_violations>`` for a host
-    are the planning/2026-09-03 §Q2 measurements.
+    committed ``permissions.ask`` rule and a write to a path the CLI protects
+    both arrive as "don't ask mode" (the brief's evidence log, relayed;
+    ``driver._write_region``'s note, measured once for ``Write`` to
+    ``.git/hooks``, ``.git/config``, ``.mcp.json`` and ``.claude/``). The
+    briefing says so rather than inventing a difference the text does not carry,
+    and names where to look to tell them apart. A write tool's target under the
+    session's own ``.claude`` is the exception: the gate refuses it first
+    (``gate.classify.claude_dir_written``), so it reads as the gate's, with
+    ``CLAUDE_DIR_REFUSAL_MARK`` below the line. The CLI's own exceptions there
+    (worktrees, sub-agent memory and the rest) are not refused, and are not
+    listed: a lead told the rule and not its exceptions errs toward asking. The
+    sandbox's bullet is said only where there is a sandbox: its "Read-only file
+    system" for a write and ``<sandbox_violations>`` for a host are the
+    planning/2026-09-03 §Q2 measurements.
+
+    **The ``request_session`` row lists a project's ask and deny rules**
+    (``ui.inbox.project_rules_said``), to the operator; the lead never sees
+    it, so it is told to read them itself.
 
     **The git identity is passed with ``-c``, not written.** A repository an agent
     makes has none (C4, run), and setting one writes a git config. The sandbox
@@ -1532,6 +1550,8 @@ def _practice_lines(contained: bool) -> list[str]:
         "a task counts on a commit, docker or the network, read the target repository's",
         "committed `.claude/settings.json`: a rule under `permissions.ask` or",
         "`permissions.deny` that matches is a refusal here, where the CLI asks nobody.",
+        "The row of a `request_session` lists those rules to the operator before they",
+        "approve it; you do not see that row, so read them yourself.",
         "",
         "**Pass on a rule with a way to keep it.** A rule against commits in business",
         "hours is kept by waiting until after hours and committing with real",
@@ -1548,11 +1568,15 @@ def _practice_lines(contained: bool) -> list[str]:
         "",
         "**A refusal's text says which layer refused:**",
         f"- `{GATE_REFUSAL_MARK}` at its start: pptmstr's gate; its reason is below the line.",
+        f"  `{CLAUDE_DIR_REFUSAL_MARK}` there is a Write, Edit, MultiEdit or NotebookEdit",
+        "  under your `.claude/`, which the CLI would refuse anyway: the operator edits",
+        "  that file, so say what it should hold and carry on.",
         *sandbox,
         "- `don't ask mode`: the CLI's own check, which would have asked and which",
-        "  pptmstr runs asking nobody. A project `permissions.ask` rule and a write",
-        "  under `.claude/` both read this way: check the committed settings for the",
-        "  first; the second is the operator's to edit.",
+        "  pptmstr runs asking nobody. A project `permissions.ask` rule reads this way,",
+        "  and so does a write to a path the CLI protects that the gate does not, such",
+        "  as `.git/hooks`, `.git/config` or `.mcp.json`: check the committed settings",
+        "  for the first; the second is the operator's to edit.",
         "",
         "**A repository you made has no git identity.** Before committing in it, run",
         "`git config user.email`. If it prints nothing, read `user.name` and",
