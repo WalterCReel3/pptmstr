@@ -105,23 +105,30 @@ NO_TASK = "(task not recorded)"
 NO_MODEL = "its session file records no model, so there is nothing to fork it on"
 
 
-def narrow_note(policy: Policy | None) -> str | None:
+def narrow_note(
+    policy: Policy | None, root: AgentRecord | None = None, snap: Snapshot | None = None
+) -> str | None:
     """
     What "narrow to strict" does to a session answering with ``policy``, or None
     where the control is not drawn.
 
-    **The card menu's sentence for the same move, by asking for that row**
+    **The card menu's account of the same move, by asking for that row**
     (``gate_menu.rows``), so the two controls cannot come to describe one lever
-    differently. It ends on the part a button's label cannot carry: the agent's
-    briefing goes on describing the rung it started under. Whether the process
-    is contained is not asked, because no narrowing depends on it.
+    differently: the gate narrows at once, the session restarts under the
+    lowest level, and what that ends and does to the sandbox. ``root`` is the
+    session's record, read for whether its process is sandboxed
+    (``AgentRecord.contained``), and with ``snap`` for what the restart would
+    end (``session_menu.restart_ends``); without them the note names what it
+    may end without counting it.
     """
     lowest = tuple(Policy)[0]
     if policy is None or policy is lowest:
         return None
+    contained = root is not None and root.contained is True
+    ends = None if root is None else session_menu.restart_ends(root, snap)
     return next(
         row.consequence
-        for row in gate_menu.rows(policy, False, True, adds=gate_adds)
+        for row in gate_menu.rows(policy, contained, True, adds=gate_adds, ends=ends)
         if row.rung is lowest
     )
 
@@ -619,7 +626,7 @@ def draw(
             actions.revoke_policy(session)
 
     _small()
-    note = narrow_note(policy)
+    note = narrow_note(policy, root, snap)
     if note is not None:
         imgui.push_text_wrap_pos(0.0)
         imgui.text_colored(P.text_dim.vec4, note)

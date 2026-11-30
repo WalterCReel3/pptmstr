@@ -7,15 +7,16 @@ failure row in NEEDS YOU. For those it is handed the same callables those surfac
 are (``Actions``), so an item here and the button it stands for cannot come to do
 different things. Resume opens the resume form (``ui/resume_form``), which is reached
 from here. Five more levers are the menu's own, and no other surface has them: taking
-an ended session off the fleet, moving a running session's gate to a rung other than
-the lowest, resuming under a chosen rung, linking a lead to another (which opens the
+an ended session off the fleet, restarting a running session at a level other than
+the lowest, resuming under a chosen level, linking a lead to another (which opens the
 link form, ``ui/link_form``) and closing a link it is in. Each of those is an optional
 callable, and an item whose callable was not supplied is greyed and says so.
 
-**The Gate rows are** ``gate_menu.rows``, **and nothing here decides what a rung
-does.** That table is held against a real ``AgentSession``: a row it calls a live move
-is one the driver accepts, and a row it calls a resume is one the driver would refuse.
-This module turns each row into a line and adds nothing to the question.
+**The Gate rows are** ``gate_menu.rows``, **and nothing here decides what a level
+does.** Every row on a running session restarts it (``app._restart_as``). This module
+counts what a restart would end (``restart_ends``), turns each row into a line, and
+decides one thing more: which rows ask first. The narrowing to the lowest level is
+the brake and asks nothing; every other restart asks.
 
 **A menu is labels.** A line is an item's name, and for one that cannot act a few
 words of why (``Reason.words``). No sentence is drawn under a line and there is no
@@ -526,19 +527,37 @@ def _gate(rec: AgentRecord, policy: Policy | None, facts: Facts, *, live: bool) 
         here = granted
     # ``contained`` is not read for a session that is not running: its next
     # process has not been started with anything yet.
-    for row in gate_menu.rows(here, facts.contained is True, live, adds=gate_adds):
-        out.append(_gate_entry(row, facts, live=live))
+    ends = restart_ends(rec, facts.snap) if live else None
+    for row in gate_menu.rows(here, facts.contained is True, live, adds=gate_adds, ends=ends):
+        out.append(_gate_entry(row, facts))
     if live and facts.contained is None:
         out.append(Line(CONTAINMENT_NOT_KNOWN))
     return out
 
 
-def _gate_entry(row: gate_menu.Row, facts: Facts, *, live: bool) -> Entry:
+def restart_ends(rec: AgentRecord, snap: Snapshot | None) -> gate_menu.Ends | None:
+    """
+    What a restart of ``rec``'s session would end, read off ``snap``: whether a
+    turn is under way (``mid_turn``), the approvals parked on the root and on
+    every sub-agent, and the sub-agents that have not ended. None without a
+    snapshot, since the sub-agents are only in one.
+    """
+    if snap is None:
+        return None
+    subs = snap.subagents_of(rec.node_id)
+    return gate_menu.Ends(
+        turn=mid_turn(rec),
+        parked=len(rec.pending) + sum(len(sub.pending) for sub in subs),
+        workers=sum(1 for sub in subs if not sub.state.is_terminal),
+    )
+
+
+def _gate_entry(row: gate_menu.Row, facts: Facts) -> Entry:
     kind = row.kind
     match kind:
         case gate_menu.Kind.CURRENT:
             return Line(row.short, row.consequence)
-        case gate_menu.Kind.NARROW_LIVE | gate_menu.Kind.WIDEN_LIVE:
+        case gate_menu.Kind.RESTART:
             action = Action.SET_GATE
             wired = row.rung is _REVOKED_TO or action in facts.wired
         case gate_menu.Kind.CONTINUE_AS:
@@ -546,14 +565,15 @@ def _gate_entry(row: gate_menu.Row, facts: Facts, *, live: bool) -> Entry:
             wired = action in facts.wired
         case _:
             assert_never(kind)
-    # A move that releases something on a running session takes a second step,
-    # and so does one that ends its run: the menu line is a rung's name, and the
-    # question is where what the move does is said. A narrowing never asks: it
-    # releases nothing. Nor does a resume of a session that has ended: the row
-    # opens the resume form, which shows the rung and starts nothing until its
-    # own button is pressed, and a question in front of that form would be a
-    # confirmation of a confirmation.
-    asks = kind is gate_menu.Kind.WIDEN_LIVE or (kind is gate_menu.Kind.CONTINUE_AS and live)
+    # Every restart ends work, so it takes a second step: the menu line is a
+    # level's name, and the question is where what the move ends is said. The
+    # one exception is the narrowing to the lowest level, which is the brake,
+    # and a question in front of a brake is latency (R4c). A resume of a
+    # session that has ended does not ask either: the row opens the resume
+    # form, which shows the level and starts nothing until its own button is
+    # pressed, and a question in front of that form would be a confirmation of
+    # a confirmation.
+    asks = kind is gate_menu.Kind.RESTART and row.rung is not _REVOKED_TO
     return Item(
         action,
         row.short,
@@ -901,10 +921,10 @@ class Actions:
     supplied, and its items are greyed with ``NOT_WIRED``. ``detach`` takes the
     session off the fleet. ``resume_as`` opens the resume form for the record's
     session under a rung, and starts nothing; ``resume`` opens the same form
-    under the lowest. ``set_policy`` moves a running
-    session's gate to a rung: it is called outside every ImGui begin/end pair,
-    and it is where a refusal by the driver is caught and shown --
-    ``AgentSession.set_policy`` raises, and nothing here catches. ``link``
+    under the lowest. ``set_policy`` restarts a running
+    session at a level (``app._restart_as``): it is called outside every ImGui
+    begin/end pair, and it is where a refused restart is said -- nothing here
+    catches. ``revoke_policy`` is the same restart at the lowest level. ``link``
     opens the link form for the record's session, and links nothing.
     ``close_channel`` closes a link by its id, and is where a close that cannot
     be written is said. ``pause_link`` opens the pause form for a link by its
@@ -956,6 +976,11 @@ class GateAsk:
     chosen. ``live`` is whether the session was running then; a question asked
     of a session that has since ended, or started, is about a row that is no
     longer in its menu.
+
+    ``now`` and ``contained`` are the level and sandbox the row was measured
+    from, kept so the sentence of a restart can be built again on each frame
+    with what it would end by then (``gate_ask_sentence``); None for a row that
+    restarts nothing.
     """
 
     node: NodeId
@@ -964,6 +989,8 @@ class GateAsk:
     label: str
     consequence: str
     live: bool
+    now: Policy | None = None
+    contained: bool = False
 
 
 @dataclass
@@ -1081,6 +1108,8 @@ def choose(
                     item.question,
                     item.sentence,
                     not rec.state.is_terminal,
+                    now=policy if action is Action.SET_GATE else None,
+                    contained=facts.contained is True,
                 )
                 state.gating_frames = 0
             else:
@@ -1155,6 +1184,27 @@ def gate_ask_stands(ask: GateAsk, rec: AgentRecord | None) -> bool:
     session is there, and is running or not as it was when the row was chosen.
     """
     return rec is not None and rec.state.is_terminal is not ask.live
+
+
+def gate_ask_sentence(ask: GateAsk, rec: AgentRecord, snap: Snapshot) -> str:
+    """
+    The one sentence a Gate row's question shows, on this frame.
+
+    For a restart it is built again from ``snap``, because what it names --
+    the turn, the approvals waiting, the workers -- can change while the
+    question is up, and a count from the frame it was chosen on would be a
+    count of something else by the time Enter is pressed. Anything else is the
+    sentence the row was chosen with.
+    """
+    if ask.now is None:
+        return ask.consequence
+    rows = gate_menu.rows(
+        ask.now, ask.contained, True, adds=gate_adds, ends=restart_ends(rec, snap)
+    )
+    return next(
+        (r.sentence for r in rows if r.rung is ask.rung and r.kind is gate_menu.Kind.RESTART),
+        ask.consequence,
+    )
 
 
 def confirm_text(rec: AgentRecord) -> str:
@@ -1540,17 +1590,17 @@ def gate_confirm_button(ask: GateAsk) -> str:
     """What the confirming button of a Gate row's question is called."""
     if ask.action is Action.RESUME_AS:
         return "open the resume form"
-    return f"move to {ask.rung.value}"
+    return f"restart as {ask.rung.value}"
 
 
 def _confirm_gate(state: MenuState, snap: Snapshot, actions: Actions) -> None:
     """
-    The second step of a Gate row that ``asks``: a widening of a running
-    session's gate, or a move that ends its run.
+    The second step of a Gate row that ``asks``: a restart of a running
+    session at a level other than the lowest.
 
-    It shows the row as it was chosen and nothing newer: the act, and the one
-    sentence of what it does. A session that has ended since, or started, no
-    longer has that row, and the question goes away unanswered.
+    It shows the act as it was chosen, and the one sentence of what it does as
+    of this frame (``gate_ask_sentence``). A session that has ended since, or
+    started, no longer has that row, and the question goes away unanswered.
 
     Enter confirms and Escape cancels, from the second frame on, as for a close.
     The lever is pulled after the popup is closed out, for the reason
@@ -1587,7 +1637,7 @@ def _confirm_gate(state: MenuState, snap: Snapshot, actions: Actions) -> None:
     imgui.text_colored(P.text_strong.vec4, ellipsis(rec.task, _CONFIRM_WIDTH - 24.0))
     imgui.spacing()
     imgui.text_colored(P.text.vec4, ask.label)
-    imgui.text_colored(P.warn.vec4, ask.consequence)
+    imgui.text_colored(P.warn.vec4, gate_ask_sentence(ask, rec, snap))
     imgui.pop_text_wrap_pos()
     imgui.spacing()
 

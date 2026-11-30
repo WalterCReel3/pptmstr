@@ -293,9 +293,8 @@ def test_a_recalled_sessions_model_line_reads_through_the_same_helper() -> None:
 def test_healths_narrow_says_what_the_card_menus_row_for_it_says(monkeypatch) -> None:
     """
     One lever on two surfaces, described by one account: the menu's row keeps it
-    as its note (drawn in no menu) and HEALTH draws it under its control, ending on
-    the part a button's label cannot carry -- the agent's briefing still describes
-    the rung it started under.
+    as its note (drawn in no menu) and HEALTH draws it under its control: the gate
+    narrows at once, the session restarts, and the restart's briefing is for strict.
     """
     from pptmstr.ui import session_menu
 
@@ -305,16 +304,18 @@ def test_healths_narrow_says_what_the_card_menus_row_for_it_says(monkeypatch) ->
     root = snap.nodes[RAN_ROOT]
 
     for policy in (Policy.PERMISSIVE, Policy.AUTONOMOUS):
+        facts = session_menu.Facts(snap=snap, contained=root.contained is True)
         row = session_menu.find(
-            session_menu.entries(root, policy), session_menu.Action.SET_GATE, Policy.STRICT
+            session_menu.entries(root, policy, facts), session_menu.Action.SET_GATE, Policy.STRICT
         )
-        assert row is not None and row.label == "strict"
-        assert row.question == "Narrow to strict"
-        note = health.narrow_note(policy)
+        assert row is not None and row.label == "strict  restart" and not row.asks
+        assert row.question == "Narrow to strict and restart"
+        note = health.narrow_note(policy, root, snap)
         assert note == row.note
-        assert note is not None and note.endswith(
-            "The agent's briefing still describes the rung it started under."
+        assert note is not None and note.startswith(
+            "Narrows the gate to strict at once and restarts the session under it;"
         )
+        assert note.endswith("It resumes with a briefing for strict.")
         said, _ = _drawn(monkeypatch, snap, RAN_ROOT, policy=policy)
         assert "narrow to strict" in said.strings and note in said.strings
 
@@ -322,6 +323,60 @@ def test_healths_narrow_says_what_the_card_menus_row_for_it_says(monkeypatch) ->
     assert health.narrow_note(Policy.STRICT) is None and health.narrow_note(None) is None
     said, _ = _drawn(monkeypatch, snap, RAN_ROOT, policy=Policy.STRICT)
     assert "narrow to strict" not in said.strings and not said.has("briefing")
+
+
+def test_healths_narrow_says_what_the_restart_ends_and_that_it_drops_the_sandbox() -> None:
+    """
+    The brake restarts the session, so its note counts what that ends -- off
+    the snapshot, sub-agents included -- and, from the sandboxed level, says
+    the restarted process is not sandboxed.
+    """
+    from pptmstr.intents import AgentSpawned, ApprovalRequested, StateChanged
+    from pptmstr.model import AgentState, PendingApproval
+
+    store = Store()
+    worker: NodeId = (RAN_ROOT[0], "agent-w")
+    for node, parent in ((RAN_ROOT, None), (worker, RAN_ROOT)):
+        store.apply(
+            AgentSpawned(
+                node_id=node,
+                parent=parent,
+                task="t",
+                model="claude-sonnet-5",
+                started_at=1.0,
+                cwd="/w/project",
+                policy=None if parent else Policy.AUTONOMOUS,
+                contained=None if parent else True,
+            ),
+            now=1.0,
+        )
+        store.apply(StateChanged(node, AgentState.THINKING), now=1.0)
+    for pid, node in (("p1", RAN_ROOT), ("p2", worker)):
+        store.apply(
+            ApprovalRequested(
+                node,
+                PendingApproval(
+                    id=pid,
+                    node=node,
+                    tool_name="Bash",
+                    tool_use_id=f"tu-{pid}",
+                    raw_args={"command": "make"},
+                    summary="Bash  make",
+                    requested_at=2.0,
+                ),
+            ),
+            now=2.0,
+        )
+    snap = store.snapshot()
+    root = snap.nodes[RAN_ROOT]
+    assert root.contained is True
+
+    note = health.narrow_note(Policy.AUTONOMOUS, root, snap)
+    assert note is not None
+    assert "it ends the turn in progress, 2 approvals waiting and 1 worker," in note
+    assert "it removes the sandbox." in note
+    untold = health.narrow_note(Policy.AUTONOMOUS)
+    assert untold is not None and "any turn in progress" in untold
 
 
 # -- connector health (planning/2026-11-20-connectors-report-their-health.md, R5) ----

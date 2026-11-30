@@ -133,9 +133,18 @@ def _called(actions: session_menu.Actions) -> dict[str, list[tuple[object, ...]]
     return out
 
 
-def _gate_row(now: Policy, rung: Policy, *, live: bool, contained: bool = False) -> gate_menu.Row:
+def _gate_row(
+    now: Policy,
+    rung: Policy,
+    *,
+    live: bool,
+    contained: bool = False,
+    ends: gate_menu.Ends | None = None,
+) -> gate_menu.Row:
     """``gate_menu``'s row for ``rung``, of a session on ``now``."""
-    (row,) = [r for r in gate_menu.rows(now, contained, live, adds=gate_adds) if r.rung is rung]
+    (row,) = [
+        r for r in gate_menu.rows(now, contained, live, adds=gate_adds, ends=ends) if r.rung is rung
+    ]
     return row
 
 
@@ -172,25 +181,26 @@ _S, _P, _A = Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS
 _UNSAID = Line(session_menu.CONTAINMENT_NOT_KNOWN)
 
 # The Gate group of a running session's card, by the gate it answers with, as a
-# menu that was told nothing else draws it. Written out, rung by rung: the one
-# row that can act is the narrow to the lowest rung, which is HEALTH's lever.
+# menu that was told nothing else draws it. Written out, rung by rung: every
+# other rung is a restart, and the one row that can act is the narrow to the
+# lowest rung, which is HEALTH's lever and asks nothing.
 _GATE_UNTOLD: dict[Policy | None, tuple[session_menu.Entry, ...]] = {
     None: (Line(session_menu.GATE_NOT_HELD),),
     _S: (
         _now(_S),
-        _row(Action.SET_GATE, "permissive…", _S, _P, session_menu.NOT_WIRED),
-        _row(Action.RESUME_AS, "autonomous  restart…", _S, _A, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "permissive  restart…", _S, _P, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "autonomous  restart…", _S, _A, session_menu.NOT_WIRED),
         _UNSAID,
     ),
     _P: (
-        _row(Action.SET_GATE, "strict", _P, _S, None),
+        _row(Action.SET_GATE, "strict  restart", _P, _S, None),
         _now(_P),
-        _row(Action.RESUME_AS, "autonomous  restart…", _P, _A, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "autonomous  restart…", _P, _A, session_menu.NOT_WIRED),
         _UNSAID,
     ),
     _A: (
-        _row(Action.SET_GATE, "strict", _A, _S, None),
-        _row(Action.SET_GATE, "permissive", _A, _P, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "strict  restart", _A, _S, None),
+        _row(Action.SET_GATE, "permissive  restart…", _A, _P, session_menu.NOT_WIRED),
         _now(_A),
         _UNSAID,
     ),
@@ -1229,7 +1239,7 @@ def test_a_right_click_on_a_card_opens_that_cards_menu(fleet: _Fleet) -> None:
     assert list(fleet.items) == [
         "Interrupt",
         "Fork",
-        "strict",
+        "strict  restart",
         f"autonomous  restart…  -  {session_menu.NOT_WIRED.words}",
         "Details",
         "Health",
@@ -1259,7 +1269,7 @@ def test_a_menu_is_the_card_it_was_opened_on_not_the_one_the_cursor_is_on(
     fleet.gate[ROOT] = Policy.STRICT
     fleet.gate[OTHER] = Policy.AUTONOMOUS
     fleet.click(fleet.cards[1], button=1)
-    fleet.click(fleet.items["strict"])
+    fleet.click(fleet.items["strict  restart"])
 
     assert fleet.called() == {"revoke_policy": [(OTHER,)]}
 
@@ -1277,7 +1287,7 @@ def test_a_refused_item_is_on_screen_with_its_reason_and_a_click_on_it_does_noth
 ) -> None:
     fleet.gate[ROOT] = Policy.STRICT
     fleet.click(fleet.cards[0], button=1)
-    refused = f"permissive…  -  {session_menu.NOT_WIRED.words}"
+    refused = f"permissive  restart…  -  {session_menu.NOT_WIRED.words}"
     assert refused in fleet.items
 
     fleet.click(fleet.items[refused])
@@ -1317,7 +1327,7 @@ def test_a_right_click_on_another_card_moves_the_menu_to_it(fleet: _Fleet) -> No
     fleet.click(second, button=1)
 
     assert fleet.open
-    fleet.click(fleet.items["strict"])
+    fleet.click(fleet.items["strict  restart"])
     assert fleet.called() == {"revoke_policy": [(OTHER,)]}
 
 
@@ -1793,8 +1803,9 @@ def test_the_gate_group_is_gate_menus_rows_one_line_a_rung_and_nothing_of_its_ow
             assert entry == Line(row.short, row.consequence)
             continue
         assert isinstance(entry, Item)
-        live_move = row.kind in (gate_menu.Kind.NARROW_LIVE, gate_menu.Kind.WIDEN_LIVE)
-        assert entry.action is (Action.SET_GATE if live_move else Action.RESUME_AS)
+        restart = row.kind is gate_menu.Kind.RESTART
+        assert restart is live
+        assert entry.action is (Action.SET_GATE if restart else Action.RESUME_AS)
         assert (entry.rung, entry.note, entry.grouped) == (row.rung, row.consequence, True)
         assert (entry.label, entry.question, entry.sentence) == (
             row.short,
@@ -1816,17 +1827,15 @@ def test_the_gate_group_is_gate_menus_rows_one_line_a_rung_and_nothing_of_its_ow
 
 @pytest.mark.parametrize("policy", Policy)
 @pytest.mark.parametrize("containment", [None, "", " ", "{}", '{"sandbox": {}}'])
-def test_no_gate_item_is_one_the_driver_would_refuse(
+def test_every_gate_item_on_a_running_session_is_the_restart_lever_whatever_its_sandbox(
     policy: Policy, containment: str | None
 ) -> None:
     """
-    Against a real session, with containment judged by the function the shell is
-    to use: every live move the menu offers is taken, and every rung it offers
-    only as a resume is one the running process refuses.
+    With containment judged by the function the shell is to use: every other
+    level is reached through ``set_policy`` or ``revoke_policy``, both of which
+    are ``app._restart_as``, and none through the resume form. A restart adds
+    the sandbox itself, so an unsandboxed process has the same rows.
     """
-    from pptmstr.bridge import Bridge
-    from pptmstr.driver import AgentSession, UncontainedAutonomy
-
     contained = session_details.is_contained(containment)
     rec, reading = _card(policy, True)
     offered = session_menu.entries(rec, reading, Facts(contained=contained, wired=ALL_WIRED))
@@ -1834,15 +1843,8 @@ def test_no_gate_item_is_one_the_driver_would_refuse(
     assert len(items) == len(Policy) - 1
 
     for item in items:
-        assert item.rung is not None
-        session = AgentSession(Bridge(), "t", policy=policy, containment=containment)
-        if item.action is Action.SET_GATE:
-            session.set_policy(item.rung)
-            assert session.policy is item.rung
-        else:
-            assert item.action is Action.RESUME_AS
-            with pytest.raises(UncontainedAutonomy):
-                session.set_policy(item.rung)
+        assert item.action is Action.SET_GATE
+        assert item.rung is not None and item.rung is not policy
 
 
 @pytest.mark.parametrize("containment", [None, "", " ", "\n\t", "{}", " {} ", "x"])
@@ -1868,8 +1870,8 @@ def test_a_narrowed_sessions_rows_are_measured_from_the_rung_it_is_on_now() -> N
 
     assert group[0] == _now(Policy.STRICT)
     assert [e.label for e in group[1:] if isinstance(e, Item)] == [
-        "permissive…",
-        "autonomous…",
+        "permissive  restart…",
+        "autonomous  restart…",
     ]
 
 
@@ -1919,14 +1921,15 @@ def test_a_closed_card_whose_file_names_no_rung_has_no_gate_rows_and_says_why(
 @pytest.mark.parametrize(
     ("policy", "contained", "live"), list(itertools.product(Policy, SAID, [True, False]))
 )
-def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_never_does(
+def test_every_restart_asks_first_but_the_narrowing_to_the_lowest_rung(
     policy: Policy, contained: bool | None, live: bool
 ) -> None:
     """
-    The line in the menu is a rung's name, so the question is where a move that
-    releases something says what it releases -- every widening of a running
-    session, to a rung that needs containment or not, and the move that ends its
-    run to get there.
+    Every move on a running session restarts it and ends what is in flight, so
+    it asks first and the question says what ends -- every move but the
+    narrowing to the lowest rung, which is the brake and goes at one click
+    (R4c). A row of an ended session opens the resume form, which is itself the
+    step before anything starts.
     """
     rec, reading = _card(policy, live)
     facts = Facts(contained=contained, wired=ALL_WIRED)
@@ -1937,10 +1940,7 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
 
     for item in items:
         assert item.rung is not None
-        widens = ladder.index(item.rung) > ladder.index(policy)
-        # Asked only of a running session: for one that has ended the row opens
-        # the resume form, which is itself the step before anything starts.
-        assert item.asks is (widens and live)
+        assert item.asks is (live and item.rung is not ladder[0])
         assert item.label.endswith("…") is (item.asks or item.action is Action.RESUME_AS)
 
         actions, state = _wired(), session_menu.MenuState()
@@ -1948,7 +1948,14 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
         if item.asks:
             assert _called(actions) == {}, "nothing moves at the first step"
             assert state.gating == session_menu.GateAsk(
-                ROOT, item.action, item.rung, item.question, item.sentence, live
+                ROOT,
+                item.action,
+                item.rung,
+                item.question,
+                item.sentence,
+                live,
+                now=reading,
+                contained=contained is True,
             )
             # One sentence, and it is part of the whole account.
             assert item.sentence and item.sentence in item.note
@@ -1957,10 +1964,9 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
             assert state.gating is None
             if item.action is Action.RESUME_AS:
                 assert _called(actions) == {"resume_as": [(rec, item.rung)]}
-            elif item.rung is ladder[0]:
-                assert _called(actions) == {"revoke_policy": [(ROOT,)]}
             else:
-                assert _called(actions) == {"set_policy": [(ROOT, item.rung)]}
+                assert item.rung is ladder[0]
+                assert _called(actions) == {"revoke_policy": [(ROOT,)]}
 
 
 def test_a_gate_row_is_chosen_by_its_rung_and_not_by_being_first() -> None:
@@ -1980,17 +1986,18 @@ def test_a_gate_row_is_chosen_by_its_rung_and_not_by_being_first() -> None:
         walked.append(session_menu.step(offered, walked[-1], 1))
     assert walked[1:] == [Action.INTERRUPT, Action.FORK, strict.key, permissive.key]
 
-    actions = _wired()
+    actions, state = _wired(), session_menu.MenuState()
     session_menu.choose(
         Action.SET_GATE,
         rec,
         reading,
-        session_menu.MenuState(),
+        state,
         actions,
         rung=Policy.PERMISSIVE,
         facts=facts,
     )
-    assert _called(actions) == {"set_policy": [(ROOT, Policy.PERMISSIVE)]}
+    assert _called(actions) == {}, "a narrowing to a middle rung asks first"
+    assert state.gating is not None and state.gating.rung is Policy.PERMISSIVE
 
 
 def test_a_lever_the_build_did_not_supply_is_greyed_and_choosing_it_calls_nothing() -> None:
@@ -2259,21 +2266,25 @@ def test_a_live_widen_that_needs_no_containment_asks_first_too_with_what_it_rele
     monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
 ) -> None:
     """
-    The menu line is "permissive…" and says nothing of what the rung releases, so
-    the question is the one place the move is described before it is made.
+    The menu line is "permissive  restart…" and says nothing of what the restart
+    ends, so the question is the one place the move is described before it is
+    made, with what it ends counted off the frame: the fixture's root is
+    thinking, with a builder under it.
     """
     _told(monkeypatch, fleet)
     fleet.gate[ROOT] = Policy.STRICT
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["permissive…"])
+    fleet.click(fleet.items["permissive  restart…"])
 
     assert fleet.called() == {}, "nothing moves at the click"
-    row = _gate_row(Policy.STRICT, Policy.PERMISSIVE, live=True)
-    assert "shell reads run without asking" in row.sentence
-    assert row.sentence in fleet.said and "Widen to permissive" in fleet.said
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.STRICT, Policy.PERMISSIVE, live=True, ends=ends)
+    assert "it ends the turn in progress and 1 worker" in row.sentence
+    assert row.sentence in fleet.said and "Widen to permissive and restart" in fleet.said
     assert row.consequence not in fleet.said, "one sentence, not the whole account"
+    assert "shell reads run without asking" in row.consequence
 
-    fleet.click(fleet.items["move to permissive"])
+    fleet.click(fleet.items["restart as permissive"])
     assert fleet.called() == {"set_policy": [(ROOT, Policy.PERMISSIVE)]}
     assert fleet.state.cards.gating is None and not fleet.open
 
@@ -2283,38 +2294,42 @@ def test_a_widen_to_a_rung_that_needs_containment_asks_first_and_moves_on_the_an
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    assert "autonomous  restart…" not in fleet.items, "a contained process can be moved"
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
 
     assert fleet.called() == {}
     asked = fleet.state.cards.gating
     assert asked is not None and (asked.node, asked.action) == (ROOT, Action.SET_GATE)
-    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, contained=True)
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, contained=True, ends=ends)
+    assert "it stays sandboxed" in row.sentence
     assert row.sentence in fleet.said and row.consequence not in fleet.said
 
-    fleet.click(fleet.items["move to autonomous"])
+    fleet.click(fleet.items["restart as autonomous"])
     assert fleet.called() == {"set_policy": [(ROOT, Policy.AUTONOMOUS)]}
     assert fleet.state.cards.gating is None
     fleet.frame(2)
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
 
 
-def test_continuing_as_a_rung_the_process_cannot_take_asks_first_then_opens_the_form(
+def test_a_widen_to_a_rung_that_needs_containment_from_an_unsandboxed_process_is_a_restart_too(
     monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
 ) -> None:
+    """
+    The same row as for a sandboxed process, and the same lever: the restart
+    adds the sandbox, and the question says so. No resume form opens.
+    """
     _told(monkeypatch, fleet, contained=lambda node: False)
     fleet.click(fleet.cards[0], button=1)
-    assert "autonomous…" not in fleet.items, "the driver would refuse it"
     fleet.click(fleet.items["autonomous  restart…"])
 
     assert fleet.called() == {}
-    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True)
-    assert "ends the running session where it stands" in row.sentence
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, ends=ends)
+    assert "it adds the sandbox" in row.sentence
     assert row.sentence in fleet.said and row.consequence not in fleet.said
 
-    fleet.click(fleet.items["open the resume form"])
-    rec = fleet.store.snapshot().nodes[ROOT]
-    assert fleet.called() == {"resume_as": [(rec, Policy.AUTONOMOUS)]}
+    fleet.click(fleet.items["restart as autonomous"])
+    assert fleet.called() == {"set_policy": [(ROOT, Policy.AUTONOMOUS)]}
     assert fleet.state.cards.gating is None
 
 
@@ -2323,13 +2338,13 @@ def test_cancelling_the_gate_question_moves_nothing(
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
     fleet.click(fleet.items["cancel"])
 
     assert fleet.called() == {}
     assert fleet.state.cards.gating is None
     fleet.frame(2)
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
 
 
 def test_the_enter_that_chose_a_gate_row_is_not_the_enter_that_confirms_it(
@@ -2339,7 +2354,7 @@ def test_the_enter_that_chose_a_gate_row_is_not_the_enter_that_confirms_it(
     fleet.click(fleet.cards[0], button=1)
     for _ in range(4):
         fleet.key(imgui.Key.down_arrow)
-    assert [line for line in fleet.said if line.startswith("> ")] == ["> autonomous…"]
+    assert [line for line in fleet.said if line.startswith("> ")] == ["> autonomous  restart…"]
 
     fleet.io.add_key_event(imgui.Key.enter, True)
     fleet.frame(40)
@@ -2358,7 +2373,7 @@ def test_escape_cancels_the_gate_question_and_a_key_over_it_approves_nothing(
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
 
     fleet.key(imgui.Key.a, "a")
     assert fleet.approved() == []
@@ -2372,17 +2387,74 @@ def test_a_session_that_ends_while_the_gate_question_is_up_takes_the_question_wi
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
-    assert "move to autonomous" in fleet.items
+    fleet.click(fleet.items["autonomous  restart…"])
+    assert "restart as autonomous" in fleet.items
 
     fleet.store.apply(AgentFinished(ROOT, AgentState.DONE, 9.0), now=9.0)
     fleet.frame(3)
     assert fleet.state.cards.gating is None
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
     assert fleet.called() == {}
 
     fleet.key(imgui.Key.a, "a")
     assert fleet.approved() == ["p1"], "and the keyboard is free again"
+
+
+def test_what_a_restart_ends_is_counted_over_the_root_and_every_sub_agent() -> None:
+    store = _store()
+    snap = store.snapshot()
+    assert session_menu.restart_ends(snap.nodes[ROOT], snap) == gate_menu.Ends(True, 0, 1)
+    assert session_menu.restart_ends(snap.nodes[ROOT], None) is None
+
+    store.apply(_parked("p1", ROOT, 6.0), now=6.0)
+    store.apply(_parked("p2", BUILDER, 6.5), now=6.5)
+    store.apply(_parked("p3", OTHER, 7.0), now=7.0)
+    snap = store.snapshot()
+    assert session_menu.restart_ends(snap.nodes[ROOT], snap) == gate_menu.Ends(
+        True, 2, 1
+    ), "another session's approval is not this one's"
+
+    store.apply(AgentFinished(BUILDER, AgentState.DONE, 8.0), now=8.0)
+    snap = store.snapshot()
+    ends = session_menu.restart_ends(snap.nodes[ROOT], snap)
+    assert ends is not None and ends.workers == 0, "a worker that has ended is not ended again"
+
+
+def test_the_gate_question_says_what_the_restart_ends_as_of_the_frame_it_is_drawn_on(
+    monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
+) -> None:
+    """
+    An approval that parks while the question is up is one the restart will
+    drop, and the sentence on screen counts it.
+    """
+    _told(monkeypatch, fleet, contained=lambda node: False)
+    fleet.click(fleet.cards[0], button=1)
+    fleet.click(fleet.items["autonomous  restart…"])
+    before = _gate_row(
+        _P, _A, live=True, ends=gate_menu.Ends(turn=True, parked=0, workers=1)
+    ).sentence
+    assert before in fleet.said
+
+    fleet.store.apply(_parked("p9", BUILDER, 9.0), now=9.0)
+    fleet.frame(2)
+    after = _gate_row(_P, _A, live=True, ends=gate_menu.Ends(turn=True, parked=1, workers=1))
+    assert "1 approval waiting" in after.sentence
+    assert after.sentence in fleet.said and before not in fleet.said
+    assert fleet.called() == {}
+
+
+def test_the_brake_on_the_card_menu_is_one_click_and_asks_nothing(
+    monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
+) -> None:
+    """R4c: whatever the sandbox and whatever is in flight."""
+    for contained in (False, True):
+        _told(monkeypatch, fleet, contained=lambda node, c=contained: c)
+        fleet.gate[ROOT] = Policy.AUTONOMOUS
+        fleet.click(fleet.cards[0], button=1)
+        fleet.click(fleet.items["strict  restart"])
+
+        assert fleet.called() == {"revoke_policy": [(ROOT,)]}
+        assert fleet.state.cards.gating is None and not fleet.open
 
 
 def test_a_gate_question_stands_only_while_its_session_is_as_it_was_asked() -> None:
@@ -2561,18 +2633,26 @@ def test_a_card_whose_file_recorded_its_task_forks_as_any_other() -> None:
 def test_resume_as_on_an_ended_card_opens_the_form_with_no_question_in_front_of_it() -> None:
     """
     The form shows the rung and starts nothing until its own button: a question
-    before it would be a confirmation of a confirmation. A running session's
-    row to the same rung still asks.
+    before it would be a confirmation of a confirmation. A running session has
+    no resume row: its row to the same rung is a restart, and asks.
     """
-    for live, asks in ((False, False), (True, True)):
-        rec, reading = _card(Policy.STRICT, live)
-        facts = Facts(contained=False, wired=ALL_WIRED)
+    facts = Facts(contained=False, wired=ALL_WIRED)
+    rec, reading = _card(Policy.STRICT, False)
+    actions, state = _wired(), session_menu.MenuState()
+    session_menu.choose(
+        Action.RESUME_AS, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
+    )
+    assert state.gating is None
+    assert _called(actions) == {"resume_as": [(rec, Policy.AUTONOMOUS)]}
+
+    rec, reading = _card(Policy.STRICT, True)
+    for action in (Action.RESUME_AS, Action.SET_GATE):
         actions, state = _wired(), session_menu.MenuState()
         session_menu.choose(
-            Action.RESUME_AS, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
+            action, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
         )
-        assert (state.gating is not None) is asks
-        assert _called(actions) == ({} if asks else {"resume_as": [(rec, Policy.AUTONOMOUS)]})
+        assert _called(actions) == {}
+        assert (state.gating is not None) is (action is Action.SET_GATE)
 
 
 # -- what the review of the gate and resume wiring found -------------------------------
@@ -2624,13 +2704,13 @@ def test_a_failed_session_with_a_process_attached_is_given_a_running_sessions_ga
     assert group[0] == _now(_S)
     assert not [e for e in group if "it is not running" in e.note]
     assert [e.label for e in group if isinstance(e, Item)] == [
-        "permissive…",
+        "permissive  restart…",
         "autonomous  restart…",
     ]
 
     on_permissive = _gate_group(session_menu.entries(launched_under, _P, attached))
     narrow = on_permissive[0]
-    assert isinstance(narrow, Item) and narrow.label == "strict" and narrow.enabled
+    assert isinstance(narrow, Item) and narrow.label == "strict  restart" and narrow.enabled
     actions = _wired()
     session_menu.choose(
         Action.SET_GATE,

@@ -652,7 +652,7 @@ def test_the_form_does_what_the_gate_menu_says_continue_as_does(work: Path, own:
     The menu's row says the form opens under the rung and that nothing starts until
     it is sent from. Opening is all ``open_for`` does: no launch, no close.
     """
-    rows = gate_menu.rows(Policy.STRICT, False, True, adds=widgets.gate_adds)
+    rows = gate_menu.rows(Policy.STRICT, False, False, adds=widgets.gate_adds)
     row = next(r for r in rows if r.kind is gate_menu.Kind.CONTINUE_AS)
     assert "Opens the resume form" in row.consequence
     forms = ResumeForms()

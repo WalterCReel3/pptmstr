@@ -1,44 +1,49 @@
 """
-The Gate menu's rows: for each rung, what choosing it would do to this session.
+The Gate menu's rows: for each level, what choosing it would do to this session.
 
-A function of three facts -- the rung the session answers with now, whether its CLI
-process was started with containment, and whether it is running -- and of the ladder
-in ``gate/policy.py``. It draws nothing and calls nothing, so the table can be tested
-whole, and against the driver's own guard, without a window.
+A function of four facts -- the level the session answers with now, whether its CLI
+process was started with the sandbox, whether it is running, and what of it is in
+flight -- and of the ladder in ``gate/policy.py``. It draws nothing and calls
+nothing, so the table can be tested whole without a window.
 
-**A rung the running process cannot take is offered as a resume, never as a live
-act.** ``AgentSession.set_policy`` refuses a rung that ``gate.policy.requires_containment``
-on a session started without containment, because containment is ``--settings`` on the
-CLI's argv and cannot be added to a process that is already running. The same question
-is asked of the same function here, so the row that would be refused is the row that
-says "Continue as ...": the menu never offers a click whose only outcome is a raise.
+**Every move on a running session is a restart.** Choosing another level ends the
+CLI process and resumes the same session id under a spec rebuilt for that level
+(``app._restart_as``; planning/2026-11-25-a-mode-change-is-a-restart.md). Nothing is
+moved in place: the environment, the system prompt, the worker prompts and the
+sandbox are all fixed when a process starts, so a restart is the only move after
+which every one of them describes the level the session is on.
 
-**What a live move is, exactly.** ``set_policy`` assigns one field, and the gate reads
-that field each time it classifies a tool call. So a move in either direction is in
-force for the next call the gate judges and for nothing before it: a call already let
-through keeps running after a narrow, and a call already waiting for the operator keeps
-waiting after a widen. It also does not reach what the agents were told. The system
-prompt and the worker prompts read the rung once, when the run builds its options, so
-they go on describing the rung the session started under; a resume is what delivers a
-new briefing. Every live row's ``consequence`` says both, because neither is visible
-from the rung's name.
+**What a restart ends is said on the row, counted.** The turn in progress, the
+approvals the session is parked on and its workers all die with the process
+(``Ends``). A row is built from those counts as they stand, so the question in front
+of a move names what that move will end and not what a move might.
+
+**The level decides the sandbox.** A process is sandboxed exactly when its level
+``requires_containment``, so a restart across that line adds or removes the sandbox,
+and the row says which: that changes what the agent can reach, and the level's name
+does not say it.
+
+**A narrowing bites before the restart does.** The lower level is set on the
+running process at once and the restart follows (R4a), so the brake is in force
+from the next tool call the gate judges, however long the restart takes. A widening
+moves nothing until the restarted process is up.
+
+**A session that is not running is resumed through the form.** Its rows open the
+resume form under the level chosen (``Kind.CONTINUE_AS``) and start nothing.
 
 **A row is three things, and the menu draws the shortest.** ``short`` is the line in
-the menu: the rung's name, a word after it where it is the rung in force, and a
-suffix where choosing it does something other than switch at once. ``sentence`` is the one
-sentence the question in front of a move shows. ``consequence`` is the whole of what
-choosing the row changes and what it does not, which ``sentence`` is part of; nothing
-draws it, and it is what a guide to this menu would be written from.
+the menu: the level's name, a word after it where it is the level in force, and a
+suffix where choosing it does something other than switch at once. ``sentence`` is the
+one sentence the question in front of a move shows. ``consequence`` is the whole of
+what choosing the row changes, which ``sentence`` is part of; it is what a guide to
+this menu would be written from, and HEALTH draws it under its brake.
 
-**Rung order is ``Policy``'s definition order**, lowest first, which that enum documents
-as ordered by how much is released. Nothing here names a rung.
+**Level order is ``Policy``'s definition order**, lowest first, which that enum
+documents as ordered by how much is released. Nothing here names a level. Which row
+asks before it acts is not decided here: the menu asks for every restart but the
+narrowing to the lowest level, which is the brake (``session_menu._gate_entry``).
 
-**There is no "unavailable" kind.** With these inputs every rung is reachable one way
-or the other. Whether a resume under a rung is granted -- its directory, its
-containment -- is asked when the resume form is pressed, of facts this function is not
-given.
-
-Imports no imgui. What a rung releases is ``widgets.gate_adds``'s answer, which is
+Imports no imgui. What a level releases is ``widgets.gate_adds``'s answer, which is
 asked of the real classifier; that module imports imgui, so the caller hands the
 function in rather than this one importing it.
 """
@@ -51,47 +56,58 @@ from dataclasses import dataclass
 
 from ..gate.policy import Policy, requires_containment
 
-__all__ = ["ASKS", "LAST_RUN", "NOW", "RESTARTS", "Kind", "Row", "rows"]
+__all__ = ["ASKS", "LAST_RUN", "NOW", "RESTART", "RESTARTS", "Ends", "Kind", "Row", "rows"]
 
-# What a rung lets run unattended, as short labels: ``widgets.gate_adds``.
+# What a level lets run unattended, as short labels: ``widgets.gate_adds``.
 Adds = Callable[[Policy], tuple[str, ...]]
 
-_BRIEFING = "The agent's briefing still describes the rung it started under."
-
-# After the rung a running session is on.
+# After the level a running session is on.
 NOW = " (now)"
-# After the current row of a session that is not running: the rung is the one its
+# After the current row of a session that is not running: the level is the one its
 # last run had, and nothing is in force.
 LAST_RUN = " (last run)"
-# After a rung that is not switched to at once: a question or a form comes first.
+# After a level that is not switched to at once: a question or a form comes first.
 ASKS = "…"
-# After a rung the running process cannot take: reaching it ends this run.
-RESTARTS = "  restart…"
+# After a level a running session reaches by being restarted.
+RESTART = "  restart"
+# The same, where a question comes first.
+RESTARTS = RESTART + ASKS
 
 
 class Kind(enum.Enum):
     """What choosing a row does."""
 
-    # The rung the session answers with now. Shown, not chosen.
+    # The level the session answers with now. Shown, not chosen.
     CURRENT = "current"
-    # A lower rung, on the running process, at once. Never refused.
-    NARROW_LIVE = "narrow_live"
-    # A higher rung, on the running process, at once: one the guard admits.
-    WIDEN_LIVE = "widen_live"
-    # Through the resume form. For a running session it is the only way to a rung
-    # the process cannot take; for an ended one it is the only way to any rung.
+    # Another level, for a running session: end its process and resume it there.
+    RESTART = "restart"
+    # Another level, for a session that is not running: the resume form under it.
     CONTINUE_AS = "continue_as"
+
+
+@dataclass(frozen=True, slots=True)
+class Ends:
+    """
+    What of a running session a restart would end: whether a turn is under way,
+    how many approvals it is parked on, and how many of its workers have not
+    ended. Counted over the root and every sub-agent, since all of them go with
+    the one process.
+    """
+
+    turn: bool
+    parked: int
+    workers: int
 
 
 @dataclass(frozen=True, slots=True)
 class Row:
     """
-    One rung, and what is said about choosing it.
+    One level, and what is said about choosing it.
 
     ``short`` is the menu's line. ``label`` names the act in words, for the
     question asked before it. ``sentence`` is the one sentence of ``consequence``
     that question shows: what the move does to the session. ``consequence`` is
-    the whole account, and is drawn nowhere.
+    the whole account.
     """
 
     rung: Policy
@@ -107,23 +123,31 @@ class Row:
         return self.kind is not Kind.CURRENT
 
 
-def rows(policy_now: Policy, contained: bool, live: bool, *, adds: Adds) -> tuple[Row, ...]:
+def rows(
+    policy_now: Policy,
+    contained: bool,
+    live: bool,
+    *,
+    adds: Adds,
+    ends: Ends | None = None,
+) -> tuple[Row, ...]:
     """
-    One row per rung, lowest first.
+    One row per level, lowest first.
 
-    ``policy_now`` is the rung the session answers with: the session object's for a
-    running one, the last one granted for an ended one. ``contained`` is whether the
-    running process was started with containment settings, the fact
-    ``AgentSession.set_policy`` is refused on; it is not read for an ended session,
-    whose next process has not been started with anything yet. ``live`` is whether
-    there is a running process to move.
+    ``policy_now`` is the level the session answers with: the session object's for
+    a running one, the last one granted for an ended one. ``contained`` is whether
+    the running process was started with the sandbox; it is not read for an ended
+    session, whose next process has not been started with anything yet. ``live`` is
+    whether there is a running process to restart. ``ends`` is what of that
+    process is in flight, or None where nobody counted it, and then a restart row
+    names every kind of thing it may end without a number.
 
     ``adds`` is ``widgets.gate_adds``.
     """
     ladder = tuple(Policy)
     here = ladder.index(policy_now)
     return tuple(
-        _row(rung, policy_now, _direction(index, here), contained, live, adds)
+        _row(rung, policy_now, _direction(index, here), contained, live, adds, ends)
         for index, rung in enumerate(ladder)
     )
 
@@ -132,7 +156,15 @@ def _direction(index: int, here: int) -> int:
     return (index > here) - (index < here)
 
 
-def _row(rung: Policy, now: Policy, direction: int, contained: bool, live: bool, adds: Adds) -> Row:
+def _row(
+    rung: Policy,
+    now: Policy,
+    direction: int,
+    contained: bool,
+    live: bool,
+    adds: Adds,
+    ends: Ends | None,
+) -> Row:
     name = rung.value
     if direction == 0:
         return _current(rung, live, adds)
@@ -146,53 +178,58 @@ def _row(rung: Policy, now: Policy, direction: int, contained: bool, live: bool,
             f"{name}{ASKS}",
             sentence,
         )
+    lowest = rung is tuple(Policy)[0]
+    tail = f"it ends {_ended(ends)}, and {_sandbox(contained, rung)}."
     if direction < 0:
         returned = _without(adds(now), adds(rung))
         back = f"{_listed(returned)} wait for you again" if returned else f"{name} is in force"
-        sentence = (
-            f"From the next tool call the gate judges, {back}; a call already let through "
-            "is not stopped."
-        )
-        return Row(
-            rung,
-            Kind.NARROW_LIVE,
-            f"Narrow to {name}",
-            f"{sentence} {_BRIEFING}",
-            f"{name}",
-            sentence,
-        )
-    if requires_containment(rung) and not contained:
-        sentence = (
-            "Opens the resume form; resuming ends the running "
-            "session where it stands -- a turn in flight is not finished, and a tool call "
-            f"or an approval it is waiting on goes with it -- and starts it under {name} "
-            "with a briefing for that rung."
-        )
-        return Row(
-            rung,
-            Kind.CONTINUE_AS,
-            f"Continue as {name}…",
-            f"This process was started without the containment {name} requires, so it "
-            f"cannot be moved there. {sentence}",
-            f"{name}{RESTARTS}",
-            sentence,
-        )
-    added = _without(adds(rung), adds(now))
-    more = f"{_listed(added)} run without asking" if added else f"{name} is in force"
-    sentence = (
-        f"From the next tool call the gate judges, {more}; a call already waiting for "
-        "you still waits."
-    )
+        sentence = f"Narrows the gate to {name} at once and restarts the session under it; {tail}"
+        moved = f"From the next tool call the gate judges, {back}."
+        label = f"Narrow to {name} and restart"
+    else:
+        added = _without(adds(rung), adds(now))
+        more = f"{_listed(added)} run without asking" if added else f"{name} is in force"
+        sentence = f"Restarts the session under {name}; {tail}"
+        moved = f"Once the restarted session is up, {more}; until then the gate does not move."
+        label = f"Widen to {name} and restart"
     return Row(
         rung,
-        Kind.WIDEN_LIVE,
-        f"Widen to {name}",
-        f"{sentence} {_BRIEFING}",
-        # A widening is asked about before it is made (``session_menu``), which
-        # is the second step the suffix promises.
-        f"{name}{ASKS}",
+        Kind.RESTART,
+        label,
+        f"{sentence} {moved} It resumes with a briefing for {name}.",
+        f"{name}{RESTART if lowest else RESTARTS}",
         sentence,
     )
+
+
+def _ended(ends: Ends | None) -> str:
+    """What a restart ends, as the object of "it ends"."""
+    if ends is None:
+        return "any turn in progress, the approvals it is waiting on and its workers"
+    parts: list[str] = []
+    if ends.turn:
+        parts.append("the turn in progress")
+    if ends.parked:
+        parts.append(_counted(ends.parked, "approval", "approvals") + " waiting")
+    if ends.workers:
+        parts.append(_counted(ends.workers, "worker", "workers"))
+    if not parts:
+        return "nothing, since nothing is in flight"
+    return _listed(tuple(parts))
+
+
+def _counted(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _sandbox(contained: bool, rung: Policy) -> str:
+    """What a restart under ``rung`` does to the sandbox of a process ``contained`` or not."""
+    wanted = requires_containment(rung)
+    if wanted and not contained:
+        return "it adds the sandbox"
+    if contained and not wanted:
+        return "it removes the sandbox"
+    return "it stays sandboxed" if wanted else "it stays unsandboxed"
 
 
 def _current(rung: Policy, live: bool, adds: Adds) -> Row:
@@ -217,7 +254,7 @@ def _current(rung: Policy, live: bool, adds: Adds) -> Row:
 
 
 def _standing(rung: Policy, adds: Adds) -> str:
-    """What ``rung`` releases, as a sentence about the rung and not about a move."""
+    """What ``rung`` releases, as a sentence about the level and not about a move."""
     released = adds(rung)
     if not released:
         return f"Under {rung.value} nothing off the standing allowlist runs without asking."

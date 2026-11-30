@@ -1,10 +1,10 @@
 """
-The Gate menu's rows, and that they agree with the guard they describe.
+The Gate menu's rows, and that they agree with the restart they describe.
 
-The table is asked of a real ``AgentSession`` as well as written down: a row that
-says "at once" is one ``set_policy`` accepts, and a row that says "Continue as ..."
-is one it refuses. Without that half the menu is a second copy of the driver's rule,
-and the copy is what goes stale.
+Every move on a running session is a restart (``app._restart_as``). The table says
+so, each row says what the restart ends and what it does to the sandbox, and the
+sandbox half is held against ``launcher.restart_spec`` -- the spec the restart is
+actually built from -- so the row and the launch cannot come to disagree.
 """
 
 from __future__ import annotations
@@ -15,87 +15,62 @@ import pathlib
 
 import pytest
 
-from pptmstr.bridge import Bridge
-from pptmstr.driver import AgentSession, UncontainedAutonomy
+from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy, requires_containment
-from pptmstr.ui import gate_menu
-from pptmstr.ui.gate_menu import Kind, Row, rows
+from pptmstr.ui import gate_menu, launcher
+from pptmstr.ui.gate_menu import Ends, Kind, Row, rows
 from pptmstr.ui.widgets import gate_adds
 
 S, P, A = Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS
-CUR, NARROW, WIDEN, CONT = Kind.CURRENT, Kind.NARROW_LIVE, Kind.WIDEN_LIVE, Kind.CONTINUE_AS
+CUR, RESTART, CONT = Kind.CURRENT, Kind.RESTART, Kind.CONTINUE_AS
+LOWEST = tuple(Policy)[0]
 
 EVERY_CASE = list(itertools.product(Policy, (False, True), (False, True)))
+ENDS: tuple[Ends | None, ...] = (
+    None,
+    Ends(turn=False, parked=0, workers=0),
+    Ends(turn=True, parked=0, workers=0),
+    Ends(turn=True, parked=1, workers=1),
+    Ends(turn=True, parked=2, workers=3),
+    Ends(turn=False, parked=0, workers=2),
+)
 
 
-def menu(policy: Policy, contained: bool, live: bool) -> tuple[Row, ...]:
-    return rows(policy, contained, live, adds=gate_adds)
+def menu(policy: Policy, contained: bool, live: bool, ends: Ends | None = None) -> tuple[Row, ...]:
+    return rows(policy, contained, live, adds=gate_adds, ends=ends)
 
 
-def kinds(policy: Policy, contained: bool, live: bool) -> dict[Policy, Kind]:
-    return {row.rung: row.kind for row in menu(policy, contained, live)}
+def row_for(policy: Policy, contained: bool, rung: Policy, ends: Ends | None = None) -> Row:
+    (row,) = [r for r in menu(policy, contained, True, ends) if r.rung is rung]
+    return row
 
 
 # -- the table -------------------------------------------------------------------
 
-# (policy now, contained, live) -> kind per rung, in ladder order.
-TABLE: dict[tuple[Policy, bool, bool], tuple[Kind, Kind, Kind]] = {
-    # Running, started without containment: the top rung is a resume from below it.
-    (S, False, True): (CUR, WIDEN, CONT),
-    (P, False, True): (NARROW, CUR, CONT),
-    (A, False, True): (NARROW, NARROW, CUR),
-    # Running, contained: every rung is a live move.
-    (S, True, True): (CUR, WIDEN, WIDEN),
-    (P, True, True): (NARROW, CUR, WIDEN),
-    (A, True, True): (NARROW, NARROW, CUR),
-    # Ended: nothing is live, and what the last process was started with is not read.
-    (S, False, False): (CUR, CONT, CONT),
-    (P, False, False): (CONT, CUR, CONT),
-    (A, False, False): (CONT, CONT, CUR),
-    (S, True, False): (CUR, CONT, CONT),
-    (P, True, False): (CONT, CUR, CONT),
-    (A, True, False): (CONT, CONT, CUR),
+# (policy now, live) -> kind per level, in ladder order. Containment changes no
+# kind: every move on a running process is a restart, sandboxed or not.
+TABLE: dict[tuple[Policy, bool], tuple[Kind, Kind, Kind]] = {
+    (S, True): (CUR, RESTART, RESTART),
+    (P, True): (RESTART, CUR, RESTART),
+    (A, True): (RESTART, RESTART, CUR),
+    (S, False): (CUR, CONT, CONT),
+    (P, False): (CONT, CUR, CONT),
+    (A, False): (CONT, CONT, CUR),
 }
 
 
 def test_the_table_covers_every_case() -> None:
-    assert set(TABLE) == set(EVERY_CASE)
+    assert {(policy, live) for policy, _, live in EVERY_CASE} == set(TABLE)
     assert tuple(Policy) == (S, P, A), "the table's columns are the ladder, lowest first"
 
 
 @pytest.mark.parametrize("case", EVERY_CASE, ids=lambda c: f"{c[0].value}-{c[1]}-{c[2]}")
 def test_the_whole_table(case: tuple[Policy, bool, bool]) -> None:
+    policy, _, live = case
     got = menu(*case)
 
-    assert tuple(row.rung for row in got) == tuple(Policy), "one row per rung, in ladder order"
-    assert tuple(row.kind for row in got) == TABLE[case]
-
-
-# -- the property ----------------------------------------------------------------
-
-
-@pytest.mark.parametrize("policy", Policy)
-def test_a_rung_the_process_cannot_take_is_only_ever_a_resume(policy: Policy) -> None:
-    """
-    Asked of ``requires_containment`` and not of a rung's name, so a rung added
-    later is held to it by the answer it already had to give the driver.
-    """
-    for row in menu(policy, False, True):
-        if requires_containment(row.rung) and row.rung is not policy:
-            assert row.kind is not Kind.WIDEN_LIVE, f"{row.rung} offered live with no containment"
-        if row.kind is Kind.WIDEN_LIVE:
-            assert not requires_containment(row.rung)
-
-
-def test_containment_is_what_separates_a_live_widen_from_a_resume() -> None:
-    """
-    The same rung from the same place, differing only in the fact the guard reads.
-    A menu that ignored ``contained`` would give one answer to both.
-    """
-    assert kinds(S, True, True)[A] is Kind.WIDEN_LIVE
-    assert kinds(S, False, True)[A] is Kind.CONTINUE_AS
-    assert kinds(P, True, True)[A] is Kind.WIDEN_LIVE
-    assert kinds(P, False, True)[A] is Kind.CONTINUE_AS
+    assert tuple(row.rung for row in got) == tuple(Policy), "one row per level, in ladder order"
+    assert tuple(row.kind for row in got) == TABLE[(policy, live)]
 
 
 @pytest.mark.parametrize("case", EVERY_CASE, ids=lambda c: f"{c[0].value}-{c[1]}-{c[2]}")
@@ -108,16 +83,17 @@ def test_no_row_offers_the_current_rung_as_an_action(case: tuple[Policy, bool, b
     for row in got:
         assert row.acts is (row.rung is not policy)
         if row.rung is policy:
-            for verb in ("Narrow", "Widen", "Continue", "Resume"):
+            for verb in ("Narrow", "Widen", "Restart", "Resume"):
                 assert verb not in row.label
 
 
-def test_an_ended_session_offers_no_live_move() -> None:
+def test_an_ended_session_offers_no_restart() -> None:
     for policy, contained in itertools.product(Policy, (False, True)):
         got = menu(policy, contained, False)
 
         assert {row.kind for row in got} == {Kind.CURRENT, Kind.CONTINUE_AS}
         assert menu(policy, True, False) == menu(policy, False, False)
+        assert menu(policy, False, False, Ends(True, 3, 3)) == menu(policy, False, False)
         for row in got:
             if row.kind is Kind.CONTINUE_AS:
                 assert row.label == f"Resume as {row.rung.value}…"
@@ -127,14 +103,15 @@ def test_an_ended_session_offers_no_live_move() -> None:
 # -- every row says what it will do ------------------------------------------------
 
 
+@pytest.mark.parametrize("ends", ENDS)
 @pytest.mark.parametrize("case", EVERY_CASE, ids=lambda c: f"{c[0].value}-{c[1]}-{c[2]}")
 def test_every_row_says_what_choosing_it_does_on_one_line(
-    case: tuple[Policy, bool, bool],
+    case: tuple[Policy, bool, bool], ends: Ends | None
 ) -> None:
-    for row in menu(*case):
+    for row in menu(*case, ends):
         assert row.label.strip() and row.consequence.strip()
         assert "\n" not in row.label and "\n" not in row.consequence
-        assert row.rung.value in row.label, "the row names its rung"
+        assert row.rung.value in row.label, "the row names its level"
         assert row.consequence.endswith(".")
 
 
@@ -143,9 +120,10 @@ def test_a_rows_menu_line_is_its_rung_and_a_suffix_where_it_does_not_switch_at_o
     case: tuple[Policy, bool, bool],
 ) -> None:
     """
-    The menu draws ``short`` and nothing else of a row: the rung's name, a word
-    on the rung in force, and a suffix on a row that does something other than
-    switch at once -- a question first, or the resume form, or a restart.
+    The menu draws ``short`` and nothing else of a row: the level's name, a word
+    on the level in force, and a suffix on a row that does something other than
+    switch at once. A restart says so on every row; the one to the lowest level
+    is the brake and carries no "…", because nothing is asked before it.
     """
     _, _, live = case
     for row in menu(*case):
@@ -153,38 +131,174 @@ def test_a_rows_menu_line_is_its_rung_and_a_suffix_where_it_does_not_switch_at_o
         match row.kind:
             case Kind.CURRENT:
                 assert row.short == name + (gate_menu.NOW if live else gate_menu.LAST_RUN)
-            case Kind.NARROW_LIVE:
-                assert row.short == name
-            case Kind.WIDEN_LIVE:
-                assert row.short == name + gate_menu.ASKS
+            case Kind.RESTART:
+                suffix = gate_menu.RESTART if row.rung is LOWEST else gate_menu.RESTARTS
+                assert row.short == name + suffix
             case Kind.CONTINUE_AS:
-                assert row.short == name + (gate_menu.RESTARTS if live else gate_menu.ASKS)
+                assert row.short == name + gate_menu.ASKS
 
 
+@pytest.mark.parametrize("ends", ENDS)
 @pytest.mark.parametrize("case", EVERY_CASE, ids=lambda c: f"{c[0].value}-{c[1]}-{c[2]}")
 def test_a_rows_one_sentence_is_one_sentence_of_what_it_says_at_length(
-    case: tuple[Policy, bool, bool],
+    case: tuple[Policy, bool, bool], ends: Ends | None
 ) -> None:
     """
     What the question in front of a move shows is one sentence, and it is taken
     from the whole account rather than written beside it, so the two cannot come
     to say different things.
     """
-    for row in menu(*case):
+    for row in menu(*case, ends):
         assert row.sentence.endswith("."), row
         assert ". " not in row.sentence, row
         assert row.sentence in row.consequence, row
 
 
-def test_a_live_widen_says_what_it_adds_when_it_starts_and_what_it_leaves() -> None:
-    (row,) = [r for r in menu(S, True, True) if r.rung is P]
+@pytest.mark.parametrize("ends", ENDS)
+@pytest.mark.parametrize("contained", (False, True))
+@pytest.mark.parametrize("policy", Policy)
+def test_no_restart_row_describes_a_live_move(
+    policy: Policy, contained: bool, ends: Ends | None
+) -> None:
+    """The words of the in-place move that a restart replaced."""
+    for row in menu(policy, contained, True, ends):
+        if row.kind is not Kind.RESTART:
+            continue
+        assert "restart" in row.sentence.lower()
+        for stale in ("not stopped", "still waits", "still describes", "live"):
+            assert stale not in row.consequence, (stale, row)
 
-    assert row.label == "Widen to permissive"
+
+# -- what a restart ends -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ends", "said"),
+    [
+        (Ends(True, 2, 3), "it ends the turn in progress, 2 approvals waiting and 3 workers,"),
+        (Ends(True, 1, 1), "it ends the turn in progress, 1 approval waiting and 1 worker,"),
+        (Ends(True, 0, 0), "it ends the turn in progress,"),
+        (Ends(False, 0, 2), "it ends 2 workers,"),
+        (Ends(False, 0, 0), "it ends nothing, since nothing is in flight,"),
+        (
+            None,
+            "it ends any turn in progress, the approvals it is waiting on and its workers,",
+        ),
+    ],
+)
+@pytest.mark.parametrize("policy", Policy)
+def test_every_restart_row_says_what_it_will_end(
+    policy: Policy, ends: Ends | None, said: str
+) -> None:
+    restarts = [row for row in menu(policy, False, True, ends) if row.kind is Kind.RESTART]
+    assert len(restarts) == len(Policy) - 1
+    for row in restarts:
+        assert said in row.sentence, row.sentence
+
+
+def test_a_count_of_nothing_is_not_listed() -> None:
+    row = row_for(P, False, S, Ends(turn=True, parked=0, workers=0))
+
+    assert "approval" not in row.sentence
+    assert "worker" not in row.sentence
+
+
+# -- what a restart does to the sandbox -----------------------------------------------
+
+
+def _running(policy: Policy, contained: bool) -> launcher.Running:
+    return launcher.Running(
+        session_id="11111111-2222-3333-4444-555555555555",
+        task="t",
+        task_is_label=False,
+        model="m",
+        cwd="/w",
+        session_base=None,
+        template=None,
+        brief=None,
+        effort=None,
+        subagent_cap=1,
+        policy=policy,
+        contained=contained,
+        request_refusal_set=False,
+    )
+
+
+@pytest.mark.parametrize("contained", (False, True))
+@pytest.mark.parametrize("policy", Policy)
+def test_what_a_row_says_of_the_sandbox_is_what_the_restarts_spec_does(
+    policy: Policy, contained: bool
+) -> None:
+    """
+    Asked of ``restart_spec`` and not of a level's name: the row says "adds"
+    exactly when the spec the restart launches is sandboxed and the process it
+    ends was not, and "removes" exactly when the other way round.
+    """
+    for row in menu(policy, contained, True):
+        if row.kind is not Kind.RESTART:
+            continue
+        spec = launcher.restart_spec(
+            _running(policy, contained), row.rung, recorded_from_request=False
+        )
+        after = sandbox.is_contained(spec.containment)
+        assert after is requires_containment(row.rung)
+        said = {
+            (False, True): "it adds the sandbox",
+            (True, False): "it removes the sandbox",
+            (True, True): "it stays sandboxed",
+            (False, False): "it stays unsandboxed",
+        }[(contained, after)]
+        assert said in row.sentence, (policy, contained, row.rung, row.sentence)
+        others = {
+            "adds the sandbox",
+            "removes the sandbox",
+            "stays sandboxed",
+            "stays unsandboxed",
+        } - {said.removeprefix("it ")}
+        for other in others:
+            assert other not in row.sentence
+
+
+def test_a_narrow_from_the_sandboxed_level_says_it_removes_the_sandbox() -> None:
+    assert requires_containment(A) and not requires_containment(P)
+    for rung in (S, P):
+        assert "it removes the sandbox" in row_for(A, True, rung).sentence
+
+
+def test_a_widen_to_the_sandboxed_level_says_it_adds_the_sandbox() -> None:
+    for start in (S, P):
+        assert "it adds the sandbox" in row_for(start, False, A).sentence
+
+
+# -- the narrowing and the widening -----------------------------------------------------
+
+
+def test_a_narrow_says_it_bites_at_once_and_what_waits_again() -> None:
+    row = row_for(A, True, P)
+
+    assert row.label == "Narrow to permissive and restart"
+    assert row.sentence.startswith(
+        "Narrows the gate to permissive at once and restarts the session under it;"
+    )
+    returned = [label for label in gate_adds(A) if label not in gate_adds(P)]
+    assert returned
+    for label in returned:
+        assert label in row.consequence
+    assert "From the next tool call the gate judges" in row.consequence
+    assert "wait for you again" in row.consequence
+    assert "It resumes with a briefing for permissive." in row.consequence
+
+
+def test_a_widen_says_the_gate_does_not_move_until_the_restart_is_up() -> None:
+    row = row_for(S, False, P)
+
+    assert row.label == "Widen to permissive and restart"
+    assert row.sentence.startswith("Restarts the session under permissive;")
     for added in gate_adds(P):
         assert added in row.consequence
-    assert "From the next tool call" in row.consequence
-    assert "already waiting for you still waits" in row.consequence
-    assert "briefing still describes the rung it started under" in row.consequence
+    assert "until then the gate does not move" in row.consequence
+    assert "From the next tool call" not in row.consequence
+    assert "It resumes with a briefing for permissive." in row.consequence
 
 
 def listed(labels: list[str]) -> str:
@@ -201,41 +315,15 @@ def test_a_move_names_only_what_it_changes_and_not_everything_the_rung_releases(
     moved = [label for label in gate_adds(A) if label not in shared]
     assert shared and moved, "the case needs a rung that already releases something"
 
-    (widen,) = [r for r in menu(P, True, True) if r.rung is A]
-    (narrow,) = [r for r in menu(A, True, True) if r.rung is P]
+    widen = row_for(P, True, A)
+    narrow = row_for(A, True, P)
 
-    assert widen.consequence.startswith(
-        f"From the next tool call the gate judges, {listed(moved)} run without asking;"
+    assert f"Once the restarted session is up, {listed(moved)} run without asking;" in (
+        widen.consequence
     )
-    assert narrow.consequence.startswith(
-        f"From the next tool call the gate judges, {listed(moved)} wait for you again;"
+    assert f"From the next tool call the gate judges, {listed(moved)} wait for you again." in (
+        narrow.consequence
     )
-
-
-def test_a_narrow_says_what_waits_again_and_what_it_does_not_stop() -> None:
-    (row,) = [r for r in menu(A, True, True) if r.rung is P]
-
-    assert row.label == "Narrow to permissive"
-    returned = [label for label in gate_adds(A) if label not in gate_adds(P)]
-    assert returned
-    for label in returned:
-        assert label in row.consequence
-    assert "wait for you again" in row.consequence
-    assert "From the next tool call" in row.consequence
-    assert "a call already let through is not stopped" in row.consequence
-    assert "briefing still describes the rung it started under" in row.consequence
-
-
-def test_continuing_says_the_run_ends_and_what_becomes_of_a_turn_in_flight() -> None:
-    (row,) = [r for r in menu(S, False, True) if r.rung is A]
-
-    assert row.label == "Continue as autonomous…"
-    assert "started without the containment autonomous requires" in row.consequence
-    assert "resume form" in row.consequence
-    assert "ends the running session" in row.consequence
-    assert "a turn in flight is not finished" in row.consequence
-    assert "approval it is waiting on goes with it" in row.consequence
-    assert "From the next tool call" not in row.consequence, "it is not a live act"
 
 
 def test_the_current_row_says_whether_the_session_is_running() -> None:
@@ -265,63 +353,22 @@ def test_what_a_row_says_a_rung_releases_is_the_classifiers_answer() -> None:
     assert "<autonomous> run without asking" in got[2].consequence
 
 
-# -- agreement with the driver ------------------------------------------------------
-
-# How a session's containment reaches the guard, and what the menu is told about it.
-# The blanks are the guard's own edge: neither puts settings on the process. "{}"
-# puts settings there that name no sandbox, and a sandbox that is enabled without
-# failIfUnavailable can be absent at run time (`gate.sandbox.is_contained`).
-CONTAINMENTS: tuple[tuple[str | None, bool], ...] = (
-    (None, False),
-    ("", False),
-    (" ", False),
-    ("{}", False),
-    ('{"sandbox": {"enabled": true}}', False),
-    ('{"sandbox": {"enabled": true, "failIfUnavailable": true}}', True),
-)
-
-
 @pytest.mark.parametrize("policy", Policy)
-@pytest.mark.parametrize("containment,contained", CONTAINMENTS)
-def test_every_live_row_is_one_the_driver_accepts_and_every_resume_one_it_refuses(
-    policy: Policy, containment: str | None, contained: bool
+def test_the_first_row_is_the_lowest_level_and_restarts_unless_it_is_in_force(
+    policy: Policy,
 ) -> None:
-    for row in menu(policy, contained, True):
-        session = AgentSession(Bridge(), "t", policy=policy, containment=containment)
-        assert session.policy is policy
+    """The row ``revoke_policy`` stands for: ``session_menu`` sends it there."""
+    row = menu(policy, False, True)[0]
 
-        match row.kind:
-            case Kind.CURRENT:
-                assert row.rung is session.policy
-            case Kind.NARROW_LIVE | Kind.WIDEN_LIVE:
-                session.set_policy(row.rung)
-                assert session.policy is row.rung
-            case Kind.CONTINUE_AS:
-                with pytest.raises(UncontainedAutonomy):
-                    session.set_policy(row.rung)
-                assert session.policy is policy, "a refusal leaves the gate where it was"
-
-
-@pytest.mark.parametrize("policy", Policy)
-@pytest.mark.parametrize("containment,contained", CONTAINMENTS)
-def test_the_narrow_to_the_lowest_rung_is_what_revoke_policy_does(
-    policy: Policy, containment: str | None, contained: bool
-) -> None:
-    lowest = tuple(Policy)[0]
-    row = menu(policy, contained, True)[0]
-    session = AgentSession(Bridge(), "t", policy=policy, containment=containment)
-
-    session.revoke_policy()
-
-    assert session.policy is lowest is row.rung
-    assert row.kind is (Kind.CURRENT if policy is lowest else Kind.NARROW_LIVE)
+    assert row.rung is LOWEST
+    assert row.kind is (Kind.CURRENT if policy is LOWEST else Kind.RESTART)
 
 
 def test_narrow_and_widen_follow_what_is_released_and_not_only_the_enums_order() -> None:
     """
     The module takes direction from ``Policy``'s definition order. This is what
-    makes that order mean "releases more": each rung releases everything the one
-    below it does, so a rung inserted out of place fails here.
+    makes that order mean "releases more": each level releases everything the
+    one below it does, so a level inserted out of place fails here.
     """
     ladder = tuple(Policy)
     for lower, higher in itertools.pairwise(ladder):
@@ -329,9 +376,9 @@ def test_narrow_and_widen_follow_what_is_released_and_not_only_the_enums_order()
 
     for policy in Policy:
         for row in menu(policy, True, True):
-            if row.kind is Kind.NARROW_LIVE:
+            if row.label.startswith("Narrow"):
                 assert set(gate_adds(row.rung)) < set(gate_adds(policy))
-            if row.kind is Kind.WIDEN_LIVE:
+            if row.label.startswith("Widen"):
                 assert set(gate_adds(row.rung)) > set(gate_adds(policy))
 
 
