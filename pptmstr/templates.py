@@ -687,12 +687,13 @@ def lead_briefing(
     this session. It selects which half of ``_session_request_lines`` is said,
     and a requested team lead is told about worktrees of its own after it
     (``_own_worktree_lines``).
-    A template with no roles is given the requested half and nothing else when
-    it is set, and nothing at all otherwise. A request's default template is
-    solo, and its check-in (S18) has no other way to reach a requested solo
-    lead; an ordinary solo session produces exactly what the SDK saw before
-    templates existed, and reads how to ask on ``request_session``'s own
-    description.
+    A template with no roles is given the requested half and what to check
+    before it promises, relays or asks (``_practice_lines``) when it is set, and
+    nothing at all otherwise; every team lead is given the second too. A
+    request's default template is solo, and its check-in (S18) has no other way
+    to reach a requested solo lead; an ordinary solo session produces exactly
+    what the SDK saw before templates existed, and reads how to ask on
+    ``request_session``'s own description.
 
     ``subagent_cap`` is the cap the session's driver enforces
     (``AgentSession.subagent_cap``), stated in the team section
@@ -707,6 +708,7 @@ def lead_briefing(
             [
                 template.lead_prompt.strip(),
                 *_session_request_lines(policy, from_request, contained),
+                *_practice_lines(contained),
             ]
         ).strip()
 
@@ -886,6 +888,7 @@ def lead_briefing(
         *_link_lines(),
         *_session_request_lines(policy, from_request, contained),
         *(["", *_own_worktree_lines(can_ask=False)] if from_request else []),
+        *_practice_lines(contained),
         "",
         "## Your job",
         "",
@@ -1258,7 +1261,9 @@ def _session_request_lines(
     **The steward route names the author's link itself.** A request with no
     ``links`` is linked to its requester (``launchrequest.resolve_links``), and
     no code knows which link carried a brief (S17), so a lead that asks with
-    another lead's brief is told to name its link to that lead.
+    another lead's brief is told to name its link to that lead, and to add
+    ``@self`` only when asked (the dogfood brief's D7, relayed): a link nobody
+    asked for is one more lead the new session reports to.
 
     **Nothing here approves a request.** The operator's single approve on its
     row is the only thing that starts a session (S4), and the steward route is
@@ -1343,8 +1348,9 @@ def _session_request_lines(
                 "Nothing checks who asks: the tool, its row and its refusals are the same",
                 "for every lead, and a direct request is not refused for being direct.",
                 "When you ask with a brief another lead sent you, name your link to that",
-                "lead in `links`, adding `@self` if you want a link too: left out, the new",
-                "session is linked to you and not to the brief's author.",
+                "lead in `links` and no other: left out, the new session is linked to you",
+                "and not to the brief's author. Add `@self` when that lead or the operator",
+                "asks for a link to you, and not otherwise.",
                 "",
                 *_another_repository_lines(can_ask=True),
                 "",
@@ -1422,6 +1428,88 @@ def _own_worktree_lines(can_ask: bool) -> list[str]:
         f"for it. Load the `{WORKTREES_SKILL}` skill before you make any:",
         "it says how to keep them out of git and out of the paths the build and the",
         *separate,
+    ]
+
+
+# The heading ``_practice_lines`` stands under.
+PRACTICE_HEADING = "## Before you promise, pass on or ask"
+
+# The start of every refusal pptmstr's own gate writes (``driver._DENIAL``), spelled
+# out rather than imported: templates sits under the store's imports and driver does
+# not (tests/test_layers.py). tests/test_templates.py holds the two equal.
+GATE_REFUSAL_MARK = "[pptmstr gate]"
+
+
+def _practice_lines(contained: bool) -> list[str]:
+    """
+    What a lead checks before it promises, relays or asks, from the coordinator
+    dogfood brief's role-prompt seeds (c-472a440ef1cb, D1 to D5, and C4;
+    relayed). Said to every team lead and to a requested solo lead, and to no
+    worker and no ordinary solo lead (``lead_briefing``).
+
+    **The refusal layers are told by their text, and three share one.** pptmstr
+    launches every session with ``permission_mode="dontAsk"`` (``driver``), so
+    whatever the CLI would have asked about is refused in its words: a project's
+    committed ``permissions.ask`` rule and a write under ``.claude/`` both arrive
+    as "don't ask mode" (the brief's evidence log, run; ``driver``'s measured
+    note on protected writes). The briefing says so rather than inventing a
+    difference the text does not carry, and names where to look to tell them
+    apart. The sandbox's bullet is said only where there is a sandbox: its
+    "Read-only file system" for a write and ``<sandbox_violations>`` for a host
+    are the planning/2026-09-03 §Q2 measurements.
+
+    **The git identity is passed with ``-c``, not written.** A repository an agent
+    makes has none (C4, run), and setting one writes a git config. The sandbox
+    refused that at the paths ``_command_lines`` reports, and that block tells a
+    contained lead not to ask the operator for a config write; a fresh
+    repository under ``$TMPDIR`` took one (fb-c4-seeds, run once), and one under
+    the launch directory has not been tried. ``git -c`` hands ``commit`` the
+    same identity and writes nothing, so it holds wherever the repository is
+    (also run once there).
+    """
+    sandbox = (
+        [
+            "- `Read-only file system` on a Bash write, or a `<sandbox_violations>`",
+            "  block naming a host: the sandbox around Bash.",
+        ]
+        if contained
+        else []
+    )
+    return [
+        "",
+        PRACTICE_HEADING,
+        "",
+        "**Check what will refuse an action before you promise it.** Before a brief or",
+        "a task counts on a commit, docker or the network, read the target repository's",
+        "committed `.claude/settings.json`: a rule under `permissions.ask` or",
+        "`permissions.deny` that matches is a refusal here, where the CLI asks nobody.",
+        "",
+        "**Pass on a rule with a way to keep it.** A rule against commits in business",
+        "hours is kept by waiting until after hours and committing with real",
+        "timestamps; say that much whenever you hand a rule on.",
+        "",
+        "**Diagnose before you ask the operator to act.** Before asking them to restart",
+        "or run anything, find the evidence — the exact refusal text, the file, the log",
+        "line — and offer the fallback known to work, such as starting the session from",
+        "New Task, alongside any experiment.",
+        "",
+        "**An answer you are owed has a deadline.** Set it when you ask. Past it, ask",
+        "again with `needs_answer=true`; if there is still no answer, tell the operator",
+        "that session may be stuck.",
+        "",
+        "**A refusal's text says which layer refused:**",
+        f"- `{GATE_REFUSAL_MARK}` at its start: pptmstr's gate; its reason is below the line.",
+        *sandbox,
+        "- `don't ask mode`: the CLI's own check, which would have asked and which",
+        "  pptmstr runs asking nobody. A project `permissions.ask` rule and a write",
+        "  under `.claude/` both read this way: check the committed settings for the",
+        "  first; the second is the operator's to edit.",
+        "",
+        "**A repository you made has no git identity.** Before committing in it, run",
+        "`git config user.email`. If it prints nothing, read `user.name` and",
+        "`user.email` from a repository the operator already commits in and commit",
+        "with `git -c user.name=… -c user.email=… commit`, which writes no config. If",
+        "there is none, ask the operator.",
     ]
 
 
@@ -1773,7 +1861,10 @@ RESEARCH = WorkTemplate(
     lead_prompt=(
         "You are coordinating an investigation. You do not investigate; you frame "
         "the question, put the lines of enquiry on the board, and reconcile what "
-        "comes back into one answer that says how confident it is and why."
+        "comes back into one answer that says how confident it is and why.\n\n"
+        "Start by stating the decision the research informs, and put it in every "
+        "line of enquiry's detail: a well-answered question the decision does not "
+        "turn on is the costliest miss an investigation has."
     ),
     spawn_order=("investigator", "skeptic"),
     roles=(
@@ -1803,6 +1894,9 @@ RESEARCH = WorkTemplate(
                 "Does the cited source say what it is claimed to say? Then attack the "
                 "inference. Report the specific observation that would settle it "
                 "either way.\n\n"
+                "Attack the framing as well as the citations: does the question "
+                "investigated bear on the decision the lead stated, or answer one "
+                "nobody asked?\n\n"
                 "Concluding that it survives your attack is a real and useful result. "
                 "Say so, and say what you tried -- a refutation you did not attempt "
                 "is not evidence of anything.\n\n"

@@ -9,7 +9,10 @@ its tool list omitted the bus, and a default that quietly stops being solo.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -53,11 +56,20 @@ def test_a_requested_solo_lead_is_briefed_on_its_check_in_and_nothing_else(
 ) -> None:
     """
     A request's default template is solo, and S18's check-in has no other way
-    to reach a requested solo lead: it is told that, and that it cannot ask,
-    and nothing a team lead is told about its team, board or job.
+    to reach a requested solo lead: it is told that, that it cannot ask, and
+    what to check before it promises, relays or asks, and nothing a team lead
+    is told about its team, board or job.
     """
     briefing = lead_briefing(SOLO, policy, contained, from_request=True)
-    assert briefing == "\n".join(templates._session_request_lines(policy, True, contained)).strip()
+    assert (
+        briefing
+        == "\n".join(
+            [
+                *templates._session_request_lines(policy, True, contained),
+                *templates._practice_lines(contained),
+            ]
+        ).strip()
+    )
     assert briefing.startswith(templates.REQUESTED_SESSION_HEADING)
     for absent in (
         templates.SESSION_REQUEST_HEADING,
@@ -151,6 +163,8 @@ _ALLOWED_COUNTS = (
     "when two tasks on your board would write the same file",
     # Final checks are counted per worktree, not per role.
     "there is one check per worktree",
+    # The sandbox's refusal quoted as it reads, which counts nothing.
+    "read-only file system",
 )
 
 
@@ -1196,8 +1210,9 @@ that lead asks with `request_session`, the brief as `task` byte for byte.
 Nothing checks who asks: the tool, its row and its refusals are the same
 for every lead, and a direct request is not refused for being direct.
 When you ask with a brief another lead sent you, name your link to that
-lead in `links`, adding `@self` if you want a link too: left out, the new
-session is linked to you and not to the brief's author.
+lead in `links` and no other: left out, the new session is linked to you
+and not to the brief's author. Add `@self` when that lead or the operator
+asks for a link to you, and not otherwise.
 
 **Starting a lead on another repository.** Write the brief to a file in your
 directory first, so it outlives the request. Then ask with `repo` set to that
@@ -1233,6 +1248,39 @@ wake you, so read it with `read_peer_messages` when you next reach work
 that depends on that session; if none has arrived by then, ask for it on
 the link with `needs_answer=true`. A session with no link to you cannot
 check in: say so in your result, with its id.
+
+## Before you promise, pass on or ask
+
+**Check what will refuse an action before you promise it.** Before a brief or
+a task counts on a commit, docker or the network, read the target repository's
+committed `.claude/settings.json`: a rule under `permissions.ask` or
+`permissions.deny` that matches is a refusal here, where the CLI asks nobody.
+
+**Pass on a rule with a way to keep it.** A rule against commits in business
+hours is kept by waiting until after hours and committing with real
+timestamps; say that much whenever you hand a rule on.
+
+**Diagnose before you ask the operator to act.** Before asking them to restart
+or run anything, find the evidence — the exact refusal text, the file, the log
+line — and offer the fallback known to work, such as starting the session from
+New Task, alongside any experiment.
+
+**An answer you are owed has a deadline.** Set it when you ask. Past it, ask
+again with `needs_answer=true`; if there is still no answer, tell the operator
+that session may be stuck.
+
+**A refusal's text says which layer refused:**
+- `[pptmstr gate]` at its start: pptmstr's gate; its reason is below the line.
+- `don't ask mode`: the CLI's own check, which would have asked and which
+  pptmstr runs asking nobody. A project `permissions.ask` rule and a write
+  under `.claude/` both read this way: check the committed settings for the
+  first; the second is the operator's to edit.
+
+**A repository you made has no git identity.** Before committing in it, run
+`git config user.email`. If it prints nothing, read `user.name` and
+`user.email` from a repository the operator already commits in and commit
+with `git -c user.name=… -c user.email=… commit`, which writes no config. If
+there is none, ask the operator.
 
 ## Your job
 
@@ -2763,9 +2811,12 @@ def test_a_lead_asking_with_another_leads_brief_is_told_to_name_the_authors_link
         "Each entry names a live link of yours, whose other lead is linked",
         f"or is {launchrequest.SELF} for you",
         "pptmstr names the new links",
-        "When you ask with a brief another lead sent you, name your link to that lead in links",
-        f"adding {launchrequest.SELF} if you want a link too",
+        "When you ask with a brief another lead sent you, name your link to that lead in links "
+        "and no other",
         "the new session is linked to you and not to the brief's author",
+        # D7 (relayed): the author's link alone, and the asker's own when asked.
+        f"Add {launchrequest.SELF} when that lead or the operator asks for a link to you, "
+        "and not otherwise",
     ):
         assert said in told, said
     (tool,) = [spec for spec in bus.TOOLS if spec.name == "request_session"]
@@ -3197,3 +3248,179 @@ def test_the_scoped_gate_the_briefing_teaches_is_the_one_the_board_parses() -> N
         True,
         (".worktrees/feat-a",),
     )
+
+
+# -- what a lead checks before it promises, relays or asks (D1-D7, C4) -------------
+
+
+def _practice(briefing: str) -> str:
+    """The practice section of a briefing, or "" when it has none."""
+    if templates.PRACTICE_HEADING not in briefing:
+        return ""
+    return briefing.split(templates.PRACTICE_HEADING, 1)[1].split("\n## ", 1)[0]
+
+
+_PRACTICE_SAID = (
+    # D1
+    "Before a brief or a task counts on a commit, docker or the network, read the target "
+    "repository's committed .claude/settings.json: a rule under permissions.ask or "
+    "permissions.deny that matches is a refusal here, where the CLI asks nobody.",
+    # D2, the brief's own example
+    "A rule against commits in business hours is kept by waiting until after hours and "
+    "committing with real timestamps; say that much whenever you hand a rule on.",
+    # D3
+    "find the evidence — the exact refusal text, the file, the log line — and offer the "
+    "fallback known to work, such as starting the session from New Task, alongside any "
+    "experiment.",
+    # D4
+    "Set it when you ask. Past it, ask again with needs_answer=true; if there is still no "
+    "answer, tell the operator that session may be stuck.",
+    # D5
+    "[pptmstr gate] at its start: pptmstr's gate",
+    "don't ask mode: the CLI's own check, which would have asked and which pptmstr runs "
+    "asking nobody. A project permissions.ask rule and a write under .claude/ both read "
+    "this way",
+    # C4
+    "Before committing in it, run git config user.email. If it prints nothing, read "
+    "user.name and user.email from a repository the operator already commits in and "
+    "commit with git -c user.name=… -c user.email=… commit, which writes no config. If "
+    "there is none, ask the operator.",
+)
+
+_SANDBOX_SAID = (
+    "Read-only file system on a Bash write, or a <sandbox_violations> block naming a host: "
+    "the sandbox around Bash."
+)
+
+
+@pytest.mark.parametrize("cap", [None, 0, 1])
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_every_team_lead_is_told_what_to_check_before_it_promises_relays_or_asks(
+    template: WorkTemplate, policy: Policy, contained: bool, from_request: bool, cap: int | None
+) -> None:
+    briefing = lead_briefing(
+        template, policy, contained, from_request=from_request, subagent_cap=cap
+    )
+    assert briefing.count(templates.PRACTICE_HEADING) == 1
+    assert briefing.index(templates.PRACTICE_HEADING) < briefing.index("## Your job")
+    told = _told(_practice(briefing))
+    for said in _PRACTICE_SAID:
+        assert said in told, said
+    # The sandbox's text is told where there is a sandbox and nowhere else.
+    assert (_SANDBOX_SAID in told) is contained
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_requested_solo_lead_is_told_the_practice_and_an_ordinary_one_nothing(
+    policy: Policy, contained: bool
+) -> None:
+    requested = lead_briefing(SOLO, policy, contained, from_request=True)
+    told = _told(_practice(requested))
+    for said in _PRACTICE_SAID:
+        assert said in told, said
+    assert lead_briefing(SOLO, policy, contained) == ""
+
+
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_no_worker_is_told_the_leads_practice(template: WorkTemplate) -> None:
+    for role in template.roles:
+        for contained in (False, True):
+            prompt = worker_prompt(role, "/briefs/s1", Policy.AUTONOMOUS, contained)
+            assert templates.PRACTICE_HEADING not in prompt
+
+
+def test_the_gate_refusal_mark_is_how_the_gate_starts_every_refusal() -> None:
+    """
+    The briefing names the mark rather than importing it (templates may not import
+    driver); every refusal the gate writes goes through ``driver._deny``, which
+    formats ``_DENIAL``.
+    """
+    from pptmstr import driver
+
+    assert driver._DENIAL.startswith(templates.GATE_REFUSAL_MARK + " ")
+    denied = driver._deny("Write", "because")
+    reason = denied["hookSpecificOutput"]["permissionDecisionReason"]  # type: ignore[typeddict-item]
+    assert reason.startswith(templates.GATE_REFUSAL_MARK)
+
+
+def test_the_cli_is_run_asking_nobody_as_the_briefing_says() -> None:
+    """
+    "don't ask mode" is told as the CLI's check run asking nobody, which is true
+    while sessions launch under dontAsk: a team session and a solo one here.
+    """
+    from pptmstr.bridge import Bridge
+    from pptmstr.driver import AgentSession
+
+    for template in (SOLO, FEATURE):
+        options = AgentSession(Bridge(), task="t", template=template)._options()
+        assert options.permission_mode == "dontAsk"
+
+
+def test_needs_answer_is_an_argument_of_the_peer_tool_the_briefing_means() -> None:
+    from pptmstr import bus
+
+    (tool,) = [spec for spec in bus.TOOLS if spec.name == "send_to_peer"]
+    assert "needs_answer" in tool.schema["properties"]
+
+
+def test_a_commit_with_a_copied_identity_writes_no_config(tmp_path: Path) -> None:
+    """
+    C4: a repository made with git init has no identity of its own, and the
+    commit the briefing teaches is authored by the copied one without a config
+    write -- the write a sandbox refuses at the paths it has been tried.
+    """
+    git_env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        "LC_ALL": "C",
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            env=git_env,
+            check=check,
+        )
+
+    repo = tmp_path / "made"
+    repo.mkdir()
+    git("init", "-q")
+    config = (repo / ".git" / "config").read_bytes()
+    unset = git("config", "user.email", check=False)
+    assert unset.returncode != 0 and unset.stdout == ""
+
+    git(
+        "-c",
+        "user.name=Op",
+        "-c",
+        "user.email=op@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    )
+    assert git("log", "-1", "--format=%an <%ae>").stdout.strip() == "Op <op@example.invalid>"
+    assert (repo / ".git" / "config").read_bytes() == config
+
+
+def test_a_research_lead_states_the_decision_and_its_skeptic_attacks_the_framing() -> None:
+    """D6 (relayed): said in the research template's own roles, whose names it owns."""
+    assert (
+        "Start by stating the decision the research informs, and put it in every line of "
+        "enquiry's detail"
+    ) in _told(RESEARCH.lead_prompt)
+    skeptic = RESEARCH.role("skeptic")
+    assert skeptic is not None
+    assert (
+        "Attack the framing as well as the citations: does the question investigated bear on "
+        "the decision the lead stated, or answer one nobody asked?"
+    ) in _told(skeptic.prompt)
