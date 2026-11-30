@@ -114,9 +114,13 @@ dev = [
 # pptmstr's floor is glibc 2.28: as a dependency it would fail the whole install on
 # a supported machine between the two (planning/2026-10-18-vector-displays-beside-
 # typeset-text.md §3.3). For the same reason it is NOT in `dev`: bootstrap.sh
-# installs `.[dev]`, so it would fail there too. Ask for it with
+# installs `.[dev]`, so it would fail there too. bootstrap.sh instead tries this
+# pin on its own after that install, locked or not, with its wheels' hashes, and a
+# failure there is one warning (`install_mermaid`). Elsewhere ask for it with
 # `pip install -e '.[dev,mermaid]'`. scripts/lock.py locks `dev` only, so the
-# release lock does not name it either.
+# release lock does not name it. The pin is spelled here, in bootstrap.sh and in
+# pptmstr/figures/mermaid.py's REQUIREMENT; tests/test_bootstrap_mermaid.py holds
+# them equal.
 #
 # Exact because every measurement the route rests on was taken on 0.9.1 (probe M1,
 # notes/vector-rendering/probe-m1-r2.md): that `{"svg":{"pipeline":"resvg-safe"}}`

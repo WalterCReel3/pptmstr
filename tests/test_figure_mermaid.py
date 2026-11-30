@@ -151,7 +151,7 @@ def test_a_syntax_error_is_a_failure_with_mermans_first_line(child: Renderer) ->
     assert "\n" not in failed.reason and len(failed.reason) <= len("merman: ") + 160
 
 
-def test_a_child_where_merman_cannot_be_imported_answers_with_the_extras_reason(
+def test_a_child_where_merman_cannot_be_imported_answers_with_what_the_import_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
@@ -169,7 +169,9 @@ def test_a_child_where_merman_cannot_be_imported_answers_with_the_extras_reason(
     finally:
         renderer.shutdown()
     assert isinstance(failed, Failed)
-    assert failed.reason == mermaid.EXTRA_REASON
+    assert failed.reason == mermaid.import_failed_reason(
+        ImportError("made unimportable by the test")
+    )
     assert not failed.transient
 
 

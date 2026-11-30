@@ -133,6 +133,7 @@ def test_an_installed_merman_that_does_not_import_is_not_promised(
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     monkeypatch.setattr(mermaid, "_VERSION", ["0.9.1"])
     monkeypatch.setattr(mermaid, "_IMPORTS", [])
+    monkeypatch.setattr(mermaid, "_FAILURE", [])
     assert mermaid.import_probe() is False
     assert "mermaid" not in fences.session_prompt().lower()
     assert all(row.word != "mermaid" for row in fences.available())
@@ -142,7 +143,8 @@ def test_the_import_probe_is_asked_once_and_not_where_merman_is_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[int] = []
-    monkeypatch.setattr(mermaid, "_imports_fresh", lambda: asked.append(1) or True)
+    monkeypatch.setattr(mermaid, "_import_failure", lambda: asked.append(1) or None)
+    monkeypatch.setattr(mermaid, "_FAILURE", [])
     monkeypatch.setattr(mermaid, "_VERSION", [None])
     monkeypatch.setattr(mermaid, "_IMPORTS", [])
     assert mermaid.import_probe() is False and asked == []

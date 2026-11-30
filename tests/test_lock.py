@@ -713,6 +713,14 @@ def _installs(log: list[str]) -> list[str]:
     return [line for line in log if " install " in line]
 
 
+def _mermaid(prefix: str) -> str:
+    """
+    The best-effort merman install bootstrap.sh makes after every other
+    (tests/test_bootstrap_mermaid.py).
+    """
+    return f"{prefix} --require-hashes --only-binary :all: -r .venv/pptmstr-mermaid.lock"
+
+
 @needs_bash
 @BOTH
 def test_with_a_lock_bootstrap_installs_exactly_it_and_then_pptmstr_alone(
@@ -728,6 +736,7 @@ def test_with_a_lock_bootstrap_installs_exactly_it_and_then_pptmstr_alone(
     assert _installs(log) == [
         f"{prefix} --require-hashes --only-binary :all: -r requirements-dev.lock",
         f"{prefix} --no-deps --no-build-isolation -e .",
+        _mermaid(prefix),
     ]
     covers = next(n for n, line in enumerate(log) if "scripts/lock.py covers" in line)
     first_install = next(n for n, line in enumerate(log) if " install " in line)
@@ -745,8 +754,10 @@ def test_without_a_lock_bootstrap_installs_the_floors_and_says_it_is_unlocked(
     assert "UNLOCKED: there is no requirements-dev.lock (`make lock` writes it)" in done.stdout
     assert not any("scripts/lock.py" in line for line in log)
     installs = [line for line in _installs(log) if "--upgrade pip" not in line]
-    assert len(installs) == 1 and installs[0].endswith("-e .[dev]")
+    prefix = "uv pip install --python .venv/bin/python" if uv else "venv-python -m pip install"
+    assert len(installs) == 2 and installs[0].endswith("-e .[dev]")
     assert "--require-hashes" not in installs[0]
+    assert installs[1] == _mermaid(prefix)
 
 
 @needs_bash
@@ -766,7 +777,8 @@ def test_unlocked_installs_the_floors_although_there_is_a_lock(
         done.stdout
     )
     installs = _installs(log)
-    assert len(installs) == 1 and installs[0].endswith("-e .[dev]")
+    assert len(installs) == 2 and installs[0].endswith("-e .[dev]")
+    assert installs[1] == _mermaid("uv pip install --python .venv/bin/python")
 
 
 @needs_bash
@@ -791,7 +803,10 @@ def test_locked_what_was_not_installed_by_name_is_replaced_from_the_locks_own_li
     assert any(
         "scripts/lock.py subset requirements-dev.lock imscribe==0.2.0" in line for line in log
     )
-    again = log[-1]
+    again, mermaid = log[-2:]
+    assert mermaid == _mermaid(
+        "uv pip install --python .venv/bin/python" if uv else "venv-python -m pip install"
+    )
     if uv:
         assert again == (
             "uv pip install --python .venv/bin/python --no-deps --reinstall-package imscribe "

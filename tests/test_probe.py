@@ -407,9 +407,11 @@ def test_bootstrap_keeps_an_existing_venv_and_says_so_first(tmp_path: Path, uv: 
     assert (work / ".venv" / "kept").is_file()
     if uv:
         assert any(line.startswith("uv venv --allow-existing ") for line in log)
-    # Nothing to replace: the one install and no other.
+    # Nothing to replace: the one install, and then the best-effort merman one
+    # (tests/test_bootstrap_mermaid.py).
     installs = [line for line in log if " install " in line and "--upgrade pip" not in line]
-    assert len(installs) == 1 and installs[0].endswith("-e .[dev]")
+    assert len(installs) == 2 and installs[0].endswith("-e .[dev]")
+    assert installs[1].endswith("-r .venv/pptmstr-mermaid.lock")
 
 
 @needs_bash
@@ -424,7 +426,8 @@ def test_bootstrap_reinstalls_what_was_not_installed_by_name(tmp_path: Path, uv:
     ) in out
     first = next(n for n, line in enumerate(log) if line.endswith("-e .[dev]"))
     asked = next(n for n, line in enumerate(log) if "pptmstr.pairing unpublished" in line)
-    again = log[-1]
+    again, mermaid = log[-2:]
+    assert mermaid.endswith("-r .venv/pptmstr-mermaid.lock")
     assert first < asked < len(log) - 1
     if uv:
         assert again == (

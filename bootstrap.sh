@@ -9,7 +9,8 @@
 # an explanation, rather than failing for a reason unrelated to the build.
 #
 # Everything comes from the package index, and pyproject.toml names all of it:
-# stage 3 is one install. That brings imscribe, which sets typeset text, and
+# stage 3 is one install, and then merman (the `mermaid` extra) tried on its own,
+# whose failure is a warning (install_mermaid). The install brings imscribe, which sets typeset text, and
 # imtypeset, the library it draws through, as wheels at exact versions beside
 # the one imgui-bundle they are built for; nothing is compiled and no variable
 # has to be set. That is CPython in the range the pinned imtypeset's wheels
@@ -82,6 +83,42 @@ first_usable() {
 
 find_python() {
   first_usable python3.14 python3.13 python3.12 python3.11 python3
+}
+
+# pyproject.toml's `mermaid` extra, which draws ```mermaid fences. Tried after the
+# install and allowed to fail: its one Linux wheel is manylinux_2_35, below which
+# no install of it can succeed, and pptmstr's floor is glibc 2.28, so a failure
+# here is one warning and never a failed bootstrap. Hashed on either path, the
+# locked one included: merman requires nothing, so these three lines are the whole
+# of what it installs, and PyPI's sha256 of each of its 0.9.1 wheels (read
+# 2026-11-29 from the JSON API and the simple index, which agree).
+# tests/test_bootstrap_mermaid.py holds the pin to pyproject.toml's.
+MERMAID_REQUIREMENT="merman==0.9.1"
+MERMAID_HASHES=(
+  sha256:1e8463db9c5775ad27b77c2e098fcfa20f8729b51df51a8960d15f9ab7c2bbe4
+  sha256:544476f5af99023c2e3854c9f64ee202e2f05a19d156e5ff791a67d785add0f6
+  sha256:87020a346c15997c58bdf2ea3c8786800f5b21ba35b11c3bae45a10529282fb4
+)
+
+# Runs "${INSTALL[@]}" (uv or pip, as stage 2 chose) on a hashed requirements file
+# in .venv. Returns 0 whatever the installer does.
+install_mermaid() {
+  local requirements=.venv/pptmstr-mermaid.lock
+  echo "    best effort: $MERMAID_REQUIREMENT, which draws mermaid fences"
+  # Not `if ! { ...; } > file`: bash does not negate a redirection that fails on a
+  # compound command, so a .venv that cannot be written would skip the warning.
+  if {
+    printf '%s' "$MERMAID_REQUIREMENT"
+    printf ' \\\n    --hash=%s' "${MERMAID_HASHES[@]}"
+    printf '\n'
+  } > "$requirements" && "${INSTALL[@]}" --require-hashes --only-binary :all: -r "$requirements"; then
+    :
+  else
+    echo "warning: $MERMAID_REQUIREMENT did not install, so mermaid fences will show as code." \
+      "Its Linux wheel needs glibc 2.35 or later on x86-64; pptmstr is installed and works" \
+      "without it. To retry: ${INSTALL[*]} '$MERMAID_REQUIREMENT'" >&2
+  fi
+  return 0
 }
 
 if [ -n "$PYTHON" ]; then
@@ -212,6 +249,7 @@ if [ -n "$REPLACE" ]; then
   fi
   "${REINSTALL[@]}"
 fi
+install_mermaid
 
 echo
 if [ "$SKIP_WINDOW" = 1 ]; then
