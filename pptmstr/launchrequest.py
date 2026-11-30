@@ -32,8 +32,9 @@ it did nothing.
 **And no more than ``MAX_OPEN`` at once** (``open_requests``,
 ``count_refusal``): counted at each release from the requester's records and the
 store's nodes and queue, and kept nowhere, so there is no counter to fall out of
-step with either. A request with no outcome on record stops counting only once
-the disk shows it cannot have launched (``Planned``).
+step with either. A launched session counts while it is doing work or might be,
+and not once it is at rest (``at_rest``). A request with no outcome on record
+stops counting only once the disk shows it cannot have launched (``Planned``).
 
 **The links it is started with (S13)** (``links_stated``, ``resolve_links``):
 the agent names a peer only as itself (``SELF``) or by the name of one of its
@@ -61,7 +62,16 @@ from typing import Any, assert_never
 from . import templates
 from .channels.records import LinkRefusal, is_channel_name
 from .gate.policy import Policy, requires_containment
-from .model import EFFORT_LEVELS, Effort, LaunchSpec, LinkAsked, NewWorktree, NodeId, Snapshot
+from .model import (
+    EFFORT_LEVELS,
+    AgentState,
+    Effort,
+    LaunchSpec,
+    LinkAsked,
+    NewWorktree,
+    NodeId,
+    Snapshot,
+)
 
 # The tool's name on the bus, and as the gate is handed it. ``gate.tools``
 # spells the qualified name again for its reason (no import from pptmstr), and
@@ -1159,8 +1169,9 @@ def denied_doc(
 # -- the count (S7) -----------------------------------------------------------------
 
 # How many sessions a requester may have from its requests at once: those
-# started and not final, those that may have started, and its other requests
-# still parked. ``command.MAX_OPEN_PER_ASKER``'s number, and unmeasured (K5).
+# started and not at rest (``at_rest``), those that may have started, and its
+# other requests still parked. ``command.MAX_OPEN_PER_ASKER``'s number, and
+# unmeasured (K5).
 MAX_OPEN = 3
 
 
@@ -1200,21 +1211,55 @@ class Open:
         return len(self.live) + len(self.unsure) + self.parked
 
 
+def at_rest(snap: Snapshot, session_id: str) -> bool | None:
+    """
+    Whether the session ``session_id`` is at rest in ``snap``, so it holds no
+    place in its requester's count: None when the store holds no such session,
+    True when its root is final or idle, and False while it is doing work or
+    might be.
+
+    **Idle is ``AWAITING_INPUT`` with nothing in flight**: the turn is over and
+    the session waits on its operator, with no sub-agent of it not final, no
+    call of it parked, and no peer's wake pending or held for it. Every other
+    state counts: a turn or a call under way (``SPAWNING`` to ``RUNNING_TOOL``),
+    a call parked (``AWAITING_APPROVAL``), sub-agents still running
+    (``SUPERVISING``), a pause that resumes by itself (``RATE_LIMITED``), and
+    ``FAILED``, whose client may still be connected and answer
+    (``model.FINAL_STATES``). A session at rest that is woken counts again at
+    the next release; the count is asked only then.
+    """
+    root = snap.nodes.get((session_id, None))
+    if root is None:
+        return None
+    if root.state.is_final:
+        return True
+    if root.state is not AgentState.AWAITING_INPUT:
+        return False
+    if any(not sub.state.is_final for sub in snap.subagents_of(root.node_id)):
+        return False
+    if any(p.node[0] == session_id for p in snap.approvals):
+        return False
+    return not any(
+        session_id in wakes.pending or wakes.is_held(session_id)
+        for wakes in snap.peer_wakes.values()
+    )
+
+
 def open_requests(
     recorded: Sequence[Recorded],
-    ended: Callable[[str], bool | None],
+    rest: Callable[[str], bool | None],
     parked: int,
     launched_nothing: Container[str] = frozenset(),
 ) -> Open:
     """
     What ``recorded`` and the store hold open for one requester.
 
-    ``ended`` is the store's word on a session id: True when its root is in a
-    final state, False when it is held and not final, and None when the store
-    holds no such session. A launched session the store does not hold is not
-    counted: a fresh session is put in the store as soon as the pool takes it,
-    which is before its ``outcome.json`` is written, so one missing from the
-    store is one the operator has taken off the fleet.
+    ``rest`` is the store's word on a session id (``at_rest``): True when it is
+    final or idle, False when it is doing work or might be, and None when the
+    store holds no such session. Only False counts. A launched session the
+    store does not hold is not counted: a fresh session is put in the store as
+    soon as the pool takes it, which is before its ``outcome.json`` is written,
+    so one missing from the store is one the operator has taken off the fleet.
 
     A request with no outcome on record is counted whatever the store says,
     since which session it would be is not known -- unless its id is in
@@ -1234,7 +1279,7 @@ def open_requests(
                 if each.planned is not None:
                     worktrees.append((each.id, each.planned.path))
             case Launched(session_id=session_id):
-                if ended(session_id) is False:
+                if rest(session_id) is False:
                     live.append(session_id)
             case Refused() | Held():
                 pass
@@ -1266,6 +1311,6 @@ def count_refusal(held: Open) -> str | None:
         parts.append(f"{held.parked} more of your requests still waiting on the operator")
     return (
         f"you already have {held.total} sessions from your requests open or asked for, "
-        f"and the limit is {MAX_OPEN} ({'; '.join(parts)}). A session counts until the "
-        f"operator closes it."
+        f"and the limit is {MAX_OPEN} ({'; '.join(parts)}). A session counts while it "
+        f"is working or might be, and not once its turn is over with nothing in flight."
     )

@@ -1502,13 +1502,75 @@ def write_request_said(
     return said
 
 
+def request_links_said(
+    snap: Snapshot, pending: PendingApproval, draft: str | None = None
+) -> list[tuple[str, str]]:
+    """
+    The peer each link of a parked ``request_session`` reaches, as (who, text)
+    in ``write_request_said``'s terms: "link #steward → session 8d938753, card
+    ...; made as #feat-x-1a2b3c". Empty for every other call.
+
+    A link's name is the requester's, and was read as the peer itself; so each
+    is resolved here, in ``snap``, by ``launchrequest.resolve_links`` -- what the
+    release asks of the store -- for the kept edit ``draft`` when it parses,
+    since that is what approve sends, with the agent's own arguments, as a pane
+    may read them (``PendingApproval.args``), as what it wrote. The peer is
+    named as every lead is told it (``lead_named``). A link that cannot be made
+    is one warning in the refusal's whole words, which are the operator's to
+    read: approve would start nothing.
+    """
+    if not review.is_session_request(pending):
+        return []
+    edited = review.parse_edit(draft) if draft is not None else None
+    args = edited if edited is not None else pending.args
+    named = launchrequest.links_stated(args.get("links"))
+    if isinstance(named, str):
+        return [(WARN, f"links: approve would start nothing: {visible(named)}")]
+    branch = args.get("branch")
+    links = launchrequest.resolve_links(
+        named,
+        snap=snap,
+        requester=pending.node[0],
+        request_id=pending.id,
+        branch=branch.strip() if isinstance(branch, str) else "",
+        written=launchrequest.links_written(pending.args),
+    )
+    if isinstance(links, launchrequest.LinksRefused):
+        return [
+            (WARN, f"links: approve would start nothing as they stand: {visible(links.detail)}")
+        ]
+    entries = (launchrequest.Itself(),) if named is None else named
+    said: list[tuple[str, str]] = []
+    for entry, link in zip(entries, links, strict=True):
+        match entry:
+            case launchrequest.Itself():
+                through = f"{launchrequest.SELF} (the requester)"
+            case launchrequest.ByLink(name=name):
+                through = f"#{name}"
+            case launchrequest.ToSession():
+                through = "added on this row"
+            case _:
+                assert_never(entry)
+        said.append(
+            (
+                PANE,
+                f"link {through} → {lead_named(snap, link.link.peer)}; made as "
+                f"#{link.link.name}",
+            )
+        )
+    return said
+
+
 def write_request(snap: Snapshot, pending: PendingApproval, draft: str | None = None) -> None:
     """
     ``write_request_said``, drawn: each hand in its own colour, a requester's text
-    behind the author bar. The inbox row and DETAIL both draw it, with the kept
-    edit as ``draft``.
+    behind the author bar, then the peer each link of a request for a session
+    reaches (``request_links_said``). The inbox row and DETAIL both draw it, with
+    the kept edit as ``draft``.
     """
-    for who, text in write_request_said(snap, pending, draft):
+    said = write_request_said(snap, pending, draft)
+    said += request_links_said(snap, pending, draft)
+    for who, text in said:
         match who:
             case "requester":
                 widgets.author(text)

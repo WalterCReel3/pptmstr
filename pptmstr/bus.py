@@ -4649,16 +4649,15 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
         return "pptmstr did not answer when your open sessions were counted; ask again"
     snap = world[1]
 
-    def ended(session_id: str) -> bool | None:
-        record = snap.get((session_id, None))
-        return None if record is None else record.state.is_final
+    def rest(session_id: str) -> bool | None:
+        return launchrequest.at_rest(snap, session_id)
 
     parked = sum(
         1
         for p in snap.approvals
         if p.tool_name == launchrequest.QUALIFIED and p.node == me and p.id != request_id
     )
-    refused = launchrequest.count_refusal(launchrequest.open_requests(found, ended, parked))
+    refused = launchrequest.count_refusal(launchrequest.open_requests(found, rest, parked))
     if refused is None:
         return None
     nothing: set[str] = set()
@@ -4670,7 +4669,7 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
     if not nothing:
         return refused
     return launchrequest.count_refusal(
-        launchrequest.open_requests(found, ended, parked, frozenset(nothing))
+        launchrequest.open_requests(found, rest, parked, frozenset(nothing))
     )
 
 
