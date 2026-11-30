@@ -100,13 +100,19 @@ from ..command import (
     Refused,
     Released,
     Review,
+    Script,
+    ScriptHeld,
+    ScriptShown,
     Survivor,
     TimedOut,
     Withdrawn,
     command_refusal,
     ran,
+    script_run_refusal,
+    scripts_held,
     undo_impossible,
 )
+from ..commandbus import read_scripts
 from ..commandrun import PROFILE_WARNING
 from ..ids import ID_HEX_CHARS
 from ..theme import Color, P, hint_colour
@@ -230,6 +236,9 @@ class CommandViewState:
     timeouts: dict[CommandId, int] = field(default_factory=dict)
     # The reason typed for a refusal, kept while the cursor is elsewhere.
     reasons: dict[CommandId, str] = field(default_factory=dict)
+    # Why the last press of Run was not answered for the scripts it runs
+    # (``press_refusal``), until the next press.
+    script_refusals: dict[CommandId, str] = field(default_factory=dict)
     # The act that has had its first press, and when on Dear ImGui's clock.
     pending: Pending | None = None
     armed_at: float = 0.0
@@ -286,7 +295,7 @@ class CommandViewState:
             for command_id, command in commands.items()
             if command.state is CommandState.ASKED
         }
-        for drafts in (self.edits, self.timeouts, self.reasons):
+        for drafts in (self.edits, self.timeouts, self.reasons, self.script_refusals):
             for command_id in [c for c in drafts if c not in asked]:
                 del drafts[command_id]
         if self.editing not in asked:
@@ -1286,6 +1295,56 @@ def asked_field(role: str, running: bool = False) -> str:
     return f"  as {role} asked it, for comparison - NOT what {what} ="
 
 
+# What the body says over each script the command runs, and over its text. The
+# path is drawn in a block of its own under the first, escaped as a command is.
+RUN_HELD = "RUN IS HELD: "
+CANNOT_RUN_NOW = "not run: "
+
+
+def script_heading(index: int, count: int, script: Script) -> Line:
+    """The line over one script's path: whose file it is, and whether it is shown."""
+    where = f"  script {index + 1} of {count} it runs"
+    match script:
+        case ScriptShown():
+            digest = script.sha256[:12]
+            return Line(
+                f"{where}, read when it was asked (sha256 {digest}...); a change to it "
+                "before Run refuses the run =",
+                Tone.WARN,
+            )
+        case ScriptHeld():
+            return Line(f"{where} - NOT SHOWN, so Run is held: {script.reason} =", Tone.ALARM)
+        case _:
+            assert_never(script)
+
+
+def held_line(command: Command, text: str) -> Line | None:
+    """
+    Why Run is not offered for the scripts ``text`` runs, or None: only where
+    it is the string as asked, which is the one ``Command.scripts`` is a reading
+    of. An edit is read at the press instead (``press_refusal``).
+    """
+    if text != command.asked:
+        return None
+    held = scripts_held(command.scripts)
+    if not held:
+        return None
+    reasons = "; ".join(dict.fromkeys(script.reason for script in held))
+    return Line(f"{RUN_HELD}a script it runs could not be shown: {reasons}", Tone.ALARM)
+
+
+def press_refusal(command: Command, text: str, cwd: str) -> str:
+    """
+    Why a press of Run on ``text`` is not answered for the scripts it runs, or
+    "": each is read again now and held to what was shown when it was asked
+    (``command.script_run_refusal``). Reads the disk; asked only at a press.
+    """
+    shown = frozenset(s.path for s in command.scripts if isinstance(s, ScriptShown))
+    now = read_scripts(text, cwd, pinned=shown)
+    refusal = script_run_refusal(command.scripts, now)
+    return "" if refusal is None else refusal
+
+
 # The button line, in the Bash row's shape. Run and cancel are two presses in
 # one place: the first turns the button into its second.
 RUN = "Run outside sandbox"
@@ -1511,6 +1570,7 @@ def _body(
         if edited:
             imgui.text_colored(P.text_dim.vec4, asked_field(role, running))
             command_block(command.asked, key="asked", dim=True)
+        _scripts(command)
         _writes(command, text, role, roots)
         if granted(command):
             imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
@@ -1519,6 +1579,19 @@ def _body(
             imgui.text_colored(P.text.vec4, f"{EXPECTS_FIELD} {asker_value(command.expects)}")
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+
+
+def _scripts(command: Command) -> None:
+    """
+    Each script the command as asked runs: a heading of this pane's, the path in
+    a block, and the text read when it was asked in a block of its own, whole
+    and numbered as the command is -- or, for one that could not be read, why.
+    """
+    for index, script in enumerate(command.scripts):
+        _line(script_heading(index, len(command.scripts), script))
+        command_block(script.path, key=f"script-path:{index}", dim=True)
+        if isinstance(script, ScriptShown):
+            command_block(script.content, key=f"script:{index}")
 
 
 def _warnings(lines: Sequence[Line], key: str, paragraphs: Sequence[str]) -> None:
@@ -1632,11 +1705,19 @@ def _choices(
     if typed != reason and not imgui.is_key_pressed(imgui.Key.escape):
         reason = state.reasons[command.id] = typed
     refusal = refusal_of_edit(text)
-    runnable = not refusal and where.shell is not None
+    held = held_line(command, text)
+    runnable = not refusal and held is None and where.shell is not None
     imgui.same_line()
     if frozen is not None:
         if _second_press(state, CONFIRM_RUN):
-            actions.on_run(frozen.command_id, frozen.text, frozen.timeout_s)
+            # Read again at the press that runs it, so a script changed while
+            # it was armed is not run.
+            refused = press_refusal(command, frozen.text, where.cwd)
+            if refused:
+                state.script_refusals[command.id] = refused
+            else:
+                state.script_refusals.pop(command.id, None)
+                actions.on_run(frozen.command_id, frozen.text, frozen.timeout_s)
             state.pending = None
     else:
         if not runnable:
@@ -1644,8 +1725,13 @@ def _choices(
         # ``runnable`` and not the click alone: the rule does not rest on what a
         # greyed button reports.
         if _first_press(state, RUN) and runnable:
-            _arm(state, freeze(command.id, text, state.timeout_s(command.id)))
-            state.editing = None
+            refused = press_refusal(command, text, where.cwd)
+            if refused:
+                state.script_refusals[command.id] = refused
+            else:
+                state.script_refusals.pop(command.id, None)
+                _arm(state, freeze(command.id, text, state.timeout_s(command.id)))
+                state.editing = None
         if not runnable:
             imgui.end_disabled()
     imgui.same_line()
@@ -1671,6 +1757,10 @@ def _choices(
     _timeouts(state, command, frozen)
     if refusal:
         imgui.text_colored(P.warn.vec4, CANNOT_RUN + refusal)
+    if held is not None:
+        _line(held)
+    if command.id in state.script_refusals:
+        _line(Line(CANNOT_RUN_NOW + state.script_refusals[command.id], Tone.ALARM))
     if not sendable:
         imgui.text_colored(P.warn.vec4, reason_too_long(reason))
 

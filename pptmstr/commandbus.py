@@ -45,7 +45,10 @@ The decisions this builds are in
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
+import stat
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -64,6 +67,10 @@ from .command import (
     MAX_REASON_CHARS,
     MAX_REASON_LINES,
     MAX_REVIEW_CHARS,
+    MAX_SCRIPT_BYTES,
+    MAX_SCRIPT_CHARS,
+    MAX_SCRIPT_LINES,
+    MAX_SCRIPTS,
     MAX_TAIL_CHARS,
     MAX_TAIL_LINES,
     MAX_UNDO_CHARS,
@@ -72,6 +79,11 @@ from .command import (
     MAX_WRITE_TARGET_CHARS,
     MAX_WRITES,
     NOTHING,
+    SCRIPT_MISSING,
+    SCRIPT_NOT_FILE,
+    SCRIPT_NOT_TEXT,
+    SCRIPT_TOO_LARGE,
+    SCRIPT_TOO_MANY,
     UNREADABLE_IN_FILE,
     WRITES_NOT_STATED,
     Cancelled,
@@ -88,14 +100,21 @@ from .command import (
     RequestRefusal,
     Review,
     Run,
+    Script,
+    ScriptHeld,
+    ScriptRef,
+    ScriptShown,
     TimedOut,
     Withdrawn,
     Writes,
     WriteTarget,
     command_refusal,
+    in_tree,
     ran,
     request_refusal,
     review_refusal,
+    script_refs,
+    scripts_held,
     undo_impossible,
 )
 from .commandtext import visible
@@ -1135,6 +1154,102 @@ def _writes_said(writes: Writes, undo: str | None) -> str:
     )
 
 
+def _read_script(ref: ScriptRef, cwd: str | None, pinned: bool) -> Script | None:
+    """
+    ``ref`` read off the disk: shown, held with why, or None for a program run
+    by its path outside the session's directory that is not text -- the
+    system's binary, which nobody's script is. ``pinned`` is a path that was
+    shown, which is never let go of so.
+    """
+    if ref.path is None:
+        return ScriptHeld(ref.spelled, ref.why)
+    try:
+        # Not blocking, and tested for a regular file before a byte is read: a
+        # FIFO named as the script would otherwise hold the caller until
+        # somebody wrote to it.
+        fd = os.open(ref.path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return ScriptHeld(ref.path, SCRIPT_MISSING)
+    except OSError as error:
+        return ScriptHeld(ref.path, f"it could not be read: {error.strerror or error}")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ScriptHeld(ref.path, SCRIPT_NOT_FILE)
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(MAX_SCRIPT_BYTES)
+    except OSError as error:
+        return ScriptHeld(ref.path, f"it could not be read: {error.strerror or error}")
+    finally:
+        os.close(fd)
+    try:
+        content = data.decode("utf-8") if b"\x00" not in data else None
+    except UnicodeDecodeError:
+        content = None
+    if content is None:
+        if ref.direct and not pinned and not in_tree(ref.path, cwd):
+            return None
+        return ScriptHeld(ref.path, SCRIPT_NOT_TEXT)
+    if (
+        len(data) >= MAX_SCRIPT_BYTES
+        or len(content) > MAX_SCRIPT_CHARS
+        or len(content.splitlines()) > MAX_SCRIPT_LINES
+    ):
+        return ScriptHeld(ref.path, SCRIPT_TOO_LARGE)
+    return ScriptShown(ref.path, content, hashlib.sha256(data).hexdigest())
+
+
+def read_scripts(
+    text: str, cwd: str | None, pinned: frozenset[str] = frozenset()
+) -> tuple[Script, ...]:
+    """
+    The scripts ``text`` runs from ``cwd`` (``command.script_refs``), each read
+    now. Blocks on the disk, a few reads of at most ``MAX_SCRIPT_BYTES``; never
+    raises. Read when a command is asked, for ``Command.scripts``, and again by
+    the row at each press of Run, against the paths it was shown as ``pinned``.
+
+    More than ``MAX_SCRIPTS`` is one held entry naming the first past the bound.
+    """
+    read = [
+        script
+        for ref in script_refs(text, cwd)
+        if (script := _read_script(ref, cwd, ref.path in pinned)) is not None
+    ]
+    if len(read) > MAX_SCRIPTS:
+        return (*read[:MAX_SCRIPTS], ScriptHeld(read[MAX_SCRIPTS].path, SCRIPT_TOO_MANY))
+    return tuple(read)
+
+
+def _scripts_said(scripts: Sequence[Script]) -> str | None:
+    """What the asker is told of the scripts its command runs, or None for none."""
+    if not scripts:
+        return None
+    held = scripts_held(tuple(scripts))
+    if held:
+        reasons = "; ".join(dict.fromkeys(script.reason for script in held))
+        return (
+            f"RUN IS HELD: {len(held)} of the {len(scripts)} script(s) it runs could not "
+            f"be shown to the operator ({reasons}), and a script nobody could read is not "
+            f"run. withdraw_command this one and ask again once each is a text file of at "
+            f"most {MAX_SCRIPT_LINES} lines and {MAX_SCRIPT_CHARS:,} characters, named by "
+            f"a plain path."
+        )
+    return (
+        f"The {len(scripts)} script(s) it runs were read now and are shown to the "
+        f"operator whole. Do not change them: a script that differs at Run from what "
+        f"was shown is not run, and you would have to ask again."
+    )
+
+
+def _cwd_of(session: Roles) -> str | None:
+    """
+    The directory the asker's session runs in, where its session says it: a
+    command runs in its session's directory, so that is where a script it
+    names by a relative path is.
+    """
+    cwd = getattr(session, "cwd", None)
+    return cwd if isinstance(cwd, str) and cwd else None
+
+
 def _given(args: dict[str, Any], name: str) -> str | None:
     """An argument as the string it was sent as, untouched, or None when it is not one."""
     raw = args.get(name)
@@ -1190,6 +1305,8 @@ async def request_command(
         )
     if isinstance(writes, str):
         return f"{_NOT_ASKED} {writes}"
+    # Off the loop: a read of the disk, bounded, for each script it names.
+    scripts = await asyncio.to_thread(read_scripts, command, _cwd_of(session))
 
     # The wall clock: a command's stamps are written to files beside the
     # runner's own, and the frame's clock is monotonic.
@@ -1214,6 +1331,7 @@ async def request_command(
                 asked_at=at,
                 writes=writes,
                 undo=undo,
+                scripts=scripts,
             ),
             request_id=request_id,
             at=at,
@@ -1242,6 +1360,9 @@ async def request_command(
         f"the {MAX_OPEN_PER_ASKER} requests you may have open. withdraw_command takes "
         f"this one back while the operator has not run it.",
     ]
+    scripts_said = _scripts_said(scripts)
+    if scripts_said is not None:
+        said.append(scripts_said)
     if node[1] is not None:
         said.append(
             "How it ended is handed to YOU, the agent that asked, when you call "

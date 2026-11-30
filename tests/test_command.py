@@ -164,6 +164,7 @@ def test_the_state_and_the_edit_are_read_off_the_parts_and_not_stored() -> None:
         "undo",
         "reviews",
         "unreadable",
+        "scripts",
     }
     assert not names & {"state", "edited", "is_open", "status"}
     assert {f.name for f in dataclasses.fields(End)} == {

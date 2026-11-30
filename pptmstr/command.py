@@ -18,6 +18,8 @@ The decisions this builds are in
 from __future__ import annotations
 
 import enum
+import posixpath
+import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -593,6 +595,325 @@ class Review:
     role: str
     finding: str
     at: float
+
+
+# -- the scripts a command runs ---------------------------------------------------
+
+# A command string is bounded so the operator reads all of it, and the bound's
+# own refusal tells the asker to put the steps in a script. So a command that
+# runs a file carries the file's text to the row, read when it was asked, and
+# is run only while the file still hashes as it did then
+# (``script_run_refusal``). What finds the files is ``script_refs``, here and
+# pure; what reads them is ``commandbus.read_scripts``.
+
+# The most of a script the row shows, in characters and in lines. The row draws
+# it whole in a numbered block, and it is read there before Run as the command
+# is: 400 lines is some eight screens of it, which is about what is read rather
+# than scrolled past. A longer script holds Run, and the asker is told to split
+# it. Characters bound a script of few, very long lines the same way.
+MAX_SCRIPT_CHARS = 16_000
+MAX_SCRIPT_LINES = 400
+# The most bytes read of one file: every character of ``MAX_SCRIPT_CHARS`` at
+# UTF-8's widest, and one more, so a file past it is known to be without
+# reading the rest.
+MAX_SCRIPT_BYTES = 4 * MAX_SCRIPT_CHARS + 1
+# Scripts on one command. More is not a command, it is a build, and Run is held.
+MAX_SCRIPTS = 4
+
+# Why Run is refused at a press, in the operator's words.
+SCRIPT_CHANGED = "the script changed after it was shown; ask again"
+SCRIPT_NOT_SHOWN = (
+    "it runs a script that was not shown on this row when it was asked, so its "
+    "content was never on screen; refuse it and run it from your own terminal, or "
+    "have it asked again"
+)
+
+# Why a script is not shown, in pptmstr's words. The path is drawn apart from
+# these, escaped, as the command is.
+SCRIPT_TOO_LARGE = (
+    f"it is longer than {MAX_SCRIPT_LINES} lines or {MAX_SCRIPT_CHARS:,} characters, "
+    "more than the row shows to be read before it runs; the asker can split it"
+)
+SCRIPT_TOO_MANY = (
+    f"the command runs more than {MAX_SCRIPTS} scripts, more than the row shows to be "
+    "read before it runs"
+)
+SCRIPT_MISSING = "there was no such file when it was asked"
+SCRIPT_NOT_FILE = "it is not a regular file"
+SCRIPT_NOT_TEXT = "it is not UTF-8 text, so it cannot be shown to be read"
+SCRIPT_EXPANDED = (
+    "its path is spelled with a $, a backquote, a ~ or a glob, which the shell "
+    "expands and pptmstr does not, so which file runs is not known until it does"
+)
+SCRIPT_WHERE_UNKNOWN = (
+    "it is named relative to a directory pptmstr cannot tell: the session's own is "
+    "not known, or the command changes directory in a way it does not follow"
+)
+
+# Programs that take a script as their first argument that is not an option.
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "busybox"})
+_INTERPRETERS = _SHELLS | frozenset(
+    {"python", "python2", "python3", "pypy", "pypy3", "perl", "ruby", "node", "php", "lua"}
+)
+_VERSIONED = re.compile(r"(python|pypy|perl|ruby|php|lua)\d+(\.\d+)*")
+# Each interpreter's options that are the program itself, given inline: what
+# follows is in the command string and on the row already. Then the ones that
+# take the next argument as a value, which is not the script.
+_INLINE = {"python": {"-c", "-m"}, "perl": {"-e", "-E"}, "ruby": {"-e"}, "php": {"-r"}}
+_INLINE_NODE = {"-e", "-p", "--eval", "--print"}
+_VALUED = {
+    "python": {"-W", "-X", "-Q"},
+    "perl": {"-I", "-M", "-m"},
+    "ruby": {"-I", "-r"},
+    "node": {"-r", "--require", "--import", "--loader"},
+    "sh": {"-o", "-O", "--rcfile", "--init-file"},
+}
+# Words that run the rest of their arguments as a command, and their options
+# that take a value.
+_WRAPPERS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-S"},
+    "exec": {"-a"},
+    "nohup": set(),
+    "time": {"-f", "-o"},
+    "command": set(),
+    "nice": {"-n"},
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U"},
+}
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_EXPANDS = re.compile(r"[$`*?\[]|^~")
+_GROUPING = re.compile(r"(^|\s)[({]|[)}](\s|$)")
+# How deep ``bash -c '...'`` is followed into the string it is handed.
+_MAX_INLINE_DEPTH = 2
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptRef:
+    """
+    A file the command hands to a program to run, as ``script_refs`` found it.
+
+    ``path`` is absolute and normalised against the directory the command would
+    be in at that point, or None with ``why`` when that cannot be told without
+    the shell. ``direct`` is a file run as a program (``./x``) and not handed
+    to an interpreter (``sh x``): such a file may be a binary, and one outside
+    the session's directory is the system's and not shown.
+    """
+
+    spelled: str
+    path: str | None
+    why: str = ""
+    direct: bool = False
+
+
+def _family(program: str) -> str | None:
+    """The interpreter ``program`` is, by its name, or None when it is none."""
+    name = posixpath.basename(program)
+    if name in _SHELLS:
+        return "sh"
+    if name in _INTERPRETERS:
+        return "python" if name.startswith(("python", "pypy")) else name
+    versioned = _VERSIONED.fullmatch(name)
+    if versioned is not None:
+        stem = versioned.group(1)
+        return "python" if stem in ("python", "pypy") else stem
+    return None
+
+
+def _unwrapped(argv: list[str]) -> list[str]:
+    """``argv`` with leading assignments and wrapper words (``env``, ``sudo``) taken off."""
+    index = 0
+    while index < len(argv):
+        word = argv[index]
+        if _ASSIGNMENT.match(word):
+            index += 1
+            continue
+        valued = _WRAPPERS.get(word)
+        if valued is None:
+            break
+        index += 1
+        while index < len(argv) and (argv[index].startswith("-") or _ASSIGNMENT.match(argv[index])):
+            index += 2 if argv[index] in valued else 1
+    return argv[index:]
+
+
+def _script_argument(family: str, args: list[str]) -> tuple[str | None, str | None]:
+    """
+    (the script ``args`` hands the interpreter, the inline program it hands it
+    instead), either or both None. A shell's ``-c`` string is returned as the
+    inline program so what it runs can be looked into in turn.
+    """
+    inline = _INLINE_NODE if family == "node" else _INLINE.get(family, set())
+    valued = _VALUED.get(family, set())
+    redirected: str | None = None
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if word.startswith("<") and not word.startswith(("<<", "<(")):
+            target = word[1:] or (args[index + 1] if index + 1 < len(args) else "")
+            redirected = redirected or target or None
+            index += 1 if word[1:] else 2
+            continue
+        if re.match(r"\d*>", word) or re.match(r"\d*<", word):
+            index += 1
+            continue
+        if word == "--":
+            return (args[index + 1] if index + 1 < len(args) else redirected), None
+        if word == "-":
+            return redirected, None
+        if word.startswith("-") and len(word) > 1:
+            if family == "sh" and not word.startswith("--") and "c" in word[1:]:
+                return None, args[index + 1] if index + 1 < len(args) else None
+            if word in inline:
+                return None, None
+            index += 2 if word in valued else 1
+            continue
+        return word, None
+    return redirected, None
+
+
+def _resolved(spelled: str, where: str | None, direct: bool) -> ScriptRef:
+    if _EXPANDS.search(spelled):
+        return ScriptRef(spelled, None, SCRIPT_EXPANDED, direct)
+    if posixpath.isabs(spelled):
+        return ScriptRef(spelled, posixpath.normpath(spelled), "", direct)
+    if where is None:
+        return ScriptRef(spelled, None, SCRIPT_WHERE_UNKNOWN, direct)
+    return ScriptRef(spelled, posixpath.normpath(posixpath.join(where, spelled)), "", direct)
+
+
+def _refs(text: str, cwd: str | None, depth: int) -> list[ScriptRef]:
+    found: list[ScriptRef] = []
+    where = cwd
+    # A ``cd`` inside a group changes the directory for the group alone, and
+    # the segments do not say where a group ends: from the first ``cd`` on,
+    # where a relative path lands is not followed.
+    grouped = _GROUPING.search(text) is not None
+    for segment in _split_segments(text):
+        try:
+            argv = shlex.split(segment)
+        except ValueError:
+            # Unbalanced quotes: the shell refuses the whole command too.
+            continue
+        argv = [word.lstrip("({") if i == 0 else word for i, word in enumerate(argv)]
+        argv = [word for word in _unwrapped(argv) if word not in ("(", "{")]
+        if not argv:
+            continue
+        program, args = argv[0], argv[1:]
+        if program in ("cd", "pushd", "popd"):
+            plain = [a for a in args if a not in (")", "}")]
+            if (
+                grouped
+                or program != "cd"
+                or len(plain) != 1
+                or plain[0] == "-"
+                or _EXPANDS.search(plain[0])
+            ):
+                where = None
+            elif where is not None or posixpath.isabs(plain[0]):
+                where = posixpath.normpath(posixpath.join(where or "/", plain[0]))
+            continue
+        if program in ("source", "."):
+            if args:
+                found.append(_resolved(args[0], where, False))
+            continue
+        family = _family(program)
+        if family is not None:
+            script, inline = _script_argument(family, args)
+            if script is not None:
+                found.append(_resolved(script, where, False))
+            if inline is not None and depth < _MAX_INLINE_DEPTH:
+                found.extend(_refs(inline, where, depth + 1))
+        if "/" in program:
+            found.append(_resolved(program, where, True))
+    return found
+
+
+def script_refs(text: str, cwd: str | None) -> tuple[ScriptRef, ...]:
+    """
+    The files ``text`` hands to a program to run, in order and each once:
+    the argument an interpreter is given as its script (``sh F``, ``bash -x F``,
+    ``python3 F``, ``bash < F``), a file sourced (``. F``), a program named by
+    a path (``./F``), and those of a shell's ``-c`` string. ``cwd`` is the
+    directory the command starts in, and a plain ``cd D`` is followed.
+
+    **It finds what the common spellings run, not everything a shell can.** A
+    script piped to an interpreter's input, run by ``xargs``, ``find -exec``,
+    ``make`` or a script it runs itself, is not a file here. What it does find
+    and cannot resolve is a ``ScriptRef`` with no path, and it holds Run.
+    """
+    seen: set[str] = set()
+    refs: list[ScriptRef] = []
+    for ref in _refs(text, cwd, 0):
+        key = ref.path if ref.path is not None else "\x00" + ref.spelled
+        if key not in seen:
+            seen.add(key)
+            refs.append(ref)
+    return tuple(refs)
+
+
+def in_tree(path: str, cwd: str | None) -> bool:
+    """Whether the normalised ``path`` lies in ``cwd``, by its spelling."""
+    if not cwd:
+        return False
+    root = posixpath.normpath(cwd)
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptShown:
+    """
+    A script's text as it was read when its command was asked, and the
+    SHA-256 of the file's bytes then. ``path`` is ``ScriptRef.path``.
+    """
+
+    path: str
+    content: str
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if not is_tag_digest(self.sha256):
+            raise ValueError("a script's hash is a SHA-256, as 64 hexadecimal digits")
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptHeld:
+    """
+    A script that could not be shown, and so holds Run: ``path`` names it as
+    ``ScriptRef`` did, and ``reason`` is pptmstr's own words for why.
+    """
+
+    path: str
+    reason: str
+
+
+Script = ScriptShown | ScriptHeld
+
+
+def script_run_refusal(shown: tuple[Script, ...], now: tuple[Script, ...]) -> str | None:
+    """
+    Why a run is refused for the scripts it runs, or None. ``shown`` is what the
+    row was given when the command was asked (``Command.scripts``); ``now`` is
+    the same reading of the text about to run, made at the press.
+
+    Every script it runs now must be one shown, hashing as it did. One that
+    cannot be read now is refused with why; one that was not shown -- the
+    operator's edit named another -- is refused as not shown.
+    """
+    hashes = {script.path: script.sha256 for script in shown if isinstance(script, ScriptShown)}
+    for script in now:
+        if isinstance(script, ScriptHeld):
+            if script.path in hashes:
+                return SCRIPT_CHANGED
+            return f"a script it runs cannot be shown: {script.reason}"
+        if script.path not in hashes:
+            return SCRIPT_NOT_SHOWN
+        if hashes[script.path] != script.sha256:
+            return SCRIPT_CHANGED
+    return None
+
+
+def scripts_held(scripts: tuple[Script, ...]) -> tuple[ScriptHeld, ...]:
+    """The scripts that hold Run on the string as it was asked."""
+    return tuple(script for script in scripts if isinstance(script, ScriptHeld))
 
 
 # -- how it ended -----------------------------------------------------------------
@@ -1218,6 +1539,11 @@ class Command:
     # (key, reason) for each optional request key present in its file and
     # unreadable there; the key's own field is None.
     unreadable: tuple[tuple[str, str], ...] = ()
+    # The scripts ``asked`` runs, read when it was asked (``script_refs``,
+    # ``commandbus.read_scripts``): shown on the row, and what a run is held to
+    # (``script_run_refusal``). Not written to the command's files: a command
+    # read back from them is past being run, and lapses if it was only asked.
+    scripts: tuple[Script, ...] = ()
 
     def unreadable_reason(self, key: str) -> str | None:
         """Why ``key`` could not be read from the command's file, or None when it could."""
@@ -1238,6 +1564,8 @@ class Command:
     def __post_init__(self) -> None:
         if isinstance(self.writes, tuple) and not self.writes:
             raise ValueError("writes names no target: give NOTHING, or None for not stated")
+        if not all(isinstance(script, ScriptShown | ScriptHeld) for script in self.scripts):
+            raise ValueError("a command's scripts are each shown or held")
         keys = [key for key, _ in self.unreadable]
         if len(set(keys)) != len(keys) or not set(keys) <= set(OPTIONAL_KEYS):
             raise ValueError(f"unreadable names {keys}, not distinct keys of {OPTIONAL_KEYS}")

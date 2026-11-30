@@ -1707,6 +1707,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                         asked_at=intent.at,
                         writes=intent.command.writes,
                         undo=intent.command.undo,
+                        scripts=intent.command.scripts,
                     ),
                 )
             effects = _command_settled(intent.request_id, intent.command.id, unasked)
