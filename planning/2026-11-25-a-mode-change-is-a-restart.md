@@ -316,6 +316,31 @@ sandboxed exactly when its new rung requires it (*superseded:* "still sandboxed 
 
 B1 and B2 are independent. B3 needs both. B4 and B5 need B3. B7 needs B3 and can run beside B4.
 
+## B7 measured (run)
+
+The operator ran `scripts/verify_mode_restart.py --arm both` on 2026-11-30
+(cmd-20261130T050701Z-23f4983da4ba, exit 0, about 4 min, CLI 2.1.300). The output is in
+`scripts/verify_mode_restart.last.txt`. Nothing can park under `AUTONOMOUS`, so the probe has
+two arms, as builder-222 corrected:
+- **contained** (AUTONOMOUS, sandboxed) with a `sleep` call in flight and a worker, narrowed to STRICT;
+- **parked** (PERMISSIVE) with a `Write` parked at the gate and a worker, narrowed to STRICT.
+
+The verdicts are read from files on disk and the CLI's JSONL, not from the model:
+
+| Question | Contained | Parked |
+|---|---|---|
+| The cut call | did not complete; the JSONL holds a tool_result with `Exit code 137` | did not run; the tool_result is the CLI's refusal text |
+| Re-issued on resume (O3) | no | no |
+| Worker | ended with the run | ended with the run |
+| Model after a notice-only connect (O2) | idle: a reply and no tool_use in 45 s | idle |
+| Sandbox after the restart | **unsandboxed**, as the level rule requires; the host control landed, and the write was refused before the restart and landed after it | n/a |
+| Old run's parked approval | n/a | cleared from the operator's queue (read from pptmstr's store, not the CLI) |
+
+So O2 and O3 are answered for this CLI: a model handed only the notice waits, and a call cut by
+the restart is not re-issued on resume. The probe also logged "a notice of pptmstr's was held
+and never sent". That is the live narrow's notice to the old process, which ends at once, so it
+is harmless.
+
 ## Open
 
 - **O1.** "Restart when idle" for widenings (R3). Not proposed.
