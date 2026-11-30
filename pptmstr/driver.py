@@ -599,12 +599,14 @@ class UncontainedAutonomy(RuntimeError):
     refusal. A dial move that quietly did nothing is the same failure one frame
     later: the caller that asked for the rung would go on to draw it.
 
-    Nothing a user can do reaches either raise today. ``ui/launcher`` sets both
-    fields from one checkbox, ``app._start_launch`` is the only place in the tree
-    that constructs an ``AgentSession``, and ``LaunchSpec.from_record`` carries
-    neither field, so a fork or relaunch drops both together; and the only live policy
-    change any surface makes is ``revoke_policy``, which narrows. This guards the
-    next call site rather than an existing one.
+    ``run``'s raise guards the next call site rather than an existing one: every
+    spec pairs the two fields from its level (``requires_containment``, in
+    ``ui/launcher`` and ``launchrequest``), ``app._start_launch`` is the only place
+    in the tree that constructs an ``AgentSession``, and ``LaunchSpec.from_record``
+    carries neither field, so a fork or relaunch drops both together.
+    ``set_policy``'s is reachable: ``app._move_unrun`` moves the gate of a session
+    object no run is behind, in either direction, and a move of an uncontained one
+    to ``AUTONOMOUS`` is refused here and shown to the operator there.
     """
 
 
@@ -2711,10 +2713,12 @@ class AgentSession:
         # written against a parser that resolves abbreviations), so an automatic
         # boundary keyed on its refusals was never reading a signal that existed.
         #
-        # The only writer now is `revoke_policy` and the operator's own widening
-        # call, both reached from the dial. See the docstrings there for what
-        # that costs: nothing here bounds a relaxed session's length except the
-        # allowlist itself and the operator noticing it is on.
+        # The only writers now are the operator's: `revoke_policy`, and
+        # `set_policy`, which narrows a running session and moves one up only
+        # before its run starts -- a widening of a running session is a restart
+        # (`app._restart_as`). See the docstrings there for what that costs:
+        # nothing here bounds a relaxed session's length except the allowlist
+        # itself and the operator noticing it is on.
         # The session's id and directory are this object's and not the payload's,
         # for the reason `_write_region` gives: `classify` uses them to tell this
         # session's own records from another's, and a bound taken from the side

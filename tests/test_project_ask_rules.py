@@ -149,23 +149,40 @@ def test_a_permissions_key_the_row_does_not_read_is_held_at_park_and_never_on_th
 
 
 @pytest.mark.parametrize(
-    ("settings", "what"),
+    "settings",
     [
-        ({"permissions": ["Bash"]}, "permissions is not an object"),
-        ({"permissions": {"ask": "Bash"}}, "permissions.ask is not a list of strings"),
-        ({"permissions": {"deny": ["Bash", 3]}}, "permissions.deny is not a list of strings"),
+        {"permissions": ["Bash"]},
+        {"permissions": {"ask": "Bash"}},
+        {"permissions": {"deny": ["Bash", 3]}},
+        {"permissions": {"ask": None}},
+        {"permissions": {"defaultMode": "default"}},
+        ["not", "an", "object"],
     ],
 )
-def test_what_cannot_be_read_as_rules_is_said_and_not_read_in_part(
-    settings: Any, what: str
-) -> None:
-    rules = _rules(settings)
-    assert rules.unread == ((SETTINGS, what),)
-    assert rules.ask == rules.deny == ()
+def test_what_the_hold_would_refuse_is_never_read_in_part(settings: Any) -> None:
+    # ``project_hold`` holds each of these before ``project_rules`` is asked,
+    # so the row has no "could not be read" line; handed one anyway, it raises.
+    raw = json.dumps(settings).encode()
+    assert launchrequest.settings_key_hold(raw) is not None
+    with pytest.raises(ValueError, match=SETTINGS):
+        project_rules([(SETTINGS, raw)])
 
 
-def test_unreadable_bytes_are_said() -> None:
-    assert project_rules([(SETTINGS, None)]).unread == ((SETTINGS, "it is not JSON this can read"),)
+@pytest.mark.parametrize("raw", [None, b"", b"{not json"])
+def test_unreadable_bytes_raise(raw: bytes | None) -> None:
+    with pytest.raises(ValueError, match=SETTINGS):
+        project_rules([(SETTINGS, raw)])
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"permissions": ["Bash"]}, {"permissions": {"deny": ["Bash", 3]}}],
+)
+def test_a_file_that_cannot_be_read_as_rules_is_held_at_park(repo: Path, settings: Any) -> None:
+    commit_unseen(repo, {SETTINGS: ("100644", json.dumps(settings))})
+    resolved = _park(repo)
+    assert isinstance(resolved, RequestHeld), resolved
+    assert not any("not known here" in t or "will deny" in t for t in _texts(resolved))
 
 
 # --- the row ---------------------------------------------------------------------------
@@ -185,15 +202,10 @@ def _requested(rules: ProjectRules) -> RequestedWorktree:
 
 def test_the_row_warns_and_draws_requester_text_through_visible() -> None:
     said = inbox.project_rules_said(
-        ProjectRules(
-            ask=((SETTINGS, "Bash(x\x1b[2J)"),),
-            unread=((LOCAL, "permissions is not an object"),),
-        )
+        ProjectRules(ask=((SETTINGS, "Bash(x\x1b[2J)"),), deny=((LOCAL, "Read(\x07)"),))
     )
-    whos = [who for who, _ in said]
-    assert whos == [inbox.WARN, inbox.WARN]
-    assert "\x1b" not in said[0][1]
-    assert said[1][1].startswith(f"{LOCAL}: permissions is not an object")
+    assert [who for who, _ in said] == [inbox.WARN]
+    assert "\x1b" not in said[0][1] and "\x07" not in said[0][1]
 
 
 def test_the_rules_follow_the_runs_line() -> None:

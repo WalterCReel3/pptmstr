@@ -3882,6 +3882,12 @@ def _board_log_unopened(state: AppState, session_id: str, exc: Exception) -> Non
 # template has is run as solo for (``_launch``).
 CLI_ORIGIN = "command-line task"
 
+# What ``_start_launch`` refuses a spec whose cwd is not absolute with.
+RELATIVE_CWD = (
+    "{cwd!r} is not an absolute directory, and a session is never started in "
+    "whatever directory pptmstr itself runs in"
+)
+
 
 def _launch(
     state: AppState,
@@ -4026,6 +4032,16 @@ async def _start_launch(
     press: tuple[str, int] | None = None,
 ) -> LaunchOutcome:
     pool = state.pool
+    # Every launch, resume, restart and request passes here, so this is where a
+    # relative cwd -- ``LaunchSpec``'s default ".", or ``from_record``'s for a
+    # record that names no directory -- is refused rather than resolved against
+    # this process's directory. A restart carries its cwd verbatim
+    # (``launcher.restart_spec``), so a relative one would start the session
+    # wherever pptmstr happens to run, and record every absolute write as
+    # unplaced (``model.relative_write``).
+    if not os.path.isabs(spec.cwd):
+        LOG.error("app", f"refused a {origin} with a relative directory {spec.cwd!r}")
+        return LaunchRefused(RELATIVE_CWD.format(cwd=spec.cwd))
     if spec.containment is not None:
         # Read on a worker, awaited here. ``check_installed_cli`` spawns
         # ``claude --version`` and waits up to ten seconds for it, so the two
@@ -4478,38 +4494,30 @@ def _project_hold(plan: NewWorktree) -> str | None:
 def project_rules(files: Sequence[tuple[str, bytes | None]]) -> ProjectRules:
     """
     The ask and deny rules of each settings file, as ``(path, bytes)`` that
-    ``launchrequest.project_hold`` has already admitted, with whatever there could
-    not be read as rules (``ProjectRules``). ``allow`` is not read: under
-    ``dontAsk`` nothing an allow rule admits gets past pptmstr's own gate. No other
-    key of ``permissions`` is read either, since ``project_hold`` holds every one
-    before this is asked. A list holding anything but strings is unread whole
-    rather than read in part, since what the CLI makes of it is not known here.
-    Pure.
+    ``launchrequest.project_hold`` has already admitted (``ProjectRules``).
+    ``allow`` is not read: under ``dontAsk`` nothing an allow rule admits gets
+    past pptmstr's own gate.
+
+    **Only ever asked of what ``project_hold`` admitted**, and it holds every
+    file that could not be read as rules -- unreadable bytes, a file that is
+    not a JSON object, a ``permissions`` key but ``allow``, ``ask`` and
+    ``deny``, a rule list holding anything but strings -- so there is nothing
+    unread for the row to say. ``_project_reading`` asks both of the same
+    bytes. Handed a file the hold would refuse, this raises ``ValueError``
+    rather than reading it in part, since a file read in part understates what
+    the row says the CLI denies; a raise while a request parks is a hold
+    (``AgentSession`` reads a failed ``measure_request`` as one). Pure.
     """
     ask: list[tuple[str, str]] = []
     deny: list[tuple[str, str]] = []
-    unread: list[tuple[str, str]] = []
     for path, raw in files:
-        try:
-            settings = json.loads((raw or b"").decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            unread.append((path, "it is not JSON this can read"))
-            continue
-        permissions = settings.get("permissions") if isinstance(settings, dict) else None
-        if permissions is None:
-            continue
-        if not isinstance(permissions, dict):
-            unread.append((path, "permissions is not an object"))
-            continue
-        for key, into in (("ask", ask), ("deny", deny)):
-            rules = permissions.get(key)
-            if rules is None:
-                continue
-            if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
-                unread.append((path, f"permissions.{key} is not a list of strings"))
-                continue
-            into.extend((path, rule) for rule in rules)
-    return ProjectRules(ask=tuple(ask), deny=tuple(deny), unread=tuple(unread))
+        held = "it could not be read" if raw is None else launchrequest.settings_key_hold(raw)
+        if held is not None or raw is None:
+            raise ValueError(f"{path} is not settings project_hold admits: {held}")
+        permissions = json.loads(raw.decode("utf-8")).get("permissions", {})
+        ask.extend((path, rule) for rule in permissions.get("ask", []))
+        deny.extend((path, rule) for rule in permissions.get("deny", []))
+    return ProjectRules(ask=tuple(ask), deny=tuple(deny))
 
 
 def _requester_now(session: AgentSession, node: NodeId) -> launchrequest.Requester:
@@ -5604,6 +5612,10 @@ def _move_unrun(state: AppState, node: NodeId, session: AgentSession, level: Pol
     """
     Move the gate of a session object no run is behind: live, because there is
     no process to restart. Not written to its file, for ``_note_gate``'s reason.
+
+    **Said on success too**, as ``UNRUN_MOVED``: the row pressed said
+    "restarts", and nothing was restarted, so the operator is told what
+    happened instead, as a refused restart is.
     """
     with state.gate_writes:
         try:
@@ -5611,6 +5623,16 @@ def _move_unrun(state: AppState, node: NodeId, session: AgentSession, level: Pol
         except UncontainedAutonomy as exc:
             LOG.warn("app", f"{node[0]} was not moved to {level.value}: {exc}")
             _not_done(state, f"the gate was not moved to {level.value}: {exc}")
+            return
+    LOG.info("app", f"{node[0]}: gate moved to {level.value} on a session with no run")
+    _not_done(state, UNRUN_MOVED.format(level=level.value))
+
+
+# What ``_move_unrun`` says when it has moved the gate.
+UNRUN_MOVED = (
+    "the session was not restarted: its run has already ended, so there was no "
+    "process to restart. Its gate here is {level}; the resume form is how it runs again"
+)
 
 
 def _relaxed_count(state: AppState) -> int:

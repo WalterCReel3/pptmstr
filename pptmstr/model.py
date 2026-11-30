@@ -1291,15 +1291,12 @@ class ProjectRules:
     ``permission_mode="dontAsk"``, in which the CLI denies a call an ask rule
     matches, and a ``PreToolUse`` allow does not override either
     (https://code.claude.com/docs/en/permissions, "Extend permissions with
-    hooks"). ``other`` names any key of ``permissions`` but ``allow``, ``ask``
-    and ``deny``, unread here and so shown for the operator to judge.
-    ``unread`` says what in a file could not be read as rules.
+    hooks"). Nothing else is carried: a file holding anything that could not
+    be read as these is held before they are read (``launchrequest.project_hold``).
     """
 
     ask: tuple[tuple[str, str], ...] = ()
     deny: tuple[tuple[str, str], ...] = ()
-    other: tuple[tuple[str, str], ...] = ()
-    unread: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1391,7 +1388,10 @@ class LaunchSpec:
 
     task: str
     model: str
-    # Empty means this process's directory; the launcher normalises before building one.
+    # Absolute at every production construction. The default is relative, and
+    # ``app._start_launch`` refuses a spec whose cwd is not absolute, so a spec
+    # that leaves it -- or ``from_record`` of a record naming no directory --
+    # starts nothing rather than starting in this process's directory.
     cwd: str = "."
     # The base ``cwd``'s writes are measured from, resolved by ``tree.session_base``
     # at the launch sites rather than here: this is a frozen value type and the

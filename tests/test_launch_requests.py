@@ -5,9 +5,9 @@ fake shell (``bus.request_session``), the files (``launchrequestfile``), and the
 shell's launch (``app._launch_from_request``) on a real pool that starts nothing.
 
 The must-not-break: no session starts from a request but by the operator's
-single approve on its row, and none gets a rung above its requester's, less
-containment, or a grant. The gate's half is in tests/test_gate.py and the batch
-forms' in tests/test_review.py.
+single approve on its row, none is sandboxed other than as its level is
+(``requires_containment``), and none gets a grant. The gate's half is in
+tests/test_gate.py and the batch forms' in tests/test_review.py.
 """
 
 from __future__ import annotations
@@ -150,8 +150,8 @@ def test_the_gate_stamps_are_not_arguments_to_refuse() -> None:
 @pytest.mark.parametrize("asked", list(Policy))
 def test_the_rung_refuses_only_an_autonomous_requester(mine: Policy, asked: Policy) -> None:
     """
-    Any rung may be asked for (S19); one above the requester's is contained
-    instead (tests/test_launch_requests_ceiling.py).
+    Any rung may be asked for, and its sandbox is the rung's alone (S19,
+    tests/test_launch_requests_ceiling.py).
     """
     requester = Requester(ROOT, mine, contained=False, cwd="/repo")
     refused = launchrequest.ceiling_refusal(

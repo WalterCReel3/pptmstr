@@ -143,13 +143,15 @@ def test_the_spec_reaches_the_session_and_not_only_the_launcher(bridge: Bridge) 
     every test of the gate passing while the feature did nothing.
     """
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5", policy=RELAXED))
+    session = _launched(
+        state, LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
+    )
     assert session.policy is RELAXED
 
 
 def test_a_launch_that_asked_for_nothing_starts_strict(bridge: Bridge) -> None:
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5"))
+    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp"))
     assert session.policy is Policy.STRICT
 
 
@@ -166,7 +168,7 @@ def test_the_display_reads_the_session_rather_than_the_draft(bridge: Bridge) -> 
     acted on.
     """
     state = _app(bridge)
-    spec = LaunchSpec(task="orient", model="claude-opus-5", policy=RELAXED)
+    spec = LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
     session = _launched(state, spec)
     node = session.node_id
 
@@ -184,7 +186,9 @@ def test_a_sub_agents_node_reports_its_sessions_gate(bridge: Bridge) -> None:
     calls rather than nothing at all.
     """
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5", policy=RELAXED))
+    session = _launched(
+        state, LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
+    )
     sub: NodeId = (session.session_id, "worker-1")
     assert _policy_of(state, sub) is RELAXED
 
@@ -343,9 +347,9 @@ def test_what_a_rung_adds_and_what_it_parks_do_not_overlap() -> None:
 def test_the_status_bar_counts_only_the_sessions_running_widened(bridge: Bridge) -> None:
     state = _app(bridge)
     assert _relaxed_count(state) == 0
-    _launched(state, LaunchSpec(task="a", model="claude-opus-5"))
+    _launched(state, LaunchSpec(task="a", model="claude-opus-5", cwd="/tmp"))
     assert _relaxed_count(state) == 0
-    _launch(state, LaunchSpec(task="b", model="claude-opus-5", policy=RELAXED))
+    _launch(state, LaunchSpec(task="b", model="claude-opus-5", cwd="/tmp", policy=RELAXED))
     pool = state.pool
     assert pool is not None
     deadline = time.monotonic() + TIMEOUT
@@ -356,7 +360,9 @@ def test_the_status_bar_counts_only_the_sessions_running_widened(bridge: Bridge)
 
 def test_the_count_drops_when_a_session_is_narrowed(bridge: Bridge) -> None:
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="a", model="claude-opus-5", policy=RELAXED))
+    session = _launched(
+        state, LaunchSpec(task="a", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
+    )
     assert _relaxed_count(state) == 1
     session.revoke_policy()
     assert _relaxed_count(state) == 0
@@ -372,7 +378,9 @@ def test_the_operator_can_narrow_a_session_that_is_not_converging(bridge: Bridge
     would narrow it by itself. This is the pane's button.
     """
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5", policy=RELAXED))
+    session = _launched(
+        state, LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
+    )
     _revoke_policy(state, session.node_id)
     assert session.policy is Policy.STRICT
 
@@ -384,7 +392,9 @@ def test_narrowing_from_a_sub_agents_node_narrows_the_session(bridge: Bridge) ->
     operator pressed the only button on offer.
     """
     state = _app(bridge)
-    session = _launched(state, LaunchSpec(task="orient", model="claude-opus-5", policy=RELAXED))
+    session = _launched(
+        state, LaunchSpec(task="orient", model="claude-opus-5", cwd="/tmp", policy=RELAXED)
+    )
     _revoke_policy(state, (session.session_id, "worker-1"))
     assert session.policy is Policy.STRICT
 

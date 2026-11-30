@@ -1729,10 +1729,9 @@ def project_rules_said(rules: ProjectRules) -> list[tuple[str, str]]:
     What a requested session's committed project settings will deny, as (who,
     text) in ``write_request_said``'s terms: each ask and deny rule with the file
     it is in, why an ask rule is a denial under ``dontAsk`` and what lets a call
-    through; and what in a file could not be read as rules. One line that the
-    settings carry none when they carry none, so a row that lists nothing has
-    still said it looked. Rules and paths are the requester's text, drawn through
-    ``visible``.
+    through. One line that the settings carry none when they carry none, so a
+    row that lists nothing has still said it looked. Rules and paths are the
+    requester's text, drawn through ``visible``.
     """
     listed = [
         f"{visible(rule)} ({kind}, {visible(path)})"
@@ -1754,14 +1753,6 @@ def project_rules_said(rules: ProjectRules) -> list[tuple[str, str]]:
                 PANE,
                 "its committed project settings carry no ask or deny rules; rules in "
                 "your own user settings apply too and are not listed here",
-            )
-        )
-    for path, what in rules.unread:
-        said.append(
-            (
-                WARN,
-                f"{visible(path)}: {visible(what)}, so what the CLI denies by it is not "
-                "known here",
             )
         )
     return said
