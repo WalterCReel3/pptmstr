@@ -14,6 +14,7 @@ there.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, assert_never
@@ -73,16 +74,105 @@ def _cli_exempt(rest: Sequence[str]) -> bool:
     return False
 
 
-def _protected_parts(parts: Sequence[str]) -> bool:
+# The CLI's protected paths other than ``.claude``, as Claude Code 2.1.300 (the
+# CLI the SDK bundles) lists them: the "Protected paths" section of
+# https://code.claude.com/docs/en/permission-modes, and the lists in the bundled
+# CLI's own source, which match it entry for entry. A directory is protected as
+# any component of the target, a file as its last component, and ``.config/git``
+# as two adjacent components; each is compared after ``_folded``.
+_PROTECTED_DIRS = frozenset(
+    {".git", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn"}
+)
+_PROTECTED_RUNS = ((".config", "git"),)
+_PROTECTED_FILES = frozenset(
+    {
+        ".gitconfig",
+        ".gitmodules",
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".profile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".bash_login",
+        ".bash_aliases",
+        ".bash_logout",
+        ".envrc",
+        ".ripgreprc",
+        ".mcp.json",
+        ".claude.json",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnp.cjs",
+        ".pnp.loader.mjs",
+        ".pnpmfile.cjs",
+        "bunfig.toml",
+        ".bunfig.toml",
+        ".bazelrc",
+        ".bazelversion",
+        ".bazeliskrc",
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        ".lefthook.yml",
+        "lefthook.yaml",
+        ".lefthook.yaml",
+        "gradle-wrapper.properties",
+        "maven-wrapper.properties",
+        ".devcontainer.json",
+        "pyrightconfig.json",
+    }
+)
+
+# What the CLI strips from a component before comparing it (2.1.300's own
+# folding): bidirectional and zero-width marks, an NTFS stream suffix after a
+# colon, and trailing dots and spaces. JavaScript's ``.`` stops at these four
+# line terminators and its ``$`` is the end of the string, hence the spelling.
+_INVISIBLE = re.compile("[‌-‏‪-‮⁪-⁯﻿]")
+_STREAM = re.compile(":[^\n\r  ]*\\Z")
+_TRAILING = re.compile("[. ]+\\Z")
+
+
+def _folded(part: str) -> str:
     """
-    Whether a path, as its components below the session's directory, runs
-    through a ``.claude`` directory the CLI protects: any ``.claude`` component
-    whose remainder ``_cli_exempt`` does not exempt. Every component is asked, so
-    a ``.claude`` inside an exempt worktree is still protected.
+    One path component as the CLI compares it: lower-cased, with dotless ``ı``
+    and long ``ſ`` read as ``i`` and ``s``, and ``_INVISIBLE``, ``_STREAM`` and
+    ``_TRAILING`` taken out. So ``.GIT``, ``.bashrc.`` and ``.mcp.json:x`` are
+    protected as the CLI protects them, and a component that folds to nothing
+    is kept as it was lower-cased.
     """
-    return any(
-        part == ".claude" and not _cli_exempt(parts[i + 1 :]) for i, part in enumerate(parts)
-    )
+    lowered = part.lower().replace("ı", "i").replace("ſ", "s")
+    stripped = _TRAILING.sub("", _STREAM.sub("", _INVISIBLE.sub("", lowered)))
+    return stripped or lowered
+
+
+def _protection(parts: Sequence[str]) -> str | None:
+    """
+    What protects a path, as its components below the directory it is measured
+    from, in the words a refusal names it by; None when nothing the CLI lists
+    does.
+
+    In the CLI's order: a protected directory anywhere, then ``.config/git``,
+    then the last component's name. A ``.claude`` component counts unless
+    ``_cli_exempt`` exempts what follows it, and every one is asked, so a
+    ``.claude`` inside an exempt worktree is still protected, and so is a
+    ``.git`` or a ``.mcp.json`` there.
+    """
+    folded = [_folded(part) for part in parts]
+    for i, part in enumerate(folded):
+        if part in _PROTECTED_DIRS:
+            return f"under a {part} directory"
+        if part == ".claude" and not _cli_exempt(folded[i + 1 :]):
+            return "under a .claude directory"
+    for run in _PROTECTED_RUNS:
+        width = len(run)
+        if any(tuple(folded[i : i + width]) == run for i in range(len(folded) - width + 1)):
+            return f"under {'/'.join(run)}"
+    if folded and folded[-1] in _PROTECTED_FILES:
+        return f"a {folded[-1]} file"
+    return None
 
 
 def _below(place: Path, base: Path) -> tuple[str, ...] | None:
@@ -93,56 +183,72 @@ def _below(place: Path, base: Path) -> tuple[str, ...] | None:
         return None
 
 
-def claude_dir_written(
+def protected_path_written(
     tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
 ) -> str | None:
     """
-    Why this write into a ``.claude`` directory under ``cwd`` is refused here,
-    or None when it names none.
+    Why this write to a path the CLI protects is refused here, or None when it
+    names none.
 
     Every session runs with ``permission_mode="dontAsk"`` (``driver``), and in
     that mode the CLI denies an agent's write to its protected paths whatever a
     ``PreToolUse`` hook answers (the "Protected paths" table of
     https://code.claude.com/docs/en/permission-modes; measured once for ``Write``
-    to ``.claude/settings.local.json``, ``driver.AgentSession._write_region``).
+    to ``.git/hooks/pre-commit``, ``.git/config``, ``.mcp.json`` and
+    ``.claude/settings.local.json``, ``driver.AgentSession._write_region``).
     Its refusal names only "don't ask mode", so an agent reads it as something to
     retry or route around; parking it would ask the operator to approve a write
     that cannot land. So ``classify`` refuses it first, on every rung, and says
     which layer would refuse it and who can make the change.
 
-    The four write tools only, and only a target below ``cwd``: one outside it is
-    the write bound's (``driver._escapes_write_region``) on an unattended rung
-    and the operator's on an attended one. The target is asked as spelled and as
-    it resolves, so a link into a ``.claude`` directory is refused too.
-    ``_cli_exempt`` keeps the CLI's own exceptions, and Markdown in a sub-agent's
-    memory goes on to ``driver._writes_memory`` for an unattended session.
+    The four write tools only. A target is measured below ``cwd``, and one that
+    is not below it is measured below the home directory, where the shell and git
+    files and ``~/.claude`` live; one below neither is left to the write bound
+    (``driver._escapes_write_region``) on an unattended rung and to the operator
+    on an attended one. The components of ``cwd`` or of the home directory
+    themselves are not asked, though the CLI asks every component: a session
+    run inside a protected directory is left to the CLI, as before this arm.
+    The target is asked as spelled and as it resolves, so a link into a
+    protected directory is refused too. ``_cli_exempt`` keeps the CLI's own
+    exceptions under ``.claude``, and Markdown in a sub-agent's memory goes on
+    to ``driver._writes_memory`` for an unattended session.
 
-    The other protected paths the CLI lists (``.git``, ``.mcp.json``,
-    ``.vscode`` and the rest) are not refused here: the same reasoning would
-    apply, and nothing has asked for it.
+    Not refused here: the protected paths that depend on how the CLI was
+    started (a ``--plugin-dir``, a file passed to ``--settings``,
+    ``--mcp-config`` or ``--agents``, the target of a settings file that is a
+    link), which this function is not told.
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
     try:
         base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+        home = Path(os.path.abspath(Path("~").expanduser()))
         named = Path(raw).expanduser()
         spelled = Path(os.path.abspath(base / named))
-        resolved_base = base.resolve()
         resolved = (base / named).resolve()
+        measured = (
+            (spelled, ((base, "this session's"), (home, "the home"))),
+            (resolved, ((base.resolve(), "this session's"), (home.resolve(), "the home"))),
+        )
     except (OSError, RuntimeError, ValueError):
         return None
-    for place, root in ((spelled, base), (resolved, resolved_base)):
-        parts = _below(place, root)
-        if parts is not None and _protected_parts(parts):
+    for place, roots in measured:
+        for root, whose in roots:
+            parts = _below(place, root)
+            if parts is None:
+                continue
+            what = _protection(parts)
+            if what is None:
+                break
             return (
-                f"protected path: {tool_name} names {raw}, which is under a .claude "
-                f"directory of this session's ({base}). Claude Code refuses every agent "
-                f"write there in the permission mode pptmstr runs each session in "
-                f"(dontAsk), whatever this gate or an operator answers, so the call is "
-                f"refused here before it reaches the CLI. The operator edits this file, "
-                f"outside the session: say what it should hold and why to whoever "
-                f"started you, and carry on with the rest of the work."
+                f"protected path: {tool_name} names {raw}, which is {what} in "
+                f"{whose} directory ({root}). Claude Code refuses every agent write "
+                f"there in the permission mode pptmstr runs each session in (dontAsk), "
+                f"whatever this gate or an operator answers, so the call is refused "
+                f"here before it reaches the CLI. The operator edits this file, outside "
+                f"the session: say what it should hold and why to whoever started you, "
+                f"and carry on with the rest of the work."
             )
     return None
 
@@ -261,8 +367,8 @@ def classify(
     and a read or write of a link's conversation by path (the ``channels_read``
     and ``channels_written`` arms below), a write to the operator's settings,
     session list or team templates (``settings_written``), a write to a
-    session's grants file (``grants_written``) and a write into a protected
-    ``.claude`` directory (``claude_dir_written``) are the only ways to reach
+    session's grants file (``grants_written``) and a write to a path the CLI
+    protects (``protected_path_written``) are the only ways to reach
     ``DENY``; every other call auto-approves.
 
     **No rung admits a read of another session's records.** ``records_read`` is
@@ -292,8 +398,9 @@ def classify(
     target is any session's grants file (``grants_written``) is ``DENY`` beside
     those, because that file says what a session may run without asking, and a
     session that wrote it would be granting itself. A write tool whose target is
-    under a ``.claude`` directory in ``cwd`` (``claude_dir_written``) is ``DENY``
-    after those, because the CLI refuses it in ``dontAsk`` whatever this answers.
+    a path the CLI protects, below ``cwd`` or the home directory
+    (``protected_path_written``), is ``DENY`` after those, because the CLI
+    refuses it in ``dontAsk`` whatever this answers.
     These are the five arms that answer ``DENY``, and the four write arms come
     before ``records_written``'s park, which would otherwise take the grants file
     as one more record.
@@ -311,7 +418,7 @@ def classify(
         return Disposition.DENY
     if grants_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
-    if claude_dir_written(tool_name, tool_input, cwd=cwd) is not None:
+    if protected_path_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
     if records_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.REQUIRE_APPROVAL

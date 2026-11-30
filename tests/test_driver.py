@@ -5045,29 +5045,23 @@ def test_an_uncontained_session_built_at_the_top_rung_narrows_to_the_one_below()
     "rel",
     [".git/hooks/pre-commit", ".git/config", ".mcp.json"],
 )
-def test_the_gate_allows_a_write_to_a_path_under_cwd_that_the_sandbox_protects(
+def test_the_gate_refuses_a_write_to_a_path_under_cwd_that_the_sandbox_protects(
     tmp_path: Path, rel: str
 ) -> None:
     """
-    States what the gate does, not what it should do. Its one test of a target is
-    whether it lies inside the session's directory, and these three do: git's hooks
-    and config, and the project's MCP server list. With ``.claude/**`` they are the
-    paths `planning/2026-09-03` §8 lists as the sandbox's protected ones, so under
-    the top rung the gate's region is not contained in the region `Bash` is held
-    to. ``.claude`` is the one the gate carves out
-    (tests/test_claude_dir_refusal.py).
-
-    Whether the CLI's own `Write` refuses any of them after the gate has allowed
-    is unmeasured, so an allow here is the gate's answer and is not evidence that
-    the write lands. A carve-out added to the gate turns this test red, which is
-    the point of keeping it.
+    These three, with ``.claude/**``, are the paths `planning/2026-09-03` §8 lists
+    as the sandbox's protected ones, and the CLI protects each from a write tool
+    too. Under the top rung the gate refuses them ahead of its region, as it does
+    every path the CLI protects (tests/test_protected_paths.py), so they are not
+    in the region a write tool reaches.
     """
     target = tmp_path / rel
     target.parent.mkdir(parents=True, exist_ok=True)
 
     spec = _gate(_autonomous(tmp_path), "Write", {"file_path": str(target), "content": "x"})
 
-    assert spec["permissionDecision"] == "allow"
+    assert spec["permissionDecision"] == "deny"
+    assert "protected path: " in spec["permissionDecisionReason"]
 
 
 # -- a cancel delivered while the sub-agent drain is cleaning up -------------------

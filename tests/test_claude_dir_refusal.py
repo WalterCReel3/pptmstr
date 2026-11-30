@@ -21,7 +21,7 @@ import pytest
 
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession
-from pptmstr.gate.classify import classify, claude_dir_written
+from pptmstr.gate.classify import classify, protected_path_written
 from pptmstr.gate.policy import Disposition, Policy
 
 SANDBOX = '{"sandbox": {"enabled": true, "failIfUnavailable": true}}'
@@ -102,31 +102,31 @@ def test_every_rung_refuses_a_write_under_a_claude_directory(
 def test_the_clis_exceptions_and_lookalikes_are_not_this_arms(
     relative: str, tmp_path: Path
 ) -> None:
-    assert claude_dir_written("Write", _args("Write", relative), cwd=str(tmp_path)) is None
+    assert protected_path_written("Write", _args("Write", relative), cwd=str(tmp_path)) is None
 
 
 @pytest.mark.parametrize("tool", ["Read", "Grep", "Glob", "Bash"])
 def test_only_the_four_write_tools_are_asked(tool: str, tmp_path: Path) -> None:
     args = {"file_path": ".claude/settings.json", "command": "cat .claude/settings.json"}
-    assert claude_dir_written(tool, args, cwd=str(tmp_path)) is None
+    assert protected_path_written(tool, args, cwd=str(tmp_path)) is None
 
 
 def test_a_target_outside_the_session_is_not_this_arms(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
     outside = tmp_path / ".claude" / "settings.json"
-    assert claude_dir_written("Write", _args("Write", outside), cwd=str(work)) is None
+    assert protected_path_written("Write", _args("Write", outside), cwd=str(work)) is None
 
 
 def test_a_dotdot_spelling_is_measured_where_it_lands(tmp_path: Path) -> None:
     spelled = "src/../.claude/settings.json"
-    assert claude_dir_written("Write", _args("Write", spelled), cwd=str(tmp_path)) is not None
+    assert protected_path_written("Write", _args("Write", spelled), cwd=str(tmp_path)) is not None
 
 
 def test_a_link_into_a_claude_directory_is_refused(tmp_path: Path) -> None:
     (tmp_path / ".claude").mkdir()
     os.symlink(tmp_path / ".claude", tmp_path / "conf")
-    said = claude_dir_written("Write", _args("Write", "conf/settings.json"), cwd=str(tmp_path))
+    said = protected_path_written("Write", _args("Write", "conf/settings.json"), cwd=str(tmp_path))
     assert said is not None
 
 
@@ -134,12 +134,12 @@ def test_a_session_inside_an_exempt_worktree_writes_its_own_tree(tmp_path: Path)
     """Measured below the session's directory, so its own place under .claude is no part."""
     work = tmp_path / ".claude" / "worktrees" / "w"
     work.mkdir(parents=True)
-    assert claude_dir_written("Write", _args("Write", "src/x.py"), cwd=str(work)) is None
-    assert claude_dir_written("Write", _args("Write", ".claude/settings.json"), cwd=str(work))
+    assert protected_path_written("Write", _args("Write", "src/x.py"), cwd=str(work)) is None
+    assert protected_path_written("Write", _args("Write", ".claude/settings.json"), cwd=str(work))
 
 
 def test_the_words_name_the_layer_and_the_way_through(tmp_path: Path) -> None:
-    said = claude_dir_written("Edit", _args("Edit", ".claude/settings.json"), cwd=str(tmp_path))
+    said = protected_path_written("Edit", _args("Edit", ".claude/settings.json"), cwd=str(tmp_path))
     assert said is not None
     assert said.startswith("protected path: ")
     assert "Claude Code refuses" in said and "dontAsk" in said

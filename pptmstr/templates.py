@@ -1490,10 +1490,10 @@ PRACTICE_HEADING = "## Before you promise, pass on or ask"
 # not (tests/test_layers.py). tests/test_templates.py holds the two equal.
 GATE_REFUSAL_MARK = "[pptmstr gate]"
 
-# The start of the gate's reason for a write tool's target under the session's
-# ``.claude`` (``gate.classify.claude_dir_written``), spelled out for the same
+# The start of the gate's reason for a write tool's target at a path the CLI
+# protects (``gate.classify.protected_path_written``), spelled out for the same
 # reason; tests/test_templates.py holds it to that function's text.
-CLAUDE_DIR_REFUSAL_MARK = "protected path:"
+PROTECTED_PATH_REFUSAL_MARK = "protected path:"
 
 
 def _practice_lines(contained: bool) -> list[str]:
@@ -1503,20 +1503,20 @@ def _practice_lines(contained: bool) -> list[str]:
     relayed). Said to every team lead and to a requested solo lead, and to no
     worker and no ordinary solo lead (``lead_briefing``).
 
-    **The refusal layers are told by their text, and two share one.** pptmstr
-    launches every session with ``permission_mode="dontAsk"`` (``driver``), so
-    whatever the CLI would have asked about is refused in its words: a project's
-    committed ``permissions.ask`` rule and a write to a path the CLI protects
-    both arrive as "don't ask mode" (the brief's evidence log, relayed;
-    ``driver._write_region``'s note, measured once for ``Write`` to
-    ``.git/hooks``, ``.git/config``, ``.mcp.json`` and ``.claude/``). The
-    briefing says so rather than inventing a difference the text does not carry,
-    and names where to look to tell them apart. A write tool's target under the
-    session's own ``.claude`` is the exception: the gate refuses it first
-    (``gate.classify.claude_dir_written``), so it reads as the gate's, with
-    ``CLAUDE_DIR_REFUSAL_MARK`` below the line. The CLI's own exceptions there
-    (worktrees, sub-agent memory and the rest) are not refused, and are not
-    listed: a lead told the rule and not its exceptions errs toward asking. The
+    **The refusal layers are told by their text.** pptmstr launches every
+    session with ``permission_mode="dontAsk"`` (``driver``), so whatever the CLI
+    would have asked about is refused in its words, "don't ask mode" (the
+    brief's evidence log, relayed). A write tool's target at a path the CLI
+    protects would arrive that way too (``driver._write_region``'s note,
+    measured once for ``Write`` to ``.git/hooks``, ``.git/config``,
+    ``.mcp.json`` and ``.claude/``), but the gate refuses it first
+    (``gate.classify.protected_path_written``), so it reads as the gate's, with
+    ``PROTECTED_PATH_REFUSAL_MARK`` below the line, and "don't ask mode" is left
+    to a project's ``permissions.ask`` rule. The examples named are the ones a
+    lead meets; the list itself is the CLI's and is not repeated. The CLI's own
+    exceptions under ``.claude`` (worktrees, sub-agent memory and the rest) are
+    not refused, and are not listed: a lead told the rule and not its exceptions
+    errs toward asking. The
     sandbox's bullet is said only where there is a sandbox: its "Read-only file
     system" for a write and ``<sandbox_violations>`` for a host are the
     planning/2026-09-03 §Q2 measurements.
@@ -1568,15 +1568,15 @@ def _practice_lines(contained: bool) -> list[str]:
         "",
         "**A refusal's text says which layer refused:**",
         f"- `{GATE_REFUSAL_MARK}` at its start: pptmstr's gate; its reason is below the line.",
-        f"  `{CLAUDE_DIR_REFUSAL_MARK}` there is a Write, Edit, MultiEdit or NotebookEdit",
-        "  under your `.claude/`, which the CLI would refuse anyway: the operator edits",
-        "  that file, so say what it should hold and carry on.",
+        f"  `{PROTECTED_PATH_REFUSAL_MARK}` there is a Write, Edit, MultiEdit or",
+        "  NotebookEdit to a path the CLI protects, such as your `.claude/`, `.git/`,",
+        "  `.mcp.json`, `.vscode/` or a shell or git dotfile, which the CLI would",
+        "  refuse anyway: the operator edits that file, so say what it should hold",
+        "  and carry on.",
         *sandbox,
         "- `don't ask mode`: the CLI's own check, which would have asked and which",
-        "  pptmstr runs asking nobody. A project `permissions.ask` rule reads this way,",
-        "  and so does a write to a path the CLI protects that the gate does not, such",
-        "  as `.git/hooks`, `.git/config` or `.mcp.json`: check the committed settings",
-        "  for the first; the second is the operator's to edit.",
+        "  pptmstr runs asking nobody. A project `permissions.ask` rule reads this",
+        "  way: check the committed settings for it.",
         "",
         "**A repository you made has no git identity.** Before committing in it, run",
         "`git config user.email`. If it prints nothing, read `user.name` and",

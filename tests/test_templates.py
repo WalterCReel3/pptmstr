@@ -1273,14 +1273,14 @@ that session may be stuck.
 
 **A refusal's text says which layer refused:**
 - `[pptmstr gate]` at its start: pptmstr's gate; its reason is below the line.
-  `protected path:` there is a Write, Edit, MultiEdit or NotebookEdit
-  under your `.claude/`, which the CLI would refuse anyway: the operator edits
-  that file, so say what it should hold and carry on.
+  `protected path:` there is a Write, Edit, MultiEdit or
+  NotebookEdit to a path the CLI protects, such as your `.claude/`, `.git/`,
+  `.mcp.json`, `.vscode/` or a shell or git dotfile, which the CLI would
+  refuse anyway: the operator edits that file, so say what it should hold
+  and carry on.
 - `don't ask mode`: the CLI's own check, which would have asked and which
-  pptmstr runs asking nobody. A project `permissions.ask` rule reads this way,
-  and so does a write to a path the CLI protects that the gate does not, such
-  as `.git/hooks`, `.git/config` or `.mcp.json`: check the committed settings
-  for the first; the second is the operator's to edit.
+  pptmstr runs asking nobody. A project `permissions.ask` rule reads this
+  way: check the committed settings for it.
 
 **A repository you made has no git identity.** Before committing in it, run
 `git config user.email`. If it prints nothing, read `user.name` and
@@ -3285,12 +3285,12 @@ _PRACTICE_SAID = (
     "answer, tell the operator that session may be stuck.",
     # D5
     "[pptmstr gate] at its start: pptmstr's gate",
-    "protected path: there is a Write, Edit, MultiEdit or NotebookEdit under your "
-    ".claude/, which the CLI would refuse anyway: the operator edits that file",
+    "protected path: there is a Write, Edit, MultiEdit or NotebookEdit to a path the CLI "
+    "protects, such as your .claude/, .git/, .mcp.json, .vscode/ or a shell or git "
+    "dotfile, which the CLI would refuse anyway: the operator edits that file",
     "don't ask mode: the CLI's own check, which would have asked and which pptmstr runs "
-    "asking nobody. A project permissions.ask rule reads this way, and so does a write to "
-    "a path the CLI protects that the gate does not, such as .git/hooks, .git/config or "
-    ".mcp.json",
+    "asking nobody. A project permissions.ask rule reads this way: check the committed "
+    "settings for it.",
     # C4
     "Before committing in it, run git config user.email. If it prints nothing, read "
     "user.name and user.email from a repository the operator already commits in and "
@@ -3358,24 +3358,32 @@ def test_the_gate_refusal_mark_is_how_the_gate_starts_every_refusal() -> None:
     assert reason.startswith(templates.GATE_REFUSAL_MARK)
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        ".claude/settings.json",
+        ".git/hooks/pre-commit",
+        ".git/config",
+        ".mcp.json",
+        ".vscode/settings.json",
+        ".bashrc",
+    ],
+)
 @pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
-def test_the_claude_dir_mark_starts_the_gates_reason_for_each_write_tool_it_names(
-    tool: str, tmp_path: Path
+def test_the_protected_path_mark_starts_the_gates_reason_for_each_path_it_names(
+    tool: str, target: str, tmp_path: Path
 ) -> None:
     """
-    The briefing says a write tool's target under ``.claude/`` reads as the gate's,
-    with ``CLAUDE_DIR_REFUSAL_MARK`` below the line, and that the other protected
-    paths it names are left to the CLI (``don't ask mode``). Both halves are held
-    to ``gate.classify.claude_dir_written`` here.
+    The briefing says a write tool's target at a path the CLI protects reads as
+    the gate's, with ``PROTECTED_PATH_REFUSAL_MARK`` below the line, for each
+    path it gives as an example and for the three the CLI was measured refusing
+    as "don't ask mode". Held to ``gate.classify.protected_path_written`` here.
     """
-    from pptmstr.gate.classify import claude_dir_written
+    from pptmstr.gate.classify import protected_path_written
 
     key = "notebook_path" if tool == "NotebookEdit" else "file_path"
-    target = str(tmp_path / ".claude" / "settings.json")
-    reason = claude_dir_written(tool, {key: target}, cwd=str(tmp_path))
-    assert reason is not None and reason.startswith(templates.CLAUDE_DIR_REFUSAL_MARK + " ")
-    for other in (".git/hooks/pre-commit", ".git/config", ".mcp.json"):
-        assert claude_dir_written(tool, {key: str(tmp_path / other)}, cwd=str(tmp_path)) is None
+    reason = protected_path_written(tool, {key: str(tmp_path / target)}, cwd=str(tmp_path))
+    assert reason is not None and reason.startswith(templates.PROTECTED_PATH_REFUSAL_MARK + " ")
 
 
 def test_the_cli_is_run_asking_nobody_as_the_briefing_says() -> None:
