@@ -342,6 +342,19 @@ in sequence. The order puts the format decisions first.
   10's round-three refinement). System wakes (resume, restore) are uncounted and never held. A
   pending wake clears when the shell sends it (`PeerWakeSent`, with `covered`/`told`, guards the
   race between the send and the apply).
+  - **Amended 2026-11-30 (A4 of `2026-11-29-a-session-never-fails-silently.md`):** the rule above
+    stands, and *when* the shell sends moved. It sends a wake only to a session between turns. A
+    root mid-turn (THINKING, CALLING_TOOL, AWAITING_APPROVAL, RUNNING_TOOL, RATE_LIMITED;
+    `app._MID_TURN`) keeps its wakes in the shell, as a SPAWNING one already did, and
+    `_still_to_read` runs again when the turn ends. The reason: a wake handed over mid-turn waits
+    in the CLI's queue or the driver's `Outbox` and runs as a turn of its own after the running one
+    (measured n=2 on CLI 2.1.226, `2026-10-16-an-answer-wakes-its-asker.md`). Nothing can retract
+    it, so a `read_peer_messages` later in that turn left the next turn opening on a wake for mail
+    already read. The store is unchanged: the session stays pending on the link while the shell
+    holds it, so mail arriving in the turn coalesces and is woken for at its end. SUPERVISING is
+    woken at once, since its own turn is over (ANSWERED-IN-WAIT-LOOP). The cost: if CLI 2.1.300
+    injects a mid-turn query into the running turn, a wake no longer reaches a lead mid-turn; that
+    is unmeasured on 2.1.300 (the A4 probe). Tests: `tests/test_wake_mid_turn.py` (run).
 - **Channel decisions:** raising one wakes the other lead, coalesced with message wakes and
   counted. An answer or dismissal wakes every member, uncounted. A resume or restore names open
   and ended decisions the lead hasn't been told of this run, capped at 3 per line

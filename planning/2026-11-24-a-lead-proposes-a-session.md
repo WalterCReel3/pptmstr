@@ -120,6 +120,34 @@ a union that can grow a variant for the research mode without the operator's var
       solobrief's specification v3): `lead_briefing(SOLO)` is empty, which keeps the recorded
       rule that a solo launch is what the SDK saw before templates existed. Its advice on asking
       comes from `request_session`'s own description in `bus`.
+    - *Revised 2026-11-30 (decided, operator, `dq-56a9f1f7f574`, relayed by the lead on board
+      task `skill-solo`):* "Let's just be consistent. Meaning they all get the same brief." An
+      ordinary solo session now gets the going-ahead paragraph (`templates._going_ahead_lines`)
+      that every team lead and requested solo lead gets, in every mode, and nothing else:
+      `lead_briefing(SOLO)` is that paragraph alone, and the rest of this rule stands (no team,
+      board, job, practice or asking section). A solo launch is therefore no longer what the SDK
+      saw before templates existed: its system prompt always has an append. The operator's
+      further "I wonder if this is more about autonomy rather than team structure" was a
+      question, not an instruction, and changed nothing here.
+    - *Revised again 2026-11-30 (lead's reading of the same ruling, reversible; board task
+      `brief-by-mode`):* the operator's question was answered "yes, autonomy". `skill-solo`'s
+      builder measured (**run**) that `lead_briefing(SOLO, AUTONOMOUS, contained=True)` was the
+      going-ahead paragraph alone: an unattended solo session was never told that nobody
+      answers, that `if_unanswered` is then what happens, or that an operator-only decision
+      stays blocked, because the block saying so was given only to team leads and workers.
+      Every unattended session, solo included, now gets the same unattended rules
+      (`templates._unattended_rule_lines`) after the going-ahead paragraph. They name no team,
+      board or worker; what a team adds stays in `templates._unattended_lines`. An attended
+      solo session's append is still the paragraph alone, byte for byte.
+      - "Unattended" is `templates.runs_unattended(policy, interactive)`: `AUTONOMOUS`, or no
+        operator attached. It is the one definition: `driver.AgentSession._unattended` (the
+        gate) and `_environment` (auto memory) call it too. `interactive` is fixed when the
+        session is built, so it is known when the briefing is (**read**), and a change of mode is
+        a restart, which rebuilds the briefing. No production launch is headless today
+        (`app.py` never passes `interactive`), so the headless case is reached only by tests.
+      - A headless STRICT or PERMISSIVE session is not told that nobody watching is the
+        operator's choice, that the operator may write in the conversation, the sandbox's
+        shape, or the cap as the volume control: those are `AUTONOMOUS`'s alone.
 - **S19 — a request may ask for any level, and its sandbox is `requires_containment(level)`**
   *(revised 2026-11-29, decided, relayed from board task `mode-rec`, which quotes the operator
   from the lead's pane; this builder did not hear it)*.
@@ -292,12 +320,13 @@ a union that can grow a variant for the research mode without the operator's var
     unaffected. **The variable's live effect is unmeasured**: no CLI session has been launched to
     show it removes the memory section from the prompt, and its precedence over an
     `autoMemoryEnabled` setting is not in the docs (`op-nomemory`'s result; **relayed**).
-  - A team lead and every worker in an unattended session are told memory is not theirs to
-    write, and that a lesson goes in a note inside the launch directory, or over a link the
+  - A team lead and every worker in an unattended session (`templates.runs_unattended`, the
+    predicate the variable follows) are told memory is not theirs to write, and that a lesson goes in a note inside the launch directory, or over a link the
     session holds (`templates.UNATTENDED_MEMORY_LINES`). It names no memory path. It says "a link"
     and not "the coordinator", because no briefing names a role (S17).
-  - A solo unattended session gets the variable and no lessons paragraph, because an ordinary solo
-    session's prompt has no append (S18's solo rule).
+  - A solo unattended session gets the variable and no lessons paragraph: its append is the
+    going-ahead paragraph and the unattended rules, which name no link (S18's solo rule, as
+    revised twice on 2026-11-30).
   - A session moved to `AUTONOMOUS` while it runs keeps the environment it was started with. Its
     mode-change notice tells it memory is not its to write, and the gate's write-region refusal
     of `~/.claude/projects/*/memory` is the backstop (**run**, `tests/test_unattended_memory.py`,

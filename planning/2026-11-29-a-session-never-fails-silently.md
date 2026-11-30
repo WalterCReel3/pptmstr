@@ -228,6 +228,27 @@ design question". It is read, not run.
   Health is derived from the abandoned call standing (STYLE, "Derive; do not
   store").
 
+**Measured on CLI 2.1.300: a failed hook fails closed (run, 2026-11-30,
+`scripts/verify_hook_timeout.py --suite failopen`, log in
+`scripts/verify_hook_timeout.failopen.last.txt`).** Each case ran in a session set up
+as pptmstr sets one up: `dontAsk`, no `allowed_tools`, and an in-process server named
+`pptmstr`. The operator's settings held no allow rule for Bash or `mcp__` tools.
+- If the hook exceeds its timeout, a Bash call and a `mcp__pptmstr__` call both come
+  back as `is_error` tool results: "PreToolUse hook did not respond before its timeout
+  … The tool call was not executed". No marker or handler fired.
+- If the hook raises, the call is denied under `dontAsk`, and no handler fired.
+- Both controls, where the hook allowed the call at once, ran.
+
+So, on this CLI, a call abandoned at its hook timeout did not run, and the CLI's
+message to its model is true. It also means a model-written `_from` can't reach a
+handler through a failed hook. `bus._sender` accepts any well-formed stamp, so that
+protection rests on the CLI failing closed, not on the bus. Re-measure when the CLI
+changes.
+
+Not measured: an answer that lands in the milliseconds between the CLI's timeout and
+the SDK's cancel; an operator interrupt with a call parked; and the CLI being killed
+with a call parked.
+
 **Files:** `pptmstr/driver.py` (`_park`, `APPROVAL_TIMEOUT_S`, `SUBAGENT_CALL_VETO_S`
 and its veto bookkeeping), `pptmstr/intents.py`, `pptmstr/store/approvals.py`,
 `pptmstr/store/__init__.py` (dispatch), `pptmstr/model.py` (obligation),
@@ -357,11 +378,56 @@ The store needs no change: a read already lets the session's pending wake go
 - *(c) Send, and have the wake text say "may already be read".* That costs the turn
   the wake window exists to save.
 
-**Open, and it changes the cost (relayed against read):** the evidence log says the
-operator's messages often reached the coordinator *inside* a running turn,
-"beside a tool result". That contradicts the 2.1.226 measurement. If CLI 2.1.300
-injects mid-turn queries, deferring gives up a mid-turn interjection. It still
-removes the stale wake, because a stale wake is one consumed after the read.
+**Measured on CLI 2.1.300 (run, 2026-11-30, `scripts/verify_mid_turn_query.py`,
+log in `scripts/verify_mid_turn_query.last.txt`):** a query sent mid-turn joins the
+running turn. The CLI queues it (`queue-operation` enqueue), attaches it to the next
+request beside the tool result as "The user sent a new message while you were
+working", and removes it from the queue. It gets no turn of its own. In the probe the
+model answered only the turn's original instruction, so the injected message was
+consumed and never acted on. The probe's two instructions conflicted, so this shows
+that an injected message *can* be dropped this way, not how often. The 2.1.226
+measurement no longer holds.
+
+So holding a wake mid-turn does give up a mid-turn interjection. It is kept anyway:
+a held wake gets a turn of its own, while an injected one can be consumed without
+being acted on, and nothing would ever say so. A3 is affected too: a prompt handed
+mid-turn is consumed beside a tool result, so being consumed is not evidence that the
+prompt was answered.
+
+The CLI also refuses a shell `sleep N`, alone or chained, as a `tool_use_error`
+before any approval is asked. A probe that needs a long tool call has to wait some
+other way.
+
+**Measured again, CLI 2.1.300: where the prompt lands decides it (run, 2026-11-30,
+`verify_mid_turn_query.py --mode last-reply` and `--mode order`, cmd-20261130T154732Z-
+ccc5e6ec3c34, logs in `scripts/verify_mid_turn_query.{last-reply,order}.last.txt`).**
+- *Handed during a tool call* (`order`): the prompt joins the turn beside the tool
+  result, and one ResultMessage comes back. In SDK order, after the hand-over: the tool
+  result's UserMessage, then a root AssistantMessage, then the result. No UserMessage
+  carries the prompt.
+- *Handed during the turn's last reply, when no tool call follows* (`last-reply`): the
+  prompt runs as **a turn of its own**. Two ResultMessages and two init frames came back.
+  503 text deltas of the same reply were read between the hand-over and the first
+  result, and the JSONL records the canary as a prompt (entry 30), answered after it.
+
+So whether a mid-turn prompt joins or gets its own turn is settled by what follows the
+hand-over: a tool result means it joined; a result with no tool result between means it
+runs next, as its own turn. Assistant text read after the hand-over proves nothing
+either way, because in the last-reply case it is the same reply still streaming.
+
+**Measured, CLI 2.1.300: a turn the CLI starts itself behaves the same (run,
+2026-11-30, `verify_mid_turn_query.py --mode injected`, cmd-20261130T195428Z-
+fe2a4b99b24a, log in `scripts/verify_mid_turn_query.injected.last.txt`).** A
+background sub-agent's task-notification started a turn; a prompt was handed just
+after that turn's init and before its first tool call. The model then made a tool
+call, the prompt was attached to that turn (`queue-operation` enqueue and remove,
+`attachment/queued_command`), and exactly **one** result came back, carrying
+`origin={"kind":"task-notification", …}`. So the prompt joined the injected turn,
+and the only result that ends it is one pptmstr's Outbox used to skip by its origin:
+the owed count would have stuck at 1 for good. A result ends the turn in progress
+whatever its origin; whether a prompt joined is settled by the same rule as above.
+Not measured: a prompt handed between the task-notification and the injected turn's
+init.
 
 **Files:** `pptmstr/app.py` (`_send_wakes`), `tests/test_wake_mid_turn.py`, and a
 paragraph added to `planning/2026-10-18-building-the-inter-lead-channel.md`.
@@ -449,7 +515,27 @@ arm that stamps activity), `pptmstr/store/waking.py` (`PeerWakeSent`, `PeerInbox
   them (read). The steward also "got no resume notice" (relayed).
 
 Moderate confidence that this is the CLI replaying recorded definitions. It is an
-inference, consistent with every observation.
+inference, consistent with every observation. The probe below confirmed it.
+
+**Measured (run by the operator, command cmd-20261130T125353Z-0a9c7ccdf099, CLI
+2.1.300, `scripts/verify_tool_replay_on_resume.py`, output in
+`scripts/verify_tool_replay_on_resume.last.txt`; relayed by the lead, and the
+output file read here):**
+- Run 1 loaded `request_session` through `ToolSearch`. `bus.TOOLS` was then
+  patched in memory with a marker sentence, and the run-2 server was built from
+  the patched table (`build_server` reads the global `TOOLS` at call time).
+- Run 2 resumed the same id. Q1: run 2 wrote no `deferred_tools_delta` at all, so
+  there was no `replacedNames`.
+- Q2: the model's quote of the description before reloading was STALE: the
+  original last sentence, no marker.
+- Q3: `ToolSearch` with `select:mcp__pptmstr__request_session` in run 2 returned
+  only a `tool_reference`, and the quote after it was still STALE.
+- No run-2 JSONL entry other than the model's replies carries the marker: the CLI
+  never sent the new text to the model.
+
+So on 2.1.300 a resumed session holds the tool definitions recorded at their
+first load, and a `ToolSearch` reload does not refresh them. The proposed notice's
+instruction ("Call ToolSearch with select:<names>") would not have worked.
 
 **Reproducing test (`tests/test_tool_fingerprint.py`):**
 1. `bus.tools_fingerprint()` is stable across calls and changes when any tool's
@@ -459,43 +545,81 @@ inference, consistent with every observation.
    naming the tools that changed. An unchanged one opens without it.
 3. A session file with no fingerprint (written by an older build) gets the notice
    once.
+4. The notice carries the current description and schema of a changed tool.
 
-Red today: the function and the field do not exist.
+Red before the fix: the function and the field did not exist.
 
-**Fix, proposed.**
-- `bus.tools_fingerprint()` hashes each tool's name, description and schema, and
-  records a per-tool digest so the notice can name names.
-- `fleetsync`/`sessionfile` store the digests at launch and after each resume.
-- On resume, `driver.py` prepends a notice ahead of the opening text, as
-  `mode_change_notice` does: "pptmstr's tools changed since this conversation
-  loaded them: request_session. Call ToolSearch with select:<names> before using
-  them."
+**Fix, as built (the lead's decision, changed on the measured result).**
+- `bus.tools_fingerprint(commandbus.TOOLS)` maps each tool pptmstr defines to a
+  digest over its name, description and input schema (`bus.tool_digest`, keys
+  sorted), so the notice can name names. Over every tool defined, not only those
+  a session is served, so a move of containment or grants is not a tool change.
+  `release_task`'s schema is now written as the JSON Schema the SDK already
+  expanded its shorthand to; what is announced is unchanged (the pinned digest
+  in `tests/test_bus.py` holds).
+- `sessionfile.SessionFile.tools` holds the map. `fleetsync.launched` writes it
+  at every started run, launch or resume, so a notice is sent once per change.
+- On a resume, `driver.tools_change_notice` compares the file's map with the
+  tools this session's server registers (`bus.served`). Each changed or new tool
+  is named with its **current** description and input schema inline, and the
+  notice says the conversation's copy is out of date and that `ToolSearch` does
+  not refresh it. A tool the file records and this build no longer defines is
+  named as removed. It is joined to `mode_change_notice` under one
+  `PPTMSTR_SAYS`, so a resume still opens with at most one notice turn.
+- A file with no `tools` key (an older build) gets the names alone, in one line
+  saying their definitions may have changed. Inlining the whole table would be
+  some 60 KB. No file at all (a conversation pptmstr never ran, or `--fake`)
+  gets nothing.
+- An unchanged resume opens byte-for-byte as before.
+- `app._launch` hands the file's answer in (`recorded_tools(recorded)`), since it
+  is the one place a resume reads the file.
+
+**Ratified by the operator, 2026-11-30, twice.** In this session's pane
+(dq-74114bbae294, which asked them to ratify the inline notice over a ToolSearch
+instruction or a fresh session): "Yes, this is fine." Then in the coordinator's pane,
+relayed in c-50c4675d9527, choosing between (a) the inline notice and (b) starting a
+fresh session: "(a) is the right choice." (b) is declined because it loses the
+conversation.
+
+**Measured, CLI 2.1.300: the replayed schema does not gate the call (run,
+2026-11-30, `scripts/verify_tool_replay_on_resume.py --mode schema`, log in
+`scripts/verify_tool_replay_on_resume.schema.last.txt`).** Between run 1 and the
+resume, `why_blocked` was given a new `probe_marker: string` argument in memory, in
+one case optional and in the other also required. Asked to pass it, the resumed
+model did, and both cases came back ACCEPTED: the handler received `probe_marker`
+with the value sent, the SDK's validator ran against the new schema and refused
+nothing, and the gate's stamp keys arrived as usual. So the CLI checks nothing
+against the definitions it replays, and the inline schema in the notice can be used
+as written.
+
+Not measured: whether the notice survives compaction while the replayed definitions
+stay (rv-sf-a6, inferred); whether a notice whose own turn errors stays in the CLI's
+transcript.
 
 **Alternatives.**
 - *(a) A notice on every resume.* It costs nothing to build, but it is noise on
   every unchanged resume, and the model learns to skip it.
 - *(b) Version the tool names.* That breaks gate classification (`gate/tools.py`
   spells them), the prompts and the metrics.
-- *(c) Start fresh instead of resuming.* That loses the conversation, which is what
-  resume exists to keep.
-- *(d) Rely on the CLI's `replacedNames`.* It is behind a latch, and the 2.1.300
-  evidence says it did not fire.
+- *(c) Start fresh instead of resuming.* The probe made this the only option that
+  gets the CLI's own tool definitions refreshed. It was still not taken: it loses
+  the conversation, which is what resume exists to keep. Carrying the text in the
+  notice keeps the conversation.
+- *(d) Rely on the CLI's `replacedNames`.* It is behind a latch, and the probe
+  measured no `deferred_tools_delta` on the resume at all.
 
 **Files:** `pptmstr/bus.py`, `pptmstr/sessionfile.py`, `pptmstr/fleetsync.py`,
-`pptmstr/driver.py` (resume opening), `tests/test_tool_fingerprint.py`.
+`pptmstr/driver.py` (resume opening), `pptmstr/app.py` (one kwarg, approved by the
+lead), `tests/test_tool_fingerprint.py`.
 
 **Must not break:** no tool is renamed, and nothing in `gate/tools.py`'s
 classification changes. A resume whose tools are unchanged opens exactly as it
 does now.
 
-**For the operator to run:**
-- In a session started before a schema change and resumed after it, read the
-  CLI's jsonl for `deferred_tools_delta` attachments after the resume. Does
-  `replacedNames` include `mcp__pptmstr__request_session`?
-- Then have the model call `ToolSearch` with `select:mcp__pptmstr__request_session`,
-  and check whether the result carries the current description. That decides
-  whether the notice's instruction works. If it does not, alternative (c) is the
-  only reliable one.
+**Not measured:** whether the CLI accepts a call that uses a parameter only the
+new schema has, given the stale definition it replays. The notice tells the model
+the new schema; whether the CLI validates the call against the old one first is
+unknown, and nothing here assumes either.
 
 ---
 
