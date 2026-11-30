@@ -118,6 +118,7 @@ from .model import (
     PendingApproval,
     RequestHeld,
     RequestResolution,
+    Restart,
     UsageRollup,
     written_path,
 )
@@ -130,6 +131,7 @@ from .templates import (
     SOLO,
     WorkTemplate,
     lead_briefing,
+    restart_lines,
     worker_prompt,
 )
 from .transcript import SegmentKind, Transcript
@@ -493,6 +495,38 @@ def mode_change_notice(
             f"- {said}",
             f"- {_sandbox_now(contained, region)}",
             f"- {_gate_now(policy)}",
+        ]
+    )
+
+
+def restart_notice(
+    restart: Restart, policy: Policy, contained: bool, region: str | None = None
+) -> str:
+    """
+    The whole of what a session restarted under another mode is sent when it
+    connects (``model.Restart``): that the operator changed its mode, what the
+    restart ended and what to do now (``templates.restart_lines``), then the
+    sandbox and the gate as they now stand, in ``mode_change_notice``'s words.
+
+    In place of ``mode_change_notice`` and never beside it: the restart's
+    notice states the old arrangement and the new one, whatever the session
+    file says of the run before, and one notice is one turn.
+
+    Opens with ``PPTMSTR_SAYS`` for ``mode_change_notice``'s reason: the
+    transcript tells pptmstr's text from the operator's only by what it says.
+    """
+    changed, ended, then = restart_lines(restart.was, policy)
+    before = _arrangement(restart.was, restart.was_contained)
+    after = _arrangement(policy, contained, region)
+    return "\n".join(
+        [
+            PPTMSTR_SAYS,
+            f"- {changed} ({before} until now; {after} from now on.) What your "
+            "conversation so far shows being allowed or denied may not be true any more.",
+            f"- {ended}",
+            f"- {_sandbox_now(contained, region)}",
+            f"- {_gate_now(policy)}",
+            f"- {then}",
         ]
     )
 
@@ -1473,7 +1507,7 @@ class AgentSession:
         resume: str | None = None,
         connectors: Sequence[McpConnector] = (),
         restored_addresses: Mapping[str, str | None] | None = None,
-        message: str | None = None,
+        message: str | Restart | None = None,
         task_is_label: bool = False,
         last_ran: LastRan | None = None,
         effort: Effort | None = None,
@@ -1508,8 +1542,9 @@ class AgentSession:
         # which is how the record keeps a title without it passing for a prompt.
         self.task_is_label = task_is_label
         # What ``run`` sends first when it is not the task: a resume's message
-        # (``LaunchSpec.message``). ``announce`` never reads it, so the record's
-        # title stays the task.
+        # (``LaunchSpec.message``), or, for a ``Restart``, only the restart's
+        # notice. ``announce`` never reads it, so the record's title stays the
+        # task.
         self.message = message
         # Called once, when the opening text has been handed to a connected
         # client (``run`` passes it as the opening's ``on_handed``): at once,
@@ -3807,30 +3842,46 @@ class AgentSession:
             self._policy_told = self.policy
             async with ClaudeSDKClient(options=self._options()) as client, self._connector_poll():
                 self._client = client
-                # Ahead of the opening text, so the first thing the resumed
-                # conversation reads is that its permissions are not the ones its
-                # history shows. Built here and not at construction: the rung can
-                # be moved between the launch and the connect, and the notice is
-                # about what this run is under.
-                notice = mode_change_notice(
-                    self.last_ran,
-                    self.policy,
-                    self.contained,
-                    self._write_region() if self.contained else None,
-                )
-                opening = self.task if self.message is None else self.message
-                # The outbox holds the opening until the notice's turn ends, so
-                # the two are two user entries (``Outbox``). A notice is sent
-                # only on a resume, whose session file already exists, so the
-                # notice's turn moving the root off SPAWNING ahead of the opening
-                # creates no file for a run that was never given its text.
-                if notice is not None:
-                    await self.notify(notice)
-                self._policy_told = self.policy
-                # Said started from the opening's hand-over and not from here: an
-                # opening held behind the notice's turn is handed over only when
-                # that turn ends, and one still held when the run ends never was.
-                await self.send(opening, on_handed=self._say_started)
+                region = self._write_region() if self.contained else None
+                restart = self.message
+                if isinstance(restart, Restart):
+                    # A restart opens with its notice and nothing else: there
+                    # is no text of the operator's to send, and ``task`` sent
+                    # again would read as the operator asking for it twice.
+                    # The notice is the opening, so it is what the run is said
+                    # started by, and, as a wake's line does, what moves the
+                    # root off SPAWNING. ``last_ran`` is not read: the notice
+                    # states the run before from the ``Restart`` itself.
+                    told = restart_notice(restart, self.policy, self.contained, region)
+                    self._policy_told = self.policy
+                    await self._offer(
+                        _Held(
+                            Author.PPTMSTR,
+                            lambda: self._wake_now(told),
+                            None,
+                            self._say_started,
+                        )
+                    )
+                else:
+                    # Ahead of the opening text, so the first thing the resumed
+                    # conversation reads is that its permissions are not the ones its
+                    # history shows. Built here and not at construction: the rung can
+                    # be moved between the launch and the connect, and the notice is
+                    # about what this run is under.
+                    notice = mode_change_notice(self.last_ran, self.policy, self.contained, region)
+                    opening = self.task if restart is None else restart
+                    # The outbox holds the opening until the notice's turn ends, so
+                    # the two are two user entries (``Outbox``). A notice is sent
+                    # only on a resume, whose session file already exists, so the
+                    # notice's turn moving the root off SPAWNING ahead of the opening
+                    # creates no file for a run that was never given its text.
+                    if notice is not None:
+                        await self.notify(notice)
+                    self._policy_told = self.policy
+                    # Said started from the opening's hand-over and not from here: an
+                    # opening held behind the notice's turn is handed over only when
+                    # that turn ends, and one still held when the run ends never was.
+                    await self.send(opening, on_handed=self._say_started)
                 # A move made while the session was connecting, held behind the
                 # opening's turn by the same rule.
                 await self._tell_policy()

@@ -656,6 +656,55 @@ def _final_check_lines(spawns: bool) -> list[str]:
     )
 
 
+def restart_lines(was: Policy, now: Policy) -> tuple[str, ...]:
+    """
+    What a session restarted under another mode is told happened, ahead of
+    the gate and sandbox it now runs under (``driver.restart_notice``): the
+    operator changed its mode, the end of the process took its turn, its
+    parked approvals and its workers with it, and, after a narrowing, it is
+    to wait for the operator.
+
+    The whole of what the restart opens with: there is no message of the
+    operator's behind it (``model.Restart``), so a session told nothing would
+    read the history it resumes and carry on with it.
+
+    **Whether a model handed only this waits is unmeasured**
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, O2). Asked here, it
+    is a request in a prompt, and nothing holds the session back from the
+    calls the new level allows.
+
+    A narrowing is a step down the ladder in ``Policy``'s order. A restart at
+    the same level is not one, and is told to carry on.
+    """
+    ladder = tuple(Policy)
+    if was is now:
+        changed = f"The operator restarted this session under the same mode, `{now.value}`."
+    else:
+        changed = (
+            f"The operator changed this session's mode from `{was.value}` to "
+            f"`{now.value}`, and restarted it to apply the change."
+        )
+    ended = (
+        "The restart ended the run you were in: your turn in progress stopped where it "
+        "was, approvals waiting for the operator were dropped, and every worker you had "
+        "running ended. A call that was waiting for approval did not run. Tasks those "
+        "workers held on the board are held by agents of an earlier run until someone "
+        "releases them."
+    )
+    if ladder.index(now) < ladder.index(was):
+        then = (
+            "The mode was narrowed. Do not resume the work you were doing: wait for the "
+            "operator's next message. Until it arrives, make no calls, and reply only to "
+            "say that you are waiting."
+        )
+    else:
+        then = (
+            "Carry on with the work in hand under the new mode. Anything the ended turn "
+            "was doing did not finish, so check what it left before you build on it."
+        )
+    return (changed, ended, then)
+
+
 def lead_briefing(
     template: WorkTemplate,
     policy: Policy = Policy.STRICT,

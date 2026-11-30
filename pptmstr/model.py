@@ -1351,6 +1351,28 @@ class LinkAsked:
 
 
 @dataclass(frozen=True, slots=True)
+class Restart:
+    """
+    A launch that opens with no text of the operator's: a running session
+    ended and resumed under another mode
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, R2). Its connect sends
+    the restart notice and nothing else (``AgentSession.run``).
+
+    A value of ``LaunchSpec.message`` rather than a flag beside it, so a spec
+    cannot both carry the operator's message and say there is none.
+
+    ``was`` and ``was_contained`` are the ended process's level and
+    containment, read before anything moved them: the notice says which way
+    the mode moved and asks the session to wait after a narrowing. The
+    session file cannot say it, because the live narrow that comes first
+    (R4a) has already written the new level to it.
+    """
+
+    was: Policy
+    was_contained: bool
+
+
+@dataclass(frozen=True, slots=True)
 class LaunchSpec:
     """
     Everything an operator settles before a session exists.
@@ -1473,7 +1495,10 @@ class LaunchSpec:
     # Not carried by ``from_record``: a fork or a relaunch starts a conversation
     # from the task, and this is one message of the conversation it is not
     # continuing.
-    message: str | None = None
+    #
+    # A ``Restart`` sends neither: the session is sent only pptmstr's notice of
+    # the mode it was restarted under (``launcher.restart_spec``).
+    message: str | Restart | None = None
     # Whether ``task`` is only a title: the CLI's label for a conversation
     # whose original task nothing recorded (``AgentRecord.titled_by_label``).
     #
@@ -1537,6 +1562,10 @@ class LaunchSpec:
             raise ValueError(
                 f"a launch into a worktree at {self.worktree.path} names {self.cwd} as its cwd"
             )
+        # A fresh conversation opened with nothing would start a session that
+        # was never told what it is for.
+        if isinstance(self.message, Restart) and self.resume is None:
+            raise ValueError("a launch with no opening must resume a session")
 
     @classmethod
     def from_record(cls, record: AgentRecord) -> LaunchSpec:

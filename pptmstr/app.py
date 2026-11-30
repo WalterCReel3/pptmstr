@@ -134,6 +134,7 @@ from .model import (
     RequestHeld,
     RequestResolution,
     RequestRung,
+    Restart,
     Snapshot,
     TranscriptPresence,
 )
@@ -5013,7 +5014,10 @@ def _note_started(state: AppState, spec: LaunchSpec, session: AgentSession) -> N
     under ``AppState.gate_writes``, so a move made on the draw thread is queued
     wholly before this or wholly after it and the later value is the gate's.
     """
-    state.last_sent[session.session_id] = spec.task if spec.message is None else spec.message
+    # A restart's opening is pptmstr's notice: the operator sent nothing, and
+    # what they last sent stays the last thing sent.
+    if not isinstance(spec.message, Restart):
+        state.last_sent[session.session_id] = spec.task if spec.message is None else spec.message
     with state.gate_writes:
         state.fleet_writer.submit(
             fleetsync.launched(

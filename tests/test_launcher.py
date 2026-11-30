@@ -934,7 +934,13 @@ def test_the_one_rule_for_a_resumes_rung_is_what_both_surfaces_ask() -> None:
                     found.append(node.name)
         return found
 
-    assert builders(launcher) == ["resume_spec"]
+    # ``restart_spec`` is the one other resume, and the one that asks no hold:
+    # the session it resumes is running, so there is no form to hold, and the
+    # two checks a hold reads (``refusal_for`` and the CLI version) are asked
+    # again by ``app._start_launch`` of every contained spec. Its sandbox is
+    # the rung's (tests/test_restart_spec.py).
+    assert builders(launcher) == ["resume_spec", "restart_spec"]
+    assert "requires_containment(policy)" in inspect.getsource(launcher.restart_spec)
     assert builders(resume_form) == []
     form = inspect.getsource(resume_form)
     assert "launcher.resume_spec(" in inspect.getsource(resume_form.press)

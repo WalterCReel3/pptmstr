@@ -178,6 +178,7 @@ from .model import (
     EndedHow,
     LaunchSpec,
     Recalled,
+    Restart,
     Snapshot,
     TranscriptPresence,
 )
@@ -524,8 +525,8 @@ def launched(
     resume: ``sessionfile`` keeps the first ``task`` a file is given for good,
     and a resume's ``spec.task`` is the session's own task only when the surface
     that resumed it knew one. ``last_message`` is what the run was opened with:
-    ``spec.message`` when the launch has one, and the task otherwise.
-    ``created_at`` is set only where the file has none.
+    ``spec.message`` when the launch has one, and the task otherwise; a
+    ``Restart`` writes none. ``created_at`` is set only where the file has none.
 
     The end of an earlier run is cleared and the session put on the fleet here
     as well as at the announce: a session resumed from the picker after it was
@@ -538,7 +539,6 @@ def launched(
         "error": None,
         "launched_at": now_wall,
         "last_active": now_wall,
-        "last_message": _message(spec.task if spec.message is None else spec.message),
         "model": spec.model,
         # Written null as well as set, so a launch at the model's own default
         # leaves no level an earlier run asked for standing in the file.
@@ -547,6 +547,10 @@ def launched(
         "contained": contained,
         "subagent_cap": spec.subagent_cap if subagent_cap is None else subagent_cap,
     }
+    # A restart was opened with pptmstr's notice and nothing of the
+    # operator's, so the message the file has is still the last one they sent.
+    if not isinstance(spec.message, Restart):
+        keys["last_message"] = _message(spec.task if spec.message is None else spec.message)
     if spec.resume is None:
         keys["task"] = spec.task
     # Written true and never false, so a session once started from a request

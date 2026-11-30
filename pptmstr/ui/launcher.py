@@ -57,6 +57,7 @@ from ..model import (
     LaunchSpec,
     LinkAsked,
     NewWorktree,
+    Restart,
     Snapshot,
     stated_effort,
 )
@@ -1335,6 +1336,84 @@ def resume_spec(
         # read says a resumed CLI keeps the level of the run it continues.
         effort=effort,
         from_request=from_request,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Running:
+    """
+    What a running session is, as ``restart_spec`` takes it: the live
+    ``AgentSession``'s own values, and never New Task's fields or this
+    process's directory.
+
+    **Read before the restart moves anything.** ``policy`` and ``contained``
+    are the process's level and sandbox as they were when the operator asked
+    for the move. A narrowing sets the lower level live first (R4a), and facts
+    read after that would make the restart's notice say the mode did not move.
+
+    ``request_refusal_set`` is whether the live session's
+    ``request_refusal`` is set: whether this run of it is one a request
+    started.
+    """
+
+    session_id: str
+    task: str
+    task_is_label: bool
+    model: str
+    cwd: str
+    session_base: str | None
+    template: str | None
+    brief: str | None
+    effort: Effort | None
+    subagent_cap: int
+    policy: Policy
+    contained: bool
+    request_refusal_set: bool
+
+
+def restart_spec(running: Running, policy: Policy, *, recorded_from_request: bool) -> LaunchSpec:
+    """
+    The spec that ends ``running`` and resumes it under ``policy``
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, R1). Pure: the caller
+    reads the session and its file.
+
+    **Everything a resume form would ask is the live session's**: its
+    directory and base, its template, model, effort, cap and brief, and its
+    title. Nothing comes from the launcher, so a restart cannot start in the
+    directory New Task has typed or pptmstr was started in.
+
+    **The sandbox is the level's** (``requires_containment``), as for every
+    launch and resume: a restart from ``AUTONOMOUS`` to a lower level drops
+    the sandbox, and one to ``AUTONOMOUS`` adds it, whatever the process had.
+
+    ``from_request`` is true when either the live session or its file says a
+    request started it (``recorded_from_request``, read by the caller at the
+    press). The live value is the stronger evidence and the file the weaker,
+    and either keeps a requested session from requesting.
+
+    **No grants**: a grant is armed after the operator reviews it, and a
+    restart is not a review (O5). **No opening**: ``Restart`` carries the
+    level and sandbox the session leaves, for its notice (R2).
+
+    The spec still goes through ``app._go``, so every launch check runs on
+    it: the CLI version for a sandboxed spec, ``refusal_for``, the worktree
+    and grant checks.
+    """
+    return LaunchSpec(
+        task=running.task,
+        task_is_label=running.task_is_label,
+        model=running.model,
+        cwd=running.cwd,
+        session_base=running.session_base,
+        template=running.template,
+        brief=running.brief,
+        resume=running.session_id,
+        containment=sandbox.containment_settings() if requires_containment(policy) else None,
+        policy=policy,
+        subagent_cap=running.subagent_cap,
+        message=Restart(was=running.policy, was_contained=running.contained),
+        effort=running.effort,
+        from_request=running.request_refusal_set or recorded_from_request,
     )
 
 
