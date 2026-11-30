@@ -32,6 +32,7 @@ from pptmstr.model import NewWorktree, RequestHeld
 
 _HERE = Path(__file__).resolve().parent.parent
 BASE = "0123456789abcdef0123456789abcdef01234567"
+RUN_IN = "/src/the-base-checkout"
 ARGS = {"branch": "feat-x", "task": "Build X.\nAll it needs.", "reason": "r"}
 HOOKED = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch x"}]}]}}
 
@@ -111,7 +112,7 @@ def _measure(state: Any, cwd: str, args: dict[str, Any] = ARGS, **kw: Any) -> An
 
 
 def _judge(entries: list[tuple[str, str, int | None]], files: dict[str, bytes]) -> str | None:
-    return launchrequest.project_hold(BASE, entries, files.get)
+    return launchrequest.project_hold(RUN_IN, BASE, entries, files.get)
 
 
 def _settings(path: str, raw: bytes) -> str | None:
@@ -136,6 +137,7 @@ def test_any_other_key_holds_and_is_named(path: str, key: str) -> None:
     said = _settings(path, json.dumps({"model": "m", key: {}}).encode())
     assert said is not None
     assert path in said and repr(key) in said and BASE[:12] in said
+    assert said.startswith(f"{RUN_IN}, the checkout the worktree is made from, is at {BASE[:12]}")
     assert "the operator can start this session from New Task" in said
 
 
@@ -188,6 +190,13 @@ def test_a_string_schema_beside_permissions_is_admitted(path: str) -> None:
 def test_a_schema_that_is_not_a_string_holds_and_is_named(value: Any) -> None:
     said = _settings(".claude/settings.json", json.dumps({"$schema": value}).encode())
     assert said is not None and "'$schema'" in said
+
+
+@pytest.mark.parametrize("value", [5, None, True, ["m"], {"name": "m"}])
+def test_a_model_that_is_not_a_string_holds_and_is_named(value: Any) -> None:
+    said = _settings(".claude/settings.json", json.dumps({"model": value}).encode())
+    assert said is not None and "'model'" in said
+    assert "a request admits only permissions and a string $schema, model" in said
 
 
 def test_a_string_schema_does_not_admit_a_key_beside_it() -> None:
@@ -294,6 +303,20 @@ def test_each_unsafe_shape_holds_from_a_real_commit(
     commit_unseen(repo, files)
     held = _measure(_state(), str(repo))
     assert isinstance(held, RequestHeld) and what in held.reason, held
+    assert held.reason.startswith(f"{repo}, the checkout the worktree is made from, ")
+
+
+def test_a_hold_on_a_named_repo_names_that_checkout_and_not_the_requesters(
+    repo: Path, tmp_path: Path
+) -> None:
+    requester = (tmp_path / "steward").resolve()
+    requester.mkdir()
+    commit_unseen(repo, {".claude/settings.json": ("100644", json.dumps(HOOKED))})
+    held = _measure(_state(), str(requester), {**ARGS, "repo": str(repo)})
+    assert isinstance(held, RequestHeld), held
+    assert held.reason.startswith(f"{repo}, the checkout the worktree is made from, is at ")
+    assert "'hooks'" in held.reason
+    assert str(requester) not in held.reason and "your checkout" not in held.reason
 
 
 def test_admitted_settings_and_an_mcp_file_launch_and_keep_the_reading(repo: Path) -> None:
@@ -419,6 +442,7 @@ def test_settings_that_cannot_be_listed_hold(monkeypatch: pytest.MonkeyPatch) ->
     plan = NewWorktree("/no/such/repo", "/no/such/repo", "feat-x", "/w/feat-x", BASE)
     held = app._project_hold(plan)
     assert held is not None and "could not be read" in held
+    assert "/no/such/repo, the checkout the worktree is made from" in held
     gone = worktree.GitFailed("cat-file", 128, "gone")
     monkeypatch.setattr(
         worktree,

@@ -28,7 +28,13 @@ from pptmstr.app import project_rules
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession
 from pptmstr.gate.policy import Policy
-from pptmstr.model import NewWorktree, ProjectRules, RequestedWorktree, RequestRung
+from pptmstr.model import (
+    NewWorktree,
+    ProjectRules,
+    RequestedWorktree,
+    RequestHeld,
+    RequestRung,
+)
 from pptmstr.ui import inbox
 from tests.test_detail_request import _parked as _parked_row
 from tests.test_launch_requests_projsettings import (
@@ -125,12 +131,21 @@ def _rules(settings: Any, path: str = SETTINGS) -> ProjectRules:
     return project_rules([(path, json.dumps(settings).encode())])
 
 
-def test_other_permissions_keys_are_named_and_allow_is_not() -> None:
-    rules = _rules(
-        {"permissions": {"allow": ["Bash(ls)"], "defaultMode": "x", "additionalDirectories": []}}
-    )
-    assert rules.other == ((SETTINGS, "additionalDirectories"), (SETTINGS, "defaultMode"))
-    assert rules.ask == rules.deny == ()
+def test_allow_is_not_listed() -> None:
+    assert _rules({"permissions": {"allow": ["Bash(ls)"]}}) == ProjectRules()
+
+
+def test_a_permissions_key_the_row_does_not_read_is_held_at_park_and_never_on_the_row(
+    repo: Path,
+) -> None:
+    # ``project_rules`` reads no key but ask and deny: any other is held by
+    # ``launchrequest.project_hold`` before it is asked.
+    settings = {"permissions": {"ask": ["WebFetch"], "defaultMode": "default"}}
+    commit_unseen(repo, {SETTINGS: ("100644", json.dumps(settings))})
+    resolved = _park(repo)
+    assert isinstance(resolved, RequestHeld), resolved
+    assert "'permissions.defaultMode'" in resolved.reason
+    assert not any("yours to judge" in t or "will deny" in t for t in _texts(resolved))
 
 
 @pytest.mark.parametrize(
@@ -172,15 +187,13 @@ def test_the_row_warns_and_draws_requester_text_through_visible() -> None:
     said = inbox.project_rules_said(
         ProjectRules(
             ask=((SETTINGS, "Bash(x\x1b[2J)"),),
-            other=((SETTINGS, "defaultMode"),),
             unread=((LOCAL, "permissions is not an object"),),
         )
     )
     whos = [who for who, _ in said]
-    assert whos == [inbox.WARN, inbox.WARN, inbox.WARN]
+    assert whos == [inbox.WARN, inbox.WARN]
     assert "\x1b" not in said[0][1]
-    assert "defaultMode (.claude/settings.json)" in said[1][1]
-    assert said[2][1].startswith(f"{LOCAL}: permissions is not an object")
+    assert said[1][1].startswith(f"{LOCAL}: permissions is not an object")
 
 
 def test_the_rules_follow_the_runs_line() -> None:

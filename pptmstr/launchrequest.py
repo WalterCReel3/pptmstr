@@ -746,11 +746,11 @@ _INSTRUCTIONS = ".claude/CLAUDE.md"
 # The top-level keys a requester's committed settings may carry: the permission
 # rules, which pptmstr's gate decides over (``permission_mode`` is ``dontAsk`` and
 # ``PreToolUse`` denies what it does not admit), narrowed to
-# ``PERMISSION_RULE_KEYS`` by ``settings_key_hold``, and the model.
-# Neither names a program or sets a variable. Any other key holds, known or not,
-# but those in ``STRING_SETTINGS_KEYS``, so a key a later CLI adds is held until
-# someone reads what it does.
-SAFE_SETTINGS_KEYS = frozenset({"permissions", "model"})
+# ``PERMISSION_RULE_KEYS`` by ``settings_key_hold``. It names no program and sets
+# no variable. Any other key holds, known or not, but those in
+# ``STRING_SETTINGS_KEYS``, so a key a later CLI adds is held until someone reads
+# what it does.
+SAFE_SETTINGS_KEYS = frozenset({"permissions"})
 # The keys ``permissions`` may carry, each a list of rule strings. Any other --
 # ``defaultMode``, whose power over the SDK's ``--permission-mode`` is unmeasured,
 # ``additionalDirectories``, which widens what the session reaches, or one a later
@@ -759,32 +759,40 @@ PERMISSION_RULE_KEYS = ("allow", "ask", "deny")
 # Keys admitted only when their value is a string. ``$schema`` is the JSON Schema
 # URL an editor reads for completion and validation; the CLI's settings docs show
 # it in their example file (https://code.claude.com/docs/en/settings, "Edit a
-# settings file"), and nothing there says the CLI fetches or runs it. Any other
-# type holds, since what a non-string would mean is unread.
-STRING_SETTINGS_KEYS = frozenset({"$schema"})
+# settings file"), and nothing there says the CLI fetches or runs it. ``model`` is
+# the model the session asks for, documented there as a string. Any other type
+# holds, since what a non-string would mean is unread.
+STRING_SETTINGS_KEYS = frozenset({"$schema", "model"})
 # Larger than any settings file a person writes, and small enough to read at park.
 MAX_SETTINGS_BYTES = 256 * 1024
 _PLAIN_FILE = ("100644", "100755")
 
 
-def _held_for(base: str, what: str) -> str:
-    """A ``project_hold`` in the requester's words: what was found, and the way out."""
+def _held_for(run_in: str, base: str, what: str) -> str:
+    """
+    A ``project_hold`` in the requester's words: the checkout the worktree is
+    made from and its commit, what was found, and the way out.
+    """
     return (
-        f"the commit your checkout is at ({base[:12]}) has {what}, and a session started "
-        "from a request never loads project settings that could run a program or change "
-        "its environment outside the sandbox, so it would start nothing; the operator "
-        "can start this session from New Task"
+        f"{run_in}, the checkout the worktree is made from, is at {base[:12]}, and that "
+        f"commit has {what}; a session started from a request never loads project "
+        "settings that could run a program or change its environment outside the "
+        "sandbox, so it would start nothing; the operator can start this session from "
+        "New Task"
     )
 
 
 def project_hold(
+    run_in: str,
     base: str,
     entries: Sequence[tuple[str, str, int | None]],
     read: Callable[[str], bytes | None],
 ) -> str | None:
     """
     Why the session a request would start from ``base`` must not be launched for
-    what the commit's tree holds under ``PROJECT_PATHS``, or None. ``entries`` are
+    what the commit's tree holds under ``PROJECT_PATHS``, or None. ``run_in`` is
+    the checkout the worktree is made from (``NewWorktree.run_in``: a request's
+    ``repo`` when it named one), and each reason names it. ``entries`` are
     ``(path, mode, size)`` as ``git ls-tree -l`` lists them; ``read`` gives a
     settings file's bytes by path, or None when they could not be read.
 
@@ -810,31 +818,32 @@ def project_hold(
     """
     for path, mode, _ in entries:
         if path == ".claude" and mode != "040000":
-            return _held_for(base, ".claude committed as a link or a submodule")
+            return _held_for(run_in, base, ".claude committed as a link or a submodule")
         if not path.startswith(".claude/") or path in SETTINGS_FILES:
             continue
         if path == _INSTRUCTIONS and mode in _PLAIN_FILE:
             continue
         return _held_for(
+            run_in,
             base,
             f"{path} committed (under .claude a request admits only settings.json and "
-            "settings.local.json, holding permissions allow, ask and deny, model and $schema, "
-            "and CLAUDE.md: hooks, "
-            "agents, skills and commands there can run a program)",
+            "settings.local.json, holding permissions allow, ask and deny and a string "
+            "model and $schema, and CLAUDE.md: hooks, agents, skills and commands there "
+            "can run a program)",
         )
     for path, mode, size in entries:
         if path not in SETTINGS_FILES:
             continue
         if mode not in _PLAIN_FILE:
-            return _held_for(base, f"{path} committed as something other than a plain file")
+            return _held_for(run_in, base, f"{path} committed as something other than a plain file")
         if size is None or size > MAX_SETTINGS_BYTES:
-            return _held_for(base, f"{path} larger than {MAX_SETTINGS_BYTES} bytes")
+            return _held_for(run_in, base, f"{path} larger than {MAX_SETTINGS_BYTES} bytes")
         raw = read(path)
         if raw is None:
-            return _held_for(base, f"{path}, which could not be read")
+            return _held_for(run_in, base, f"{path}, which could not be read")
         held = settings_key_hold(raw)
         if held is not None:
-            return _held_for(base, f"{path} {held}")
+            return _held_for(run_in, base, f"{path} {held}")
     return None
 
 

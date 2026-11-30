@@ -4355,7 +4355,10 @@ def _project_reading(plan: NewWorktree) -> str | ProjectRules:
     """
     listed = worktree.tree_entries(plan.run_in, plan.base, launchrequest.PROJECT_PATHS)
     if isinstance(listed, worktree.GitFailed):
-        return f"the project settings of your checkout could not be read: {listed.detail}"
+        return (
+            f"the project settings of {plan.run_in}, the checkout the worktree is made "
+            f"from, could not be read: {listed.detail}"
+        )
     by_path = {entry.path: entry for entry in listed}
     kept: dict[str, bytes | None] = {}
 
@@ -4365,7 +4368,9 @@ def _project_reading(plan: NewWorktree) -> str | ProjectRules:
             kept[path] = None if isinstance(content, worktree.GitFailed) else content
         return kept[path]
 
-    held = launchrequest.project_hold(plan.base, [(e.path, e.mode, e.size) for e in listed], read)
+    held = launchrequest.project_hold(
+        plan.run_in, plan.base, [(e.path, e.mode, e.size) for e in listed], read
+    )
     if held is not None:
         return held
     return project_rules(
@@ -4379,22 +4384,19 @@ def _project_hold(plan: NewWorktree) -> str | None:
     return reading if isinstance(reading, str) else None
 
 
-# The keys of ``permissions`` that hold rules. ``allow`` is not listed on the row:
-# under ``dontAsk`` nothing an allow rule admits gets past pptmstr's own gate.
-_RULE_KEYS = ("allow", "ask", "deny")
-
-
 def project_rules(files: Sequence[tuple[str, bytes | None]]) -> ProjectRules:
     """
     The ask and deny rules of each settings file, as ``(path, bytes)`` that
-    ``launchrequest.project_hold`` has already admitted, with the other keys of
-    ``permissions`` and whatever there could not be read as rules (``ProjectRules``).
-    A list holding anything but strings is unread whole rather than read in part,
-    since what the CLI makes of it is not known here. Pure.
+    ``launchrequest.project_hold`` has already admitted, with whatever there could
+    not be read as rules (``ProjectRules``). ``allow`` is not read: under
+    ``dontAsk`` nothing an allow rule admits gets past pptmstr's own gate. No other
+    key of ``permissions`` is read either, since ``project_hold`` holds every one
+    before this is asked. A list holding anything but strings is unread whole
+    rather than read in part, since what the CLI makes of it is not known here.
+    Pure.
     """
     ask: list[tuple[str, str]] = []
     deny: list[tuple[str, str]] = []
-    other: list[tuple[str, str]] = []
     unread: list[tuple[str, str]] = []
     for path, raw in files:
         try:
@@ -4416,8 +4418,7 @@ def project_rules(files: Sequence[tuple[str, bytes | None]]) -> ProjectRules:
                 unread.append((path, f"permissions.{key} is not a list of strings"))
                 continue
             into.extend((path, rule) for rule in rules)
-        other.extend((path, key) for key in sorted(permissions) if key not in _RULE_KEYS)
-    return ProjectRules(tuple(ask), tuple(deny), tuple(other), tuple(unread))
+    return ProjectRules(ask=tuple(ask), deny=tuple(deny), unread=tuple(unread))
 
 
 def _requester_now(session: AgentSession, node: NodeId) -> launchrequest.Requester:
