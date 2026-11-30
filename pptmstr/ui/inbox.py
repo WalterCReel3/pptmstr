@@ -60,7 +60,6 @@ from ..commandtext import visible
 from ..effects import peer_identity, peer_text
 from ..gate import park
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.policy import requires_containment
 from ..gate.rows import command_shown, edited_provenance, is_edit
 from ..gate.tools import states_provenance
 from ..intents import HeldMailDismissed, PeerQuestionDismissed, WakeChainReleased
@@ -1651,7 +1650,7 @@ def request_said(
         # The rung the draft asks for is pure to say, so it is said while the rest
         # is read: from the park's reading of the requester, as before any re-read.
         if isinstance(pending.resolved, RequestedWorktree):
-            said.append(runs_said(pending.node, pending.resolved.rung, draft))
+            said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
         return [
@@ -1669,7 +1668,7 @@ def request_said(
             )
         ]
     runs = (
-        runs_said(pending.node, resolved.rung, draft)
+        runs_said(resolved.rung, draft)
         if isinstance(resolved, RequestedWorktree)
         else (
             WARN,
@@ -1801,20 +1800,18 @@ def git_reach_said(main_root: str) -> tuple[str, str]:
     )
 
 
-def runs_said(node: NodeId, rung: RequestRung, draft: str | None) -> tuple[str, str]:
+def runs_said(rung: RequestRung, draft: str | None) -> tuple[str, str]:
     """
     The rung a requested session runs under and whether it is sandboxed, as
-    (who, text): "runs: permissive, sandboxed (above the requester's strict)".
+    (who, text): "runs: autonomous, sandboxed (autonomous needs it)".
 
     Whether it is sandboxed is ``launchrequest.contained``'s answer, the rule
-    the launch applies: measured at park for the call as sent, and asked again
-    here of the requester as measured then for a kept edit ``draft`` that
-    names another rung, which is pure. A draft the handler would refuse says
-    so. The requester's rung is the one it had at park; the launch refuses a
-    request it would now sandbox otherwise (``app._launch_from_request``).
+    the launch applies, and it is the rung's alone (S19): measured at park for
+    the call as sent, and asked again here of a kept edit ``draft`` that names
+    another rung, which is pure. A draft the handler would refuse says so.
 
-    A warning when the session is sandboxed otherwise than its requester:
-    an X server and a venv interpreter stop working under the sandbox
+    A warning when the session is sandboxed and its requester is not: an X
+    server and a venv interpreter stop working under the sandbox
     (``gate.policy.requires_containment``).
     """
     policy, contained, edit = rung.asked, rung.contained, ""
@@ -1824,24 +1821,12 @@ def runs_said(node: NodeId, rung: RequestRung, draft: str | None) -> tuple[str, 
         if isinstance(asked, str):
             return (WARN, f"as edited, the request would be refused at approve: {visible(asked)}")
         if asked.policy is not rung.asked:
-            requester = launchrequest.Requester(
-                node=node, policy=rung.requester, contained=rung.requester_contained, cwd=None
-            )
-            policy, contained = asked.policy, launchrequest.contained(requester, asked)
+            policy, contained = asked.policy, launchrequest.contained(asked)
             edit = "as edited, "
-    by = rung.requester.value
     if not contained:
-        return (PANE, f"{edit}runs: {policy.value}, not sandboxed, as the requester ({by}) is not")
-    why = []
-    if launchrequest.rung(policy) > launchrequest.rung(rung.requester):
-        why.append(f"above the requester's {by}")
-    if requires_containment(policy):
-        why.append(f"{policy.value} needs it")
-    if rung.requester_contained:
-        why.append("the requester is sandboxed")
-    because = f" ({'; '.join(why)})" if why else ""
+        return (PANE, f"{edit}runs: {policy.value}, not sandboxed")
     who = PANE if rung.requester_contained else WARN
-    return (who, f"{edit}runs: {policy.value}, sandboxed{because}")
+    return (who, f"{edit}runs: {policy.value}, sandboxed ({policy.value} needs it)")
 
 
 def request_resolution(state: review.ReviewState, pending: PendingApproval) -> None:

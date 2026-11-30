@@ -1094,12 +1094,6 @@ class AppState:
     # before the shell is asked (the seen stamp, the arguments, the ceiling,
     # the links, the count), or cancelled after the read.
     request_reads: dict[str, CheckoutRead] = field(default_factory=dict)
-    # The requester as ``_measure_request`` judged each parked request against,
-    # by the same id and kept and taken beside ``request_reads``: what its row's
-    # "runs:" line was computed from (``RequestRung``). The launch refuses a
-    # request whose containment the requester's live rung now answers
-    # differently (``_launch_from_request``).
-    request_rungs: dict[str, launchrequest.Requester] = field(default_factory=dict)
     # The worktree each released request's launch makes, by its id: planned once
     # from ``request_reads`` before the handler records it (``_plan_requested``)
     # and taken by its launch (``_launch_from_request``), on the asyncio thread
@@ -4504,11 +4498,8 @@ async def _measure_request(
 
     **Given the requester** (``node`` and ``live``), the worktree is a
     ``RequestedWorktree``: it carries the rung asked for and whether the session
-    is sandboxed, by ``launchrequest.contained`` of the requester as judged
-    here, which the row draws (``ui.inbox.request_said``). That requester is
-    kept by the park's id (``AppState.request_rungs``), and the launch refuses
-    the request if the requester's live rung would now sandbox it otherwise
-    (``_rung_moved``). It carries too the ask and deny rules of the settings
+    is sandboxed, by ``launchrequest.contained`` -- the rung's alone -- which
+    the row draws (``ui.inbox.request_said``). It carries too the ask and deny rules of the settings
     files ``_project_reading`` admitted (``project_rules``), which the row lists
     as what the session's project settings will deny.
     """
@@ -4572,12 +4563,11 @@ async def _measure_request(
     state.request_reads[request_id] = read
     if now is None:
         return plan
-    state.request_rungs[request_id] = now
     return RequestedWorktree(
         **{f.name: getattr(plan, f.name) for f in fields(plan)},
         rung=RequestRung(
             asked=asked.policy,
-            contained=launchrequest.contained(now, asked),
+            contained=launchrequest.contained(asked),
             requester=now.policy,
             requester_contained=now.contained,
         ),
@@ -4796,12 +4786,11 @@ async def _reread(
     hold the park asks is asked again of the edited checkout and the git runs
     as it did there, on a worker inside ``worktree.untrusted``.
 
-    The park's reading and the requester it judged are dropped first, so a
-    reading that ends in a hold leaves none and the release refuses for want of
-    one; one that does not replaces them, and the release plans from it.
+    The park's reading is dropped first, so a reading that ends in a hold
+    leaves none and the release refuses for want of one; one that does not
+    replaces it, and the release plans from it.
     """
     state.request_reads.pop(request_id, None)
-    state.request_rungs.pop(request_id, None)
     session = state.ran.get(node[0])
     measure = None if session is None else session.measure_request
     if session is None or measure is None:
@@ -4863,37 +4852,6 @@ def _plan_requested(
     return launchrequest.Planned.of(plan)
 
 
-def _sandboxed(contained: bool) -> str:
-    return "sandboxed" if contained else "not sandboxed"
-
-
-def _rung_moved(
-    shown: launchrequest.Requester | None,
-    requester: launchrequest.Requester,
-    asked: launchrequest.Asked,
-) -> str | None:
-    """
-    Why a released request may not launch because its requester's rung moved
-    after it parked so that the session would be sandboxed otherwise than its
-    row said, or None. ``shown`` is the requester ``_measure_request`` judged
-    the row's "runs:" line against, None when it judged none. ``asked`` is as
-    released, so an operator's edit of the policy is judged as the row
-    recomputed it (``ui.inbox.request_said``).
-    """
-    if shown is None:
-        return None
-    row = launchrequest.contained(shown, asked)
-    now = launchrequest.contained(requester, asked)
-    if row == now:
-        return None
-    return (
-        f"your session's rung moved from {shown.policy.value} to "
-        f"{requester.policy.value} after the request parked, so the new session "
-        f"would run {_sandboxed(now)} where the row the operator approved said "
-        f"{_sandboxed(row)}; nothing was launched. Ask again if the session is still wanted"
-    )
-
-
 async def _launch_from_request(
     state: AppState, request: launchrequest.Request
 ) -> launchrequest.Outcome:
@@ -4925,10 +4883,6 @@ async def _launch_from_request(
     # names would leave the count judging the wrong repository.
     state.request_reads.pop(request.id, None)
     plan = state.request_plans.pop(request.id, None)
-    shown = state.request_rungs.pop(request.id, None)
-    moved = _rung_moved(shown, requester, asked)
-    if moved is not None:
-        return launchrequest.Refused(moved)
     if launchrequest.checkout_of(requester, asked) is None:
         return launchrequest.Refused("the requesting session has no recorded directory")
     if state.pool is None:

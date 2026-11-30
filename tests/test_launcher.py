@@ -959,14 +959,12 @@ def test_the_one_rule_for_a_resumes_rung_is_what_both_surfaces_ask() -> None:
         needs = policy is Policy.AUTONOMOUS
         refused = launcher.RESUME_HOLD_REFUSED.format(rung=policy.value)
         hold = launcher.resume_gate_hold
-        assert hold(policy, None, answered, contained=False) is None
-        assert hold(policy, "no", answered, contained=False) == (refused if needs else None)
-        assert hold(policy, "no", unanswered, contained=False) == (refused if needs else None)
+        assert hold(policy, None, answered) is None
+        assert hold(policy, "no", answered) == (refused if needs else None)
+        assert hold(policy, "no", unanswered) == (refused if needs else None)
         checking = launcher.RESUME_HOLD_CHECKING if needs else None
-        assert hold(policy, None, unanswered, contained=False) == checking
-        assert hold(policy, None, cannot, contained=False) == (
-            launcher.RESUME_HOLD_CLI if needs else None
-        )
+        assert hold(policy, None, unanswered) == checking
+        assert hold(policy, None, cannot) == (launcher.RESUME_HOLD_CLI if needs else None)
         for refusal, gate in (("no", answered), (None, unanswered), (None, cannot)):
             built = launcher.resume_spec(
                 session_id="a",
@@ -982,7 +980,6 @@ def test_the_one_rule_for_a_resumes_rung_is_what_both_surfaces_ask() -> None:
                 brief=None,
                 subagent_cap=None,
                 from_request=False,
-                contained=False,
             )
             if needs:
                 assert isinstance(built, launcher.ResumeHeld)
@@ -6666,7 +6663,6 @@ def test_a_resume_spec_built_for_the_resume_form_carries_no_links() -> None:
         brief=None,
         subagent_cap=None,
         from_request=False,
-        contained=False,
         effort=None,
     )
     assert isinstance(spec, LaunchSpec) and spec.links == ()

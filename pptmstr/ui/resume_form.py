@@ -24,12 +24,11 @@ resume is held or granted by one rule whichever surface pressed it. **A rung the
 directory is refused for holds the resume instead of downgrading it**, which is
 where a resume differs from a new session; ``resume_gate_hold`` says why.
 
-**Containment is the record's or the rung's** (``ResumeForm.contained``), the pair
-``resume_spec`` contains a spec by: a session whose file says a request started
-it contained -- under a rung that does not itself require it (S19) -- is contained
-under every rung, and the hold, the line under the dial, the version read and the
-grants all say so before the press (``launcher.resume_gate_hold``'s
-``contained``, which New Task's picked session is held by too).
+**Containment is the rung's** (``ResumeForm.contained``), as ``resume_spec``
+contains a spec: whatever the session's file says of an earlier run or of a
+request that started it, a resume is sandboxed exactly when the rung chosen on the
+dial requires it, and the hold, the line under the dial, the version read and the
+grants all follow that one answer.
 
 What this module owns is the form: the facts drawn as facts, and one hold New Task
 does not have. A session that recorded no directory is not resumed from here,
@@ -165,12 +164,6 @@ HOLD_GRANTS_MOVED = (
 HOLD_CHECKING = launcher.RESUME_HOLD_CHECKING
 HOLD_CLI = launcher.RESUME_HOLD_CLI
 HOLD_REFUSED = launcher.RESUME_HOLD_REFUSED
-# The launcher's for a session whose file says a request started it contained,
-# and for a press that found that record changed (``launcher.resume_gate_hold``,
-# ``press``).
-HOLD_RECORD_REFUSED = launcher.RESUME_HOLD_RECORDED_REFUSED
-HOLD_RECORD_CLI = launcher.RESUME_HOLD_RECORDED_CLI
-HOLD_CONTAINMENT_MOVED = launcher.RESUME_HOLD_CONTAINMENT_MOVED
 
 # The line beside a held button for each of this form's own reasons; the
 # launcher's are ``launcher.HOLD_LINES``. See ``launcher.hold_notice``.
@@ -467,16 +460,11 @@ def _launches(directory: LaunchDirectory) -> bool:
             assert_never(directory)
 
 
-def read(
-    facts: Facts, *, checkout: str = launcher.OWN_CHECKOUT, contained: bool | None = False
-) -> Reading:
+def read(facts: Facts, *, checkout: str = launcher.OWN_CHECKOUT) -> Reading:
     """
     Look at the disk now: where the session runs, and whether the own-checkout
     question refuses it. Both from one resolution, as ``LauncherState.spec`` takes
     them, so the refusal is about the directory the spec is started in.
-
-    ``contained`` is the session file's record (``launcher.recorded_contained``);
-    it changes only what the refusal says becomes of the resume.
     """
     directory = launcher.launch_directory(_row(facts), "")
     if not _launches(directory):
@@ -489,7 +477,7 @@ def read(
             named="this session's directory",
             # A resume the rung is refused for is held and never seated one rung
             # down (``launcher.resume_gate_hold``), and the refusal says so.
-            consequence=launcher.refusal_consequence(contained),
+            consequence=launcher.REFUSAL_HOLDS,
         ),
     )
 
@@ -553,24 +541,20 @@ class ResumeForm:
     # The review on screen when the operator confirmed it, or None while
     # nothing is confirmed. A press arms only from a review equal to this one.
     _confirmed: Review | None = None
-    # Whether the session file said a request started it contained, read at
-    # each open (``launcher.recorded_contained``) and again at the press, which
-    # holds if the two differ. Not ``facts.contained``: that is what the caller
-    # showed of the last run, and ``resume_spec`` is given this. None for a file
-    # that cannot be read, which contains the resume under every rung as a
-    # record does (``launcher.recorded_contained``).
-    recorded_contained: bool | None = False
+    # Whether the session file is there and cannot be read, read at each open
+    # (``launcher.recorded_unreadable``) for the line under the dial: such a
+    # session cannot request (``launcher.recorded_from_request``).
+    recorded_unreadable: bool = False
 
     @property
     def contained(self) -> bool:
         """
-        Whether this resume will be contained: the pair ``launcher.resume_spec``
-        decides it by, the record -- a file that cannot be read counting as one
-        -- or the rung. Every surface of the form -- the hold, the line under
-        the dial, the version read and the grants -- asks this, so what is shown
-        is what the press launches.
+        Whether this resume will be contained: by the rung alone, as
+        ``launcher.resume_spec`` decides it. Every surface of the form -- the
+        hold, the line under the dial, the version read and the grants -- asks
+        this, so what is shown is what the press launches.
         """
-        return self.recorded_contained is not False or requires_containment(self.policy)
+        return requires_containment(self.policy)
 
     @property
     def facts(self) -> Facts:
@@ -638,7 +622,7 @@ class ResumeForm:
         """
         directory = launcher.launch_directory(_row(self._facts), "")
         if self.shown is None or self.shown.directory != directory:
-            self.shown = read(self._facts, checkout=checkout, contained=self.recorded_contained)
+            self.shown = read(self._facts, checkout=checkout)
         return self.shown
 
     def git_layout(self, directory: LaunchDirectory) -> launcher.GitLayout:
@@ -653,8 +637,7 @@ class ResumeForm:
         Why a resume under ``reading`` is held, or None. The directory first,
         under every rung, and then whether the resume may run contained, which is
         ``launcher.resume_gate_hold``'s answer here as it is for a session
-        picked in New Task, given the session file's record that a request
-        started it contained.
+        picked in New Task.
 
         The launcher's thin-premise hold is not here. It asks whether the task box
         is a whole brief, and a resumed session's premises are its conversation.
@@ -668,9 +651,7 @@ class ResumeForm:
                 pass
             case _:
                 assert_never(reading.directory)
-        return launcher.resume_gate_hold(
-            self.policy, reading.refusal, gate, contained=self.recorded_contained
-        )
+        return launcher.resume_gate_hold(self.policy, reading.refusal, gate)
 
     @property
     def kept_entries(self) -> tuple[grantfile.Entry, ...]:
@@ -681,9 +662,9 @@ class ResumeForm:
         """
         The kept grants as the screen shows them, each resolved for the
         directory in ``reading``; or None where none are offered: nothing
-        readable was kept, the resume is not contained (``contained``: by its
-        record or its rung -- grants are offered by containment, never by rung,
-        as ``bus.offered_tools`` serves ``run_granted``), or the resume does not
+        readable was kept, the resume is not contained (``contained`` -- grants
+        are offered by containment, as ``bus.offered_tools`` serves
+        ``run_granted``), or the resume does not
         start anywhere. Where none are offered nothing stays confirmed.
         """
         entries = self.kept_entries
@@ -893,8 +874,8 @@ class ResumeForms:
         form.policy = Policy.STRICT if as_policy is None else as_policy
         form.brief = brief if brief is not None else _recovered_brief(facts)
         # Each open reads the disk again, for the reason the launcher's does --
-        # the containment the session file records with it.
-        form.recorded_contained = launcher.recorded_contained(session_id)
+        # whether the session file can be read with it.
+        form.recorded_unreadable = launcher.recorded_unreadable(session_id)
         form.shown = None
         form._git_layout_for = None
         # And the kept grants with it: each open is a window of its own, and a
@@ -976,13 +957,7 @@ def press(
     to read from disk.
     """
     shown = form.shown
-    # The containment the session file records, read at this press as the
-    # directory is, and the one ``resume_spec`` is given below. A record that
-    # differs from what the form was drawn from holds, as a moved directory does.
-    recorded = launcher.recorded_contained(form.facts.session_id)
-    containment_moved = recorded != form.recorded_contained
-    form.recorded_contained = recorded
-    fresh = read(form.facts, checkout=checkout, contained=recorded)
+    fresh = read(form.facts, checkout=checkout)
     form.shown = fresh
     message = form.message.strip()
     if not message:
@@ -990,8 +965,6 @@ def press(
     held = form.hold(fresh, gate)
     if held is not None:
         return Hold(held)
-    if containment_moved:
-        return Hold(HOLD_CONTAINMENT_MOVED)
     if shown is None:
         return Hold(HOLD_UNREAD)
     if fresh != shown:
@@ -1018,10 +991,6 @@ def press(
         # Read at this press, as the directory is: a requested session stays
         # one, and may not request, however many times it is resumed.
         from_request=launcher.recorded_from_request(facts.session_id),
-        # Read at this press, above, and not taken from ``facts.contained``,
-        # which was read when the form opened: no resume runs with less
-        # containment than the file says its request gave it.
-        contained=recorded,
         effort=form.effort,
     )
     if isinstance(spec, launcher.ResumeHeld):
@@ -1156,9 +1125,9 @@ def gate_notice(
     """
     The one line under the dial and what is behind its question mark:
     ``launcher.gate_notice``, as a resume. A rung the directory is refused for
-    holds the resume, and the line and the reason both say held, and a resume
-    of a session its file says a request started contained is described as
-    contained under every rung (``launcher.gate_notice``'s ``contained``).
+    holds the resume, and the line and the reason both say held; a session
+    whose file cannot be read says it cannot request (``launcher.gate_notice``'s
+    ``unreadable``).
     """
     needs = form.contained
     launches = _launches(reading.directory)
@@ -1170,7 +1139,7 @@ def gate_notice(
         gate=gate,
         layout=lambda: form.git_layout(reading.directory),
         subagent_cap=subagent_cap,
-        contained=form.recorded_contained,
+        unreadable=form.recorded_unreadable,
         launches=launches,
         also=(_BRIEFING, *((_NO_THIN_HOLD,) if needs and launches else ())),
     )
@@ -1355,7 +1324,7 @@ def _gate_rows(
         form.policy = rungs[picked]
     if form.contained and _launches(reading.directory) and reading.refusal is None:
         # Started from the draw and only for a resume that will be contained --
-        # by its rung or by its record -- so an uncontained resume spawns no
+        # by its rung -- so an uncontained resume spawns no
         # subprocess, and a contained one's hold resolves.
         gate.poll()
         gate.request(prober=prober)

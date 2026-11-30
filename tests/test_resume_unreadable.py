@@ -1,15 +1,12 @@
 """
-A session whose file is there and cannot be read is resumed as the safer
-answer to each question the file would have settled, and is not held for it.
-Whether a request sandboxed it is unknown, so it resumes contained under the
-rung the operator chose (``launcher.recorded_contained`` is None, which
-``launcher.resume_spec`` contains); whether a request started it is unknown,
-so it resumes as a requested session, which may not request
-(``launcher.recorded_from_request`` is True, and ``app`` gives such a session
-``request_refusal`` and no ``launch_requested``). A contained resume's own
-holds -- a refused directory, a CLI that cannot contain -- still apply, under
-every rung. A session with no file at all resumes as before: as its rung
-decides, and as the operator's own.
+A session whose file is there and cannot be read resumes as a requested
+session, which may not request: whether a request started it is unknown, so
+``launcher.recorded_from_request`` is True for it, and ``app`` gives such a
+session ``request_refusal`` and no ``launch_requested``. It is not held for
+being unreadable, and its sandbox is its rung's, as every resume's is (S19 as
+revised 2026-11-29). Both surfaces say it cannot request
+(``launcher.UNREADABLE_LINE``). A session with no file at all resumes as the
+operator's own.
 """
 
 from __future__ import annotations
@@ -93,51 +90,53 @@ def _picker_spec(state: LauncherState) -> LaunchSpec:
     return spec
 
 
-# -- the two readers -------------------------------------------------------------------
+# -- the readers ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("how", HOW)
-def test_an_unreadable_file_reads_as_contained_unknown_and_requested(how: str, work: Path) -> None:
+def test_an_unreadable_file_reads_as_unreadable_and_requested(how: str, work: Path) -> None:
     _unreadable(how, work)
-    assert launcher.recorded_contained(SESSION) is None
+    assert launcher.recorded_unreadable(SESSION) is True
     assert launcher.recorded_from_request(SESSION) is True
 
 
-def test_no_file_reads_as_the_operators_own_uncontained_session() -> None:
+def test_no_file_reads_as_the_operators_own_session() -> None:
     assert isinstance(sessionfile.read(SESSION), sessionfile.Absent)
-    assert launcher.recorded_contained(SESSION) is False
+    assert launcher.recorded_unreadable(SESSION) is False
     assert launcher.recorded_from_request(SESSION) is False
 
 
-# -- resumed contained, at the operator's rung, unable to request ------------------------
+# -- resumed at the operator's rung, sandboxed by it alone, unable to request ------------
 
 
 @pytest.mark.parametrize("how", HOW)
 @pytest.mark.parametrize("rung", list(Policy))
-def test_the_form_resumes_it_contained_at_the_chosen_rung_and_unable_to_request(
+def test_the_form_resumes_it_at_the_chosen_rung_and_unable_to_request(
     how: str, rung: Policy, work: Path, own: str
 ) -> None:
     _unreadable(how, work)
     _, form = _form(work, own, rung)
-    assert form.recorded_contained is None and form.contained
+    assert form.recorded_unreadable
+    assert form.contained is requires_containment(rung)
     assert form.hold(form.shown, _answered()) is None  # type: ignore[arg-type]
     spec = _form_spec(form, own)
     assert spec.policy is rung
-    assert _contained(spec)
+    assert _contained(spec) is requires_containment(rung)
     assert spec.from_request is True
 
 
 @pytest.mark.parametrize("how", HOW)
 @pytest.mark.parametrize("rung", list(Policy))
-def test_the_picker_resumes_it_contained_at_the_chosen_rung_and_unable_to_request(
+def test_the_picker_resumes_it_at_the_chosen_rung_and_unable_to_request(
     how: str, rung: Policy, work: Path
 ) -> None:
     _unreadable(how, work)
     state = _picked(work, rung, _answered())
-    assert state.picker.recorded_contained is None and state.resume_contained
+    assert state.picker.recorded_unreadable
+    assert state.resume_contained is requires_containment(rung)
     spec = _picker_spec(state)
     assert spec.policy is rung
-    assert _contained(spec)
+    assert _contained(spec) is requires_containment(rung)
     assert spec.from_request is True
 
 
@@ -146,34 +145,12 @@ def test_no_file_resumes_as_its_rung_decides_and_may_request(
     rung: Policy, work: Path, own: str
 ) -> None:
     _, form = _form(work, own, rung)
-    assert form.recorded_contained is False
+    assert form.recorded_unreadable is False
     form_spec = _form_spec(form, own)
     picker_spec = _picker_spec(_picked(work, rung, _answered()))
     for spec in (form_spec, picker_spec):
         assert spec.from_request is False
         assert _contained(spec) is requires_containment(rung)
-
-
-@pytest.mark.parametrize("rung", list(Policy))
-def test_resume_spec_contains_an_unknown_record_under_every_rung(rung: Policy) -> None:
-    built = launcher.resume_spec(
-        session_id="s",
-        cwd="/srv/repo",
-        policy=rung,
-        refusal=None,
-        gate=_answered(),
-        task="t",
-        task_is_label=False,
-        message="m",
-        model="m",
-        template=None,
-        brief=None,
-        subagent_cap=None,
-        from_request=True,
-        contained=None,
-    )
-    assert isinstance(built, LaunchSpec)
-    assert built.policy is rung and _contained(built)
 
 
 # -- what each surface says --------------------------------------------------------------
@@ -186,16 +163,15 @@ def _says_unreadable(shown: Notice, line: str) -> None:
 
 
 @pytest.mark.parametrize("rung", UNDER)
-def test_both_surfaces_say_it_resumes_sandboxed_and_cannot_request(
-    rung: Policy, work: Path, own: str
-) -> None:
+def test_both_surfaces_say_it_cannot_request(rung: Policy, work: Path, own: str) -> None:
     _unreadable("bad-json", work)
     _, form = _form(work, own, rung)
     _says_unreadable(_notice(form, _answered()), launcher.UNREADABLE_LINE)
     _says_unreadable(_picker_notice(_picked(work, rung, _answered())), launcher.UNREADABLE_LINE)
     assert launcher.UNREADABLE_LINE == (
-        "this session's file can't be read; it resumes sandboxed and cannot request sessions"
+        "this session's file can't be read; it cannot request sessions"
     )
+    assert "sandboxed exactly when" in launcher.UNREADABLE_PARAGRAPH
 
 
 def test_under_the_top_rung_the_alarm_stands_with_the_unreadable_file_behind_it(
@@ -208,87 +184,102 @@ def test_under_the_top_rung_the_alarm_stands_with_the_unreadable_file_behind_it(
     _says_unreadable(_picker_notice(picked), launcher.LOUD_LINE)
 
 
-def test_the_form_offers_its_kept_grants_as_a_contained_resume(work: Path, own: str) -> None:
+def test_the_form_offers_no_kept_grants_below_the_top_rung(work: Path, own: str) -> None:
+    """Grants are a contained resume's, and an unreadable file no longer contains it."""
     _unreadable("bad-json", work)
     _kept(ECHO)
     _, form = _form(work, own, Policy.STRICT)
-    assert form.shown is not None
-    shown = form.shown_grants(form.shown)
-    assert shown is not None and [k.line for k in shown] == [ECHO]
+    assert form.shown is not None and form.shown_grants(form.shown) is None
 
 
-# -- a contained resume's own holds still apply ------------------------------------------
+# -- only the top rung's holds apply -------------------------------------------------------
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_an_old_cli_holds_it_under_every_rung(rung: Policy, work: Path, own: str) -> None:
+def test_an_old_cli_holds_only_the_top_rung(rung: Policy, work: Path, own: str) -> None:
     _unreadable("bad-json", work)
     below = _answered(_below)
     _, form = _form(work, own, rung)
-    assert form.hold(form.shown, below) == launcher.RESUME_HOLD_UNREADABLE_CLI  # type: ignore[arg-type]
-    if rung is not Policy.AUTONOMOUS:
-        assert _notice(form, below).line == launcher.RECORDED_CLI_LINE
-    assert press(form, below, checkout=own) == Hold(launcher.RESUME_HOLD_UNREADABLE_CLI)
     state = _picked(work, rung, below)
-    assert state.launch_hold() == launcher.RESUME_HOLD_UNREADABLE_CLI
-    assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_UNREADABLE_CLI)
-    assert state.press() is None
+    if rung is Policy.AUTONOMOUS:
+        assert form.hold(form.shown, below) == launcher.RESUME_HOLD_CLI  # type: ignore[arg-type]
+        assert press(form, below, checkout=own) == Hold(launcher.RESUME_HOLD_CLI)
+        assert state.launch_hold() == launcher.RESUME_HOLD_CLI
+        assert state.press() is None
+    else:
+        assert form.hold(form.shown, below) is None  # type: ignore[arg-type]
+        assert state.launch_hold() is None
+        pressed = state.press()
+        assert pressed is not None and pressed.containment is None and pressed.from_request
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_an_unread_cli_holds_it_under_every_rung(rung: Policy, work: Path, own: str) -> None:
+def test_an_unread_cli_holds_only_the_top_rung(rung: Policy, work: Path, own: str) -> None:
     _unreadable("bad-json", work)
     _, form = _form(work, own, rung)
     unread = launcher.VersionGate()
-    assert form.hold(form.shown, unread) == resume_form.HOLD_CHECKING  # type: ignore[arg-type]
-    assert _picked(work, rung).launch_hold() == launcher.RESUME_HOLD_CHECKING
+    expected = resume_form.HOLD_CHECKING if rung is Policy.AUTONOMOUS else None
+    assert form.hold(form.shown, unread) == expected  # type: ignore[arg-type]
+    assert _picked(work, rung).launch_hold() == expected
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_a_refused_directory_holds_it_under_every_rung(rung: Policy, own: str) -> None:
+def test_a_refused_directory_holds_only_the_top_rung(rung: Policy, own: str) -> None:
     inside = Path(own) / "pptmstr"
     _unreadable("bad-json", inside)
     gate = _answered()
     _, form = _form(inside, own, rung)
     assert form.shown is not None and form.shown.refusal is not None
-    # The refusal does not send the operator to a dial that cannot help.
-    assert launcher.REFUSAL_HOLDS_UNREADABLE in form.shown.refusal
-    assert launcher.REFUSAL_HOLDS not in form.shown.refusal
-    assert form.hold(form.shown, gate) == launcher.RESUME_HOLD_UNREADABLE_REFUSED
-    if rung is not Policy.AUTONOMOUS:
-        assert _notice(form, gate).line == launcher.UNREADABLE_REFUSED_LINE
-    assert press(form, gate, checkout=own) == Hold(launcher.RESUME_HOLD_UNREADABLE_REFUSED)
+    assert launcher.REFUSAL_HOLDS in form.shown.refusal
+    held = launcher.RESUME_HOLD_REFUSED.format(rung=rung.value)
+    if rung is Policy.AUTONOMOUS:
+        assert form.hold(form.shown, gate) == held
+        assert press(form, gate, checkout=own) == Hold(held)
+    else:
+        assert form.hold(form.shown, gate) is None
+        spec = _form_spec(form, own)
+        assert spec.containment is None and spec.from_request
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_a_picked_one_in_a_refused_directory_is_held_under_every_rung(rung: Policy) -> None:
+def test_a_picked_one_in_a_refused_directory_holds_only_the_top_rung(rung: Policy) -> None:
     _unreadable("bad-json", INSIDE_THE_CHECKOUT)
     state = _picked(INSIDE_THE_CHECKOUT, rung, _answered())
     refusal = state.containment_refusal()
-    assert refusal is not None and launcher.REFUSAL_HOLDS_UNREADABLE in refusal
-    assert state.launch_hold() == launcher.RESUME_HOLD_UNREADABLE_REFUSED
-    if rung is not Policy.AUTONOMOUS:
-        assert _picker_notice(state).line == launcher.UNREADABLE_REFUSED_LINE
-    assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_UNREADABLE_REFUSED)
-    assert state.press() is None
+    assert refusal is not None and launcher.REFUSAL_HOLDS in refusal
+    if rung is Policy.AUTONOMOUS:
+        held = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+        assert state.launch_hold() == held
+        assert state.resumed() == launcher.ResumeHeld(held)
+        assert state.press() is None
+    else:
+        assert state.launch_hold() is None
+        pressed = state.press()
+        assert pressed is not None and pressed.containment is None and pressed.from_request
 
 
 # -- a file that changes between the draw and the press ----------------------------------
 
 
 @pytest.mark.parametrize("surface", ["form", "picker"])
-def test_a_file_that_becomes_unreadable_after_the_draw_holds_the_press(
+def test_a_file_that_becomes_unreadable_after_the_draw_still_cannot_request(
     surface: str, work: Path, own: str
 ) -> None:
-    """Drawn as no record, found unreadable at the press: nothing starts on that press."""
+    """
+    Drawn as no file, found unreadable at the press: the press reads
+    ``from_request`` again, so the resume cannot request, and the sandbox is
+    the rung's either way, so nothing about it moved.
+    """
     if surface == "form":
         _, form = _form(work, own, Policy.STRICT)
         _unreadable("bad-json", work)
-        assert press(form, _answered(), checkout=own) == Hold(
-            launcher.RESUME_HOLD_CONTAINMENT_MOVED
-        )
+        spec = _form_spec(form, own)
     else:
         state = _picked(work, Policy.STRICT, _answered())
         _picker_notice(state)
         _unreadable("bad-json", work)
-        assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_CONTAINMENT_MOVED)
+        assert state.launch_hold() is None
+        pressed = state.press()
+        assert pressed is not None
+        spec = pressed
+    assert spec.from_request is True and spec.containment is None

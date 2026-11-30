@@ -1262,15 +1262,15 @@ class RequestRung:
     """
     The rung a parked ``request_session`` asks for and whether its session is
     sandboxed, as measured at park, with the requester's rung and containment
-    they were judged against (S19): what its row draws as "runs: ...".
+    as they stood then: what its row draws as "runs: ...".
 
-    ``contained`` is ``launchrequest.contained`` of the requester and the call
-    as sent, the rule the launch applies. ``requester`` and
-    ``requester_contained`` are kept so a row whose policy the operator edits
-    asks that rule again of the edit (``ui.inbox.request_said``); the launch
-    refuses a request whose containment the requester's rung has since moved
-    (``app._launch_from_request``), so the row never shows one the launch does
-    not take.
+    ``contained`` is ``launchrequest.contained`` of the call as sent, the rule
+    the launch applies, which is the rung's alone (S19); a row whose policy the
+    operator edits asks it again of the edit (``ui.inbox.request_said``). The
+    requester's rung and containment decide nothing about the sandbox:
+    ``requester_contained`` chooses whether a sandboxed session's line warns
+    (its requester ran without the sandbox), and ``requester`` is the rung it
+    was asked from.
     """
 
     asked: Policy

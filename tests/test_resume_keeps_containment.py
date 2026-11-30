@@ -1,16 +1,12 @@
 """
-A session a request started sandboxed is never resumed with less. The request's
-run can be contained under a rung that does not itself require the sandbox
-(``launchrequest.contained``, S19); that run, and only that run, marks its file
-``contained_by_request`` (``fleetsync.launched``), each resume press reads it
-again (``launcher.recorded_contained``) and ``launcher.resume_spec`` contains
-the spec when the file says so or the rung requires it.
+A resume is sandboxed exactly when its rung requires it, whichever surface
+presses it and whatever the session's file says (S19 as revised 2026-11-29):
+the level decides the sandbox, for requested sessions too. What a requested
+session keeps across resumes is ``from_request``, so it never requests.
 
-The operator's own contained runs -- every AUTONOMOUS one -- set no mark, so a
-lower rung later resumes as it decides; ``contained`` in the file is the last
-run's, for display, and decides nothing. A file without the mark resumes as its
-rung alone decides, which is how every file an older build left resumes. A file
-that is there and cannot be read is ``tests/test_resume_unreadable.py``'s.
+``fleetsync.launched`` writes no ``contained_by_request``, and a file an older
+build left with the key is read as though it had none. A file that is there and
+cannot be read is ``tests/test_resume_unreadable.py``'s.
 """
 
 from __future__ import annotations
@@ -33,6 +29,7 @@ from tests.test_launch_requests_untrusted import PLAN
 
 REQUESTED = "cccccccc-1111-2222-3333-444444444444"
 OPERATORS = "dddddddd-1111-2222-3333-444444444444"
+SURFACES = ["form", "picker"]
 
 
 @pytest.fixture
@@ -50,10 +47,10 @@ def work(tmp_path: Path) -> Path:
     return directory
 
 
-def _requested_contained_permissive() -> LaunchSpec:
-    """A PERMISSIVE session started from a contained requester's request."""
-    requester = Requester(("sess-requester", None), Policy.PERMISSIVE, True, "/repo")
-    asked = Asked(branch="feat-x", task="t\nu", reason="r", policy=Policy.PERMISSIVE)
+def _requested(policy: Policy, *, requester_contained: bool = False) -> LaunchSpec:
+    """A session started from a STRICT requester's request for ``policy``."""
+    requester = Requester(("sess-requester", None), Policy.STRICT, requester_contained, "/repo")
+    asked = Asked(branch="feat-x", task="t\nu", reason="r", policy=policy)
     spec = launchrequest.spec_for(
         asked,
         requester,
@@ -62,7 +59,7 @@ def _requested_contained_permissive() -> LaunchSpec:
         session_base=None,
         containment=sandbox.containment_settings(),
     )
-    assert spec.policy is Policy.PERMISSIVE and spec.containment is not None
+    assert spec.policy is policy and spec.from_request
     return spec
 
 
@@ -78,8 +75,8 @@ def _ran(session_id: str, spec: LaunchSpec) -> None:
 
 def _can_contain() -> launcher.VersionGate:
     """
-    A read of a CLI that can contain. A contained resume, by its rung or by its
-    record, holds until the version is read (``launcher.resume_gate_hold``).
+    A read of a CLI that can contain. A contained resume holds until the
+    version is read (``launcher.resume_gate_hold``).
     """
     gate = launcher.VersionGate()
     worker = gate.request(
@@ -109,8 +106,8 @@ def _press(
         task="build Y",
         template=None,
         policy=policy,
-        # What the form opened with is not what decides: the press reads the file.
-        contained=False,
+        # What the form opened with is the last run's, for display; it decides nothing.
+        contained=True,
         model="m",
         subagent_cap=None,
         brief=None,
@@ -158,81 +155,22 @@ def _contained(spec: LaunchSpec) -> bool:
     return spec.containment == sandbox.containment_settings()
 
 
-@pytest.mark.parametrize("surface", ["form", "picker"])
-def test_a_requested_permissive_contained_session_stays_contained_across_resumes(
-    surface: str, work: Path, own: str
-) -> None:
-    _ran(REQUESTED, _requested_contained_permissive())
-    for _ in range(2):
-        if surface == "form":
-            spec = _pressed(REQUESTED, work, own, Policy.PERMISSIVE)
-        else:
-            spec = _picked(REQUESTED, work, Policy.PERMISSIVE)
-        assert spec.resume == REQUESTED and spec.policy is Policy.PERMISSIVE
-        assert _contained(spec)
-        # The resumed run reaches the CLI and its file is written again.
-        _ran(REQUESTED, spec)
-    assert launcher.recorded_contained(REQUESTED) is True
+def _resume(surface: str, session_id: str, work: Path, own: str, policy: Policy) -> LaunchSpec:
+    if surface == "form":
+        return _pressed(session_id, work, own, policy)
+    return _picked(session_id, work, policy)
 
 
-def test_a_resume_under_a_lower_rung_is_still_contained(work: Path, own: str) -> None:
-    """The operator dialled a contained PERMISSIVE session down to STRICT."""
-    _ran(REQUESTED, _requested_contained_permissive())
-    assert _contained(_pressed(REQUESTED, work, own, Policy.STRICT))
-    assert _contained(_picked(REQUESTED, work, Policy.STRICT))
-
-
-def test_no_later_launch_clears_the_mark(work: Path, own: str) -> None:
-    """A run that started without the sandbox cannot erase the record that one had it."""
-    _ran(REQUESTED, _requested_contained_permissive())
-    _ran(
-        REQUESTED,
-        LaunchSpec(task="t", model="m", cwd=str(work), resume=REQUESTED, policy=Policy.STRICT),
-    )
-    assert launcher.recorded_contained(REQUESTED) is True
-    assert _contained(_pressed(REQUESTED, work, own, Policy.STRICT))
-
-
-@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
-def test_an_operator_session_never_contained_resumes_uncontained(
-    policy: Policy, work: Path, own: str
-) -> None:
-    _ran(OPERATORS, LaunchSpec(task="t", model="m", cwd=str(work), policy=policy))
-    path = sessionfile.file_path(OPERATORS)
-    assert path is not None
-    stored = json.loads(path.read_text())
-    assert stored["contained"] is False and "contained_by_request" not in stored
-    assert launcher.recorded_contained(OPERATORS) is False
-    for _ in range(2):
-        spec = _pressed(OPERATORS, work, own, policy)
-        assert spec.containment is None
-        _ran(OPERATORS, spec)
-    assert _picked(OPERATORS, work, policy).containment is None
-
-
-@pytest.mark.parametrize(
-    "stated",
-    [
-        {"contained": False},
-        {},
-        {"contained": True},
-        {"contained": True, "policy": "autonomous"},
-        {"contained": True, "from_request": True},
-    ],
-    ids=["false", "no-key", "true", "autonomous-true", "requested-true"],
-)
-def test_an_old_session_file_resumes_as_today(
-    stated: dict[str, object], work: Path, own: str
-) -> None:
-    """A file as an older build left it: uncontained under a rung that needs no sandbox."""
-    path = sessionfile.file_path(OPERATORS)
+def _write(session_id: str, work: Path, **stated: object) -> None:
+    """A session file as some build left it."""
+    path = sessionfile.file_path(session_id)
     assert path is not None
     path.parent.mkdir(parents=True)
     path.write_text(
         json.dumps(
             {
                 "format": 1,
-                "session_id": OPERATORS,
+                "session_id": session_id,
                 "in_fleet": True,
                 "task": "build Y",
                 "model": "m",
@@ -242,60 +180,82 @@ def test_an_old_session_file_resumes_as_today(
             }
         )
     )
-    for policy in (Policy.STRICT, Policy.PERMISSIVE):
-        assert _pressed(OPERATORS, work, own, policy).containment is None
-        assert _picked(OPERATORS, work, policy).containment is None
 
 
-def test_a_session_with_no_file_resumes_as_its_rung_decides(work: Path, own: str) -> None:
-    assert sessionfile.read(OPERATORS) == sessionfile.Absent()
-    assert launcher.recorded_contained(OPERATORS) is False
-    assert _pressed(OPERATORS, work, own, Policy.PERMISSIVE).containment is None
+# -- the level decides, for requested sessions too ---------------------------------------
 
 
+@pytest.mark.parametrize("surface", SURFACES)
 @pytest.mark.parametrize("policy", launcher.POLICIES)
-@pytest.mark.parametrize("contained", [False, True])
-def test_resume_spec_contains_when_recorded_or_required(policy: Policy, contained: bool) -> None:
+def test_a_requested_session_resumes_sandboxed_exactly_when_its_rung_requires_it(
+    surface: str, policy: Policy, work: Path, own: str
+) -> None:
     """
-    The rule itself. A resume that will be contained -- by its rung or by its
-    record -- is held on an unanswered gate; on a CLI that can contain, every
-    rung is contained exactly when the record says a run was or the rung
-    requires it.
+    Started from a contained requester's request, which no longer carries a
+    sandbox: every resume of it, at every rung, is the rung's, and it stays a
+    requested session.
     """
-
-    def built(gate: launcher.VersionGate) -> LaunchSpec | launcher.ResumeHeld:
-        return launcher.resume_spec(
-            session_id="s",
-            cwd="/srv/repo",
-            policy=policy,
-            refusal=None,
-            gate=gate,
-            task="t",
-            task_is_label=False,
-            message="m",
-            model="m",
-            template=None,
-            brief=None,
-            subagent_cap=None,
-            from_request=False,
-            contained=contained,
-        )
-
-    will_contain = contained or policy is Policy.AUTONOMOUS
-    unread = built(launcher.VersionGate())
-    if will_contain:
-        assert unread == launcher.ResumeHeld(launcher.RESUME_HOLD_CHECKING)
-    else:
-        assert isinstance(unread, LaunchSpec) and not _contained(unread)
-    read = built(_can_contain())
-    assert isinstance(read, LaunchSpec)
-    assert _contained(read) is will_contain
+    _ran(REQUESTED, _requested(Policy.PERMISSIVE, requester_contained=True))
+    for _ in range(2):
+        spec = _resume(surface, REQUESTED, work, own, policy)
+        assert spec.resume == REQUESTED and spec.policy is policy
+        assert _contained(spec) is (policy is Policy.AUTONOMOUS)
+        assert spec.from_request
+        _ran(REQUESTED, spec)
 
 
-# -- the operator's own contained runs set no mark ---------------------------------------
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
+def test_a_requested_session_below_autonomous_starts_unsandboxed(policy: Policy) -> None:
+    spec = _requested(policy, requester_contained=True)
+    assert spec.containment is None and spec.from_request
 
 
-@pytest.mark.parametrize("surface", ["form", "picker"])
+def test_a_requested_autonomous_session_starts_sandboxed() -> None:
+    spec = _requested(Policy.AUTONOMOUS)
+    assert _contained(spec) and spec.from_request
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_a_requested_autonomous_session_resumed_strict_is_unsandboxed_and_cannot_request(
+    surface: str, work: Path, own: str
+) -> None:
+    """A mode change is a restart at the new level; ``from_request`` is what stays."""
+    _ran(REQUESTED, _requested(Policy.AUTONOMOUS))
+    spec = _resume(surface, REQUESTED, work, own, Policy.STRICT)
+    assert spec.policy is Policy.STRICT and spec.containment is None
+    assert spec.from_request
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_from_request_survives_resumes_at_every_rung(surface: str, work: Path, own: str) -> None:
+    """
+    Written true and never false: a resume is the operator's launch, and still
+    no resume clears the mark that bounds requests to one deep.
+    """
+    _ran(REQUESTED, _requested(Policy.STRICT))
+    for policy in (Policy.AUTONOMOUS, Policy.STRICT, Policy.PERMISSIVE, Policy.STRICT):
+        spec = _resume(surface, REQUESTED, work, own, policy)
+        assert spec.from_request, policy
+        _ran(REQUESTED, spec)
+        assert launcher.recorded_from_request(REQUESTED)
+
+
+# -- the operator's own sessions -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
+def test_an_operator_session_resumes_uncontained_below_autonomous(
+    surface: str, policy: Policy, work: Path, own: str
+) -> None:
+    _ran(OPERATORS, LaunchSpec(task="t", model="m", cwd=str(work), policy=policy))
+    for _ in range(2):
+        spec = _resume(surface, OPERATORS, work, own, policy)
+        assert spec.containment is None and not spec.from_request
+        _ran(OPERATORS, spec)
+
+
+@pytest.mark.parametrize("surface", SURFACES)
 def test_an_operator_autonomous_session_resumes_uncontained_under_strict(
     surface: str, work: Path, own: str
 ) -> None:
@@ -312,58 +272,100 @@ def test_an_operator_autonomous_session_resumes_uncontained_under_strict(
     )
     path = sessionfile.file_path(OPERATORS)
     assert path is not None
-    stored = json.loads(path.read_text())
     # The last run was contained, and says so for display; it binds no resume.
-    assert stored["contained"] is True and "contained_by_request" not in stored
-    assert launcher.recorded_contained(OPERATORS) is False
-    if surface == "form":
-        spec = _pressed(OPERATORS, work, own, Policy.STRICT)
-    else:
-        spec = _picked(OPERATORS, work, Policy.STRICT)
+    assert json.loads(path.read_text())["contained"] is True
+    spec = _resume(surface, OPERATORS, work, own, Policy.STRICT)
     assert spec.policy is Policy.STRICT and spec.containment is None
 
 
-def test_an_autonomous_resume_of_an_uncontained_requested_session_sets_no_mark(
-    work: Path, own: str
-) -> None:
-    """
-    A resume is always the operator's: an uncontained requested session the
-    operator resumed AUTONOMOUS, and so contained, comes back uncontained under
-    STRICT after it.
-    """
-    requester = Requester(("sess-requester", None), Policy.STRICT, False, "/repo")
-    asked = Asked(branch="feat-x", task="t\nu", reason="r", policy=Policy.STRICT)
-    spec = launchrequest.spec_for(
-        asked,
-        requester,
-        PLAN,
-        model="m",
-        session_base=None,
-        containment=sandbox.containment_settings(),
-    )
-    assert spec.from_request and spec.containment is None
-    _ran(REQUESTED, spec)
-    autonomous = _pressed(REQUESTED, work, own, Policy.AUTONOMOUS)
-    assert autonomous.from_request and _contained(autonomous)
-    _ran(REQUESTED, autonomous)
-    assert launcher.recorded_contained(REQUESTED) is False
-    assert _pressed(REQUESTED, work, own, Policy.STRICT).containment is None
-    assert _picked(REQUESTED, work, Policy.STRICT).containment is None
+def test_a_session_with_no_file_resumes_as_its_rung_decides(work: Path, own: str) -> None:
+    assert sessionfile.read(OPERATORS) == sessionfile.Absent()
+    assert _pressed(OPERATORS, work, own, Policy.PERMISSIVE).containment is None
+    assert _contained(_pressed(OPERATORS, work, own, Policy.AUTONOMOUS))
+
+
+# -- files an older build left -------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("from_request", "resume", "contained", "marked"),
+    "stated",
     [
-        (True, None, True, True),
-        (True, None, False, False),
-        (True, REQUESTED, True, False),
-        (False, None, True, False),
-        (False, OPERATORS, True, False),
+        {"contained": False},
+        {},
+        {"contained": True},
+        {"contained": True, "policy": "autonomous"},
+        {"contained": True, "from_request": True},
+        {"contained": True, "from_request": True, "contained_by_request": True},
     ],
-    ids=["request-contained", "request-open", "requested-resume", "operator", "operator-resume"],
+    ids=["false", "no-key", "true", "autonomous-true", "requested-true", "by-request"],
 )
-def test_only_the_run_a_request_started_contained_is_marked(
-    from_request: bool, resume: str | None, contained: bool, marked: bool
+@pytest.mark.parametrize("surface", SURFACES)
+def test_an_old_session_file_resumes_as_its_rung_decides(
+    stated: dict[str, object], surface: str, work: Path, own: str
+) -> None:
+    """Whatever the file says of earlier runs, ``contained_by_request`` included."""
+    _write(OPERATORS, work, **stated)
+    for policy in launcher.POLICIES:
+        spec = _resume(surface, OPERATORS, work, own, policy)
+        assert _contained(spec) is (policy is Policy.AUTONOMOUS), policy
+        assert spec.from_request is bool(stated.get("from_request", False))
+
+
+def test_an_old_contained_by_request_key_is_ignored_and_kept(work: Path) -> None:
+    """Read as an unknown key: not a field, and written back as it was."""
+    _write(REQUESTED, work, contained_by_request=True, from_request=True)
+    found = sessionfile.read(REQUESTED)
+    assert isinstance(found, sessionfile.SessionFile) and found.from_request
+    assert not hasattr(found, "contained_by_request")
+    _ran(REQUESTED, LaunchSpec(task="t", model="m", cwd=str(work), resume=REQUESTED))
+    path = sessionfile.file_path(REQUESTED)
+    assert path is not None
+    assert json.loads(path.read_text())["contained_by_request"] is True
+
+
+# -- the rule itself -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", launcher.POLICIES)
+def test_resume_spec_contains_exactly_when_the_rung_requires_it(policy: Policy) -> None:
+    """
+    A resume that will be contained is held on an unanswered gate; on a CLI that
+    can contain, it is contained exactly when its rung is ``AUTONOMOUS``.
+    """
+
+    def built(gate: launcher.VersionGate) -> LaunchSpec | launcher.ResumeHeld:
+        return launcher.resume_spec(
+            session_id="s",
+            cwd="/srv/repo",
+            policy=policy,
+            refusal=None,
+            gate=gate,
+            task="t",
+            task_is_label=False,
+            message="m",
+            model="m",
+            template=None,
+            brief=None,
+            subagent_cap=None,
+            from_request=True,
+        )
+
+    will_contain = policy is Policy.AUTONOMOUS
+    unread = built(launcher.VersionGate())
+    if will_contain:
+        assert unread == launcher.ResumeHeld(launcher.RESUME_HOLD_CHECKING)
+    else:
+        assert isinstance(unread, LaunchSpec) and not _contained(unread)
+    read = built(_can_contain())
+    assert isinstance(read, LaunchSpec)
+    assert _contained(read) is will_contain and read.from_request
+
+
+@pytest.mark.parametrize("from_request", [False, True])
+@pytest.mark.parametrize("resume", [None, REQUESTED])
+@pytest.mark.parametrize("contained", [False, True])
+def test_no_launch_writes_contained_by_request(
+    from_request: bool, resume: str | None, contained: bool
 ) -> None:
     spec = LaunchSpec(
         task="t",
@@ -375,6 +377,6 @@ def test_only_the_run_a_request_started_contained_is_marked(
     )
     change = fleetsync.launched(spec, "s", Policy.STRICT, contained, 1.0)
     assert change.keys["contained"] is contained
-    assert change.keys.get("contained_by_request", False) is marked
-    # Never written false: no later run clears it.
-    assert change.keys.get("contained_by_request") is not False
+    assert "contained_by_request" not in change.keys and "contained_by_request" not in change.once
+    # ``from_request`` is still written true and never false.
+    assert change.keys.get("from_request") is (True if from_request else None)

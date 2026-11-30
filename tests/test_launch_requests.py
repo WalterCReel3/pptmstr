@@ -175,12 +175,13 @@ def test_a_sub_agent_and_a_session_with_no_directory_are_refused() -> None:
 
 @pytest.mark.parametrize("requester_contained", [False, True])
 @pytest.mark.parametrize("policy", list(Policy))
-def test_the_spec_has_no_grants_and_never_less_containment(
+def test_the_spec_has_no_grants_and_the_rungs_containment(
     requester_contained: bool, policy: Policy
 ) -> None:
     """
-    S7's pins: ``grants`` is always empty, and the session is contained whenever
-    its requester is or its rung needs it -- whatever the request said.
+    S7's and S19's pins: ``grants`` is always empty, and the session is
+    contained exactly when its rung needs it -- whatever the request said and
+    whatever the requester's containment.
     """
     requester = Requester(ROOT, Policy.AUTONOMOUS, requester_contained, "/repo")
     asked = Asked(branch="feat-x", task="t\nu", reason="r", policy=policy)
@@ -188,7 +189,7 @@ def test_the_spec_has_no_grants_and_never_less_containment(
         asked, requester, PLAN, model="m", session_base="/b", containment=CONTAINMENT
     )
     assert spec.grants == ()
-    must = requester_contained or policy is Policy.AUTONOMOUS
+    must = policy is Policy.AUTONOMOUS
     assert spec.containment == (CONTAINMENT if must else None)
     assert spec.policy is policy
     assert spec.cwd == PLAN.path and spec.worktree == PLAN
@@ -372,15 +373,15 @@ def test_every_refusal_is_decided_before_the_shell_is_asked(
 def test_the_rung_is_read_from_the_live_session_at_release() -> None:
     """
     ``policy`` is the session's own property, read when the call is released:
-    a session moved down after it asked is held to where it is now, so the
-    rung it asked for is now above its own and the session is contained.
+    a session moved down after it asked is recorded where it is now. The rung
+    it asked for is now above its own, which no longer sandboxes the session.
     """
     session = _Requesting(policy=Policy.PERMISSIVE)
     session.policy = Policy.STRICT
     _call(session, _released(policy="permissive"))
     (request,) = session.asked
     assert request.requester.policy is Policy.STRICT
-    assert launchrequest.contained(request.requester, request.asked)
+    assert not launchrequest.contained(request.asked)
 
 
 @pytest.mark.parametrize(
@@ -587,10 +588,13 @@ def test_the_shell_starts_the_requested_session_and_answers_with_its_id(
     assert started.cwd == PLAN.path
 
 
-def test_a_contained_requesters_session_reaches_the_launch_contained_and_ungranted(
+def test_a_contained_requesters_strict_session_reaches_the_launch_uncontained_and_ungranted(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """What ``_go`` is handed, so no CLI version is read: the pair S7 pins."""
+    """
+    What ``_go`` is handed, so no CLI version is read: no grants (S7), and the
+    rung's containment, not the requester's (S19).
+    """
     from pptmstr import app
     from pptmstr.ui import launcher
 
@@ -616,7 +620,7 @@ def test_a_contained_requesters_session_reaches_the_launch_contained_and_ungrant
 
     assert outcome == Held("dirty")
     (spec,) = handed
-    assert spec.containment is not None and spec.grants == ()
+    assert spec.containment is None and spec.grants == ()
     assert spec.policy is Policy.STRICT
 
 

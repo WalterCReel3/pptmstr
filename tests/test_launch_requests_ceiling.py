@@ -1,6 +1,6 @@
 """
-``request_session``'s ceilings: any rung may be asked for, and one above the
-requester's is contained (S19); no requester running ``AUTONOMOUS`` may ask
+``request_session``'s ceilings: any rung may be asked for, and its sandbox is
+the rung's alone (S19); no requester running ``AUTONOMOUS`` may ask
 (rev-sreq #1); none gets a larger sub-agent cap than its requester (#4); and no
 argument -- an underscore key included -- is silently ignored (#6).
 """
@@ -38,25 +38,27 @@ def _spec(requester: Requester, policy: Policy) -> Any:
     )
 
 
-# -- S19: any rung, contained above the requester's ------------------------------------
+# -- S19: any rung, sandboxed exactly when the rung requires it ----------------------
 
 
 @pytest.mark.parametrize("requester_contained", [False, True])
 @pytest.mark.parametrize("mine", [Policy.STRICT, Policy.PERMISSIVE])
 @pytest.mark.parametrize("policy", list(Policy))
-def test_any_rung_may_be_asked_and_one_above_the_requesters_is_contained(
+def test_any_rung_may_be_asked_and_its_sandbox_is_the_rungs_alone(
     requester_contained: bool, mine: Policy, policy: Policy
 ) -> None:
     """
     The must-not-break, over the whole ladder: nothing is refused for its rung,
-    and a session above its requester never starts uncontained.
+    and the session is sandboxed exactly when its rung is ``AUTONOMOUS``,
+    whatever the requester's rung or containment.
     """
     requester = Requester(ROOT, mine, requester_contained, "/r", subagent_cap=4)
     assert launchrequest.ceiling_refusal(requester, _asked(policy)) is None
     spec = _spec(requester, policy)
     assert spec.policy is policy and spec.grants == ()
-    if launchrequest.rung(policy) > launchrequest.rung(mine):
-        assert spec.containment == "{}"
+    sandboxed = policy is Policy.AUTONOMOUS
+    assert launchrequest.contained(_asked(policy)) is sandboxed
+    assert spec.containment == ("{}" if sandboxed else None)
 
 
 def test_a_strict_requester_may_ask_for_autonomous_and_it_is_contained() -> None:
@@ -65,30 +67,24 @@ def test_a_strict_requester_may_ask_for_autonomous_and_it_is_contained() -> None
     assert _spec(requester, Policy.AUTONOMOUS).containment == "{}"
 
 
-def test_permissive_from_an_uncontained_strict_requester_is_contained() -> None:
+def test_permissive_above_an_uncontained_strict_requester_is_not_sandboxed() -> None:
     """
-    The case only the rung clause decides: ``PERMISSIVE`` alone never requires
-    containment, and New Task starts it uncontained.
+    The case the retired rule decided otherwise: a rung above the requester's
+    is approved on the row by the operator, and ``PERMISSIVE`` is not a
+    sandboxed rung, so it starts uncontained as New Task's does.
     """
     requester = Requester(ROOT, Policy.STRICT, contained=False, cwd="/r", subagent_cap=4)
-    assert launchrequest.contained(requester, _asked(Policy.PERMISSIVE))
-    assert _spec(requester, Policy.PERMISSIVE).containment == "{}"
+    assert not launchrequest.contained(_asked(Policy.PERMISSIVE))
+    assert _spec(requester, Policy.PERMISSIVE).containment is None
 
 
-@pytest.mark.parametrize("requester_contained", [False, True])
-@pytest.mark.parametrize(
-    ("mine", "policy"),
-    [
-        (Policy.STRICT, Policy.STRICT),
-        (Policy.PERMISSIVE, Policy.PERMISSIVE),
-        (Policy.PERMISSIVE, Policy.STRICT),
-    ],
-)
-def test_an_equal_or_lower_rung_keeps_the_requesters_containment(
-    requester_contained: bool, mine: Policy, policy: Policy
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
+def test_a_contained_requesters_session_below_autonomous_is_not_sandboxed(
+    policy: Policy,
 ) -> None:
-    requester = Requester(ROOT, mine, requester_contained, "/r", subagent_cap=4)
-    assert _spec(requester, policy).containment == ("{}" if requester_contained else None)
+    """A requester's containment is not carried to the session it asks for."""
+    requester = Requester(ROOT, Policy.STRICT, contained=True, cwd="/r", subagent_cap=4)
+    assert _spec(requester, policy).containment is None
 
 
 @pytest.mark.parametrize("mine", [Policy.STRICT, Policy.PERMISSIVE])
@@ -102,11 +98,15 @@ def test_an_operator_edit_to_autonomous_launches_contained(mine: Policy) -> None
     assert _spec(request.requester, request.asked.policy).containment == "{}"
 
 
-def test_a_requested_permissive_session_from_a_strict_requester_through_the_handler() -> None:
-    session = _Capped(policy=Policy.STRICT, contained=False)
+@pytest.mark.parametrize("contained", [False, True])
+def test_a_requested_permissive_session_from_a_strict_requester_through_the_handler(
+    contained: bool,
+) -> None:
+    session = _Capped(policy=Policy.STRICT, contained=contained)
     _call(session, _released(policy="permissive"))
     (request,) = session.asked
-    assert launchrequest.contained(request.requester, request.asked)
+    assert not launchrequest.contained(request.asked)
+    assert _spec(request.requester, request.asked.policy).containment is None
 
 
 # -- the launcher's refusals reach a requested autonomous launch ----------------------

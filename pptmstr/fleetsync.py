@@ -549,15 +549,6 @@ def launched(
     }
     if spec.resume is None:
         keys["task"] = spec.task
-    # Written true and never false, as ``from_request`` is, and only by the run a
-    # request started: every resume of such a session is contained
-    # (``launcher.recorded_contained``), so no later run can erase the bound its
-    # requester set. A resume is the operator's, never a request's, so an
-    # operator's contained run -- an AUTONOMOUS one, or an AUTONOMOUS resume of a
-    # requested session -- never sets it, and a lower rung later resumes as the
-    # rung decides.
-    if contained and spec.from_request and spec.resume is None:
-        keys["contained_by_request"] = True
     # Written true and never false, so a session once started from a request
     # stays one in its file whatever surface resumes it later: no launch can
     # clear the mark that bounds requests to one deep.

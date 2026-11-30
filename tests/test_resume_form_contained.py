@@ -1,17 +1,18 @@
 """
 Both resume surfaces -- the resume form and New Task's picked session --
-describe the containment the press will launch. A session whose
-file says a request started it contained (``launcher.recorded_contained``) is
-contained by ``launcher.resume_spec`` under every rung, so the form's hold, the
-line under its dial, its version read and its grants are decided by that record
-or the rung (``ResumeForm.contained``, ``launcher.resume_gate_hold``'s
-``contained``), and never by the rung alone. A session
-that was never contained is described as it was before the record existed,
-and one whose file cannot be read is ``tests/test_resume_unreadable.py``'s.
+describe the containment the press will launch, and that is the rung's alone
+(S19 as revised 2026-11-29): the form's hold, the line under its dial, its
+version read and its grants follow ``requires_containment`` of the dial
+(``ResumeForm.contained``, ``LauncherState.resume_contained``). A requested
+session that ran sandboxed under a rung that does not require it, whose file an
+older build marked ``contained_by_request``, is described and launched as any
+other session at that rung. One whose file cannot be read is
+``tests/test_resume_unreadable.py``'s.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -81,6 +82,19 @@ def _ran(policy: Policy, *, contained: bool, cwd: Path) -> None:
     assert isinstance(written, sessionfile.Written), written
 
 
+def _ran_marked(cwd: Path) -> None:
+    """
+    A requested PERMISSIVE run that was contained, with the file as an older
+    build left it: ``contained_by_request`` set, which this build does not read.
+    """
+    _ran(Policy.PERMISSIVE, contained=True, cwd=cwd)
+    path = sessionfile.file_path(SESSION)
+    assert path is not None
+    raw = json.loads(path.read_text())
+    raw["contained_by_request"] = True
+    path.write_text(json.dumps(raw))
+
+
 def _form(cwd: Path | str, own: str, rung: Policy) -> tuple[ResumeForms, ResumeForm]:
     """The form opened on ``SESSION`` with ``rung`` on the dial, after one frame's reading."""
     forms = ResumeForms()
@@ -91,7 +105,7 @@ def _form(cwd: Path | str, own: str, rung: Policy) -> tuple[ResumeForms, ResumeF
         template=None,
         policy=Policy.PERMISSIVE,
         # The caller's last-run fact: not what the form decides containment by.
-        contained=False,
+        contained=True,
         model="m",
         subagent_cap=None,
         brief=None,
@@ -110,31 +124,52 @@ def _notice(form: ResumeForm, gate: launcher.VersionGate) -> Notice:
 # -- a requested PERMISSIVE session that ran contained ---------------------------------
 
 
-def test_a_record_contained_permissive_resume_is_shown_contained(work: Path, own: str) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    _, form = _form(work, own, Policy.PERMISSIVE)
-    assert form.recorded_contained and form.contained
+@pytest.mark.parametrize("rung", [Policy.STRICT, Policy.PERMISSIVE])
+def test_a_marked_requested_resume_below_autonomous_is_shown_and_launched_unsandboxed(
+    monkeypatch: pytest.MonkeyPatch, rung: Policy, work: Path, own: str
+) -> None:
+    _ran_marked(work)
+    _kept(ECHO)
+    forms, form = _form(work, own, rung)
+    assert not form.contained
+    unread = launcher.VersionGate()
+    # No hold on a CLI nobody read, nor on one below the floor.
+    assert form.hold(form.shown, unread) is None  # type: ignore[arg-type]
+    assert form.hold(form.shown, _answered(_below)) is None  # type: ignore[arg-type]
+    shown = _notice(form, unread)
+    assert shown.line == launcher.dial_text(rung, rung).adds
+    # No grants: they are a contained resume's.
+    assert form.shown is not None and form.shown_grants(form.shown) is None
+    # The draw starts no version read for it.
+    with _Frames(monkeypatch, forms, own) as real:
+        real.frame(5)
+    assert not forms.version_gate.checking and not forms.version_gate.answered
+    outcome = press(form, unread, checkout=own)
+    assert isinstance(outcome, Launch), outcome
+    assert outcome.spec.policy is rung and outcome.spec.containment is None
+    assert outcome.spec.from_request
+
+
+def test_a_marked_requested_resume_under_autonomous_is_contained_by_its_rung(
+    work: Path, own: str
+) -> None:
+    _ran_marked(work)
+    _, form = _form(work, own, Policy.AUTONOMOUS)
+    assert form.contained
     gate = _answered()
-    assert form.hold(form.shown, gate) is None  # type: ignore[arg-type]
     shown = _notice(form, gate)
-    assert shown.line == launcher.RECORDED_CONTAINED_LINE
-    # Not the top rung's alarm: this rung still parks what it parks.
-    assert shown.line != launcher.LOUD_LINE
-    assert shown.help is not None
-    assert any(p.startswith("contained: Bash") for p in shown.help.paragraphs)
-    assert launcher.dial_text(Policy.PERMISSIVE, Policy.PERMISSIVE).parks in shown.help.paragraphs
-    # And the press launches what was shown.
+    assert shown.line == launcher.LOUD_LINE
     outcome = press(form, gate, checkout=own)
     assert isinstance(outcome, Launch), outcome
-    assert outcome.spec.policy is Policy.PERMISSIVE
     assert outcome.spec.containment == sandbox.containment_settings()
+    assert outcome.spec.from_request
 
 
-def test_it_holds_until_the_cli_is_read_and_the_draw_starts_that_read(
+def test_only_the_top_rung_holds_until_the_cli_is_read_and_the_draw_starts_that_read(
     monkeypatch: pytest.MonkeyPatch, work: Path, own: str
 ) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    forms, form = _form(work, own, Policy.PERMISSIVE)
+    _ran_marked(work)
+    forms, form = _form(work, own, Policy.AUTONOMOUS)
     assert form.hold(form.shown, launcher.VersionGate()) == resume_form.HOLD_CHECKING  # type: ignore[arg-type]
     assert press(form, launcher.VersionGate(), checkout=own) == Hold(resume_form.HOLD_CHECKING)
     # The draw is what asks the CLI; without it the hold would sit at "checking".
@@ -148,88 +183,37 @@ def test_it_holds_until_the_cli_is_read_and_the_draw_starts_that_read(
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_it_holds_on_an_old_cli_before_the_press_under_every_rung(
-    rung: Policy, work: Path, own: str
-) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
+def test_an_old_cli_holds_only_the_top_rung(rung: Policy, work: Path, own: str) -> None:
+    _ran_marked(work)
     _, form = _form(work, own, rung)
     below = _answered(_below)
-    assert form.hold(form.shown, below) == resume_form.HOLD_RECORD_CLI  # type: ignore[arg-type]
-    if rung is not Policy.AUTONOMOUS:
-        assert _notice(form, below).line == launcher.RECORDED_CLI_LINE
-    assert press(form, below, checkout=own) == Hold(resume_form.HOLD_RECORD_CLI)
+    if rung is Policy.AUTONOMOUS:
+        assert form.hold(form.shown, below) == resume_form.HOLD_CLI  # type: ignore[arg-type]
+        assert press(form, below, checkout=own) == Hold(resume_form.HOLD_CLI)
+    else:
+        assert form.hold(form.shown, below) is None  # type: ignore[arg-type]
+        outcome = press(form, below, checkout=own)
+        assert isinstance(outcome, Launch) and outcome.spec.containment is None
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_it_holds_in_a_refused_directory_before_the_press_under_every_rung(
+def test_a_refused_directory_holds_only_the_top_rung_and_the_dial_is_the_way_past(
     rung: Policy, own: str
 ) -> None:
     inside = Path(own) / "pptmstr"
-    _ran(Policy.PERMISSIVE, contained=True, cwd=inside)
+    _ran_marked(inside)
     _, form = _form(inside, own, rung)
     assert form.shown is not None and form.shown.refusal is not None
-    # The refusal does not send the operator to a dial that cannot help.
-    assert launcher.REFUSAL_HOLDS_RECORDED in form.shown.refusal
-    assert launcher.REFUSAL_HOLDS not in form.shown.refusal
+    assert launcher.REFUSAL_HOLDS in form.shown.refusal
     gate = _answered()
-    assert form.hold(form.shown, gate) == resume_form.HOLD_RECORD_REFUSED
-    if rung is not Policy.AUTONOMOUS:
-        assert _notice(form, gate).line == launcher.RECORDED_REFUSED_LINE
-    assert press(form, gate, checkout=own) == Hold(resume_form.HOLD_RECORD_REFUSED)
-
-
-def test_under_the_top_rung_the_launchers_lines_stand_with_the_record_behind_them(
-    work: Path, own: str
-) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    _, form = _form(work, own, Policy.AUTONOMOUS)
-    shown = _notice(form, _answered())
-    assert shown.line == launcher.LOUD_LINE
-    assert shown.help is not None
-    assert launcher.RECORDED_PARAGRAPH in shown.help.paragraphs
-
-
-def test_a_record_contained_resume_is_offered_its_kept_grants(work: Path, own: str) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    _kept(ECHO)
-    _, form = _form(work, own, Policy.PERMISSIVE)
-    assert form.shown is not None
-    shown = form.shown_grants(form.shown)
-    assert shown is not None and [k.line for k in shown] == [ECHO]
-    assert resume_form.kept_notice(form.kept, shown) is None
-    form.confirm_grants(shown)
-    outcome = press(form, _answered(), checkout=own)
-    assert isinstance(outcome, Launch), outcome
-    assert outcome.spec.containment is not None
-    assert outcome.spec.grants == tuple(k.read for k in shown)
-
-
-def test_a_record_that_appears_after_the_form_opened_holds_the_press(work: Path, own: str) -> None:
-    """Shown uncontained, found contained at the press: nothing starts on that press."""
-    _ran(Policy.PERMISSIVE, contained=False, cwd=work)
-    _, form = _form(work, own, Policy.PERMISSIVE)
-    assert not form.contained
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    gate = _answered()
-    assert press(form, gate, checkout=own) == Hold(resume_form.HOLD_CONTAINMENT_MOVED)
-    # The next frame draws it contained, and the press after that launches it so.
-    assert form.contained
-    outcome = press(form, gate, checkout=own)
-    assert isinstance(outcome, Launch), outcome
-    assert outcome.spec.containment == sandbox.containment_settings()
-
-
-def test_a_record_that_disappears_after_the_form_opened_holds_the_press(
-    monkeypatch: pytest.MonkeyPatch, work: Path, own: str
-) -> None:
-    """Shown contained, found uncontained (a file removed): nothing starts on that press."""
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    _, form = _form(work, own, Policy.PERMISSIVE)
-    assert form.contained
-    monkeypatch.setattr(launcher, "recorded_contained", lambda session_id: False)
-    gate = _answered()
-    assert press(form, gate, checkout=own) == Hold(resume_form.HOLD_CONTAINMENT_MOVED)
-    assert not form.contained
+    if rung is Policy.AUTONOMOUS:
+        held = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+        assert form.hold(form.shown, gate) == held
+        assert press(form, gate, checkout=own) == Hold(held)
+    else:
+        assert form.hold(form.shown, gate) is None
+        outcome = press(form, gate, checkout=own)
+        assert isinstance(outcome, Launch) and outcome.spec.containment is None
 
 
 # -- a STRICT session that was never contained -----------------------------------------
@@ -241,7 +225,7 @@ def test_a_never_contained_strict_resume_is_unchanged(
     _ran(Policy.STRICT, contained=False, cwd=work)
     _kept(ECHO)
     forms, form = _form(work, own, Policy.STRICT)
-    assert not form.recorded_contained and not form.contained
+    assert not form.recorded_unreadable and not form.contained
     unread = launcher.VersionGate()
     # No hold on a CLI nobody read, nor on one below the floor.
     assert form.hold(form.shown, unread) is None  # type: ignore[arg-type]
@@ -256,7 +240,7 @@ def test_a_never_contained_strict_resume_is_unchanged(
         gate=unread,
         layout=lambda: None,
         subagent_cap=None,
-        contained=False,
+        unreadable=False,
         also=(resume_form._BRIEFING,),
     )
     # No grants, and the section says why.
@@ -292,7 +276,7 @@ def test_a_never_contained_strict_resume_in_the_checkout_still_resumes(own: str)
 
 
 def test_details_says_the_recalled_mark_is_of_the_last_run() -> None:
-    """The file's ``contained`` is the last run's again; the resume reads another key."""
+    """The file's ``contained`` is the last run's; no resume reads it."""
     row = _row(_see(_closed(_FULL)), "contained")
     assert row.value == "yes"
     assert "of its last run" in row.note
@@ -338,25 +322,37 @@ def _picker_notice(state: LauncherState, prober: launcher.Prober = _meets) -> No
     return launcher._gate_notice(state, prober=prober, subagent_cap=None)
 
 
-def test_a_picked_record_contained_permissive_resume_is_shown_contained(work: Path) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    state = _picked(work, Policy.PERMISSIVE, _answered())
-    assert state.picker.recorded_contained and state.resume_contained
+@pytest.mark.parametrize("rung", [Policy.STRICT, Policy.PERMISSIVE])
+def test_a_picked_marked_requested_resume_below_autonomous_is_unsandboxed(
+    rung: Policy, work: Path
+) -> None:
+    _ran_marked(work)
+    state = _picked(work, rung)
+    assert not state.resume_contained
     assert state.launch_hold() is None
-    shown = _picker_notice(state)
-    assert shown.line == launcher.RECORDED_CONTAINED_LINE
-    assert shown.help is not None and launcher.RECORDED_PARAGRAPH in shown.help.paragraphs
+    prober, asked = _counting(_meets)
+    shown = _picker_notice(state, prober)
+    assert asked == [] and not state.version_gate.checking
+    assert shown.line == launcher.dial_text(rung, rung).adds
     pressed = state.press()
     assert pressed is not None
-    assert pressed.policy is Policy.PERMISSIVE
-    assert pressed.containment == sandbox.containment_settings()
+    assert pressed.policy is rung and pressed.containment is None and pressed.from_request
 
 
-def test_a_picked_record_contained_resume_holds_until_the_draw_has_read_the_cli(
-    work: Path,
-) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    state = _picked(work, Policy.PERMISSIVE)
+def test_a_picked_marked_requested_resume_under_autonomous_is_contained(work: Path) -> None:
+    _ran_marked(work)
+    state = _picked(work, Policy.AUTONOMOUS, _answered())
+    assert state.resume_contained
+    assert state.launch_hold() is None
+    assert _picker_notice(state).line == launcher.LOUD_LINE
+    pressed = state.press()
+    assert pressed is not None
+    assert pressed.containment == sandbox.containment_settings() and pressed.from_request
+
+
+def test_a_picked_autonomous_resume_holds_until_the_draw_has_read_the_cli(work: Path) -> None:
+    _ran_marked(work)
+    state = _picked(work, Policy.AUTONOMOUS)
     assert state.launch_hold() == launcher.RESUME_HOLD_CHECKING
     assert state.press() is None
     prober, asked = _counting(_meets)
@@ -370,67 +366,44 @@ def test_a_picked_record_contained_resume_holds_until_the_draw_has_read_the_cli(
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_a_picked_record_contained_resume_holds_on_an_old_cli_under_every_rung(
+def test_a_picked_marked_resume_on_an_old_cli_holds_only_the_top_rung(
     rung: Policy, work: Path
 ) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=work)
+    _ran_marked(work)
     state = _picked(work, rung, _answered(_below))
-    assert state.launch_hold() == launcher.RESUME_HOLD_RECORDED_CLI
-    if rung is not Policy.AUTONOMOUS:
-        assert _picker_notice(state).line == launcher.RECORDED_CLI_LINE
-    assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_RECORDED_CLI)
-    assert state.press() is None
+    if rung is Policy.AUTONOMOUS:
+        assert state.launch_hold() == launcher.RESUME_HOLD_CLI
+        assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_CLI)
+        assert state.press() is None
+    else:
+        assert state.launch_hold() is None
+        pressed = state.press()
+        assert pressed is not None and pressed.containment is None
 
 
 @pytest.mark.parametrize("rung", list(Policy))
-def test_a_picked_record_contained_resume_holds_in_a_refused_directory_under_every_rung(
+def test_a_picked_marked_resume_in_a_refused_directory_holds_only_the_top_rung(
     rung: Policy,
 ) -> None:
-    _ran(Policy.PERMISSIVE, contained=True, cwd=Path(INSIDE_THE_CHECKOUT))
+    _ran_marked(Path(INSIDE_THE_CHECKOUT))
     state = _picked(INSIDE_THE_CHECKOUT, rung, _answered())
     refusal = state.containment_refusal()
-    assert refusal is not None
-    assert launcher.REFUSAL_HOLDS_RECORDED in refusal
-    assert launcher.REFUSAL_HOLDS not in refusal
-    assert state.launch_hold() == launcher.RESUME_HOLD_RECORDED_REFUSED
-    if rung is not Policy.AUTONOMOUS:
-        assert _picker_notice(state).line == launcher.RECORDED_REFUSED_LINE
-    assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_RECORDED_REFUSED)
-    assert state.press() is None
-
-
-@pytest.mark.parametrize("flip", ["appears", "disappears"])
-def test_a_picked_record_that_changes_before_the_press_holds_it(
-    flip: str, monkeypatch: pytest.MonkeyPatch, work: Path
-) -> None:
-    if flip == "appears":
-        _ran(Policy.PERMISSIVE, contained=False, cwd=work)
+    assert refusal is not None and launcher.REFUSAL_HOLDS in refusal
+    if rung is Policy.AUTONOMOUS:
+        held = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+        assert state.launch_hold() == held
+        assert state.resumed() == launcher.ResumeHeld(held)
+        assert state.press() is None
     else:
-        _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    state = _picked(work, Policy.PERMISSIVE, _answered())
-    shown = state.resume_contained
-    state.launch_hold()
-    if flip == "appears":
-        _ran(Policy.PERMISSIVE, contained=True, cwd=work)
-    else:
-
-        def found(session_id: str) -> bool:
-            return False
-
-        monkeypatch.setattr(launcher, "recorded_contained", found)
-    assert state.resumed() == launcher.ResumeHeld(launcher.RESUME_HOLD_CONTAINMENT_MOVED)
-    assert state.resume_contained is not shown
-    # The next press is of what the screen now shows.
-    state.launch_hold()
-    again = state.press()
-    assert again is not None
-    assert (again.containment is not None) is state.resume_contained
+        assert state.launch_hold() is None
+        pressed = state.press()
+        assert pressed is not None and pressed.containment is None
 
 
 def test_a_picked_never_contained_strict_resume_is_unchanged(work: Path) -> None:
     _ran(Policy.STRICT, contained=False, cwd=work)
     state = _picked(work, Policy.STRICT)
-    assert not state.picker.recorded_contained and not state.resume_contained
+    assert not state.picker.recorded_unreadable and not state.resume_contained
     assert state.launch_hold() is None
     prober, asked = _counting(_meets)
     shown = _picker_notice(state, prober)

@@ -451,32 +451,18 @@ def recorded_from_request(session_id: str) -> bool:
     return isinstance(found, sessionfile.SessionFile) and found.from_request
 
 
-def recorded_contained(session_id: str) -> bool | None:
+def recorded_unreadable(session_id: str) -> bool:
     """
-    Whether the session's file says a request started it contained, read now,
-    or None when a file is there and cannot be read.
+    Whether the session has a file and it cannot be read, read now: what the
+    line under the dial says (``UNREADABLE_LINE``), read at the click that
+    picks the row as ``recorded`` is.
 
-    For ``resume_spec``'s ``contained``, at the press that builds it, as
-    ``recorded_from_request`` is read: a session a request started contained
-    under a rung that does not itself require it (``launchrequest.contained``)
-    is resumed under that rung, and only the file still says it was sandboxed.
-    ``fleetsync.launched`` sets the mark only for the run the request started,
-    and never clears it. The file's ``contained`` is not read: it is the last
-    run's, and an operator's own AUTONOMOUS run sets it, which must not hold a
-    lower rung's resume to the sandbox. A session with no file resumes as its
-    rung alone decides, as one an older build left does.
-
-    **A file that cannot be read is None, not False**: whether a request bound
-    the session to the sandbox is unknown, so every surface resumes it contained
-    under whichever rung the operator chose, as though a request had
-    (``resume_spec``), and says so (``UNREADABLE_LINE``). It is not held for
-    being unreadable: the holds are a contained resume's, a refused directory or
-    a CLI that cannot contain (``resume_gate_hold``).
+    For display only. What it changes about the resume is
+    ``recorded_from_request``'s, which reads the file again at the press, so a
+    file that stops being readable between the two cannot request either way.
+    The sandbox is the rung's alone (``resume_spec``).
     """
-    found = sessionfile.read(session_id)
-    if isinstance(found, sessionfile.Unreadable):
-        return None
-    return isinstance(found, sessionfile.SessionFile) and found.contained_by_request
+    return isinstance(sessionfile.read(session_id), sessionfile.Unreadable)
 
 
 # What a worker hands back: rows and overlay, or the message from the failure that
@@ -552,11 +538,10 @@ class SessionPicker:
     # the original session that does come back -- `task`, `model` and `template` do
     # not, because there is no `AgentRecord` on the far side of the CLI.
     recovered_brief: str | None = None
-    # Whether the picked session's file says a request started it contained, read at
-    # the click (``recorded_contained``) and again at the press, which holds if
-    # the two differ. False with nothing picked; None for a file that cannot be
-    # read.
-    recorded_contained: bool | None = False
+    # Whether the picked session's file is there and cannot be read, read at the
+    # click (``recorded_unreadable``) for the line under the dial. False with
+    # nothing picked.
+    recorded_unreadable: bool = False
     _inbox: queue.SimpleQueue[_ScanResult] = field(default_factory=queue.SimpleQueue, repr=False)
 
     def request_scan(
@@ -731,11 +716,11 @@ class SessionPicker:
         """
         self.picked = None if row is None or self.is_picked(row) else row
         self.recovered_brief = None
-        self.recorded_contained = False
+        self.recorded_unreadable = False
         if self.picked is None:
             return
         # One small file, as ``recorded`` reads at the same click.
-        self.recorded_contained = recorded_contained(self.picked.session_id)
+        self.recorded_unreadable = recorded_unreadable(self.picked.session_id)
         # Two stats at most, at the click. Offering a path to a directory that does
         # not exist would be the same lie as pre-filling the task.
         directory = brief_mod.existing_dir(
@@ -996,29 +981,6 @@ _REFUSAL = (
 
 REFUSAL_DOWNGRADES = "this launch will use the ordinary gate"
 REFUSAL_HOLDS = "the resume is held: choose another gate to launch it"
-# For a resume whose session file says a request started it contained
-# (``recorded_contained``): every rung of it is contained, so no other gate is a
-# way past.
-REFUSAL_HOLDS_RECORDED = (
-    "the resume is held: a request started this session sandboxed, so no gate resumes it here"
-)
-# The same for a resume whose session file cannot be read (``recorded_contained``
-# is None), which is contained under every rung for the same reason.
-REFUSAL_HOLDS_UNREADABLE = (
-    "the resume is held: this session's file cannot be read, so it resumes sandboxed, "
-    "and no gate resumes it here"
-)
-
-
-def refusal_consequence(recorded: bool | None) -> str:
-    """
-    What a refused directory does to a resume, given its session file's record
-    (``recorded_contained``): one contained by its record or by an unreadable
-    file is held whatever the rung, and any other is held at this rung.
-    """
-    if recorded is None:
-        return REFUSAL_HOLDS_UNREADABLE
-    return REFUSAL_HOLDS_RECORDED if recorded else REFUSAL_HOLDS
 
 
 def refusal_for(
@@ -1225,37 +1187,6 @@ RESUME_HOLD_REFUSED = (
 )
 RESUME_HOLD_CHECKING = _HOLD_CHECKING
 RESUME_HOLD_CLI = "this CLI cannot contain the session -- choose another gate to resume"
-# The same two for a session whose file says a request started it contained:
-# every rung of its resume is contained (``resume_spec``), so "choose another
-# gate" would send the operator to a dial that cannot help.
-RESUME_HOLD_RECORDED_REFUSED = (
-    "a request started this session sandboxed, so every resume of it is, and containment is "
-    "refused here: the directory is inside pptmstr's own checkout, or cannot be resolved "
-    "at all -- no gate resumes it in this directory"
-)
-RESUME_HOLD_RECORDED_CLI = (
-    "a request started this session sandboxed, so every resume of it is, and this CLI cannot "
-    "contain it -- no gate resumes it on this machine's CLI"
-)
-# The same two for a session whose file is there and cannot be read
-# (``recorded_contained`` is None): it resumes contained under every rung, as
-# one a request started sandboxed does, so no gate is a way past either.
-RESUME_HOLD_UNREADABLE_REFUSED = (
-    "this session's file cannot be read, so every resume of it is sandboxed, and "
-    "containment is refused here: the directory is inside pptmstr's own checkout, or "
-    "cannot be resolved at all -- no gate resumes it in this directory"
-)
-RESUME_HOLD_UNREADABLE_CLI = (
-    "this session's file cannot be read, so every resume of it is sandboxed, and this "
-    "CLI cannot contain it -- no gate resumes it on this machine's CLI"
-)
-# A press that read the session file's record that a request started it
-# contained differently from the reading the screen was drawn from, in either
-# direction.
-RESUME_HOLD_CONTAINMENT_MOVED = (
-    "what was shown about the session's containment is not what its session file said "
-    "at the press -- read it again before resuming"
-)
 # New Task's own, for a picked session. The form's sentence for the same directory
 # has no list to send the operator back to.
 _HOLD_GONE = "the picked session's directory is gone -- pick another, or launch fresh"
@@ -1275,11 +1206,6 @@ HOLD_LINES: dict[str, str] = {
     _HOLD_REFUSED: "held: this CLI cannot contain it",
     _HOLD_THIN: "held: the task is one line",
     RESUME_HOLD_CLI: "held: this CLI cannot contain it",
-    RESUME_HOLD_RECORDED_REFUSED: "held: containment is refused here",
-    RESUME_HOLD_RECORDED_CLI: "held: this CLI cannot contain it",
-    RESUME_HOLD_UNREADABLE_REFUSED: "held: containment is refused here",
-    RESUME_HOLD_UNREADABLE_CLI: "held: this CLI cannot contain it",
-    RESUME_HOLD_CONTAINMENT_MOVED: "held: its containment changed",
     _HOLD_GONE: "held: its directory is gone",
     _HOLD_READING: "held: reading the checkout",
     _HOLD_NOT_A_REPO: "held: not a git repository",
@@ -1302,25 +1228,16 @@ def hold_notice(
     return Notice(line, Tone.WARN, Help("hold", f"why {what} is held", (reason,)))
 
 
-def resume_gate_hold(
-    policy: Policy, refusal: str | None, gate: VersionGate, *, contained: bool | None
-) -> str | None:
+def resume_gate_hold(policy: Policy, refusal: str | None, gate: VersionGate) -> str | None:
     """
     Why a resume under ``policy`` may not start, as far as its gate goes, or None.
 
     ``refusal`` is ``refusal_for``'s answer for the directory the resume is started
     in and ``gate`` the reading of this machine's CLI. Neither is consulted for a
-    resume that will not be contained.
-
-    **``contained`` is the session file's record that a request started it
-    contained** (``recorded_contained``), the value ``resume_spec`` is given, and it has no
-    default so no surface can ask by the rung alone. With it every rung is
-    contained, so every rung is held where containment cannot be had -- before
-    the press, and not refused after it by ``app._start_launch`` -- and the
-    reasons say no gate resumes it there, because lowering the dial does not
-    remove the sandbox. None is a file that cannot be read, which is contained
-    as True is, because whether it must be is unknown; its reasons name the
-    file rather than a request.
+    resume that will not be contained, which is one whose rung does not require
+    it (``requires_containment``): the rung decides the sandbox for a resume as
+    for every launch, whatever the session's file says of earlier runs or of a
+    request that started it.
 
     **A rung the directory is refused for holds a resume and does not downgrade
     it**, which is where a resume departs from a new session. ``LauncherState.spec``
@@ -1333,14 +1250,6 @@ def resume_gate_hold(
     form both ask here (``LauncherState.launch_hold``, ``ResumeForm.hold``), and
     ``resume_spec`` asks again before it builds anything.
     """
-    if contained is not False:
-        if refusal is not None:
-            return RESUME_HOLD_RECORDED_REFUSED if contained else RESUME_HOLD_UNREADABLE_REFUSED
-        if not gate.answered:
-            return RESUME_HOLD_CHECKING
-        if gate.refusal is None:
-            return None
-        return RESUME_HOLD_RECORDED_CLI if contained else RESUME_HOLD_UNREADABLE_CLI
     if not requires_containment(policy):
         return None
     if refusal is not None:
@@ -1372,7 +1281,6 @@ def resume_spec(
     brief: str | None,
     subagent_cap: int | None,
     from_request: bool,
-    contained: bool | None,
     effort: Effort | None = None,
 ) -> LaunchSpec | ResumeHeld:
     """
@@ -1400,17 +1308,14 @@ def resume_spec(
     session as the operator's own by leaving it out: a session started from a
     request may not request, on every run of it (``recorded_from_request``).
 
-    **Nor has ``contained``, and the spec is contained when it is true or when
-    ``policy`` requires it**, so a session a request started sandboxed under a
-    rung that does not require the sandbox never comes back with less
-    (``recorded_contained``); an operator's own contained run does not set it.
-    The hold is asked with the same value, so such a resume is held on a
-    refused directory or an unready CLI here, under every rung, as both
-    surfaces show it before the press. None, a file that cannot be read, is
-    contained as True is, under the rung the operator chose, and is never read
-    as uncontained.
+    **The spec is contained exactly when ``policy`` requires it**
+    (``requires_containment``), as a new launch's is: a resume is a launch at
+    the rung the operator chose, so a session once run sandboxed -- by a
+    request, an ``AUTONOMOUS`` run, or under a file that cannot be read --
+    resumes under ``STRICT`` or ``PERMISSIVE`` unsandboxed, and ``from_request``
+    alone is what a requested session keeps.
     """
-    held = resume_gate_hold(policy, refusal, gate, contained=contained)
+    held = resume_gate_hold(policy, refusal, gate)
     if held is not None:
         return ResumeHeld(held)
     return LaunchSpec(
@@ -1422,11 +1327,7 @@ def resume_spec(
         template=template,
         brief=brief,
         resume=session_id,
-        containment=(
-            sandbox.containment_settings()
-            if contained is not False or requires_containment(policy)
-            else None
-        ),
+        containment=sandbox.containment_settings() if requires_containment(policy) else None,
         policy=policy,
         subagent_cap=subagent_cap,
         message=message,
@@ -2397,9 +2298,9 @@ class LauncherState:
     # spelling and the answer is about the disk under it, so the answer can be stale
     # for as long as the key is unchanged. ``begin_open`` drops it, and ``spec`` does
     # not read it: a press asks again and writes what it found here. With the
-    # directory, whether the pick's file says a request started it contained,
-    # which changes what the refusal says becomes of the resume.
-    _refusal_for: tuple[LaunchDirectory, bool | None] | None = None
+    # directory, whether a session is picked, which changes what the refusal says
+    # becomes of the launch.
+    _refusal_for: tuple[LaunchDirectory, bool] | None = None
     _refusal: str | None = None
     # ``git_layout`` of a launch directory, and the directory it was read for.
     # Memoised for the reason the refusal is: the read is a walk up the path and two
@@ -2867,7 +2768,7 @@ class LauncherState:
         ``spec`` does not read it.
         """
         directory = self.launch_directory()
-        if (directory, self._resume_recorded) != self._refusal_for:
+        if (directory, self.picker.picked is not None) != self._refusal_for:
             try:
                 started_in = resolved_directory(directory)
             except ValueError:
@@ -2884,16 +2785,12 @@ class LauncherState:
         asked about as typed instead, which has no location and is refused.
 
         The answer says what a refusal does to the launch, and that follows from
-        whether a session is picked (``resume_gate_hold``) and, for a pick, whether
-        its file says a request started it contained. A pick changes the
-        directory's variant, and the record is the key's second half, so the memo
-        tells all three apart.
+        whether a session is picked (``resume_gate_hold``): a new launch is
+        downgraded and a resume is held. Whether one is picked is the key's second
+        half, so the memo tells the two apart.
         """
-        recorded = self._resume_recorded
-        if self.picker.picked is None:
-            consequence = REFUSAL_DOWNGRADES
-        else:
-            consequence = refusal_consequence(recorded)
+        picked = self.picker.picked is not None
+        consequence = REFUSAL_HOLDS if picked else REFUSAL_DOWNGRADES
         # A field whose ``~`` named no user is asked about as typed, which has no
         # location and is refused: resolved, it is a relative path under this
         # process's directory that the operator may never have meant.
@@ -2908,28 +2805,17 @@ class LauncherState:
             named=_region_phrase(directory),
             consequence=consequence,
         )
-        self._refusal_for = (directory, recorded)
+        self._refusal_for = (directory, picked)
         return self._refusal
-
-    @property
-    def _resume_recorded(self) -> bool | None:
-        """
-        Whether a session is picked and its file says a request started it
-        contained: None for a pick whose file cannot be read.
-        """
-        return False if self.picker.picked is None else self.picker.recorded_contained
 
     @property
     def resume_contained(self) -> bool:
         """
-        Whether the picked session's resume will be contained: by its record or
-        its rung, the pair ``resume_spec`` decides it by, with a file that
-        cannot be read counted as a record. False with nothing picked; a new
-        launch's is ``dangerous_engaged``.
+        Whether the picked session's resume will be contained: by its rung alone,
+        as ``resume_spec`` decides it. False with nothing picked; a new launch's
+        is ``dangerous_engaged``.
         """
-        return self.picker.picked is not None and (
-            self.picker.recorded_contained is not False or requires_containment(self.policy)
-        )
+        return self.picker.picked is not None and requires_containment(self.policy)
 
     @property
     def dangerous_engaged(self) -> bool:
@@ -3044,12 +2930,7 @@ class LauncherState:
         if self.picker.picked is not None:
             if isinstance(self.launch_directory(), GoneDirectory):
                 return _HOLD_GONE
-            return resume_gate_hold(
-                self.policy,
-                self.containment_refusal(),
-                self.version_gate,
-                contained=self.picker.recorded_contained,
-            )
+            return resume_gate_hold(self.policy, self.containment_refusal(), self.version_gate)
         plan = self.worktree_plan()
         if isinstance(plan, WorktreeHeld):
             return plan.reason
@@ -3269,12 +3150,6 @@ class LauncherState:
         directory = self.launch_directory()
         if isinstance(directory, GoneDirectory):
             return ResumeHeld(_HOLD_GONE)
-        # Read at this press as the directory is, and held when it differs from
-        # what the click read and the screen was drawn from, in either direction.
-        contained = recorded_contained(row.session_id)
-        if contained != self.picker.recorded_contained:
-            self.picker.recorded_contained = contained
-            return ResumeHeld(RESUME_HOLD_CONTAINMENT_MOVED)
         resolved_cwd = resolved_directory(directory)
         resumed = resume_spec(
             session_id=row.session_id,
@@ -3290,7 +3165,6 @@ class LauncherState:
             brief=self.brief.strip() or None,
             subagent_cap=self.subagent_cap,
             from_request=recorded_from_request(row.session_id),
-            contained=contained,
             effort=self.effort,
         )
         # Added here and not by ``resume_spec``, which the resume form shares and
@@ -3891,41 +3765,17 @@ CLI_HOLDS = "this machine's CLI cannot contain {rung} — {what} is held"
 NO_BOUNDARY = "no boundary: the session's directory is gone — nothing starts"
 # The alarm: the one sentence under a dial that is on the top rung and granted.
 LOUD_LINE = "this session will write files and run commands without asking"
-# Under the dial of a resume its session file contains (``recorded_contained``)
-# under a rung that does not itself require containment.
-RECORDED_CONTAINED_LINE = (
-    "contained: a request started this session sandboxed, so this resume is too"
-)
-RECORDED_REFUSED_LINE = (
-    "a request started this session sandboxed, and this directory is refused containment "
-    "— the resume is held"
-)
-RECORDED_CLI_LINE = "this machine's CLI cannot contain this session — the resume is held"
-# The same three for a resume whose session file cannot be read
-# (``recorded_contained`` is None), which is sandboxed and may not request
-# (``recorded_from_request``) because neither is known not to apply.
-UNREADABLE_LINE = (
-    "this session's file can't be read; it resumes sandboxed and cannot request sessions"
-)
-UNREADABLE_REFUSED_LINE = (
-    "this session's file can't be read, so it resumes sandboxed, and this directory is "
-    "refused containment — the resume is held"
-)
+# Under the dial of a resume whose session file is there and cannot be read
+# (``recorded_unreadable``), under a rung that does not require containment: it
+# may not request (``recorded_from_request``), because that it was not started
+# from a request is not known.
+UNREADABLE_LINE = "this session's file can't be read; it cannot request sessions"
 # Behind the mark of any resume whose file cannot be read, whatever its rung.
 UNREADABLE_PARAGRAPH = (
     "this session's session.json is there and cannot be read, so whether a request "
-    "started it, and whether that request sandboxed it, is unknown. It is resumed as "
-    "though both were so: sandboxed under the gate you choose, and with any request it "
-    "makes for a session refused. Repair its session.json to resume it as its record "
-    "says."
-)
-# Behind the mark of any resume with that record, whatever its rung.
-RECORDED_PARAGRAPH = (
-    "a request started this session sandboxed -- a requested session is sandboxed "
-    "under any rung when its requester was, or when it asked for a rung above its "
-    "requester's -- and its session file keeps that, so every resume of it is "
-    "contained, whichever gate is chosen. A run you started yourself, at any rung, "
-    "never holds a later resume to the sandbox."
+    "started it is unknown. It is resumed as though one did: any request it makes for "
+    "a session is refused. It is sandboxed exactly when the gate you choose requires "
+    "it, as every resume is. Repair its session.json to resume it as its record says."
 )
 
 _ON = (
@@ -3951,7 +3801,7 @@ def gate_notice(
     gate: VersionGate,
     layout: Callable[[], GitLayout],
     subagent_cap: int | None,
-    contained: bool | None,
+    unreadable: bool,
     launches: bool = True,
     also: tuple[str, ...] = (),
 ) -> Notice:
@@ -3960,15 +3810,12 @@ def gate_notice(
     the rung behind its question mark. New Task's dial and the resume form's are
     both this.
 
-    **``contained`` is a resume's record that a request started it
-    contained** (``recorded_contained``), False for a new launch; no default, so no resume
-    surface describes itself by the rung alone. Under a rung that does not
-    require containment it gets the line saying it is contained, or held and
-    why, in ``resume_gate_hold``'s order; under the top rung the rung's lines
-    are already true of it. Either way ``RECORDED_PARAGRAPH`` is behind the mark.
-    None, a file that cannot be read, is described as True is, in lines that
-    name the file rather than a request (``UNREADABLE_LINE``), with
-    ``UNREADABLE_PARAGRAPH`` behind the mark.
+    **``unreadable`` is a resume whose session file is there and cannot be
+    read** (``recorded_unreadable``), False for a new launch; no default, so no
+    resume surface leaves it out. Under a rung that does not require
+    containment its line is ``UNREADABLE_LINE``, since it cannot request; under
+    the top rung the rung's lines stand. Either way ``UNREADABLE_PARAGRAPH`` is
+    behind the mark. It changes nothing about the sandbox, which is the rung's.
 
     **A rung that needs no containment gets what it adds**, quietly, and what it
     still parks behind the mark.
@@ -4000,16 +3847,13 @@ def gate_notice(
     name = asked.value
     unstated = boundary_unstated(directory)
     rung_contains = requires_containment(asked)
-    recorded = contained is not False
-    if contained is None:
+    if unreadable:
         also = (UNREADABLE_PARAGRAPH, *also)
-    elif contained:
-        also = (RECORDED_PARAGRAPH, *also)
-    if not (rung_contains or recorded) or (unstated is None and not launches):
+    if not rung_contains or (unstated is None and not launches):
         dial = dial_text(asked, asked)
         return Notice(
-            dial.adds,
-            Tone.QUIET,
+            UNREADABLE_LINE if unreadable and not rung_contains else dial.adds,
+            Tone.WARN if unreadable and not rung_contains else Tone.QUIET,
             Help(_GATE_MARK, f"the {name} gate", (dial.adds, dial.parks, *also)),
         )
     if unstated is not None:
@@ -4017,10 +3861,6 @@ def gate_notice(
             NO_BOUNDARY,
             Tone.WARN,
             Help(_GATE_MARK, f"why {name} states no boundary", (unstated, *also)),
-        )
-    if not rung_contains:
-        return _recorded_gate_notice(
-            asked, directory, refusal, gate, layout, also, unreadable=contained is None
         )
     what = "the resume" if resuming else "launch"
     if refusal is not None:
@@ -4070,72 +3910,20 @@ def gate_notice(
     )
 
 
-def _recorded_gate_notice(
-    asked: Policy,
-    directory: LaunchDirectory,
-    refusal: str | None,
-    gate: VersionGate,
-    layout: Callable[[], GitLayout],
-    also: tuple[str, ...],
-    *,
-    unreadable: bool,
-) -> Notice:
-    """
-    ``gate_notice`` for a resume its record contains under a rung that does not
-    require containment, in the order ``resume_gate_hold`` asks: the directory,
-    then the CLI. Granted, it is the rung's own lines with what the sandbox
-    bounds; not the top rung's alarm, because this rung still parks what it
-    parks. ``unreadable`` is a file that cannot be read standing in for the
-    record, which the lines say instead of a request.
-    """
-    name = asked.value
-    if refusal is not None:
-        return Notice(
-            UNREADABLE_REFUSED_LINE if unreadable else RECORDED_REFUSED_LINE,
-            Tone.WARN,
-            Help(_GATE_MARK, "why this resume is held", (refusal, *also)),
-        )
-    if gate.refusal is not None:
-        return Notice(
-            RECORDED_CLI_LINE,
-            Tone.WARN,
-            Help(_GATE_MARK, "why this resume is held", (gate.refusal, *also)),
-        )
-    dial = dial_text(asked, asked)
-    bounded = contained_text(directory, layout())
-    return Notice(
-        UNREADABLE_LINE if unreadable else RECORDED_CONTAINED_LINE,
-        Tone.WARN,
-        Help(
-            _GATE_MARK,
-            f"the {name} gate, contained",
-            (
-                bounded.sandbox,
-                *(() if bounded.wider is None else (bounded.wider,)),
-                dial.adds,
-                dial.parks,
-                *(() if gate.answered else (_HOLD_LINE,)),
-                *also,
-            ),
-        ),
-    )
-
-
 def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | None) -> Notice:
     """
     ``gate_notice`` for this draft, and the one place the draw starts the read of
     the installed CLI's version.
 
     **Started from the draw and only for a contained launch the directory
-    allows** -- the top rung, or a picked session whose file records a contained
-    run, which ``resume_gate_hold`` would otherwise hold at "checking" -- so an
+    allows** -- the top rung, which ``resume_gate_hold`` would otherwise hold at
+    "checking" for a picked session -- so an
     uncontained launch never spawns the subprocess, and neither does one the
     directory already refused: that is not a contained launch, and reading the
     CLI's version for it would answer a question nothing asks. Both calls are
     no-ops once the read has landed.
     """
-    recorded = state._resume_recorded
-    needs = requires_containment(state.policy) or recorded is not False
+    needs = requires_containment(state.policy)
     directory = state.launch_directory()
     refusal = state.containment_refusal() if needs else None
     gate = state.version_gate
@@ -4150,7 +3938,7 @@ def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | No
         gate=gate,
         layout=state.git_layout,
         subagent_cap=subagent_cap,
-        contained=recorded,
+        unreadable=state.picker.picked is not None and state.picker.recorded_unreadable,
     )
 
 

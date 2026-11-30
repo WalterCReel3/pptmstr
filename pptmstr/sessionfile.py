@@ -146,16 +146,11 @@ class SessionFile:
     template: str | None = None
     brief: str | None = None
     policy: Policy | UnknownPolicy = UnknownPolicy()
-    # Whether the session's last run was contained. For display only: it does
-    # not decide whether a resume is (``contained_by_request`` does).
+    # Whether the session's last run was contained. For display only: a resume
+    # is contained exactly when its rung requires it (``launcher.resume_spec``).
+    # A ``contained_by_request`` key an earlier build wrote is not read, and is
+    # kept as any key this build does not know is (``update``).
     contained: bool = False
-    # Whether the run a request started was contained (``launchrequest.
-    # contained``, S19), which can be under a rung that does not itself require
-    # the sandbox. Set by that run and never cleared, and every resume of the
-    # session is contained when it is set (``launcher.recorded_contained``), so
-    # the requester's bound outlives the run. An operator's own contained run,
-    # AUTONOMOUS included, never sets it. A file without the key reads as False.
-    contained_by_request: bool = False
     subagent_cap: int | None = None
     # The reasoning effort the session was last launched asking for, or None for
     # the model's own default. A level this build does not define reads as None:
@@ -286,7 +281,6 @@ _FIELDS: dict[str, tuple[Callable[[object], Any], Any]] = {
     "brief": (_or_null(jsonfields.text), None),
     "policy": (_rung, UnknownPolicy()),
     "contained": (_flag, False),
-    "contained_by_request": (_flag, False),
     "subagent_cap": (_or_null(jsonfields.whole), None),
     "effort": (_or_null(_level), None),
     "from_request": (_flag, False),

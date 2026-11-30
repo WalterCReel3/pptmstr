@@ -19,10 +19,9 @@ any edit. A call without a seen instant is refused here, so a later change that
 lets the call through some other way -- a batch, an admitting rung, a release
 nobody saw -- still launches nothing and says why.
 
-**What a request may never get (S7, S19).** A rung above the requester's live
-rung without containment, less containment than the requester has, or grants:
-``spec_for`` builds ``grants=()`` and takes containment from the requester and
-the rung (``contained``), never from the arguments. Any rung may be asked for,
+**What a request may never get (S7, S19).** Grants, or a sandbox other than
+its rung's: ``spec_for`` builds ``grants=()`` and takes containment from the
+rung alone (``contained``), never from the arguments. Any rung may be asked for,
 ``AUTONOMOUS`` included; a requester running ``AUTONOMOUS`` may not ask. Each
 is checked against the arguments as released, so an operator's edit is held to
 them too. An argument this tool does not take is
@@ -698,7 +697,7 @@ def ceiling_refusal(requester: Requester, asked: Asked) -> str | None:
 
     The rung asked for is not refused, ``AUTONOMOUS`` included, whatever the
     requester's own (S19): the operator sees it on the row and approves it, and
-    one above the requester's is started contained (``contained``).
+    it is sandboxed exactly when the rung requires it (``contained``).
     """
     if requester.node[1] is not None:
         return (
@@ -720,19 +719,15 @@ def ceiling_refusal(requester: Requester, asked: Asked) -> str | None:
     return None
 
 
-def contained(requester: Requester, asked: Asked) -> bool:
+def contained(asked: Asked) -> bool:
     """
-    Whether the session a request starts is contained: always when its
-    requester is, whenever the rung asked for requires it, and whenever that
-    rung is above the requester's live one (S19). Never less than the requester
-    has, never more reach than the requester has without the sandbox bounding
-    it, and never an argument.
+    Whether the session a request starts is contained: exactly when the rung
+    asked for requires it (S19), as for every other launch. Neither the
+    requester's rung nor its containment enters into it -- a requested session
+    is approved by the operator on its row whatever its rung -- and it is never
+    an argument.
     """
-    return (
-        requester.contained
-        or requires_containment(asked.policy)
-        or rung(asked.policy) > rung(requester.policy)
-    )
+    return requires_containment(asked.policy)
 
 
 # What of a base commit's tree is read for ``project_hold``, as ``git ls-tree``
@@ -903,7 +898,7 @@ def spec_for(
         session_base=session_base,
         template=asked.template,
         brief=None,
-        containment=containment if contained(requester, asked) else None,
+        containment=containment if contained(asked) else None,
         policy=asked.policy,
         worktree=plan,
         effort=asked.effort,
