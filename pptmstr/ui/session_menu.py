@@ -329,6 +329,23 @@ LINK_UNRECORDED = Reason(
 _REVOKED_TO = tuple(Policy)[0]
 
 
+def pending_line(pending: Policy) -> str:
+    """What a card and HEALTH say of a restart pressed and not yet in the pool."""
+    return f"restarting under {pending.value}\u2026"
+
+
+def call_off_note(pending: Policy) -> str:
+    """
+    What the brake does to a session running at the lowest level with a
+    restart pending: calls it off (``app._restart_as``). Nothing restarts, so
+    nothing it is doing ends.
+    """
+    return (
+        f"Calls off the restart under {pending.value}. The session goes on under "
+        f"{_REVOKED_TO.value} as it is, and nothing it is doing ends."
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Facts:
     """
@@ -342,13 +359,16 @@ class Facts:
     ``contained`` is whether the running process was started with containment,
     as the driver's guard judges it (``session_details.is_contained``).
     ``wired`` is which of the menu's own levers ``Actions`` has a callable for
-    (``Actions.wired``).
+    (``Actions.wired``). ``pending`` is the level a restart of the session was
+    pressed for and has not yet reached the pool (``app._pending_restart``), or
+    None.
     """
 
     snap: Snapshot | None = None
     run_held: bool | None = None
     contained: bool | None = None
     wired: frozenset[Action] = frozenset()
+    pending: Policy | None = None
 
 
 # A menu nobody told anything.
@@ -528,7 +548,28 @@ def _gate(rec: AgentRecord, policy: Policy | None, facts: Facts, *, live: bool) 
     # ``contained`` is not read for a session that is not running: its next
     # process has not been started with anything yet.
     ends = restart_ends(rec, facts.snap) if live else None
+    # A restart in flight is said, and the rows stay measured from the level
+    # the process is running at, which is what each of them would restart.
+    # The lowest level's row is the brake whatever is pending: where the
+    # process already runs there, choosing it calls the pending restart off.
+    pending = facts.pending if live else None
+    off: str | None = None
+    if pending is not None:
+        out.append(Line(pending_line(pending)))
+        if pending is not _REVOKED_TO:
+            off = call_off_note(pending)
     for row in gate_menu.rows(here, facts.contained is True, live, adds=gate_adds, ends=ends):
+        if off is not None and row.kind is gate_menu.Kind.CURRENT and row.rung is _REVOKED_TO:
+            out.append(
+                Item(
+                    Action.SET_GATE,
+                    f"{_REVOKED_TO.value}  call off",
+                    grouped=True,
+                    rung=_REVOKED_TO,
+                    note=off,
+                )
+            )
+            continue
         out.append(_gate_entry(row, facts))
     if live and facts.contained is None:
         out.append(Line(CONTAINMENT_NOT_KNOWN))
@@ -1178,12 +1219,18 @@ def _move_gate(action: Action, rec: AgentRecord, rung: Policy, actions: Actions)
         actions.set_policy(rec.node_id, rung)
 
 
-def gate_ask_stands(ask: GateAsk, rec: AgentRecord | None) -> bool:
+def gate_ask_stands(ask: GateAsk, rec: AgentRecord | None, level: Policy | None = None) -> bool:
     """
     Whether a Gate row's question is still about a row its card offers: the
-    session is there, and is running or not as it was when the row was chosen.
+    session is there, and is running or not as it was when the row was chosen,
+    and a restart's question was measured from the level the session is at
+    now (``level``, the live reading). A restart that landed, or a narrowing,
+    while the question was up makes its sentence about another move, and
+    Enter would do something other than it says, so the question goes.
     """
-    return rec is not None and rec.state.is_terminal is not ask.live
+    if rec is None or rec.state.is_terminal is ask.live:
+        return False
+    return ask.now is None or ask.now is level
 
 
 def gate_ask_sentence(ask: GateAsk, rec: AgentRecord, snap: Snapshot) -> str:
@@ -1243,7 +1290,8 @@ class Wiring:
     a run under a node's session. ``contained`` is whether the session object
     behind a node was started with containment
     (``session_details.is_contained`` of its settings string), or None where no
-    session object is held.
+    session object is held. ``pending`` is the level a restart in flight is
+    going to (``app._pending_restart``).
     """
 
     state: MenuState
@@ -1252,6 +1300,7 @@ class Wiring:
     snap: Snapshot | None = None
     running: Callable[[NodeId], bool] | None = None
     contained: Callable[[NodeId], bool | None] | None = None
+    pending: Callable[[NodeId], Policy | None] | None = None
 
     def facts(self, node: NodeId) -> Facts:
         return Facts(
@@ -1259,6 +1308,7 @@ class Wiring:
             run_held=None if self.running is None else self.running(node),
             contained=None if self.contained is None else self.contained(node),
             wired=self.actions.wired,
+            pending=None if self.pending is None else self.pending(node),
         )
 
 
@@ -1440,7 +1490,12 @@ def whose_move_text(snap: Snapshot, move: WhoseMove, me: str) -> str:
     assert_never(move.owner)
 
 
-def draw_confirm(state: MenuState, snap: Snapshot, actions: Actions) -> None:
+def draw_confirm(
+    state: MenuState,
+    snap: Snapshot,
+    actions: Actions,
+    gate: Callable[[NodeId], Policy | None] | None = None,
+) -> None:
     """
     The second step of the three things a menu does not do at one keypress:
     closing a session that was mid-turn when it was asked, a Gate row that
@@ -1451,7 +1506,7 @@ def draw_confirm(state: MenuState, snap: Snapshot, actions: Actions) -> None:
     asked from a menu, and a modal is in front of every card.
     """
     _confirm_close(state, snap, actions)
-    _confirm_gate(state, snap, actions)
+    _confirm_gate(state, snap, actions, gate)
     _confirm_channel_close(state, snap, actions)
 
 
@@ -1593,7 +1648,12 @@ def gate_confirm_button(ask: GateAsk) -> str:
     return f"restart as {ask.rung.value}"
 
 
-def _confirm_gate(state: MenuState, snap: Snapshot, actions: Actions) -> None:
+def _confirm_gate(
+    state: MenuState,
+    snap: Snapshot,
+    actions: Actions,
+    gate: Callable[[NodeId], Policy | None] | None,
+) -> None:
     """
     The second step of a Gate row that ``asks``: a restart of a running
     session at a level other than the lowest.
@@ -1610,7 +1670,8 @@ def _confirm_gate(state: MenuState, snap: Snapshot, actions: Actions) -> None:
     if ask is None:
         return
     rec = snap.get(ask.node)
-    if rec is None or not gate_ask_stands(ask, rec):
+    level = None if gate is None else gate(ask.node)
+    if rec is None or not gate_ask_stands(ask, rec, level):
         if state.gating_frames and imgui.begin_popup_modal(GATE_TITLE)[0]:
             imgui.close_current_popup()
             imgui.end_popup()

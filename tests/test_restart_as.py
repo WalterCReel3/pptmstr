@@ -11,7 +11,8 @@ with a real pool and real ``AgentSession`` objects over a fake client.
 
 **What the store's root record is after the swap** is pinned at the end: the
 successor's announce replaces the record, and the transcript the card shows
-is the successor's, which does not carry the earlier run's text.
+is the one the earlier run wrote, carried into the successor
+(tests/test_restart_transcript.py).
 """
 
 from __future__ import annotations
@@ -458,9 +459,7 @@ def test_the_successor_is_held_behind_the_run_it_ends_and_the_card_is_the_succes
 
     What the store's root record is afterwards, read and pinned: the
     successor's announce rebuilds it with the successor's ``Transcript``,
-    which is a new object holding nothing of the earlier run's text. The card
-    shows an empty transcript after a mode change (the record's O4 is the
-    display that would say what happened).
+    which is the earlier run's, carried, so the card keeps its text.
     """
     script = _Script()
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", script)
@@ -523,8 +522,8 @@ def test_the_successor_is_held_behind_the_run_it_ends_and_the_card_is_the_succes
     announced = [
         i for i, it in enumerate(seen) if isinstance(it, AgentSpawned) and it.node_id == node
     ]
-    # Each run is announced more than once on its way up; what is held is that
-    # none of the successor's lands before the old run's end.
+    # One announce per run; what is held is that the successor's lands after
+    # the old run's end.
     before_end = [i for i in announced if i < ended]
     after_end = [i for i in announced if i > ended]
     assert before_end and after_end, "the successor is announced after the old run's end"
@@ -538,6 +537,5 @@ def test_the_successor_is_held_behind_the_run_it_ends_and_the_card_is_the_succes
     _frame(state)
     rec = state.store.snapshot().nodes[node]
     assert rec.policy is Policy.STRICT and rec.contained is False
-    assert rec.transcript is successor.transcript and rec.transcript is not earlier
-    assert "the earlier run's words" in earlier.text(), "the old object still has them"
-    assert "the earlier run's words" not in rec.transcript.text()
+    assert rec.transcript is successor.transcript and rec.transcript is earlier
+    assert "the earlier run's words" in rec.transcript.text()

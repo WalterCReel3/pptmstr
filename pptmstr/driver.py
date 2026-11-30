@@ -532,6 +532,23 @@ def restart_notice(
     )
 
 
+def restart_line(restart: Restart, policy: Policy) -> str:
+    """
+    The line a restarted session's run opens its transcript with
+    (``Transcript.append_restart``): the level it continues under and the one it
+    left. For the operator reading the card, not for the session -- the notice
+    is what the session is told.
+    """
+    ladder = tuple(Policy)
+    if ladder.index(policy) < ladder.index(restart.was):
+        how = f" (narrowed from {restart.was.value})"
+    elif ladder.index(policy) > ladder.index(restart.was):
+        how = f" (widened from {restart.was.value})"
+    else:
+        how = ""
+    return f"\n--- restarted under {policy.value}{how} ---\n"
+
+
 def _arrangement(policy: Policy, contained: bool, region: str | None = None) -> str:
     """A rung and its containment as one short phrase, for the notice's first line."""
     if not contained:
@@ -1532,6 +1549,7 @@ class AgentSession:
         effort: Effort | None = None,
         grants: Sequence[Grant] = (),
         link_log: LinkLog | None | _NotWired = NOT_WIRED,
+        transcript: Transcript | None = None,
     ) -> None:
         self.bridge = bridge
         self.task = task
@@ -1644,7 +1662,13 @@ class AgentSession:
         # started and what lets `run` settle it before ending.
         self._tagged = False
         self._tag_task: asyncio.Task[None] | None = None
-        self.transcript = Transcript()
+        # A new one, or, for a ``Restart``, the one the session it replaces
+        # wrote: the card is the same conversation, and a mode change must not
+        # blank what the operator was reading (``app._carried_transcript``).
+        # Not written to here: ``run`` marks where this run begins, once the
+        # pool has let it start behind the run it replaces, so nothing that run
+        # writes as it ends lands on this run's side of the line.
+        self.transcript = Transcript() if transcript is None else transcript
         # The catalog's default and not a literal of its own, so a launch that names no
         # model gets the same one here as from the launcher and the command line.
         self.model = model or DEFAULT_MODEL
@@ -3856,7 +3880,15 @@ class AgentSession:
 
         The loop therefore runs until the session is closed, which cancels this task.
         """
-        self.announce()
+        # Once per run. The pool announces a session when it takes it
+        # (``SessionPool._admit``), and a second ``AgentSpawned`` would rebuild
+        # the root's record whole -- after what the launcher put on it behind
+        # the first (grants armed, the session settled, links) -- and call
+        # ``on_announced`` again. A session run with no pool is announced here.
+        if not self.announced:
+            self.announce()
+        if isinstance(self.message, Restart):
+            self.transcript.append_restart(restart_line(self.message, self.policy))
         translator = Translator(self.node_id, self.transcript)
         # Held across the whole body, not just the loop, because the cancellation
         # arm has to know about it too.

@@ -225,6 +225,28 @@ LaunchOutcome = LaunchStarted | LaunchRefused | LaunchHeldOnChanges
 
 
 @dataclass(frozen=True, slots=True)
+class _Superseded(LaunchRefused):
+    """
+    A restart a later mode change of the same session replaced before it
+    reached the pool. Its ``reason`` is the whole sentence: the words a refused
+    restart is said under (``_InFlight.restarted``) say what its gate is now,
+    which the later press may have moved.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingRestart:
+    """
+    A restart pressed and not yet in the pool: the press it was (its place in
+    ``AppState.restart_counts``) and the level it goes to. What a session's gate
+    is measured from while it is in flight (``_asked_level``).
+    """
+
+    count: int
+    level: Policy
+
+
+@dataclass(frozen=True, slots=True)
 class _InFlight:
     """
     A launch whose outcome has not been read yet: the future ``Bridge.submit``
@@ -245,6 +267,9 @@ class _InFlight:
     origin: str
     resumed: tuple[str, resume_form.Draft] | None = None
     restarted: str | None = None
+    # The session id and press a restart is (``_PendingRestart.count``), so
+    # reading its outcome can say it is no longer pending.
+    press: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1221,6 +1246,19 @@ class AppState:
     # other thread's move and its queueing, or the file keeps the older rung.
     # Nothing blocks with it held: a queueing performs no IO.
     gate_writes: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Per session id, how many mode changes the operator has pressed
+    # (``_restart_as``), and the restart still on its way to the pool, if any
+    # (``_PendingRestart``). A restart reaches ``SessionPool.submit`` only if
+    # no later press has moved the count, so the last press is the one in
+    # force and not the last submit. Both are read and written only with
+    # ``restart_lock`` held: by the draw thread at a press, and by the loop
+    # across the check and the submit, which it does with no await between,
+    # so a press lands wholly before a submit or wholly after it. The draw
+    # thread also reads ``pending_restarts`` alone, one entry, for display.
+    # Nothing blocks with the lock held: a submit and a press perform no IO.
+    restart_counts: dict[str, int] = field(default_factory=dict)
+    pending_restarts: dict[str, _PendingRestart] = field(default_factory=dict)
+    restart_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
 # Why no board is recorded in a process that has no writer, for the board pane:
@@ -3853,9 +3891,14 @@ def _launch(
     origin: str = "launch",
     resumed: tuple[str, resume_form.Draft] | None = None,
     restarted: str | None = None,
+    press: tuple[str, int] | None = None,
 ) -> None:
     """
     Start a session. Safe from the UI thread; the pool is touched on the loop.
+
+    ``press`` is a restart's session id and its place among that session's
+    mode changes (``_restart_as``): the pool is handed it only if no later
+    press has been made by then (``_start_launch``).
 
     The future is kept, and ``_reap_launches`` tells the launcher if no session
     started. ``draft`` is what the launcher modal was showing when it was pressed, so
@@ -3891,7 +3934,7 @@ def _launch(
         LOG.error("app", f"a {origin} in {spec.cwd} had no session pool to start in")
         decided: concurrent.futures.Future[LaunchOutcome] = concurrent.futures.Future()
         decided.set_result(LaunchRefused("there is no session pool to start it in"))
-        state.launches.append(_InFlight(decided, draft, origin, resumed, restarted))
+        state.launches.append(_InFlight(decided, draft, origin, resumed, restarted, press))
         return
     if not spec.model:
         # A record recalled from a file that names no model. The launch is worth
@@ -3913,19 +3956,28 @@ def _launch(
         LOG.warn("app", f"a {origin} in {spec.cwd} was refused: {missing}")
         unrun: concurrent.futures.Future[LaunchOutcome] = concurrent.futures.Future()
         unrun.set_result(LaunchRefused(missing))
-        state.launches.append(_InFlight(unrun, draft, origin, resumed, restarted))
+        state.launches.append(_InFlight(unrun, draft, origin, resumed, restarted, press))
         return
     shape = named or templates.SOLO
 
     state.launches.append(
         _InFlight(
-            state.bridge.submit(_go(state, spec, shape, origin)), draft, origin, resumed, restarted
+            state.bridge.submit(_go(state, spec, shape, origin, press)),
+            draft,
+            origin,
+            resumed,
+            restarted,
+            press,
         )
     )
 
 
 async def _go(
-    state: AppState, spec: LaunchSpec, shape: templates.WorkTemplate, origin: str
+    state: AppState,
+    spec: LaunchSpec,
+    shape: templates.WorkTemplate,
+    origin: str,
+    press: tuple[str, int] | None = None,
 ) -> LaunchOutcome:
     """
     Every way this ends without a session is a ``LaunchRefused``, an unexpected
@@ -3933,7 +3985,7 @@ async def _go(
     future nobody is obliged to inspect is a launch that vanished.
     """
     try:
-        return await _start_launch(state, spec, shape, origin)
+        return await _start_launch(state, spec, shape, origin, press)
     except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
         reason = f"{type(exc).__name__}: {exc}"
         LOG.error("app", f"a {origin} in {spec.cwd} failed before it started: {reason}")
@@ -3944,8 +3996,34 @@ async def _go(
         return LaunchRefused(reason)
 
 
+def _carried_transcript(state: AppState, spec: LaunchSpec) -> Transcript | None:
+    """
+    The transcript a restart's session continues, or None for a new one.
+
+    Only a ``Restart``: a mode change ends a process the operator was reading
+    and starts its successor on the same card, and a new transcript there
+    blanks the card at the brake, the press it matters most for. The
+    successor's announce points the record at the transcript it holds, so
+    holding this one keeps the text. A resume with the operator's message
+    (the resume form, New Task) is built with a new one as it always was.
+
+    Read on the loop, where the pool is written, from whatever session the
+    pool holds under the id: the run being replaced, or a successor already
+    held behind it, which holds the same transcript.
+    """
+    pool = state.pool
+    if not isinstance(spec.message, Restart) or spec.resume is None or pool is None:
+        return None
+    before = pool.session_for((spec.resume, None))
+    return None if before is None else before.transcript
+
+
 async def _start_launch(
-    state: AppState, spec: LaunchSpec, shape: templates.WorkTemplate, origin: str
+    state: AppState,
+    spec: LaunchSpec,
+    shape: templates.WorkTemplate,
+    origin: str,
+    press: tuple[str, int] | None = None,
 ) -> LaunchOutcome:
     pool = state.pool
     if spec.containment is not None:
@@ -4101,6 +4179,7 @@ async def _start_launch(
         # What ``send_to_peer`` tells the agent of where a message is kept:
         # the window's channel writer, or None where nothing records a link.
         link_log=state.channel_writer,
+        transcript=_carried_transcript(state, spec),
     )
     # The links New Task asked for, built now that the session has its id
     # and before anything is written for it: a shell refusal here -- New Task
@@ -4172,7 +4251,19 @@ async def _start_launch(
             requester=session.session_id,
             live=functools.partial(_requester_now, session),
         )
-    if pool is None or not pool.submit(session):
+    # A restart a later mode change has replaced stops here, and the check and
+    # the submit are one step under ``restart_lock`` with no await between:
+    # ``submit`` retires whatever is under the id, so a stale restart handed
+    # to it would end the run the operator's later press started (``_restart_as``).
+    with state.restart_lock:
+        if press is not None and state.restart_counts.get(press[0]) != press[1]:
+            LOG.info("app", f"{press[0]}: a restart under {spec.policy.value} was superseded")
+            return _Superseded(
+                f"the restart under {spec.policy.value} was called off: "
+                "a later mode change superseded it"
+            )
+        taken = pool is not None and pool.submit(session)
+    if not taken:
         # The version read above is awaited, so a launch pressed before the
         # window closed can arrive here after the pool has begun shutting down.
         LOG.warn("app", f"that {origin} in {spec.cwd} started nothing: the pool is shut")
@@ -5112,6 +5203,8 @@ def _reap_launches(state: AppState) -> None:
         if not entry.future.done():
             continue
         state.launches.remove(entry)
+        if entry.press is not None:
+            _press_settled(state, entry.press)
         ended = _launch_ended(entry.future)
         match ended:
             case None:
@@ -5122,6 +5215,9 @@ def _reap_launches(state: AppState) -> None:
                 accept = True
             case _:
                 assert_never(ended)
+        if isinstance(ended, _Superseded):
+            _not_done(state, reason)
+            continue
         if entry.restarted is not None:
             _not_done(state, f"{entry.restarted}: {reason}")
             continue
@@ -5372,33 +5468,66 @@ def _restart_as(state: AppState, node: NodeId, level: Policy) -> None:
     check a launch passes, and ``SessionPool.submit`` holds the successor
     unannounced behind the run it ends.
 
+    **The last press is the one in force.** Each press is counted
+    (``AppState.restart_counts``), and a restart reaches the pool only if no
+    later press has been made by then (``_start_launch``). A move is measured
+    from the level last asked for (``_asked_level``): the pending restart's
+    while one is in flight, the session's otherwise. So a press to the level
+    the session is running at, made while a restart elsewhere is pending, calls
+    that restart off and restarts nothing -- the brake on a session widened
+    from the lowest level is that -- and a press to the pending level again
+    asks for nothing new. A press this refuses outright (no session, no
+    directory) is no mode change and supersedes nothing.
+
     **Only a session with a run is restarted.** The pool keeps the object of a
     session whose run ended by itself, and a restart of that would resume a
     session nobody asked to resume. Its object's gate is moved as it always
     was and its file is not written (``_note_gate``); the resume form is how
     it runs again.
 
-    A move to the level the session holds already does nothing.
+    Run with ``restart_lock`` held throughout, so the session read here is the
+    one the pool holds after any submit the loop has made, and no submit lands
+    between that read and the count it is measured against.
     """
+    with state.restart_lock:
+        _restart_locked(state, node, level)
+
+
+def _restart_locked(state: AppState, node: NodeId, level: Policy) -> None:
+    """``_restart_as`` with ``restart_lock`` held."""
     pool = state.pool
     session = None if pool is None else pool.session_for(node)
     if pool is None or session is None:
         _not_done(state, f"the gate was not moved to {level.value}: {session_menu.NOT_HELD}")
         return
+    sid = node[0]
     before = session.policy
-    if level is before:
+    pending = state.pending_restarts.get(sid)
+    if level is (before if pending is None else pending.level):
         return
     if not pool.has_run(node):
+        _supersede(state, sid)
         _move_unrun(state, node, session, level)
         return
     running = _running_of(session)
     narrowing = tuple(Policy).index(level) < tuple(Policy).index(before)
-    if not narrowing and requires_containment(level):
+    if not narrowing and level is not before and requires_containment(level):
         refusal = launcher.refusal_for(session.cwd or ".", named="this session's directory")
         if refusal is not None:
             LOG.warn("app", f"{node[0]} was not moved to {level.value}: {refusal}")
             _not_done(state, f"the gate was not moved to {level.value}: {refusal}")
             return
+    press = _supersede(state, sid)
+    if level is before:
+        # Only a pending restart makes this a move at all (above): calling it
+        # off is the whole of it, and the process has not left this level.
+        assert pending is not None
+        LOG.info(
+            "app",
+            f"{sid}: the restart under {pending.level.value} is called off; "
+            f"it stays at {before.value}",
+        )
+        return
     if narrowing:
         with state.gate_writes:
             session.set_policy(level)
@@ -5413,7 +5542,48 @@ def _restart_as(state: AppState, node: NodeId, level: Policy) -> None:
         running, level, recorded_from_request=launcher.recorded_from_request(running.session_id)
     )
     LOG.info("app", f"{node[0]}: restarting from {before.value} under {level.value}")
-    _launch(state, spec, origin="restart", restarted=_not_restarted(level, narrowing))
+    state.pending_restarts[sid] = _PendingRestart(press, level)
+    _launch(
+        state,
+        spec,
+        origin="restart",
+        restarted=_not_restarted(level, narrowing),
+        press=(sid, press),
+    )
+
+
+def _supersede(state: AppState, session_id: str) -> int:
+    """
+    Count a mode change of ``session_id``: every restart of it still on its
+    way to the pool is superseded, and none is pending. Returns this press's
+    count. With ``restart_lock`` held.
+    """
+    count = state.restart_counts.get(session_id, 0) + 1
+    state.restart_counts[session_id] = count
+    state.pending_restarts.pop(session_id, None)
+    return count
+
+
+def _press_settled(state: AppState, press: tuple[str, int]) -> None:
+    """
+    A restart's outcome has been read: it is in the pool or refused, and not
+    pending, unless a later press has replaced it as the pending one.
+    """
+    session_id, count = press
+    with state.restart_lock:
+        pending = state.pending_restarts.get(session_id)
+        if pending is not None and pending.count == count:
+            del state.pending_restarts[session_id]
+
+
+def _pending_restart(state: AppState, node: NodeId) -> Policy | None:
+    """
+    The level a restart of ``node``'s session pressed and not yet read back
+    is going to, or None: what HEALTH and the card show as "restarting under"
+    and measure their gate rows from. One dict read on the draw thread.
+    """
+    pending = state.pending_restarts.get(node[0])
+    return None if pending is None else pending.level
 
 
 def _not_restarted(level: Policy, narrowing: bool) -> str:
@@ -5889,13 +6059,14 @@ def _close_channel_pressed(state: AppState, channel_id: str) -> None:
 
 def _card_wiring(state: AppState) -> session_menu.Wiring:
     """
-    What the fleet pane draws card menus with: the actions, and the three
+    What the fleet pane draws card menus with: the actions, and the four
     things a menu asks that no record says.
 
     ``running`` is the pool's answer to "is a run attached to this session"
     (``SessionPool.has_run``), which is the shell's half of whether a card may
     leave the fleet and of what Close does to a failed one. With no pool there
     is no run. ``contained`` is ``_held``'s, the driver guard's notion.
+    ``pending`` is a restart in flight (``_pending_restart``).
     """
     pool = state.pool
 
@@ -5910,6 +6081,7 @@ def _card_wiring(state: AppState) -> session_menu.Wiring:
         snap=state.frame_snap,
         running=lambda node: pool is not None and pool.has_run(node),
         contained=contained,
+        pending=lambda node: _pending_restart(state, node),
     )
 
 
@@ -5955,7 +6127,7 @@ def _draw_card_overlays(state: AppState) -> None:
     if snap is None:
         return
     cards = state.cards
-    session_menu.draw_confirm(cards, snap, _card_actions(state))
+    session_menu.draw_confirm(cards, snap, _card_actions(state), lambda n: _policy_of(state, n))
     link_form.draw(
         state.link,
         snap,
@@ -6926,6 +7098,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
             state.frame_now,
             _policy_of(state, node),
             now_wall=state.frame_wall,
+            pending=None if node is None else _pending_restart(state, node),
         )
 
     return {

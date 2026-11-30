@@ -400,6 +400,32 @@ class Transcript:
             if self._queued:
                 self._open_turn_locked(at, self._queued.pop(0))
 
+    def append_restart(self, text: str) -> None:
+        """
+        Mark where a restarted session's run begins in the transcript it was
+        handed by the run it replaced (``app._carried_transcript``): end that
+        run's turn here, forget the prompts still queued behind it, and write
+        ``text`` as a line of its own.
+
+        The turn is ended because the process answering it is gone, and the
+        successor's own opening (its notice, a prompt kind) has to open a turn
+        of its own rather than queue behind one nothing will end. The queued
+        prompts go for the same reason: they were written to a process that
+        never answered them, and the successor is not sent them.
+
+        Written as ``COMPACTION``, the kind already drawn as a discontinuity in
+        the session (a warning-coloured line pptmstr wrote, not the agent),
+        rather than a kind of its own every renderer would have to learn.
+        """
+        data = _encoded(text)
+        with self._lock:
+            if self._turn_ends and self._turn_ends[-1] is None:
+                self._turn_ends[-1] = len(self._buf)
+            self._queued.clear()
+            self._close_open_locked()
+            self._append_locked(SegmentKind.COMPACTION, data, ())
+            self._close_open_locked()
+
     def close_segment(self) -> None:
         """Close the open segment so the next append starts a new one."""
         with self._lock:

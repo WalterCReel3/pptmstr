@@ -5895,7 +5895,7 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     ]
     # And the menu's New Task, for the fleet's own line (tests/test_fleet_empty.py).
     assert all(callable(kw["new_task"]) for kw in handed["rail"])
-    assert handed["health"] == [{"now_wall": 2.0}]
+    assert handed["health"] == [{"now_wall": 2.0, "pending": None}]
     assert [a[3] for a in handed["transcript"]] == ["/projects/key/s-closed.jsonl"] * 2  # type: ignore[index]
     assert "state.frame_wall = time.time()" in inspect.getsource(app.begin_frame)
     state.fleet_writer.close()

@@ -106,7 +106,10 @@ NO_MODEL = "its session file records no model, so there is nothing to fork it on
 
 
 def narrow_note(
-    policy: Policy | None, root: AgentRecord | None = None, snap: Snapshot | None = None
+    policy: Policy | None,
+    root: AgentRecord | None = None,
+    snap: Snapshot | None = None,
+    pending: Policy | None = None,
 ) -> str | None:
     """
     What "narrow to strict" does to a session answering with ``policy``, or None
@@ -120,10 +123,18 @@ def narrow_note(
     (``AgentRecord.contained``), and with ``snap`` for what the restart would
     end (``session_menu.restart_ends``); without them the note names what it
     may end without counting it.
+
+    ``pending`` is the level a restart in flight is going to. On a session
+    running at the lowest level the button is still drawn while one is, and
+    calls it off (``session_menu.call_off_note``), as the card's row does.
     """
     lowest = tuple(Policy)[0]
-    if policy is None or policy is lowest:
+    if policy is None:
         return None
+    if policy is lowest:
+        if pending is None or pending is lowest:
+            return None
+        return session_menu.call_off_note(pending)
     contained = root is not None and root.contained is True
     ends = None if root is None else session_menu.restart_ends(root, snap)
     return next(
@@ -131,6 +142,15 @@ def narrow_note(
         for row in gate_menu.rows(policy, contained, True, adds=gate_adds, ends=ends)
         if row.rung is lowest
     )
+
+
+def brake_drawn(policy: Policy | None, pending: Policy | None) -> bool:
+    """
+    Whether "narrow to strict" is drawn: a session is held, and it runs above
+    the lowest level or has a restart pending that the brake would call off.
+    """
+    lowest = tuple(Policy)[0]
+    return policy is not None and (policy is not lowest or pending not in (None, lowest))
 
 
 def fork_refusal(root: AgentRecord) -> str | None:
@@ -488,9 +508,15 @@ def draw(
     now: float,
     policy: Policy | None = None,
     now_wall: float | None = None,
+    pending: Policy | None = None,
 ) -> None:
     """
     Health for the session under the cursor. Never independently selectable.
+
+    ``pending`` is the level a restart pressed and not yet in the pool is going
+    to (``app._pending_restart``), or None. It is said under the gate line, and
+    the brake stays drawn while it is: a widen from the lowest level is still
+    in flight, and pressing it calls that off.
 
     ``policy`` is the live reading taken from the session this frame, or None when
     no session is holding this node any more. It is a parameter rather than
@@ -544,6 +570,8 @@ def draw(
             _small()
             imgui.text_colored(P.warn.vec4, f"adds {', '.join(adds)} - everything else parks")
             _normal()
+    if pending is not None and policy is not None:
+        imgui.text_colored(P.warn.vec4, session_menu.pending_line(pending))
     imgui.spacing()
 
     # -- health, then money. Adjacent, never combined.
@@ -617,16 +645,17 @@ def draw(
         # here, and continuing it is worse than restarting it.
         actions.fork(LaunchSpec.from_record(root))
 
-    if policy is not None and policy is not Policy.STRICT:
-        # Only while there is something to narrow. Absent rather than disabled: a
-        # greyed control reads as a lever this session has lost, and under STRICT
-        # there is simply nothing for it to do.
+    if brake_drawn(policy, pending):
+        # Only while there is something to narrow or call off. Absent rather
+        # than disabled: a greyed control reads as a lever this session has
+        # lost, and under STRICT with nothing pending there is simply nothing
+        # for it to do.
         imgui.same_line()
         if imgui.button("narrow to strict"):
             actions.revoke_policy(session)
 
     _small()
-    note = narrow_note(policy, root, snap)
+    note = narrow_note(policy, root, snap, pending)
     if note is not None:
         imgui.push_text_wrap_pos(0.0)
         imgui.text_colored(P.text_dim.vec4, note)

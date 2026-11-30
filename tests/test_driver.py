@@ -5727,7 +5727,7 @@ def test_a_resume_is_sent_its_message_once_and_keeps_the_title_it_had(monkeypatc
     renames the session after the message. The session is built as the resume
     form's spec builds it: the session's own task, and the typed text beside it.
     What the client hears is the text and only the text; what the store is told,
-    by the pool's announce and by the run's own, is the task.
+    by the pool's announce, is the task, and the run does not announce it again.
     """
     bridge = Bridge()
     session = AgentSession(
@@ -5738,9 +5738,8 @@ def test_a_resume_is_sent_its_message_once_and_keeps_the_title_it_had(monkeypatc
     heard = _run_hearing(session, [_init("sess-old"), result(session_id="sess-old")], monkeypatch)
 
     assert heard == ["ok, carry on with step 3"]
-    announced = _announced(bridge)
-    assert len(announced) == 2
-    assert {spawn.task for spawn in announced} == {"build the parser"}
+    (announced,) = _announced(bridge)
+    assert announced.task == "build the parser"
     said = "".join(
         session.transcript.read(seg.start, seg.end) for seg in session.transcript.segments()
     )
