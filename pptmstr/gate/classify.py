@@ -13,9 +13,12 @@ there.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, assert_never
 
+from ..model import written_path
 from ..plugins import SKILLS as _SHIPPED_SKILLS
 from ..shellscan import is_read_only
 from .policy import Disposition, Policy
@@ -38,6 +41,110 @@ from .tools import (
     _dry_run,
     _reviewed_by_arguments,
 )
+
+
+def _cli_exempt(rest: Sequence[str]) -> bool:
+    """
+    Whether the path below one ``.claude`` component, as ``rest``, is one of the
+    exceptions the CLI documents to its protected ``.claude`` directory
+    (https://code.claude.com/docs/en/permission-modes, "Protected paths"): a file
+    in one of its own git worktrees under ``worktrees/``, Markdown in a sub-agent
+    memory directory (``agent-memory*/``) or in auto memory
+    (``projects/<slug>/memory/``), a plan under ``plans/``, and a background
+    session's scratch under ``jobs/<id>/tmp/``.
+
+    The last three are documented for ``~/.claude`` and are exempted under any
+    ``.claude``. That errs toward leaving a write to the CLI, which is the
+    behaviour without this arm, never toward refusing one the CLI would run.
+    """
+    if not rest:
+        return False
+    head, markdown = rest[0], rest[-1].lower().endswith(".md")
+    if head == "worktrees":
+        return len(rest) >= 3
+    if head.startswith("agent-memory"):
+        return len(rest) >= 2 and markdown
+    if head == "projects":
+        return len(rest) >= 4 and rest[2] == "memory" and markdown
+    if head == "plans":
+        return len(rest) >= 2
+    if head == "jobs":
+        return len(rest) >= 4 and rest[2] == "tmp"
+    return False
+
+
+def _protected_parts(parts: Sequence[str]) -> bool:
+    """
+    Whether a path, as its components below the session's directory, runs
+    through a ``.claude`` directory the CLI protects: any ``.claude`` component
+    whose remainder ``_cli_exempt`` does not exempt. Every component is asked, so
+    a ``.claude`` inside an exempt worktree is still protected.
+    """
+    return any(
+        part == ".claude" and not _cli_exempt(parts[i + 1 :]) for i, part in enumerate(parts)
+    )
+
+
+def _below(place: Path, base: Path) -> tuple[str, ...] | None:
+    """``place``'s components below ``base``, or None when it is not below it."""
+    try:
+        return place.relative_to(base).parts
+    except ValueError:
+        return None
+
+
+def claude_dir_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this write into a ``.claude`` directory under ``cwd`` is refused here,
+    or None when it names none.
+
+    Every session runs with ``permission_mode="dontAsk"`` (``driver``), and in
+    that mode the CLI denies an agent's write to its protected paths whatever a
+    ``PreToolUse`` hook answers (the "Protected paths" table of
+    https://code.claude.com/docs/en/permission-modes; measured once for ``Write``
+    to ``.claude/settings.local.json``, ``driver.AgentSession._write_region``).
+    Its refusal names only "don't ask mode", so an agent reads it as something to
+    retry or route around; parking it would ask the operator to approve a write
+    that cannot land. So ``classify`` refuses it first, on every rung, and says
+    which layer would refuse it and who can make the change.
+
+    The four write tools only, and only a target below ``cwd``: one outside it is
+    the write bound's (``driver._escapes_write_region``) on an unattended rung
+    and the operator's on an attended one. The target is asked as spelled and as
+    it resolves, so a link into a ``.claude`` directory is refused too.
+    ``_cli_exempt`` keeps the CLI's own exceptions, and Markdown in a sub-agent's
+    memory goes on to ``driver._writes_memory`` for an unattended session.
+
+    The other protected paths the CLI lists (``.git``, ``.mcp.json``,
+    ``.vscode`` and the rest) are not refused here: the same reasoning would
+    apply, and nothing has asked for it.
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+        named = Path(raw).expanduser()
+        spelled = Path(os.path.abspath(base / named))
+        resolved_base = base.resolve()
+        resolved = (base / named).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for place, root in ((spelled, base), (resolved, resolved_base)):
+        parts = _below(place, root)
+        if parts is not None and _protected_parts(parts):
+            return (
+                f"protected path: {tool_name} names {raw}, which is under a .claude "
+                f"directory of this session's ({base}). Claude Code refuses every agent "
+                f"write there in the permission mode pptmstr runs each session in "
+                f"(dontAsk), whatever this gate or an operator answers, so the call is "
+                f"refused here before it reaches the CLI. The operator edits this file, "
+                f"outside the session: say what it should hold and why to whoever "
+                f"started you, and carry on with the rest of the work."
+            )
+    return None
 
 
 def _shipped_skill(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
@@ -153,8 +260,9 @@ def classify(
     (``SESSION_REQUEST_TOOL``) are the only ways to reach ``REQUIRE_APPROVAL``,
     and a read or write of a link's conversation by path (the ``channels_read``
     and ``channels_written`` arms below), a write to the operator's settings,
-    session list or team templates (``settings_written``) and a write to a
-    session's grants file (``grants_written``) are the only ways to reach
+    session list or team templates (``settings_written``), a write to a
+    session's grants file (``grants_written``) and a write into a protected
+    ``.claude`` directory (``claude_dir_written``) are the only ways to reach
     ``DENY``; every other call auto-approves.
 
     **No rung admits a read of another session's records.** ``records_read`` is
@@ -183,9 +291,12 @@ def classify(
     because pptmstr reads each as what the operator chose. A write tool whose
     target is any session's grants file (``grants_written``) is ``DENY`` beside
     those, because that file says what a session may run without asking, and a
-    session that wrote it would be granting itself. These are the four arms that
-    answer ``DENY``, and the three write arms come before ``records_written``'s
-    park, which would otherwise take the grants file as one more record.
+    session that wrote it would be granting itself. A write tool whose target is
+    under a ``.claude`` directory in ``cwd`` (``claude_dir_written``) is ``DENY``
+    after those, because the CLI refuses it in ``dontAsk`` whatever this answers.
+    These are the five arms that answer ``DENY``, and the four write arms come
+    before ``records_written``'s park, which would otherwise take the grants file
+    as one more record.
 
     **No rung admits a write into any session's records, the caller's own
     included.** ``records_written`` is asked of the four write tools ahead of
@@ -199,6 +310,8 @@ def classify(
     if settings_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
     if grants_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if claude_dir_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
     if records_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.REQUIRE_APPROVAL

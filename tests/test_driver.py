@@ -5033,18 +5033,19 @@ def test_an_uncontained_session_built_at_the_top_rung_narrows_to_the_one_below()
 
 @pytest.mark.parametrize(
     "rel",
-    [".git/hooks/pre-commit", ".git/config", ".claude/settings.local.json", ".mcp.json"],
+    [".git/hooks/pre-commit", ".git/config", ".mcp.json"],
 )
 def test_the_gate_allows_a_write_to_a_path_under_cwd_that_the_sandbox_protects(
     tmp_path: Path, rel: str
 ) -> None:
     """
     States what the gate does, not what it should do. Its one test of a target is
-    whether it lies inside the session's directory, and these four do: git's hooks
-    and config, the CLI's own project settings, and the project's MCP server list.
-    They are the paths `planning/2026-09-03` §8 lists as the sandbox's protected
-    ones, so under the top rung the gate's region is not contained in the region
-    `Bash` is held to.
+    whether it lies inside the session's directory, and these three do: git's hooks
+    and config, and the project's MCP server list. With ``.claude/**`` they are the
+    paths `planning/2026-09-03` §8 lists as the sandbox's protected ones, so under
+    the top rung the gate's region is not contained in the region `Bash` is held
+    to. ``.claude`` is the one the gate carves out
+    (tests/test_claude_dir_refusal.py).
 
     Whether the CLI's own `Write` refuses any of them after the gate has allowed
     is unmeasured, so an allow here is the gate's answer and is not evidence that

@@ -78,6 +78,7 @@ from ..model import (
     PeerMailHeld,
     PeerQuestionUnanswered,
     PendingApproval,
+    ProjectRules,
     QuestionPending,
     RequestedWorktree,
     RequestHeld,
@@ -1596,7 +1597,8 @@ def request_said(
 
     The rung it runs under and whether it is sandboxed (``runs_said``), second,
     for the operator's kept edit ``draft`` when there is one, since that is
-    what approve sends.
+    what approve sends. Then what its committed project settings will deny
+    (``project_rules_said``), so the approve is not where it is learned.
 
     The placed path and the base commit, pinned at park, so a commit the
     requester makes while it waits does not change what is approved; the main
@@ -1675,6 +1677,16 @@ def request_said(
             "when it parked",
         )
     )
+    rules = (
+        project_rules_said(resolved.project_rules)
+        if isinstance(resolved, RequestedWorktree)
+        else [
+            (
+                WARN,
+                "what its committed project settings will deny was not read when it parked",
+            )
+        ]
+    )
     return [
         (
             WARN,
@@ -1682,6 +1694,7 @@ def request_said(
             f"{visible(resolved.run_in)}",
         ),
         runs,
+        *rules,
         (PANE, f"worktree: {visible(resolved.path)}"),
         (
             PANE,
@@ -1700,6 +1713,69 @@ def request_said(
             "hold the launch then",
         ),
     ]
+
+
+# Why an ask rule is a denial here, and what does and does not let a call through.
+# The user's own settings load too and are not read by the row, so it says so.
+_DENY_RULES_WHY = (
+    "Every pptmstr session runs in the CLI's don't-ask mode, so an ask rule refuses "
+    "and nobody is asked, and neither the gate nor an approval overrides either kind; "
+    "only a commit that removes the rule lets those calls through. Rules in your own "
+    "user settings apply too and are not listed here"
+)
+
+
+def project_rules_said(rules: ProjectRules) -> list[tuple[str, str]]:
+    """
+    What a requested session's committed project settings will deny, as (who,
+    text) in ``write_request_said``'s terms: each ask and deny rule with the file
+    it is in, why an ask rule is a denial under ``dontAsk`` and what lets a call
+    through; the other ``permissions`` keys, unread and so the operator's to
+    judge; and what in a file could not be read as rules. One line that the
+    settings carry none when they carry none, so a row that lists nothing has
+    still said it looked. Rules and keys are the requester's text, drawn through
+    ``visible``.
+    """
+    listed = [
+        f"{visible(rule)} ({kind}, {visible(path)})"
+        for kind, entries in (("ask", rules.ask), ("deny", rules.deny))
+        for path, rule in entries
+    ]
+    said: list[tuple[str, str]] = []
+    if listed:
+        said.append(
+            (
+                WARN,
+                f"this session's project settings will deny: {'; '.join(listed)}. "
+                f"{_DENY_RULES_WHY}",
+            )
+        )
+    else:
+        said.append(
+            (
+                PANE,
+                "its committed project settings carry no ask or deny rules; rules in "
+                "your own user settings apply too and are not listed here",
+            )
+        )
+    if rules.other:
+        keys = ", ".join(f"{visible(key)} ({visible(path)})" for path, key in rules.other)
+        said.append(
+            (
+                WARN,
+                f"its project settings also set permissions keys this row does not "
+                f"read, yours to judge: {keys}",
+            )
+        )
+    for path, what in rules.unread:
+        said.append(
+            (
+                WARN,
+                f"{visible(path)}: {visible(what)}, so what the CLI denies by it is not "
+                "known here",
+            )
+        )
+    return said
 
 
 def git_reach_said(main_root: str) -> tuple[str, str]:

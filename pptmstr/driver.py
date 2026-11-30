@@ -72,7 +72,7 @@ from .bus import (
 )
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
 from .figures import fences
-from .gate.classify import classify
+from .gate.classify import classify, claude_dir_written
 from .gate.diff import render_texts
 from .gate.park import contract_sizes, diff_texts, summarize
 from .gate.policy import Disposition, Policy, inherits_to_subagents, requires_containment
@@ -2652,9 +2652,18 @@ class AgentSession:
             # classify's DENY carries no reason, so the two arms that answer it are
             # asked again for their words: an agent refused a link's log by path is
             # told which peer tools reach it, rather than to try another spelling.
+            # A protected .claude write is told who can make it, and an unattended
+            # one into a sub-agent's memory keeps the memory refusal's words.
             region = self._write_region()
-            closed = channels_read(tool_name, tool_input, cwd=region) or channels_written(
-                tool_name, tool_input, cwd=region
+            closed = (
+                channels_read(tool_name, tool_input, cwd=region)
+                or channels_written(tool_name, tool_input, cwd=region)
+                or (
+                    _writes_memory(tool_name, tool_input, region)
+                    if self._unattended(agent_id)
+                    else None
+                )
+                or claude_dir_written(tool_name, tool_input, cwd=region)
             )
             return _deny(tool_name, closed or f"{tool_name} is not permitted by policy")
         unreviewable = self._no_reviewer_reason(tool_name, agent_id)
@@ -2692,14 +2701,17 @@ class AgentSession:
         The sandbox's is narrower in another. ``planning/2026-09-03`` §8 gives its
         protected paths as ``.claude/**``, ``.mcp.json``, ``.git/hooks`` and
         ``.git/config``, and those sit under ``cwd`` for an ordinary checkout or
-        a clone. The gate allows a write tool all four --
-        ``<cwd>/.git/hooks/pre-commit``, ``<cwd>/.git/config``,
-        ``<cwd>/.claude/settings.local.json`` and ``<cwd>/.mcp.json`` each come
-        back ``allow`` under the top rung. What D2 measured of the sandbox's side
-        is denials at the paths tried and not at directories: one hook path
-        (``hooks/pre-commit``, n=4), ``config`` (n=1) and a worktree's
-        ``config.worktree`` (n=1), on CLI 2.1.292, with the clone arm reported as
-        holding the same hooks and config denials. It records no count for
+        a clone. The gate allows a write tool three of them --
+        ``<cwd>/.git/hooks/pre-commit``, ``<cwd>/.git/config`` and
+        ``<cwd>/.mcp.json`` each come back ``allow`` under the top rung. The
+        fourth, ``<cwd>/.claude/settings.local.json``, is refused on every rung
+        ahead of the region (``gate.classify.claude_dir_written``), with words
+        that say the CLI would refuse it and that the operator makes the edit.
+        What D2 measured of the sandbox's side is denials at the paths tried and
+        not at directories: one hook path (``hooks/pre-commit``, n=4),
+        ``config`` (n=1) and a worktree's ``config.worktree`` (n=1), on CLI
+        2.1.292, with the clone arm reported as holding the same hooks and config
+        denials. It records no count for
         ``.claude/**`` or ``.mcp.json``.
 
         **What stops a ``Write`` to those four paths is the CLI, after this gate
@@ -2719,10 +2731,10 @@ class AgentSession:
         The limits are the whole of what may be leaned on. It is one session and
         four exact paths, not the directories around them; ``Write`` only, with
         ``Edit``, ``MultiEdit`` and ``NotebookEdit`` not tried; one CLI build and
-        one layout. This gate takes nothing out of the region, so nothing in
-        pptmstr refuses those writes and no test here pins that anything does:
-        the protection is the CLI's, and a CLI that stops asking leaves an
-        ``allow`` from this gate as a write that lands. Nothing may read this
+        one layout. Beyond ``.claude``, this gate takes nothing out of the region,
+        so nothing in pptmstr refuses the other three and no test here pins that
+        anything does: the protection is the CLI's, and a CLI that stops asking
+        leaves an ``allow`` from this gate as a write that lands. Nothing may read this
         function as a statement of what ``Bash`` can reach, or of what a write
         tool cannot.
 

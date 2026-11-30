@@ -14,6 +14,7 @@ import concurrent.futures
 import dataclasses
 import functools
 import gc
+import json
 import math
 import os
 import queue
@@ -22,7 +23,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -128,6 +129,7 @@ from .model import (
     NewWorktree,
     NodeId,
     PendingApproval,
+    ProjectRules,
     RequestedWorktree,
     RequestHeld,
     RequestResolution,
@@ -4338,24 +4340,81 @@ def _make_requested(
             assert_never(made)
 
 
-def _project_hold(plan: NewWorktree) -> str | None:
+def _project_reading(plan: NewWorktree) -> str | ProjectRules:
     """
     Why the worktree ``plan`` places must not be launched for the project
-    settings its base commit holds (``launchrequest.project_hold``), or None.
-    **Blocking**: one ``git ls-tree`` of the base, and one ``git cat-file`` for
-    each settings file it lists, in ``plan.run_in``. For a worker inside
-    ``worktree.untrusted``.
+    settings its base commit holds (``launchrequest.project_hold``), or, when
+    nothing holds it, the permission rules those settings carry
+    (``project_rules``). **Blocking**: one ``git ls-tree`` of the base, and one
+    ``git cat-file`` for each settings file it lists, in ``plan.run_in``; each
+    file is read once and both questions are asked of the same bytes. For a
+    worker inside ``worktree.untrusted``.
     """
     listed = worktree.tree_entries(plan.run_in, plan.base, launchrequest.PROJECT_PATHS)
     if isinstance(listed, worktree.GitFailed):
         return f"the project settings of your checkout could not be read: {listed.detail}"
     by_path = {entry.path: entry for entry in listed}
+    kept: dict[str, bytes | None] = {}
 
     def read(path: str) -> bytes | None:
-        content = worktree.blob_bytes(plan.run_in, by_path[path].oid)
-        return None if isinstance(content, worktree.GitFailed) else content
+        if path not in kept:
+            content = worktree.blob_bytes(plan.run_in, by_path[path].oid)
+            kept[path] = None if isinstance(content, worktree.GitFailed) else content
+        return kept[path]
 
-    return launchrequest.project_hold(plan.base, [(e.path, e.mode, e.size) for e in listed], read)
+    held = launchrequest.project_hold(plan.base, [(e.path, e.mode, e.size) for e in listed], read)
+    if held is not None:
+        return held
+    return project_rules(
+        [(path, read(path)) for path in launchrequest.SETTINGS_FILES if path in by_path]
+    )
+
+
+def _project_hold(plan: NewWorktree) -> str | None:
+    """``_project_reading``'s hold, or None when nothing holds the launch."""
+    reading = _project_reading(plan)
+    return reading if isinstance(reading, str) else None
+
+
+# The keys of ``permissions`` that hold rules. ``allow`` is not listed on the row:
+# under ``dontAsk`` nothing an allow rule admits gets past pptmstr's own gate.
+_RULE_KEYS = ("allow", "ask", "deny")
+
+
+def project_rules(files: Sequence[tuple[str, bytes | None]]) -> ProjectRules:
+    """
+    The ask and deny rules of each settings file, as ``(path, bytes)`` that
+    ``launchrequest.project_hold`` has already admitted, with the other keys of
+    ``permissions`` and whatever there could not be read as rules (``ProjectRules``).
+    A list holding anything but strings is unread whole rather than read in part,
+    since what the CLI makes of it is not known here. Pure.
+    """
+    ask: list[tuple[str, str]] = []
+    deny: list[tuple[str, str]] = []
+    other: list[tuple[str, str]] = []
+    unread: list[tuple[str, str]] = []
+    for path, raw in files:
+        try:
+            settings = json.loads((raw or b"").decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            unread.append((path, "it is not JSON this can read"))
+            continue
+        permissions = settings.get("permissions") if isinstance(settings, dict) else None
+        if permissions is None:
+            continue
+        if not isinstance(permissions, dict):
+            unread.append((path, "permissions is not an object"))
+            continue
+        for key, into in (("ask", ask), ("deny", deny)):
+            rules = permissions.get(key)
+            if rules is None:
+                continue
+            if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+                unread.append((path, f"permissions.{key} is not a list of strings"))
+                continue
+            into.extend((path, rule) for rule in rules)
+        other.extend((path, key) for key in sorted(permissions) if key not in _RULE_KEYS)
+    return ProjectRules(tuple(ask), tuple(deny), tuple(other), tuple(unread))
 
 
 def _requester_now(session: AgentSession, node: NodeId) -> launchrequest.Requester:
@@ -4449,7 +4508,9 @@ async def _measure_request(
     here, which the row draws (``ui.inbox.request_said``). That requester is
     kept by the park's id (``AppState.request_rungs``), and the launch refuses
     the request if the requester's live rung would now sandbox it otherwise
-    (``_rung_moved``).
+    (``_rung_moved``). It carries too the ask and deny rules of the settings
+    files ``_project_reading`` admitted (``project_rules``), which the row lists
+    as what the session's project settings will deny.
     """
     asked = launchrequest.stated(args)
     if isinstance(asked, str):
@@ -4505,9 +4566,9 @@ async def _measure_request(
     own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
         return RequestHeld(f"the request would be refused: {own}")
-    held = await asyncio.to_thread(_untrusted, _project_hold, plan)
-    if held is not None:
-        return RequestHeld(held)
+    reading = await asyncio.to_thread(_untrusted, _project_reading, plan)
+    if isinstance(reading, str):
+        return RequestHeld(reading)
     state.request_reads[request_id] = read
     if now is None:
         return plan
@@ -4520,6 +4581,7 @@ async def _measure_request(
             requester=now.policy,
             requester_contained=now.contained,
         ),
+        project_rules=reading,
     )
 
 

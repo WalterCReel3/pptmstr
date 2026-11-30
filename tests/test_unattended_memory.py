@@ -290,15 +290,7 @@ def test_the_gate_refuses_a_symlink_into_memory_and_a_memory_link_out(tmp_path: 
     assert _write(session, ".claude/agent-memory-local/MEMORY.md") == "deny"
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        ".claude/agents/reviewer.md",
-        ".claude/projects/notes.md",
-        "agent-memory/notes.md",
-        "docs/.claude-agent-memory.md",
-    ],
-)
+@pytest.mark.parametrize("relative", ["agent-memory/notes.md", "docs/.claude-agent-memory.md"])
 def test_the_gate_allows_an_unattended_write_that_only_resembles_memory(
     relative: str, tmp_path: Path
 ) -> None:
@@ -306,6 +298,23 @@ def test_the_gate_allows_an_unattended_write_that_only_resembles_memory(
         Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(tmp_path)
     )
     assert _write(session, relative) == "allow"
+
+
+@pytest.mark.parametrize("relative", [".claude/agents/reviewer.md", ".claude/projects/notes.md"])
+def test_a_lookalike_under_claude_is_no_memory_but_a_protected_path(
+    relative: str, tmp_path: Path
+) -> None:
+    """
+    Not memory, so the memory check passes it; under ``.claude``, so the gate's
+    protected-path arm refuses it (tests/test_claude_dir_refusal.py).
+    """
+    tool_input = {"file_path": relative, "content": "x"}
+    assert _writes_memory("Write", tool_input, str(tmp_path)) is None
+    session = AgentSession(
+        Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(tmp_path)
+    )
+    out: Any = asyncio.run(session._pre_tool_use(_gate_input("Write", tool_input), None, None))
+    assert "protected path: " in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_an_attended_session_is_not_refused_sub_agent_memory(tmp_path: Path) -> None:

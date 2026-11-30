@@ -1279,16 +1279,41 @@ class RequestRung:
     requester_contained: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectRules:
+    """
+    The permission rules a requested session's committed project settings
+    carry, read at park from the base commit (``app.project_rules``): what its
+    row lists as what those settings will deny. Each entry is ``(file, text)``,
+    the file a ``launchrequest.SETTINGS_FILES`` path and the text as committed.
+
+    ``ask`` and ``deny`` are rules. Every session runs with
+    ``permission_mode="dontAsk"``, in which the CLI denies a call an ask rule
+    matches, and a ``PreToolUse`` allow does not override either
+    (https://code.claude.com/docs/en/permissions, "Extend permissions with
+    hooks"). ``other`` names any key of ``permissions`` but ``allow``, ``ask``
+    and ``deny``, unread here and so shown for the operator to judge.
+    ``unread`` says what in a file could not be read as rules.
+    """
+
+    ask: tuple[tuple[str, str], ...] = ()
+    deny: tuple[tuple[str, str], ...] = ()
+    other: tuple[tuple[str, str], ...] = ()
+    unread: tuple[tuple[str, str], ...] = ()
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RequestedWorktree(NewWorktree):
     """
     The worktree a parked ``request_session`` would make, with the rung and
-    containment it would run under (``RequestRung``): what
+    containment it would run under (``RequestRung``) and the permission rules
+    its committed project settings carry (``ProjectRules``): what
     ``app._measure_request`` resolves a request to when it knows the requester.
     A ``NewWorktree`` in every other respect, and planned and made as one.
     """
 
     rung: RequestRung
+    project_rules: ProjectRules = ProjectRules()
 
 
 # What a parked ``request_session`` resolves to at park: the worktree it would
