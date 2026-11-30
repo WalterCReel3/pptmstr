@@ -231,6 +231,11 @@ operator. Under `PERMISSIVE` shellscan-passing `Bash` runs unasked and unsandbox
 any `PERMISSIVE` session, and the restart's notice (R2) is the only thing that tells the model its
 reach changed.
 
+*Decided (relayed by the coordinator lead, 2026-11-29, c-62400227930c):* the operator accepts
+this leg. Their words: "This should be obvious. Yes. That's fine, why wouldn't it be given the
+function as it stands now?" A narrow from `AUTONOMOUS` may go to any lower level, `PERMISSIVE`
+included, and the restarted session takes that level's containment. There is no STRICT-only rule.
+
 ## 4. Containment changes (read)
 
 Uncontained to contained (any move to `AUTONOMOUS` from an uncontained process) must restart,
