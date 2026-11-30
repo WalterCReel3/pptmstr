@@ -1092,7 +1092,7 @@ def test_uncommitted_is_what_a_worktree_made_from_head_would_not_have(
     elif change == "ignored":
         (repo / "x.ignored").write_text("i\n")
 
-    assert worktree.uncommitted(str(repo)) is (change in ("modified", "staged", "untracked"))
+    assert worktree.uncommitted(str(repo)) is (change in ("modified", "staged"))
 
 
 def test_uncommitted_does_not_write_the_index(repo: Path) -> None:

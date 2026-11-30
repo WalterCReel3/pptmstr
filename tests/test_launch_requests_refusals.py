@@ -92,7 +92,7 @@ def test_a_moved_head_says_it_moved_after_the_park(requester: tuple[Path, Path])
     made = app._make_requested(plan)
 
     assert made == launcher.WorktreeRefused(
-        f"your checkout's HEAD moved after the request parked: it is no longer "
+        f"the HEAD of {plan.run_in} moved after the request parked: it is no longer "
         f"{plan.base[:12]}, the commit the operator approved (now: {_head(linked)[:12]}), "
         "so nothing was launched; ask again if the session is still wanted"
     )
@@ -107,8 +107,9 @@ def test_uncommitted_changes_hold_and_say_commit_or_stash(requester: tuple[Path,
     made = app._make_requested(plan)
 
     assert made == launcher.UncommittedFound(
-        "your checkout has uncommitted changes, and a request is never launched past "
-        "them, so nothing was launched; commit or stash them and ask again"
+        f"{plan.run_in}, the checkout the worktree is made from, has changes to tracked "
+        "files that are not committed, and a request is never launched past them, so "
+        "nothing was launched; commit or stash them and ask again"
     )
 
 
@@ -256,7 +257,7 @@ def test_a_status_git_cannot_read_carries_gits_words(
 
     made = app._make_requested(plan)
     assert made == launcher.WorktreeRefused(
-        "whether your checkout has uncommitted changes could not be read "
+        f"whether {plan.run_in} has uncommitted changes could not be read "
         "(fatal: index file corrupt), so nothing was launched; ask again once git can "
         "read it"
     )
@@ -359,7 +360,7 @@ def test_the_request_path_answers_in_its_own_words(
         launcher.WorktreeRefused("the commit the modal showed", moved_to="fedcba987654"),
     )
     assert isinstance(moved, launchrequest.Refused), moved
-    assert "HEAD moved after the request parked" in moved.reason
+    assert "HEAD of /repo moved after the request parked" in moved.reason
     assert "now: fedcba987654" in moved.reason
     _new_task_free(moved.reason)
 

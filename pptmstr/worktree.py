@@ -1026,9 +1026,15 @@ def list_worktrees(
 
 def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | GitFailed:
     """
-    Whether the working tree ``directory`` is in has anything ``git status`` lists:
-    a change staged or not, or an untracked file that is not ignored. None of those
-    is in a worktree made from its ``HEAD``. **Blocking.**
+    Whether the working tree ``directory`` is in has a change to a tracked file,
+    staged or not: what a worktree made from its ``HEAD`` would leave behind.
+    **Blocking.**
+
+    ``--untracked-files=no`` because an untracked file is never in such a worktree
+    either way, so there is nothing to commit before one is made, and it is not a
+    reason to hold a launch. It also overrides a ``status.showUntrackedFiles`` the
+    repository's ``config`` sets. ``status`` hashes no untracked file, with or
+    without the switch, so it changes which ``clean`` filters run not at all.
 
     ``--no-optional-locks`` because a plain ``status`` refreshes the index and writes
     it back, and this is a question about the operator's checkout, not a change to it.
@@ -1070,6 +1076,7 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
         "status",
         "--porcelain",
         "-z",
+        "--untracked-files=no",
         "--ignore-submodules=dirty",
         timeout=timeout,
     )

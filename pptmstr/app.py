@@ -4292,8 +4292,10 @@ def _make_requested(
     - a filter was needed (``Untrusted.needed_filter``): refused, whatever the
       outcome, since ``untrusted`` runs none and nothing is retried without it;
     - ``HEAD`` moved since the park: refused, and the requester may ask again;
-    - uncommitted changes: held, as New Task is, but a request has no press that
-      accepts them, so the requester is told to commit or stash and ask again;
+    - uncommitted changes to tracked files: held, as New Task is, but a request
+      has no press that accepts them, so the requester is told to commit or stash
+      and ask again. Every reason names ``plan.run_in``, the checkout the worktree
+      is made from, which is the ``repo`` a request named and not its own directory;
     - ``status`` unreadable for any other reason: refused, with git's words;
     - the path or the branch taken since the park: refused, naming only the
       request's own branch and path;
@@ -4311,7 +4313,7 @@ def _make_requested(
         case launcher.WorktreeRefused(moved_to=moved_to, in_use=in_use):
             if moved_to is not None:
                 return launcher.WorktreeRefused(
-                    f"your checkout's HEAD moved after the request parked: it is no longer "
+                    f"the HEAD of {plan.run_in} moved after the request parked: it is no longer "
                     f"{plan.base[:12]}, the commit the operator approved (now: {moved_to}), "
                     f"{nothing}; ask again if the session is still wanted"
                 )
@@ -4324,11 +4326,12 @@ def _make_requested(
         case launcher.UncommittedFound(unread=unread):
             if unread is not None:
                 return launcher.WorktreeRefused(
-                    f"whether your checkout has uncommitted changes could not be read "
+                    f"whether {plan.run_in} has uncommitted changes could not be read "
                     f"({unread}), {nothing}; ask again once git can read it"
                 )
             return launcher.UncommittedFound(
-                f"your checkout has uncommitted changes, and a request is never launched "
+                f"{plan.run_in}, the checkout the worktree is made from, has changes to "
+                f"tracked files that are not committed, and a request is never launched "
                 f"past them, {nothing}; commit or stash them and ask again"
             )
         case _:
