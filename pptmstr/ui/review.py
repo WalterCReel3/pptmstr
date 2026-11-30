@@ -18,13 +18,27 @@ what is rendered is always what the agent actually saw, never an optimistic gues
 
 from __future__ import annotations
 
+import concurrent.futures
+import time
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 
 from imgui_bundle import imgui
 
+from .. import launchrequest
 from ..bridge import Bridge, Decision
 from ..gate.rows import command_shown
-from ..model import ApprovalNeeded, NodeId, PendingApproval, Snapshot
+from ..gate.tools import SESSION_REQUEST_TOOL, connector, markable
+from ..model import (
+    ApprovalNeeded,
+    NodeId,
+    PendingApproval,
+    RequestHeld,
+    RequestResolution,
+    Snapshot,
+)
+from . import fleet_view, health
+from .command_view import ARM_DELAY_S
 from .focus import FocusState
 
 # Keys that act on the selected item. Kept in one place because the help line and
@@ -70,6 +84,23 @@ ESCAPED = (
     "Bash command spells each out as its row does (a NUL \\x00, a lone surrogate "
     "\\u{DC80}, a backslash doubled); any other argument draws each as \\uXXXX, "
     "and such a backslash as \\u005c. Approve sends the call as the agent made it."
+)
+# Said of the single approve of a request for a session pressed sooner than
+# ``ARM_DELAY_S`` after its body was first whole on screen (S12): ``a`` pressed
+# twice approves the row above and then this one, drawn whole for one frame
+# between. ``command_view`` answers the same hazard with the same delay.
+TOO_SOON = (
+    f"not sent - a session is started only once its request has been whole on screen "
+    f"for {ARM_DELAY_S:g}s; ask again"
+)
+# Said of an approve of a request for a session that pptmstr resolved to no
+# worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
+REQUEST_HELD = "not sent - this request starts nothing as it stands: "
+# Said of an approve of a request the operator edited, while the edited call has
+# not been read (``request_reading``).
+REREADING = (
+    "not sent - re-reading the edited request: the read was started, so approve "
+    "again once this row shows what it resolves to"
 )
 # Said of an approve by any route, a batch included, and worded for all of them.
 PANE_FAILED = (
@@ -181,6 +212,43 @@ class Hold:
 
 
 @dataclass
+class Reread:
+    """
+    One reading of a request asked for by an operator's edit of it
+    (``ask_reread``). ``args`` is the call it read, the edited one; ``repo`` is
+    its ``repo``, None for the requester's own directory or for a call
+    ``launchrequest.stated`` refuses, and ``repo_edited`` is ``Rereading``'s,
+    kept for the row while it is read; ``future`` is the shell's answer, None
+    when nothing could be asked. ``seen_at`` is the monotonic instant a pane or
+    an approve first found it answered: the dwell runs from there, since the
+    row changed then (``withheld``).
+    """
+
+    repo: str | None
+    future: concurrent.futures.Future[RequestResolution] | None
+    seen_at: float | None = None
+    args: dict[str, object] | None = None
+    repo_edited: bool = True
+
+
+@dataclass(frozen=True)
+class Rereading:
+    """
+    A request whose released call is not the one its row's reading is of:
+    nothing about it is approvable until that call is read. ``asked`` is
+    whether a reading is under way; when not, the approve, or the row drawn with
+    the editor closed, asks for it. ``repo`` is the released call's ``repo``,
+    None for the requester's own directory; ``repo_edited`` is whether it is
+    another than the one read, which is what the row names, since an edit of
+    another field reads the same checkout again.
+    """
+
+    repo: str | None
+    asked: bool
+    repo_edited: bool = True
+
+
+@dataclass
 class ReviewState:
     """
     UI-side state for the review loop, keyed by pending id and pruned when an item
@@ -228,16 +296,58 @@ class ReviewState:
     # every frame the pane is drawn, and as old as ``bodies`` is, for the same
     # reason. Read only by ``failed_panes``.
     panes: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    # Since when each parked call's body has been whole on screen without a
+    # break: pending id -> (the monotonic instant it first was, the newest
+    # frame any pane drew it whole). A frame skipped, or a pane drawing it
+    # short, starts it again. Written by ``body_shown``; read by ``withheld``
+    # for the dwell on a request for a session (``TOO_SOON``).
+    whole_since: dict[str, tuple[float, int]] = field(default_factory=dict)
     refusal: Refusal | None = None
+    # The connector tools the operator marked read-only
+    # (``Settings.read_only_connector_tools``), as the shell last handed them
+    # here. What the batch approves read, and nothing else: see ``batch_split``.
+    read_only: frozenset[str] = frozenset()
+    # How a request whose ``repo`` the operator edited is read again
+    # (``ask_reread``): handed the call and the arguments approve would send, it
+    # starts the park's measurement of them on the asyncio thread and answers
+    # its future, or None where nothing can (the session that asked is gone).
+    # Set by the shell (``app._reread_request``); None where there is no shell,
+    # and then an edited ``repo`` is held.
+    reread: (
+        Callable[
+            [PendingApproval, dict[str, object]],
+            concurrent.futures.Future[RequestResolution] | None,
+        ]
+        | None
+    ) = None
+    # The last reading of each request an edited ``repo`` asked for, by pending
+    # id. Beside the draft because it is the draft's: it is what the row says
+    # and the approve is judged on once the draft's ``repo`` is the one read
+    # (``request_reading``). Kept when the draft is dropped, since the shell's
+    # reading was replaced by it.
+    rereads: dict[str, Reread] = field(default_factory=dict)
 
-    def body_shown(self, pane: str, pending_id: str, unbuilt: int, frame: int) -> None:
+    def body_shown(
+        self, pane: str, pending_id: str, unbuilt: int, frame: int, now: float | None = None
+    ) -> None:
         """
         A pane drew this call's body in ``frame`` with ``unbuilt`` source lines of it
         not on screen: the lines past ``SETTLED_LINES`` that have not been asked
         for, under either renderer, and every line of a text the typesetting
         library stopped under (``typeset.ViewCache.unbuilt``).
+
+        ``now`` is the monotonic clock, read here when not given: the start of
+        ``whole_since`` when this draw begins an unbroken run of whole ones.
         """
         self.bodies.setdefault(pending_id, {})[pane] = (frame, unbuilt)
+        if unbuilt > 0:
+            self.whole_since.pop(pending_id, None)
+            return
+        run = self.whole_since.get(pending_id)
+        if run is None or run[1] < frame - 1:
+            self.whole_since[pending_id] = (time.monotonic() if now is None else now, frame)
+        else:
+            self.whole_since[pending_id] = (run[0], max(run[1], frame))
 
     def pane_drew(self, pane: str, frame: int, whole: bool) -> None:
         """
@@ -258,6 +368,10 @@ class ReviewState:
         self.diff_whole &= live_ids
         for stale in [k for k in self.bodies if k not in live_ids]:
             del self.bodies[stale]
+        for stale in [k for k in self.whole_since if k not in live_ids]:
+            del self.whole_since[stale]
+        for stale in [k for k in self.rereads if k not in live_ids]:
+            del self.rereads[stale]
         if self.refusal is not None and not (self.refusal.asked & live_ids):
             self.refusal = None
         if self.editing is not None and self.editing not in live_ids:
@@ -336,7 +450,145 @@ def queue_on_screen(state: ReviewState, frame: int) -> bool:
     return drew is not None and drew[0] >= frame - 1
 
 
-def withheld(state: ReviewState, pending: PendingApproval, *, unread: bool = False) -> str | None:
+def request_hold(pending: PendingApproval) -> str | None:
+    """
+    Why pptmstr resolved this request for a session to no worktree when it
+    parked, in the hold's words; None for any other call, and for a request it
+    resolved to one or did not measure (a session with no shell to measure it,
+    whose launch then refuses for want of the read).
+    """
+    if not is_session_request(pending) or not isinstance(pending.resolved, RequestHeld):
+        return None
+    return pending.resolved.reason
+
+
+class _Unread:
+    """A ``repo`` that cannot be said: the arguments do not parse, or are refused."""
+
+
+_UNREAD = _Unread()
+
+
+def _repo_of(args: dict[str, object] | None) -> str | None | _Unread:
+    """The ``repo`` ``args`` name, None for none, or ``_UNREAD`` when they state no request."""
+    if args is None:
+        return _UNREAD
+    asked = launchrequest.stated(args)
+    return _UNREAD if isinstance(asked, str) else asked.repo
+
+
+def _released_args(state: ReviewState, pending: PendingApproval) -> dict[str, object] | None:
+    """
+    The arguments approve would send for ``pending``: the operator's draft when
+    there is one, else the call as the agent made it, by the JSON round trip
+    ``edit_provenance`` reads it by. None for a draft that does not parse,
+    which ``resolve`` does not send.
+    """
+    draft = state.edits.get(pending.id)
+    return parse_edit(pretty_args(pending) if draft is None else draft)
+
+
+def request_reading(
+    state: ReviewState, pending: PendingApproval, now: float | None = None, *, note: bool = True
+) -> RequestResolution | Rereading | None:
+    """
+    What a request for a session resolves to as approve would now send it:
+    ``pending.resolved``, taken at park, until the operator's edit changes the
+    call in any field; from then on the reading that edit asked for
+    (``ask_reread``), or ``Rereading`` while there is none of the call approve
+    would send. ``pending.resolved`` for any other call.
+
+    **Any field and not only ``repo``**, because the park measures more than the
+    checkout: the task's length, the rung asked against the requester's
+    ceiling, the links. A hold on one of those stays the row's reading until the
+    call is read again, so an operator who fixed the field would be shown, and
+    held by, a hold the call no longer has.
+
+    Compared as parsed arguments, so a draft that only re-spaces the call is no
+    edit. Measured against the last call read and not against the call as sent,
+    because a reading replaces the shell's (``app._reread_request``): a draft
+    edited back to the parked call is read again. A draft that does not parse
+    asks for nothing, since approve sends nothing for it.
+
+    The first time a reading is found answered, ``now`` (the monotonic clock
+    when not given) is kept as when the row changed, for the dwell; not with
+    ``note`` False, for a caller that only asks whether to read.
+    """
+    if not is_session_request(pending):
+        return pending.resolved
+    kept = state.rereads.get(pending.id)
+    released = _released_args(state, pending)
+    read = kept.args if kept is not None else _released_args_as_sent(pending)
+    in_flight = kept is not None and kept.future is not None and not kept.future.done()
+    if released is not None and read is not None and released != read:
+        repo, was = _repo_of(released), _repo_of(read)
+        edited = not isinstance(repo, _Unread) and not isinstance(was, _Unread) and repo != was
+        return Rereading(None if isinstance(repo, _Unread) else repo, in_flight, edited)
+    if kept is None:
+        return pending.resolved
+    if kept.future is None:
+        return RequestHeld(
+            "the edited repository could not be read: nothing here can read it for the "
+            "session that asked"
+        )
+    if in_flight:
+        return Rereading(kept.repo, True, kept.repo_edited)
+    if note and kept.seen_at is None:
+        kept.seen_at = time.monotonic() if now is None else now
+    try:
+        return kept.future.result()
+    except Exception as exc:  # noqa: BLE001 - a hold, so the approve stays held
+        return RequestHeld(f"the edited repository could not be read: {exc}")
+
+
+def _released_args_as_sent(pending: PendingApproval) -> dict[str, object] | None:
+    """The call as the agent made it, by ``_released_args``' round trip."""
+    return parse_edit(pretty_args(pending))
+
+
+def approve_held(state: ReviewState, pending: PendingApproval) -> bool:
+    """
+    Whether a row's approve button is drawn disabled: a request whose reading
+    is a hold, or whose edited checkout is being read. An edited ``repo`` not
+    yet asked for leaves it pressable, since the press is what asks
+    (``resolve``); ``withheld`` still answers the press.
+    """
+    if not is_session_request(pending):
+        return False
+    reading = request_reading(state, pending)
+    if isinstance(reading, Rereading):
+        return reading.asked
+    return isinstance(reading, RequestHeld)
+
+
+def ask_reread(state: ReviewState, pending: PendingApproval) -> None:
+    """
+    Read a request's edited call, when its row's reading is of another and
+    none is under way (``request_reading``). One at a time
+    per request, so readings land in the order they were asked and the shell's
+    is always the newest. Asked by the approve (``resolve``) and by the row drawn
+    with the editor closed, never by a keystroke: each read runs git in the
+    checkout named, and a path half typed names one nobody meant.
+    """
+    reading = request_reading(state, pending, note=False)
+    if not isinstance(reading, Rereading) or reading.asked:
+        return
+    args = _released_args(state, pending)
+    if args is None:
+        return
+    future = state.reread(pending, args) if state.reread is not None else None
+    state.rereads[pending.id] = Reread(
+        reading.repo, future, args=dict(args), repo_edited=reading.repo_edited
+    )
+
+
+def withheld(
+    state: ReviewState,
+    pending: PendingApproval,
+    *,
+    unread: bool = False,
+    now: float | None = None,
+) -> str | None:
     """
     Why this call may not be approved yet, or ``None`` when it may. Every approve
     path asks here and nowhere else.
@@ -360,14 +612,43 @@ def withheld(state: ReviewState, pending: PendingApproval, *, unread: bool = Fal
 
     ``unread`` is the batch forms' question. They approve calls nobody opened, by
     design and behind a count, so for them a body never drawn is not a reason; a
-    body known not to have been on screen still is.
+    body known not to have been on screen still is. They never ask it of a
+    connector call, which they do not send (``_approve_batch``).
+
+    **A request for a session has two more** (S11, S12), asked by every route
+    though a batch never sends one. A hold pptmstr resolved it to at park
+    (``request_hold``) holds it for good: what would be launched is not there to
+    approve. And its single approve waits ``ARM_DELAY_S`` after its body was
+    first whole on screen (``ReviewState.whole_since``, read against ``now``,
+    the monotonic clock when not given).
+
+    **An operator's edit of it is followed** by reading the edited call again
+    (``request_reading``): until the row shows that reading nothing is
+    approved (``REREADING``), its hold holds the approve as a park's does, and
+    the dwell runs again from when it was first found answered.
     """
     if failed_panes(state):
         return PANE_FAILED
+    reading = request_reading(state, pending, now)
+    if isinstance(reading, Rereading):
+        return REREADING
+    if is_session_request(pending) and isinstance(reading, RequestHeld):
+        return REQUEST_HELD + reading.reason
     unset = unset_lines(state, pending.id)
     if unset is None:
         return None if unread else NOT_DRAWN
-    return NOT_WHOLE if unset > 0 else None
+    if unset > 0:
+        return NOT_WHOLE
+    if is_session_request(pending) and not unread:
+        run = state.whole_since.get(pending.id)
+        at = time.monotonic() if now is None else now
+        kept = state.rereads.get(pending.id)
+        since = None if run is None else run[0]
+        if since is not None and kept is not None and kept.seen_at is not None:
+            since = max(since, kept.seen_at)
+        if since is None or at - since < ARM_DELAY_S:
+            return TOO_SOON
+    return None
 
 
 def refusal_for(state: ReviewState, pending_id: str) -> str | None:
@@ -378,28 +659,120 @@ def refusal_for(state: ReviewState, pending_id: str) -> str | None:
     return refusal.text if refusal is not None and pending_id in refusal.asked else None
 
 
+def marked_read_only(read_only: Collection[str], pending: PendingApproval) -> bool:
+    """
+    Whether ``pending`` is a call to a connector tool the operator marked
+    read-only, by its whole name (``gate.tools.markable``). A name in
+    ``read_only`` that is not markable marks nothing, whoever put it there.
+    """
+    return pending.tool_name in read_only and markable(pending.tool_name)
+
+
+# What a marked call's row says, so the operator sees why a batch would send it.
+MARKED = "marked read-only by you in settings: a batch approve sends it"
+
+
+def marked_line(state: ReviewState, pending: PendingApproval) -> str | None:
+    """``MARKED`` for a call to a tool the operator marked read-only, else None."""
+    return MARKED if marked_read_only(state.read_only, pending) else None
+
+
+def batch_split(
+    approvals: Iterable[PendingApproval], read_only: Collection[str] = frozenset()
+) -> tuple[list[PendingApproval], list[PendingApproval]]:
+    """
+    The calls a batch approve may send, and the calls it leaves parked, each in
+    queue order. What the batch buttons count.
+
+    Held: every connector call (``gate.tools.connector``) but one to a tool the
+    operator marked read-only (``read_only``, ``marked_read_only``), and only that
+    exact tool, since no marking names a server or a pattern; and **every request
+    for a session** (``gate.tools.SESSION_REQUEST_TOOL``), which no marking
+    reaches. A batch sends with ``unread`` True and so carries no seen instant,
+    and the request's handler would refuse it (``launchrequest.UNSEEN``); held
+    here, it stays on its row for the single approve that starts it.
+    """
+    sendable: list[PendingApproval] = []
+    held: list[PendingApproval] = []
+    for p in approvals:
+        kept = is_session_request(p) or (
+            connector(p.tool_name) and not marked_read_only(read_only, p)
+        )
+        (held if kept else sendable).append(p)
+    return sendable, held
+
+
+def is_session_request(pending: PendingApproval) -> bool:
+    """Whether ``pending`` asks the operator to start a session (``launchrequest``)."""
+    return pending.tool_name == SESSION_REQUEST_TOOL
+
+
+def requests_in(held: Iterable[PendingApproval]) -> int:
+    """How many of ``held`` are requests for a session, for ``held_back``."""
+    return sum(1 for p in held if is_session_request(p))
+
+
+def held_back(count: int, requests: int = 0) -> str:
+    """
+    Why a batch left ``count`` calls parked, ``requests`` of them requests for a
+    session and the rest connector calls, worded for the row and the batch
+    controls alike.
+    """
+    parts = []
+    connectors = count - requests
+    if connectors:
+        calls = "call" if connectors == 1 else "calls"
+        parts.append(
+            f"{connectors} connector {calls} left parked - a call that can reach a person "
+            "outside the tree is approved only on its own row, with its body on screen"
+        )
+    if requests:
+        asks = "request" if requests == 1 else "requests"
+        parts.append(
+            f"{requests} session {asks} left parked - a session is started only by "
+            "approving its request on its own row, with its body on screen"
+        )
+    return "; ".join(parts)
+
+
 def _approve_batch(bridge: Bridge, state: ReviewState, batch: list[PendingApproval]) -> int:
     """
-    Send all of ``batch`` or none of it. Returns how many were sent.
+    Send every call of ``batch`` but its connector calls, or none of it. Returns
+    how many were sent.
 
-    None, when any body in it is known not to have been on screen: a batch that
-    went out without that one call would leave the operator believing the agent's
-    queue was cleared, and the refusal names the calls that held it. None, too,
-    while a pane that shows parked calls is failing to draw.
+    A connector call is never sent by a batch, read or not, unless the operator
+    marked its tool read-only (``state.read_only``, ``batch_split``): its text can
+    reach a person, and the batch forms approve what nobody opened. It stays
+    parked with a refusal on its row saying so, which is also what keeps the
+    operator from believing the queue was cleared.
+
+    None, when any other body in it is known not to have been on screen: a batch
+    that went out without that one call would leave the operator believing the
+    agent's queue was cleared, and the refusal names the calls that held it.
+    None, too, while a pane that shows parked calls is failing to draw.
     """
     if batch and failed_panes(state):
         state.refusal = Refusal(frozenset(p.id for p in batch), PANE_FAILED)
         return 0
-    short = [p for p in batch if withheld(state, p, unread=True) is not None]
+    sendable, held = batch_split(batch, state.read_only)
+    short = [p for p in sendable if withheld(state, p, unread=True) is not None]
     if short:
         names = "; ".join(p.summary for p in short)
+        aside = f"; {held_back(len(held), requests_in(held))}" if held else ""
         state.refusal = Refusal(
             frozenset(p.id for p in batch),
-            f"none sent - {len(short)} of these {len(batch)} calls had a body that was not "
-            f"all on screen when approve all was asked for ({names}); open it, then ask again",
+            f"none sent - {len(short)} of these {len(sendable)} calls had a body that was not "
+            f"all on screen when approve all was asked for ({names}); open it, then ask "
+            f"again{aside}",
         )
         return 0
-    return sum(resolve(bridge, state, p, approved=True, unread=True) for p in batch)
+    sent = sum(resolve(bridge, state, p, approved=True, unread=True) for p in sendable)
+    if held:
+        state.refusal = Refusal(
+            frozenset(p.id for p in held),
+            f"{sent} sent; {held_back(len(held), requests_in(held))}",
+        )
+    return sent
 
 
 def approve_all_for_node(bridge: Bridge, snap: Snapshot, state: ReviewState, node: NodeId) -> int:
@@ -435,6 +808,8 @@ def resolve(
     *,
     approved: bool,
     unread: bool = False,
+    wall: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bool:
     """
     Send the decision, and answer whether it was sent. The store is not touched
@@ -444,9 +819,21 @@ def resolve(
     An approval is not sent while ``withheld`` has a reason, and the reason is left
     in ``state.refusal`` for the panes to say. A rejection is always sent: refusing
     a call does not need its body whole.
+
+    **An approve sent with ``unread`` False carries ``Decision.seen_at``**, the
+    ``wall`` clock at the press: ``withheld`` has just said every pane showing the
+    call had its whole body on screen, and this is the call's own row. That is the
+    only decision that carries it -- a batch asks with ``unread`` True, a refusal
+    is not an approve -- and a connector call resolved with it is what leaves a
+    seen record (``boardlog.Seen``). It says the body was on screen, not that it
+    was read. ``clock`` is the monotonic clock ``withheld``'s dwell is read on.
     """
     if approved:
-        reason = withheld(state, pending, unread=unread)
+        # The approve is what follows an edited ``repo`` with a reading, when the
+        # row has not already asked for it; ``withheld`` then holds it until the
+        # row shows the reading.
+        ask_reread(state, pending)
+        reason = withheld(state, pending, unread=unread, now=clock())
         if reason is not None:
             state.refusal = Refusal(frozenset({pending.id}), reason)
             return False
@@ -463,6 +850,7 @@ def resolve(
             approved=approved,
             reason=state.reasons.get(pending.id) or None,
             edited_args=edited,
+            seen_at=wall() if approved and not unread else None,
         ),
     )
     state.edit_error = None
@@ -614,3 +1002,60 @@ def shown_command(pending: PendingApproval) -> str | None:
     and two surfaces would show one string for two commands.
     """
     return command_shown(pending.tool_name, "command", pending.raw_args.get("command"))
+
+
+def call_connector(snap: Snapshot, pending: PendingApproval) -> str | None:
+    """
+    The name of the connector, among those ``pending``'s session holds, whose tool
+    ``pending`` calls, or None. The CLI prefixes a server's tools with the name it
+    was given (``Session._mcp_servers``), so the name is matched as the whole
+    ``mcp__<name>__`` prefix; of two that both match, the longer is the server.
+    """
+    if not connector(pending.tool_name):
+        return None
+    root = snap.get((pending.node[0], None))
+    if root is None:
+        return None
+    names = [h.name for h in root.connectors if pending.tool_name.startswith(f"mcp__{h.name}__")]
+    return max(names, key=len, default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class ParkedConnector:
+    """
+    What a parked connector call's row says of its connector, and whether to say
+    it in the warning colour: either signal failing (``fleet_view.connector_down``,
+    the card marker's rule).
+    """
+
+    text: str
+    down: bool
+
+
+def parked_connector_line(
+    snap: Snapshot, pending: PendingApproval, now: float
+) -> ParkedConnector | None:
+    """
+    What the parked call's connector last read as, beside the call (R5), or None
+    to draw nothing: a call that is not a connector's, or a session holding no
+    connector health at all, draws as it did before connectors had any.
+
+    A connector call in a session that holds health for others but not this one
+    is said to have no reading: the operator is deciding whether to let a call
+    run, and a blank is not the same as a reading that was fine. ``now`` is the
+    store's clock, as every time on a record is.
+    """
+    if not connector(pending.tool_name):
+        return None
+    root = snap.get((pending.node[0], None))
+    if root is None or not root.connectors:
+        return None
+    name = call_connector(snap, pending)
+    if name is None:
+        return ParkedConnector("its connector: no reading yet", down=False)
+    held = next(h for h in root.connectors if h.name == name)
+    line = f"{name}: {health.connection_text(held, now)}"
+    call = health.call_text(held, now)
+    return ParkedConnector(
+        line if call is None else f"{line}; {call}", down=fleet_view.connector_down(held)
+    )

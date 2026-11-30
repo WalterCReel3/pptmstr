@@ -13,6 +13,7 @@ not compare equal by being rendered.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -20,12 +21,13 @@ from typing import Any, get_args
 
 import pytest
 
-from pptmstr import boardfacts, boardlog
+from pptmstr import boardfacts, boardlog, drawable, grant
 from pptmstr.addresses import FOREIGN, UNKNOWN, role_name
 from pptmstr.boardfacts import Fact, outcomes
 from pptmstr.boardlog import Clock, RestoredConcern, RestoredDecision, RestoredTask
-from pptmstr.channels.records import EVERY_CHANNEL
-from pptmstr.command import Command, End, Exited, Lapsed
+from pptmstr.channels import facts as channel_facts
+from pptmstr.channels.records import EVERY_CHANNEL, Channel
+from pptmstr.command import Command, End, Exited, Granted, Lapsed, Run
 from pptmstr.intents import (
     AgentFinished,
     AgentRemoved,
@@ -40,8 +42,10 @@ from pptmstr.intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -50,7 +54,10 @@ from pptmstr.intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -58,11 +65,19 @@ from pptmstr.intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -95,6 +110,8 @@ from pptmstr.model import (
     Basis,
     Concern,
     ConcernState,
+    ConnectorCall,
+    ConnectorReading,
     ContextSnapshot,
     Decision,
     Dismissed,
@@ -109,7 +126,7 @@ from pptmstr.model import (
     UsageRollup,
     Withdrawn,
 )
-from pptmstr.store import _apply
+from pptmstr.store import Store, _apply
 
 S, Z = "s", "z"
 LEAD: NodeId = (S, None)
@@ -230,12 +247,20 @@ def _concern(r: random.Random, now: float) -> Concern:
 _DIFF = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+more\n"
 
 
+# A connector tool: one whose single approve with its body on screen is recorded.
+_POST = "mcp__slack__post_message"
+
+
 def _pending(r: random.Random, node: NodeId, now: float) -> PendingApproval:
-    tool = r.choice(("Write", "Edit", "Bash", "Bash"))
+    tool = r.choice(("Write", "Edit", "Bash", "Bash", _POST))
     args: dict[str, Any] = (
         {"command": "ls"}
         if tool == "Bash"
-        else {"file_path": r.choice(("/w/a.py", "/w/pkg/b.py", "/etc/hosts", "c.py"))}
+        else (
+            {"channel": "#eng", "text": "merged"}
+            if tool == _POST
+            else {"file_path": r.choice(("/w/a.py", "/w/pkg/b.py", "/etc/hosts", "c.py"))}
+        )
     )
     return PendingApproval(
         id=f"p-{r.randrange(4)}",
@@ -280,6 +305,19 @@ def _command(r: random.Random) -> Command:
     )
 
 
+def _the_grant() -> grant.Grant:
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template), template
+    return grant.Grant(template=template, program="/usr/bin/gh")
+
+
+def _granted_command(r: random.Random, asker: NodeId) -> Command:
+    """A run under ``_the_grant`` as a handler would build it, for ``asker``."""
+    approval = Granted(grant=_the_grant(), values=(("number", str(r.randrange(1, 9))),))
+    run = Run(approval.text, "", "/records/granted", 600, 0.0, approval)
+    return dataclasses.replace(_command(r), asker=asker, asked=approval.text, run=run)
+
+
 _DECISION_IDS = tuple(f"d-{n}" for n in range(1, 7))
 
 
@@ -294,7 +332,7 @@ def _decision(r: random.Random, snap: Snapshot | None = None) -> Decision:
     if snap is not None and r.random() < _AIMED:
         on_board = [t.id for t in snap.tasks.values() if t.belongs_to(asker[0])]
         blocks = tuple(r.sample(on_board, min(len(on_board), r.choice((0, 1, 2)))))
-    return Decision(
+    decision = Decision(
         id=r.choice(_DECISION_IDS),
         asker=asker,
         question=r.choice(("which?", "café \x00 \ud800")),
@@ -306,6 +344,11 @@ def _decision(r: random.Random, snap: Snapshot | None = None) -> Decision:
         reversible=r.choice((True, False, None)),
         raised_at=0.0,
     )
+    # Derived from the draws above and not drawn, so every seed draws as it was
+    # measured with: some decisions carry an undo, reversible or not.
+    if decision.recommendation:
+        return dataclasses.replace(decision, undo="revert it \ud800; needs push")
+    return decision
 
 
 def _open_decision(r: random.Random, snap: Snapshot) -> Decision | None:
@@ -510,6 +553,8 @@ def _resolved(r: random.Random, snap: Snapshot) -> ApprovalResolved:
         pending_id,
         approved=r.random() < 0.8,
         edited_args=r.choice((None, None, None, {"file_path": "/w/edited.py"})),
+        from_operator=r.random() < 0.9,
+        seen_at=r.choice((None, 1_700_000_000.0)),
     )
 
 
@@ -541,6 +586,17 @@ _MAKERS: dict[type, Maker] = {
     TopicChanged: lambda r, s, now: TopicChanged(_who(r), "reading"),
     UsageAccrued: lambda r, s, now: UsageAccrued(_who(r), UsageRollup(input_tokens=1)),
     ContextPolled: lambda r, s, now: ContextPolled(_who(r), _context()),
+    ConnectorsPolled: lambda r, s, now: ConnectorsPolled(
+        _who(r),
+        (ConnectorReading("slack", r.choice(("connected", "failed", None)), None, now),),
+        now,
+        r.choice((None, "Control request timeout: mcp_status")),
+    ),
+    EffortApplied: lambda r, s, now: EffortApplied(_who(r), r.choice(("low", "high", "max"))),
+    ModelReported: lambda r, s, now: ModelReported(_who(r), r.choice(("claude-opus-5", "x"))),
+    ConnectorCallEnded: lambda r, s, now: ConnectorCallEnded(
+        _who(r), ConnectorCall("slack", r.random() < 0.5, None, now)
+    ),
     CompactionObserved: lambda r, s, now: CompactionObserved(_who(r), now, "auto"),
     ApprovalRequested: _requested,
     ApprovalResolved: lambda r, s, now: _resolved(r, s),
@@ -607,8 +663,17 @@ _MAKERS: dict[type, Maker] = {
         r.choice(_COMMAND_IDS), "make install", "/bin/sh", "/w", 600, now
     ),
     CommandRefused: lambda r, s, now: CommandRefused(r.choice(_COMMAND_IDS), "no", now),
+    CommandReviewed: lambda r, s, now: CommandReviewed(
+        _who(r), r.choice(_COMMAND_IDS), "reviewer", "it writes the lockfile", "rq", now
+    ),
     CommandWithdrawn: lambda r, s, now: CommandWithdrawn(
         _who(r), r.choice(_COMMAND_IDS), "rq", now
+    ),
+    GrantsArmed: lambda r, s, now: GrantsArmed(
+        _who(r)[0], (_the_grant(),) if r.random() < 0.7 else (), now
+    ),
+    CommandGrantedRun: lambda r, s, now: CommandGrantedRun(
+        (who := _who(r)), _granted_command(r, who), "rq", now
     ),
     CommandStopAsked: lambda r, s, now: CommandStopAsked(r.choice(_COMMAND_IDS), now),
     CommandEnded: lambda r, s, now: CommandEnded(
@@ -635,10 +700,24 @@ _MAKERS: dict[type, Maker] = {
     ),
     # A link writes the channel's log and never a board.
     ChannelLinked: lambda r, s, now: ChannelLinked(
-        r.choice(("k1", "k2")), "brand", frozenset({S, Z}), "charter", now, frozenset({S, Z})
+        r.choice(("k1", "k2")), "brand", frozenset({S, Z}), "charter", now
     ),
     ChannelClosed: lambda r, s, now: ChannelClosed(r.choice(("k1", "k2")), now),
+    # A charter edit is its link's, kept beside the link's log.
+    LinkCharterEdited: lambda r, s, now: LinkCharterEdited(r.choice(("k1", "k2")), "edited", now),
+    # A pause is its link's, kept beside the link's log.
+    LinkPaused: lambda r, s, now: LinkPaused(
+        r.choice(("k1", "k2")), Z, "the PR merges", S, now + 60.0, "", now, (S, None)
+    ),
+    LinkPauseLifted: lambda r, s, now: LinkPauseLifted(r.choice(("k1", "k2")), now),
+    LinkCheckInDue: lambda r, s, now: LinkCheckInDue(r.choice(("k1", "k2")), now, now + 60.0),
     ChannelsRestored: lambda r, s, now: ChannelsRestored(()),
+    # A relink's sweep closed an earlier link: its log is the link's own.
+    LinkSwept: lambda r, s, now: LinkSwept(
+        Channel("k3", "brand", frozenset({S, Z}), "charter", 0.0, closed_at=now),
+        frozenset({S, Z}),
+    ),
+    ContractsRead: lambda r, s, now: ContractsRead(r.choice(("k1", "k2")), ()),
     # Waking is this run's alone and is never a board fact.
     SessionSettled: lambda r, s, now: SessionSettled(r.choice((S, Z))),
     WakeChainReleased: lambda r, s, now: WakeChainReleased(r.choice(("k1", "k2"))),
@@ -729,7 +808,8 @@ _PEER_EVERY = 5
 _LIFECYCLE: tuple[type, ...] = (AgentSpawned, AgentFinished)
 _LIFECYCLE_EVERY = 7
 # The shell's word on a question's age, the operator's dismissal of held
-# mail, and the shell's word on the decisions a wake named: one every
+# mail, the shell's word on the decisions a wake named, a session's connector
+# readings and call outcomes, and an agent's review of a command: one every
 # ``_SURFACING_EVERY`` steps, from a generator of their own as ``_PEERS`` are.
 # None moves a task or a concern, so the rest of a run is drawn as it would be
 # without them.
@@ -738,6 +818,10 @@ _SURFACING: tuple[type, ...] = (
     HeldMailDismissed,
     PeerQuestionDismissed,
     DecisionWakeSent,
+    ConnectorsPolled,
+    ConnectorCallEnded,
+    EffortApplied,
+    CommandReviewed,
 )
 _SURFACING_EVERY = 11
 # Prunes a record, after which the node is one the board has no name for. Rare,
@@ -867,6 +951,7 @@ def as_restored(task: Task) -> RestoredTask:
         withdrawn_by_lead=task.withdrawn_by_lead,
         withdrawal_edited=task.withdrawal_edited,
         after_all_writers=task.after_all_writers,
+        writers_under=task.writers_under,
     )
 
 
@@ -908,6 +993,7 @@ def as_restored_decision(decision: Decision) -> RestoredDecision:
         first_delivered_at=decision.first_delivered_at,
         channel=decision.channel,
         link=decision.link,
+        undo=decision.undo,
     )
 
 
@@ -915,8 +1001,11 @@ def held(
     snap: Snapshot, session_id: str
 ) -> tuple[dict[str, RestoredTask], dict[str, RestoredConcern], dict[str, RestoredDecision]]:
     tasks = {t.id: as_restored(t) for t in snap.tasks.values() if t.belongs_to(session_id)}
+    # A peer message is its link's and in no board log.
     concerns = {
-        c.id: as_restored_concern(c) for c in snap.concerns.values() if c.sender[0] == session_id
+        c.id: as_restored_concern(c)
+        for c in snap.concerns.values()
+        if c.sender[0] == session_id and not c.is_peer
     }
     decisions = {
         d.id: as_restored_decision(d) for d in snap.decisions.values() if d.session_id == session_id
@@ -988,7 +1077,9 @@ def test_the_generator_reaches_every_record_kind_a_reducer_step_can_yield() -> N
     """
     derived = {type(f.record) for seed in SEEDS for f in run(seed)[1]}
 
-    assert derived == set(get_args(boardlog.Known))
+    # The two peer kinds are read in a log an earlier build wrote, and never derived:
+    # a peer message is its link's (``channels.facts.outcomes``).
+    assert derived == set(get_args(boardlog.Known)) - {boardlog.PeerPosted, boardlog.PeerRetracted}
 
 
 def test_the_generator_reaches_the_cases_the_property_is_for() -> None:
@@ -1038,17 +1129,20 @@ def test_the_generator_reaches_the_cases_the_property_is_for() -> None:
         for step in steps(seed)
         if isinstance(step.intent, PeerSent | PeerInboxRead)
     ]
+    # Every case below still happens, and none of them is a board's.
+    assert all(not step.facts for step in peer_steps), "a peer message filed in a board log"
     assert any(
         isinstance(step.intent, PeerSent)
-        and any(isinstance(f.record, boardlog.PeerPosted) for f in step.facts)
+        and (sent := step.after.concerns.get(step.intent.concern_id)) is not None
+        and sent.is_peer
         for step in peer_steps
     ), "a message sent over a live link"
     assert any(
-        isinstance(step.intent, PeerSent) and not step.facts for step in peer_steps
-    ), "a message refused: no live link, or a sender that is not a lead"
-    assert any(
         isinstance(step.intent, PeerInboxRead)
-        and any(isinstance(f.record, boardlog.Delivered) for f in step.facts)
+        and any(
+            c.is_peer and c.state is ConcernState.DELIVERED and c.recipient == step.intent.node_id
+            for c in step.after.concerns.values()
+        )
         for step in peer_steps
     ), "a message handed over"
     assert any(
@@ -1062,6 +1156,43 @@ def test_the_generator_reaches_the_cases_the_property_is_for() -> None:
         )
         for step in peer_steps
     ), "a read that a closed link left a message waiting through"
+
+
+def _as_kept(message: Concern) -> Concern:
+    """
+    A peer message as its link's conversation keeps it: what is this run's
+    alone -- a withdrawal's reason, whether it was listed as withdrawn -- and the
+    incident mark, which a link's record has no field for, at their defaults.
+    """
+    return dataclasses.replace(
+        message, incident=False, withdrawn_reason=None, withdrawal_told=False
+    )
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_conversation_written_step_by_step_restores_to_the_stores_mail(seed: int) -> None:
+    """
+    The peer half of the property above, over the same runs: after every step,
+    each link's conversation -- every fact ``channels.facts.said`` derived so
+    far, folded by ``channels.facts.conversation`` -- holds exactly the peer
+    messages the store holds on that link, field for field. ``said`` is not a
+    closed match, so this is what says no other intent moves a peer message.
+    """
+    # Equal readings of both clocks, so a time comes back as it was written.
+    clock = Clock(wall=2.0**30, monotonic=2.0**30)
+    written: dict[channel_facts.LinkKey, list[channel_facts.Said]] = {}
+    snap = started()
+    for step in steps(seed):
+        for link, fact in channel_facts.said(snap, step.intent, step.after, float(step.number)):
+            written.setdefault(link, []).append(fact)
+        snap = step.after
+        restored: dict[str, Concern] = {}
+        for link, facts in written.items():
+            folded = channel_facts.conversation(link, facts, clock)
+            assert folded.unplaced == 0, (step.number, step.intent)
+            restored.update({m.id: m for m in folded.messages})
+        held = {cid: _as_kept(c) for cid, c in snap.concerns.items() if c.is_peer}
+        assert restored == held, (step.number, step.intent)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -1846,11 +1977,12 @@ def moved_decision(decision: Decision) -> Decision:
 
 def boards(snap: Snapshot) -> tuple[dict[str, Task], dict[str, Concern], dict[str, Decision]]:
     """
-    Every task, concern and decision that is on some session's board.
+    Every task, concern and decision that is on some session's board. A peer
+    message is on its link and on no board.
     """
     return (
         {t.id: t for t in snap.tasks.values() if t.declared_by is not None},
-        dict(snap.concerns),
+        {cid: c for cid, c in snap.concerns.items() if not c.is_peer},
         dict(snap.decisions),
     )
 
@@ -1902,11 +2034,10 @@ def test_a_log_restored_into_another_process_is_the_board_the_first_one_held(see
         snap = restoring(snap, session_id, board)
         report = snap.restores[session_id]
         assert report.unplaced == () and report.adoptable and not report.short
-        # A board's own concerns are counted apart from the peer mail its lead sent.
-        assert (report.tasks, report.concerns, report.peer_messages, report.decisions) == (
+        # A board's own concerns are counted; peer mail on it never is.
+        assert (report.tasks, report.concerns, report.decisions) == (
             len(board.tasks),
             sum(1 for c in board.concerns if c.channel is None),
-            sum(1 for c in board.concerns if c.channel is not None),
             len(board.decisions),
         )
         assert report.at == _READ.monotonic
@@ -1991,11 +2122,10 @@ def test_a_store_holding_some_of_a_board_exactly_is_given_the_rest(seed: int) ->
 
     report = after.restores[S]
     assert not report.refused and report.unplaced == ()
-    # A board's own concerns are counted apart from the peer mail its lead sent.
-    assert (report.tasks, report.concerns, report.peer_messages, report.decisions) == (
+    # A board's own concerns are counted; peer mail on it never is.
+    assert (report.tasks, report.concerns, report.decisions) == (
         len(board.tasks),
         sum(1 for c in board.concerns if c.channel is None),
-        sum(1 for c in board.concerns if c.channel is not None),
         len(board.decisions),
     )
     assert boards(after) == boards(restoring(Snapshot.empty(), S, board))
@@ -2022,11 +2152,10 @@ def test_a_board_the_store_reached_is_never_one_the_restore_calls_incoherent(see
             after, _ = _apply(step.after, BoardRestored(session_id, board, clock), 500.0)
             report = after.restores[session_id]
             assert report.unplaced == (), (step.number, step.intent, report.unplaced)
-            # A board's own concerns are counted apart from the peer mail its lead sent.
-            assert (report.tasks, report.concerns, report.peer_messages, report.decisions) == (
+            # A board's own concerns are counted; peer mail on it never is.
+            assert (report.tasks, report.concerns, report.decisions) == (
                 len(tasks),
                 sum(1 for c in concerns.values() if c.channel is None),
-                sum(1 for c in concerns.values() if c.channel is not None),
                 len(decisions),
             )
             assert after.tasks == step.after.tasks and after.concerns == step.after.concerns
@@ -2035,7 +2164,7 @@ def test_a_board_the_store_reached_is_never_one_the_restore_calls_incoherent(see
 
 # -- what a case may look at -----------------------------------------------------------
 
-_BOARD_INTENTS = frozenset((*_BOARD, *_DECISIONS, PeerSent, PeerInboxRead)) - {ApprovalRequested}
+_BOARD_INTENTS = frozenset((*_BOARD, *_DECISIONS)) - {ApprovalRequested}
 
 
 class _Untouchable:
@@ -2107,7 +2236,7 @@ def _asked_on_brand(decision_id: str = "d-1", **fields: Any) -> DecisionRaised:
 def _linked() -> Snapshot:
     snap, _ = _apply(
         started(),
-        ChannelLinked("k1", "brand", frozenset({S, Z}), "charter", 1.0, frozenset({S, Z})),
+        ChannelLinked("k1", "brand", frozenset({S, Z}), "charter", 1.0),
         1.0,
     )
     return snap
@@ -2151,7 +2280,9 @@ def test_a_decision_is_filed_in_its_askers_sessions_log_and_nowhere_else() -> No
         recommendation=asked.recommendation,
         reversible=asked.reversible,
         asker_id=(S, "a1"),
+        undo=asked.undo,
     )
+    assert asked.undo is not None, "the record is held to a decision that carries an undo"
     assert facts[2].record == boardlog.Answered(at=6.0, decision_id="d-s", answer="yes")
     assert facts[3].record == boardlog.AnswerDelivered(at=7.0, decision_id="d-s")
 
@@ -2256,3 +2387,137 @@ def test_an_open_decision_restored_is_owed_to_the_operator_again() -> None:
     fresh, _ = _apply(Snapshot.empty(), BoardRestored(S, on_disk, _READ), _READ.monotonic)
 
     assert [o.key for o in fresh.needs_you] == ["decision:d-1"]
+
+
+# -- the seen record ----------------------------------------------------------------
+
+_SAID = {"channel": "#eng", "text": "PR 12 merged"}
+
+
+def _parked_post(tool: str = _POST, pid: str = "p") -> PendingApproval:
+    return PendingApproval(pid, B1, tool, "tu", dict(_SAID), tool, 1.0)
+
+
+def test_a_connector_call_approved_on_its_row_with_its_body_on_screen_leaves_a_seen_record() -> (
+    None
+):
+    snap, _ = apply(started(), ApprovalRequested(B1, _parked_post()))
+
+    _, facts = apply(snap, ApprovalResolved(B1, "p", approved=True, seen_at=1_700_000_123.5))
+
+    assert facts == [
+        Fact(
+            S,
+            boardlog.Seen(
+                at=5.0,
+                pending_id="p",
+                tool=_POST,
+                digest=hashlib.sha256(b'{"channel":"#eng","text":"PR 12 merged"}').hexdigest(),
+                edited=False,
+                seen_at=1_700_000_123.5,
+                caller_id=(S, "a1"),
+            ),
+        )
+    ]
+
+
+def test_the_digest_is_of_what_ran_and_nothing_else_of_the_arguments_is_kept() -> None:
+    """
+    The property: nothing in a seen record comes from a tool's arguments except
+    the digest of what ran. An edit is what ran; the parked text is not.
+    """
+    edit = {"channel": "#eng", "text": "PR 12 merged \ud800 \u0000 ok"}
+    snap, _ = apply(started(), ApprovalRequested(B1, _parked_post()))
+
+    _, facts = apply(snap, ApprovalResolved(B1, "p", True, edited_args=edit, seen_at=9.0))
+
+    (fact,) = facts
+    record = fact.record
+    assert isinstance(record, boardlog.Seen)
+    assert record.edited is True
+    assert record.digest == boardfacts.args_digest(edit) != boardfacts.args_digest(_SAID)
+    said = {v for v in (*_SAID.values(), *edit.values())}
+    for name, value in dataclasses.asdict(record).items():
+        if name != "digest":
+            assert value not in said and not any(
+                isinstance(value, str) and part in value for part in ("#eng", "merged")
+            ), name
+    # A key order does not change the digest; a character does.
+    assert boardfacts.args_digest({"b": 1, "a": "x"}) == boardfacts.args_digest({"a": "x", "b": 1})
+    assert boardfacts.args_digest({"a": "x"}) != boardfacts.args_digest({"a": "x "})
+
+
+def test_an_edit_the_store_holds_drawable_is_digested_as_it_ran_and_measured_drawable() -> None:
+    """
+    Through ``Store.apply_all``, the path the app's board-log writer takes: the
+    observer is handed the intent as it arrived, not as ``store._drawable`` made
+    it, so an edit holding a NUL, a lone surrogate and a backslash spelling of
+    one is digested as it ran. The store's own copy of an edit -- the path an
+    approved write adds to a task -- is the drawable one.
+    """
+    store = Store()
+    store.apply_all([spawn(n, p, t, 0.0) for n, p, t in _SPAWNED], 0.0)
+    store.apply_all([declare(), claim(B1)], 1.0)
+    edit = {"channel": "#eng", "text": "a\x00b \\u0000 \ud800"}
+    write = PendingApproval("w", B1, "Write", "tu", {"file_path": "/w/a.py"}, "Write", 1.0)
+    store.apply_all([ApprovalRequested(B1, _parked_post()), ApprovalRequested(B1, write)], 2.0)
+    facts: list[Fact] = []
+
+    def observe(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> None:
+        facts.extend(outcomes(before, intent, after, now))
+
+    store.apply_all(
+        [
+            ApprovalResolved(B1, "p", True, edited_args=edit, seen_at=9.0),
+            ApprovalResolved(B1, "w", True, edited_args={"file_path": "/w/b\x00.py"}),
+        ],
+        3.0,
+        observe,
+    )
+
+    (seen,) = [f.record for f in facts if isinstance(f.record, boardlog.Seen)]
+    assert seen.digest == boardfacts.args_digest(edit)
+    assert seen.digest != boardfacts.args_digest(drawable.shown(edit))
+    (accrued,) = [f.record for f in facts if isinstance(f.record, boardlog.WritesAccrued)]
+    assert accrued.paths == ("b\\u0000.py",)
+    assert store.snapshot().tasks["t-1"].writes.paths == ("b\\u0000.py",)
+    assert not drawable.undrawable(store.snapshot())
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    [
+        # A batch, a key with the body not checked, and the host: no seen_at.
+        ApprovalResolved(B1, "p", approved=True),
+        # Refused.
+        ApprovalResolved(B1, "p", approved=False, seen_at=9.0),
+        # Not the operator's, whatever it carries.
+        ApprovalResolved(B1, "p", approved=True, from_operator=False, seen_at=9.0),
+        # A call the store does not hold parked: nothing says what was seen.
+        ApprovalResolved(B1, "elsewhere", approved=True, seen_at=9.0),
+        # Another node's call under the same id.
+        ApprovalResolved(B2, "p", approved=True, seen_at=9.0),
+    ],
+)
+def test_only_the_operators_single_approve_of_a_parked_connector_call_is_recorded(
+    resolved: ApprovalResolved,
+) -> None:
+    snap, _ = apply(started(), ApprovalRequested(B1, _parked_post()))
+    _, facts = apply(snap, resolved)
+    assert not [f for f in facts if isinstance(f.record, boardlog.Seen)]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Write", "mcp__pptmstr__read_board"])
+def test_a_call_that_is_not_a_connectors_leaves_no_seen_record(tool: str) -> None:
+    snap, _ = apply(started(), ApprovalRequested(B1, _parked_post(tool)))
+    _, facts = apply(snap, ApprovalResolved(B1, "p", approved=True, seen_at=9.0))
+    assert not [f for f in facts if isinstance(f.record, boardlog.Seen)]
+
+
+def test_a_raise_records_the_askers_undo_and_none_when_it_gave_none() -> None:
+    _, given = apply(started(), _asked(B1, undo="revert it; needs push"))
+    _, none = apply(started(), _asked(B1, "d-2", undo=None))
+
+    assert [type(f.record) for f in given] == [boardlog.Raised]
+    assert given[0].record.undo == "revert it; needs push"  # type: ignore[union-attr]
+    assert none[0].record.undo is None  # type: ignore[union-attr]

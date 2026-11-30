@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import random
 import re
 import time
@@ -44,10 +45,13 @@ from pptmstr.command import (
     Refused,
     Released,
     RequestRefusal,
+    Review,
     Run,
     Survivor,
     TimedOut,
     Withdrawn,
+    Writes,
+    WriteTarget,
 )
 from pptmstr.commandtext import visible
 from pptmstr.ids import is_command_id
@@ -77,9 +81,18 @@ _ASKED: dict[str, object] = {
     "command": "make install",
     "reason": "the sandbox denies the network",
     "expects": "the virtualenv gains the package",
+    "writes": "nothing",
 }
 
 _LOG = "/op/sessions/sess-1/commands/it/output.log"
+
+_WRITE = {"environment": "staging", "target": "users table, grants column"}
+
+
+def _parsed(writes: object) -> Writes:
+    parsed = cb._writes_given(writes)
+    assert not isinstance(parsed, str), parsed
+    return parsed
 
 
 class _Session:
@@ -105,6 +118,8 @@ class _Desk:
         self.bridge = bridge
         self.store = store
         self.session = _Session()
+        # What ``read_commands`` would have put on disk: the command and the stamp.
+        self.marked: list[tuple[str, float]] = []
 
     def call(self, handler: Handler, args: dict[str, object], sender: NodeId, **more: Any) -> str:
         pending = self.bridge.submit(handler(self.session, self.bridge, sender, dict(args), **more))
@@ -129,7 +144,13 @@ class _Desk:
 
     def read(self, sender: NodeId = DEV, command_id: str | None = None) -> str:
         args: dict[str, object] = {} if command_id is None else {"command_id": command_id}
-        return self.call(cb.read_commands, args, sender, where=lambda command: _LOG)
+        return self.call(
+            cb.read_commands,
+            args,
+            sender,
+            where=lambda command: _LOG,
+            mark=lambda command, at: self.marked.append((command.id, at)),
+        )
 
     def withdraw(self, command_id: str, sender: NodeId = DEV) -> str:
         return self.call(cb.withdraw_command, {"command_id": command_id}, sender)
@@ -234,6 +255,8 @@ def test_an_accepted_request_says_nothing_has_run_and_to_carry_on() -> None:
         f"runs outside your sandbox, as the operator, in the session's directory, "
         f"through the operator's login shell and with no terminal: a command that "
         f"prompts for anything hangs until its timeout and is reported as timed out. "
+        f"You said it writes nothing. The operator is shown that as your statement, "
+        f"beside the command; pptmstr does not check it. "
         f"Asking again for the same thing does not hurry it, and spends another of "
         f"the 3 requests you may have open. withdraw_command takes this one back "
         f"while the operator has not run it. How it ended is handed to YOU, the agent "
@@ -483,6 +506,7 @@ def test_a_command_that_ran_is_read_back_whole_with_each_text_behind_its_authors
             "| the sandbox denies the network",
             "What you expected it to change, as you stated it:",
             "| the virtualenv gains the package",
+            "What it writes, as you stated it: nothing. pptmstr has not checked this.",
             "",
             "NOT THE STRING ASKED FOR: the operator changed it before running it. What "
             "was given to the shell is below, whole. It began as your request: the "
@@ -497,8 +521,8 @@ def test_a_command_that_ran_is_read_back_whole_with_each_text_behind_its_authors
             "= | x\\\\y\\x09z\\x20",
             "= last \\u{E9}",
             "That is the end of the output and not the whole of it. What pptmstr kept "
-            f"of it is in {_LOG} -- on the operator's side, which your sandbox may not "
-            "let you read.",
+            f"of it is in {_LOG}. Read it with the Read tool; your sandbox hides it from "
+            "Bash.",
         ]
     )
     assert _calm(again) == _calm(first).replace(
@@ -516,6 +540,8 @@ def test_a_command_that_ran_is_read_back_whole_with_each_text_behind_its_authors
     ).replace(
         "What you expected it to change, as you stated it",
         "What builder expected it to change, as builder stated it",
+    ).replace(
+        "What it writes, as you stated it", "What it writes, as the asker stated it"
     ).replace(
         "It began as your request", "It began as builder's request"
     ).replace(
@@ -1196,6 +1222,163 @@ def test_whatever_the_output_is_what_is_shown_is_its_end_and_fits(seed: int) -> 
         assert ahead == len(tail)
 
 
+def test_only_the_askers_first_read_of_an_end_is_put_on_disk_with_the_stores_stamp() -> None:
+    """
+    ``mark`` is asked exactly where the store sets ``first_delivered_at``, with
+    the same time: not for a list, not for the lead's read of another agent's
+    command, not before the end, and not on a second read.
+    """
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        desk.read(DEV, made)
+        desk.approve(made)
+        desk.read(DEV, made)
+        desk.end(made, Exited(0), "done\n")
+        desk.read(DEV)
+        desk.read(LEAD, made)
+        desk.read(QA, made)
+        assert desk.marked == []
+        desk.read(DEV, f"  {made} ")
+        desk.read(DEV, made)
+        stamp = desk.store.snapshot().commands[made].first_delivered_at
+    assert stamp is not None
+    assert desk.marked == [(made, stamp)]
+
+
+def test_a_read_survives_a_restart_and_an_unread_end_is_still_said_unread() -> None:
+    """
+    The restart, end to end through the files: one command whose end its asker
+    read and one whose end it did not, restored into a fresh store. The asker
+    is told it read the first and not the second, and no stranger's read
+    of the second marks it.
+    """
+    from pptmstr import commandfile
+
+    with _desk() as desk:
+        read_one, unread_one = desk.ask(DEV), desk.ask(DEV, command="make other")
+        for made in (read_one, unread_one):
+            commandfile.write_request(desk.store.snapshot().commands[made])
+            desk.approve(made)
+            commandfile.write_run(desk.store.snapshot().commands[made])
+            desk.end(made, Exited(0), "done\n")
+            commandfile.write_end(desk.store.snapshot().commands[made])
+        # ``record_delivered``, the handler's own, onto the suite's config directory.
+        desk.call(cb.read_commands, {"command_id": read_one}, DEV, where=cb.log_path)
+        desk.call(cb.read_commands, {"command_id": unread_one}, LEAD, where=cb.log_path)
+        stamp = desk.store.snapshot().commands[read_one].first_delivered_at
+
+    restored = commandfile.restore("sess-1")
+    assert restored.unreadable == () and len(restored.commands) == 2
+    by_id = {command.id: command for command in restored.commands}
+    assert by_id[read_one].first_delivered_at == stamp is not None
+    assert by_id[unread_one].first_delivered_at is None
+
+    after = _team()
+    after.apply(CommandsRestored(session_id="sess-1", commands=restored.commands))
+    with _desk(after) as desk:
+        listed = desk.read(DEV)
+        mine = desk.read(DEV, read_one)
+    (read_line,) = [line for line in listed.split("\n") if line.startswith(f"Command {read_one}")]
+    (unread_line,) = [
+        line for line in listed.split("\n") if line.startswith(f"Command {unread_one}")
+    ]
+    assert "YOU HAVE NOT READ" not in read_line
+    assert "YOU HAVE NOT READ HOW IT ENDED" in unread_line
+    assert "You first read how it ended" in mine
+
+
+def test_a_command_recorded_before_reads_were_kept_is_never_said_unread() -> None:
+    """
+    The upgrade window, end to end through the files: a request written by a
+    build that kept reads in memory only (no ``reads_recorded``) may have had its
+    end read. Neither the asker nor its lead is told it was not; the asker's
+    read under this build is then recorded, and the restart after that says so.
+    """
+    import json
+
+    from pptmstr import commandfile
+
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        commandfile.write_request(desk.store.snapshot().commands[made])
+        desk.approve(made)
+        commandfile.write_run(desk.store.snapshot().commands[made])
+        desk.end(made, Exited(0), "done\n")
+        commandfile.write_end(desk.store.snapshot().commands[made])
+    request = commandfile.command_dir("sess-1", made) / commandfile.REQUEST_NAME  # type: ignore[operator]
+    obj = json.loads(request.read_text())
+    del obj[commandfile.READS_RECORDED_KEY]
+    request.unlink()
+    request.write_text(json.dumps(obj))
+
+    (old,) = commandfile.restore("sess-1").commands
+    assert old.unread is None
+    after = _team()
+    after.apply(CommandsRestored(session_id="sess-1", commands=(old,)))
+    with _desk(after) as desk:
+        listed = desk.read(DEV)
+        lead = desk.read(LEAD, made)
+        mine = desk.call(cb.read_commands, {"command_id": made}, DEV, where=cb.log_path)
+    (line,) = [each for each in listed.split("\n") if each.startswith(f"Command {made}")]
+    assert "YOU HAVE NOT READ" not in line
+    assert "no record says whether you read how it ended" in line
+    assert "with an ending you have not read" not in listed
+    assert "has not read how it ended" not in lead
+    assert "No record says if builder read how it ended." in lead
+    assert "first time you are handed" not in mine
+    assert "No record says if you read how it ended before." in mine
+
+    (again,) = commandfile.restore("sess-1").commands
+    assert again.first_delivered_at is not None and again.unread is False
+
+
+def test_a_read_that_could_not_be_put_on_disk_is_logged_and_still_held_in_this_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The write ``record_delivered`` makes can fail. It is said in the log with
+    the command's id and the reason, and the store's stamp stands for this
+    window, so the asker is not told it has not read what it just read. A
+    second write refused as already recorded is not a failure and is not said.
+    What it cannot do is outlive a restart: the files then hold the marker
+    and no stamp, and read as unread.
+    """
+    from pptmstr import commandfile
+
+    warned: list[tuple[str, str]] = []
+    monkeypatch.setattr(cb.LOG, "warn", lambda where, said: warned.append((where, said)))
+    monkeypatch.setattr(
+        commandfile,
+        "write_delivered",
+        lambda session_id, command_id, at, root=None: commandfile.Unwritten("OSError: disk full"),
+    )
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        desk.approve(made)
+        desk.end(made, Exited(0), "done\n")
+        desk.call(cb.read_commands, {"command_id": made}, DEV, where=cb.log_path)
+        listed = desk.read(DEV)
+    assert warned == [
+        ("command", f"{made}: that its end was read was not recorded: OSError: disk full")
+    ]
+    assert "YOU HAVE NOT READ" not in listed
+
+    warned.clear()
+    monkeypatch.setattr(
+        commandfile,
+        "write_delivered",
+        lambda session_id, command_id, at, root=None: commandfile.Unwritten(
+            commandfile.ALREADY_RECORDED
+        ),
+    )
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        desk.approve(made)
+        desk.end(made, Exited(0), "done\n")
+        desk.call(cb.read_commands, {"command_id": made}, DEV, where=cb.log_path)
+    assert warned == []
+
+
 def test_the_log_is_named_by_the_path_the_runner_writes_it_at() -> None:
     held = Command(
         id="cmd-20260101T000000Z-0123456789ab",
@@ -1257,6 +1440,15 @@ def _largest(over: int = 0) -> dict[str, Command]:
         "reason": _breaks(c.MAX_REASON_CHARS + over),
         "expects": _breaks(c.MAX_EXPECTS_CHARS + over),
         "asked_at": 0.0,
+        "writes": tuple(
+            WriteTarget(
+                _breaks(c.MAX_WRITE_ENVIRONMENT_CHARS + over),
+                _breaks(c.MAX_WRITE_TARGET_CHARS + over),
+            )
+            for _ in range(c.MAX_WRITES)
+        ),
+        # "none:" draws the longest heading the undo has.
+        "undo": "none:" + "\n" * (c.MAX_UNDO_CHARS - 5 + over),
     }
     tail = "\U0010ffff" * (c.MAX_TAIL_CHARS + over)
     run = Run(
@@ -1405,13 +1597,20 @@ def test_the_sizes_a_command_may_have_sum_to_less_than_one_reply_may_be() -> Non
     to its own term of the sum, so the sum is what bounds the reply and not
     luck in which parts happen to be large together.
     """
-    texts = (
-        2 * (3 * c.MAX_COMMAND_CHARS + 2)
+    askers = (
+        (3 * c.MAX_COMMAND_CHARS + 2)
         + (3 * c.MAX_REASON_CHARS + 2)
         + (3 * c.MAX_EXPECTS_CHARS + 2)
-        + (3 * m.MAX_COMMAND_REFUSAL_CHARS + 2)
+        + c.MAX_WRITES
+        * ((3 * c.MAX_WRITE_ENVIRONMENT_CHARS + 2) + (3 * c.MAX_WRITE_TARGET_CHARS + 2))
+        + (3 * c.MAX_UNDO_CHARS + 2)
     )
-    total = texts + cb.MAX_OUTPUT_REPLY_CHARS + cb._COMMAND_FRAME_CHARS
+    # A command that ran has a second string and output, and no refusal; one
+    # that was refused has a refusal and neither (``test_the_sum_leans_on_...``).
+    ran_ = askers + (3 * c.MAX_COMMAND_CHARS + 2) + cb.MAX_OUTPUT_REPLY_CHARS
+    refused_ = askers + (3 * m.MAX_COMMAND_REFUSAL_CHARS + 2)
+    texts = askers + (3 * c.MAX_COMMAND_CHARS + 2)
+    total = max(ran_, refused_) + cb._COMMAND_FRAME_CHARS
     assert total == cb.worst_case_reply_chars() <= replies_mod._MAX_BOARD_CHARS
     # Why the output's bound is on what is shown: the tail's own bounds, at
     # what a character can cost, are more than a whole reply.
@@ -1467,6 +1666,14 @@ def test_the_largest_command_the_store_accepts_is_read_back_inside_the_bound_unc
             command=_fullest("x"),
             reason=_tallest(c.MAX_REASON_CHARS, c.MAX_REASON_LINES),
             expects=_tallest(c.MAX_EXPECTS_CHARS, c.MAX_EXPECTS_LINES),
+            writes=[
+                {
+                    "environment": "e" * c.MAX_WRITE_ENVIRONMENT_CHARS,
+                    "target": "t" * c.MAX_WRITE_TARGET_CHARS,
+                }
+            ]
+            * c.MAX_WRITES,
+            undo="none:" + _tallest(c.MAX_UNDO_CHARS - 5, c.MAX_UNDO_LINES),
         )
         other = desk.ask(DEV, command=_fullest("x"))
         desk.approve(made, edit, timeout_s=7_200)
@@ -1479,18 +1686,23 @@ def test_the_largest_command_the_store_accepts_is_read_back_inside_the_bound_unc
         assert len(text) <= replies_mod._MAX_BOARD_CHARS, len(text)
         assert _behind(text, OPERATOR) == edit.splitlines()
         assert len(_behind(text, AGENT)) == (
-            c.MAX_COMMAND_LINES + c.MAX_REASON_LINES + c.MAX_EXPECTS_LINES
+            c.MAX_COMMAND_LINES
+            + c.MAX_REASON_LINES
+            + c.MAX_EXPECTS_LINES
+            + 2 * c.MAX_WRITES
+            + c.MAX_UNDO_LINES
         )
         assert "are on the record and are not shown" not in text
     assert _behind(refused, OPERATOR) == _breaks(m.MAX_COMMAND_REFUSAL_CHARS).splitlines()
     assert len(refused) <= replies_mod._MAX_BOARD_CHARS
 
 
-def test_the_sum_is_an_over_count_because_no_command_is_both_run_and_refused() -> None:
+def test_the_sum_leans_on_no_command_being_both_run_and_refused() -> None:
     """
-    The sum has a term for the string that ran and a term for the operator's
-    reason for refusing. The record cannot hold both, so the sum is safe and
-    not tight; it does not depend on this, and this is why it is not tight.
+    The sum charges a command that ran with the string that ran and its
+    output, and one that was refused with the operator's reason, and never
+    both: with ``writes`` and ``undo`` on the record, both would not fit. So the
+    record has to refuse the pair, and this holds it to that.
     """
     run = Run(text="x", shell="/bin/sh", cwd="/", timeout_s=600, started_at=0.0)
     with pytest.raises(ValueError):
@@ -1509,7 +1721,7 @@ def test_the_sum_is_an_over_count_because_no_command_is_both_run_and_refused() -
 # -- what the registration wires -----------------------------------------------------
 
 
-def test_the_three_tools_are_described_for_whoever_registers_them() -> None:
+def test_the_five_tools_are_described_for_whoever_registers_them() -> None:
     """
     A name, a description, a schema and a handler each; who is offered them is
     the bus's to decide. The schemas are open, as the gate needs to stamp a
@@ -1519,20 +1731,42 @@ def test_the_three_tools_are_described_for_whoever_registers_them() -> None:
         "request_command",
         "read_commands",
         "withdraw_command",
+        "review_command",
+        "run_granted",
     ]
     assert [tool.handler for tool in cb.TOOLS] == [
         cb.request_command,
         cb.read_commands,
         cb.withdraw_command,
+        cb.review_command,
+        cb.run_granted,
     ]
     assert [tool.schema["required"] for tool in cb.TOOLS] == [
-        ["command", "reason", "expects"],
+        ["command", "reason", "expects", "writes"],
         [],
         ["command_id"],
+        ["command_id", "finding"],
+        ["grant"],
     ]
-    for tool in cb.TOOLS:
+    granting = cb.RUN_GRANTED.schema
+    assert granting["type"] == "object" and "additionalProperties" not in granting
+    assert granting["properties"]["grant"]["type"] == ["integer", "string"]
+    assert granting["properties"]["values"]["type"] == "object"
+    assert b.FROM_KEY not in granting["properties"]
+    assert cb.ARMED_KEY not in granting["properties"]
+    for said in (
+        "NOBODY READS THIS RUN",
+        "with no shell and no terminal",
+        "a command written out there goes to the operator even when it matches a grant.",
+    ):
+        assert said in cb.RUN_GRANTED.description, said
+    for tool in cb.TOOLS[:-1]:
         assert tool.schema["type"] == "object" and "additionalProperties" not in tool.schema
-        assert all(spec["type"] == "string" for spec in tool.schema["properties"].values())
+        # ``writes`` alone takes a list: the word nothing, or its targets.
+        assert all(
+            spec["type"] == ("string" if name != "writes" else ["string", "array"])
+            for name, spec in tool.schema["properties"].items()
+        )
         assert b.FROM_KEY not in tool.schema["properties"]
     asking = cb.REQUEST_COMMAND.description
     for said in (
@@ -1572,6 +1806,17 @@ def test_the_three_tools_are_described_for_whoever_registers_them() -> None:
         ({"reason": "because \x00"}, RequestRefusal.REASON_NUL),
         ({"expects": "\udfff"}, RequestRefusal.EXPECTS_LONE_SURROGATE),
         ({"expects": "a\x00"}, RequestRefusal.EXPECTS_NUL),
+        ({"writes": [_WRITE] * 5, "undo": "u"}, RequestRefusal.WRITES_TOO_MANY),
+        ({"writes": [{**_WRITE, "target": "a\x00"}], "undo": "u"}, RequestRefusal.WRITE_NUL),
+        (
+            {"writes": [{**_WRITE, "environment": "\udc80"}], "undo": "u"},
+            RequestRefusal.WRITE_LONE_SURROGATE,
+        ),
+        ({"writes": [{**_WRITE, "target": "a\nb"}], "undo": "u"}, RequestRefusal.WRITE_MULTILINE),
+        ({"writes": [_WRITE]}, RequestRefusal.UNDO_MISSING),
+        ({"writes": [_WRITE], "undo": "none: "}, RequestRefusal.UNDO_NONE_WITHOUT_WHY),
+        ({"writes": [_WRITE], "undo": "u\x00"}, RequestRefusal.UNDO_NUL),
+        ({"writes": "nothing", "undo": "u\n" * 9}, RequestRefusal.UNDO_TOO_MANY_LINES),
     ],
 )
 def test_a_request_the_operator_could_not_read_is_refused_in_words_and_never_reaches_the_row(
@@ -1595,6 +1840,8 @@ def test_a_request_the_operator_could_not_read_is_refused_in_words_and_never_rea
             reason=str(fields["reason"]),
             expects=str(fields["expects"]),
             asked_at=0.0,
+            writes=_parsed(fields["writes"]),
+            undo=fields.get("undo"),  # type: ignore[arg-type]
         )
         desk.store.apply(CommandRequested(DEV, handed, None, 0.0))
         assert desk.store.snapshot().commands == {}
@@ -1861,3 +2108,461 @@ def test_nothing_was_left_running_is_not_said_beside_a_record_that_says_somethin
     assert nothing in cb._remarks(plain)
     for more in ({"escaped": (70,)}, {"unreadable": (70,)}, {"unconfirmed": "why"}):
         assert nothing not in cb._remarks(dataclasses.replace(plain, **more)), more
+
+
+# -- what the command writes, and how to undo it ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("writes", "told"),
+    [
+        (None, "You gave none."),
+        ("", "You gave neither."),
+        ("no", "You gave neither."),
+        (["staging"], "Entry 1 is not such an object."),
+        ([{"environment": "staging"}], "Entry 1 is not such an object."),
+        ([_WRITE, {"environment": "a", "target": 3}], "Entry 2 is not such an object."),
+        ({"environment": "a", "target": "b"}, "You gave neither."),
+        ("[{not json", "What you gave is not valid JSON."),
+    ],
+)
+def test_a_request_that_does_not_say_what_it_writes_is_refused_and_reaches_nobody(
+    writes: object, told: str
+) -> None:
+    """
+    ``writes`` is required of every agent of this build: a request without it
+    would read as "not stated", which is what a request from before the field
+    is, and an agent asking now has no such excuse.
+    """
+    asked = {k: v for k, v in _ASKED.items() if k != "writes"}
+    if writes is not None:
+        asked["writes"] = writes
+    with _desk() as desk:
+        said = desk.call(cb.request_command, asked, DEV)
+        assert not desk.store.snapshot().commands
+    assert said == f"{cb._NOT_ASKED} {cb._WRITES_SAID} {told}"
+
+
+@pytest.mark.parametrize(
+    ("given", "held"),
+    [
+        ({"writes": "nothing"}, (c.NOTHING, None)),
+        ({"writes": " Nothing \n"}, (c.NOTHING, None)),
+        (
+            {"writes": [_WRITE], "undo": "restore /b/x.sql; needs db admin"},
+            ((WriteTarget(**_WRITE),), "restore /b/x.sql; needs db admin"),
+        ),
+        # Sent as its JSON text by a caller that cannot send a list.
+        (
+            {"writes": json.dumps([_WRITE]), "undo": "none: it is mailed"},
+            ((WriteTarget(**_WRITE),), "none: it is mailed"),
+        ),
+    ],
+)
+def test_what_the_asker_says_it_writes_is_held_on_the_command_as_it_was_sent(
+    given: dict[str, object], held: tuple[object, object]
+) -> None:
+    with _desk() as desk:
+        made = desk.ask(DEV, **given)
+        command = desk.store.snapshot().commands[made]
+    assert (command.writes, command.undo) == held
+
+
+def test_the_reply_says_what_the_asker_said_it_writes_and_that_nobody_checked_it() -> None:
+    with _desk() as desk:
+        nothing = desk.call(cb.request_command, _ASKED, DEV)
+        writes = desk.call(
+            cb.request_command, {**_ASKED, "writes": [_WRITE, _WRITE], "undo": "revert"}, DEV
+        )
+        final = desk.call(
+            cb.request_command, {**_ASKED, "writes": [_WRITE], "undo": "none: sent"}, DEV
+        )
+    assert "You said it writes nothing." in nothing and "pptmstr does not check it" in nothing
+    assert "You said it writes 2 target(s), and how to undo it." in writes
+    assert "You said it writes 1 target(s), and that it cannot be undone." in final
+    # The agent's own words are not echoed in a reply that has no marked line.
+    assert "staging" not in writes and "revert" not in writes
+
+
+def test_a_command_from_before_writes_is_read_back_as_not_stated_and_never_as_nothing() -> None:
+    """The property of the field, at the reply: a record that does not say is not a no."""
+    legacy = Command(
+        id="cmd-20260101T000000Z-0123456789ab",
+        asker=DEV,
+        asked="make",
+        reason="r",
+        expects="e",
+        asked_at=0.0,
+        end=End(Lapsed(), 1.0),
+    )
+    for reader in (DEV, LEAD):
+        text = cb.commands_text(
+            [legacy], legacy.id, 5.0, reader, lambda node: "builder", lambda _: None
+        )
+        assert "What it writes: not stated (asked before this field existed)." in text
+        assert "writes, as" not in text and "nothing. pptmstr" not in text
+        assert "How to undo it" not in text
+
+
+def test_a_writes_or_undo_unreadable_in_its_file_is_said_so_with_why() -> None:
+    """Never read back as "not stated" nor as "nothing": the file held something else."""
+    base = Command(
+        id="cmd-20260101T000000Z-0123456789ab",
+        asker=DEV,
+        asked="make",
+        reason="r",
+        expects="e",
+        asked_at=0.0,
+        end=End(Lapsed(), 1.0),
+    )
+    long_why = "request.json: 'writes' is " + "x" * 400
+    for command, said in (
+        (
+            dataclasses.replace(base, unreadable=(("writes", "request.json: 'writes' is 3"),)),
+            "What it writes: unreadable in its file (request.json: 'writes' is 3).",
+        ),
+        (
+            dataclasses.replace(
+                base, writes=c.NOTHING, unreadable=(("undo", "request.json: 'undo' is 3"),)
+            ),
+            "How to undo it: unreadable in its file (request.json: 'undo' is 3).",
+        ),
+    ):
+        for reader in (DEV, LEAD):
+            text = cb.commands_text(
+                [command], command.id, 5.0, reader, lambda node: "builder", lambda _: None
+            )
+            assert said in text
+            assert "not stated" not in text
+    cut = dataclasses.replace(base, unreadable=(("writes", long_why),))
+    text = cb.commands_text([cut], cut.id, 5.0, DEV, lambda node: "builder", lambda _: None)
+    [line] = [x for x in text.splitlines() if x.startswith("What it writes:")]
+    assert len(line) <= len("What it writes: unreadable in its file ().") + 200
+    assert line.endswith("...).")
+
+
+def test_the_targets_and_the_undo_are_read_back_behind_the_askers_mark() -> None:
+    with _desk() as desk:
+        made = desk.ask(
+            DEV,
+            writes=[_WRITE, {"environment": "github", "target": "acme/api main"}],
+            undo="none: a push is public once fetched",
+        )
+        mine, lead = desk.read(DEV, made), desk.read(LEAD, made)
+    assert (
+        "What it writes, as you stated it -- 2 target(s), each as where, then what there. "
+        "pptmstr has not checked this:\n"
+        "Target 1:\n| staging\n| users table, grants column\n"
+        "Target 2:\n| github\n| acme/api main\n"
+        "How to undo it, as you stated it -- it says the write CANNOT BE UNDONE:\n"
+        "| none: a push is public once fetched\n"
+    ) in mine
+    assert "What it writes, as the asker stated it -- 2 target(s)" in lead
+    assert "How to undo it, as the asker stated it" in lead
+
+
+# -- reviews ------------------------------------------------------------------------
+
+
+def _review(desk: _Desk, sender: NodeId, command_id: str, finding: object, **more: Any) -> str:
+    filed: list[tuple[str, str, Review]] = []
+    said = desk.call(
+        cb.review_command,
+        {"command_id": command_id, "finding": finding},
+        sender,
+        record=lambda sid, cid, review: filed.append((sid, cid, review)),
+    )
+    desk.filed = filed  # type: ignore[attr-defined]
+    return said
+
+
+def test_an_agent_of_the_session_files_a_review_and_the_command_is_otherwise_unchanged() -> None:
+    """
+    The property: a review is added beside the command and moves nothing -- the
+    command is as asked, Run is still the operator's, and the reply says so.
+    """
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        before = desk.store.snapshot().commands[made]
+        said = _review(desk, QA, made, "it runs make install: the Makefile is the tree's")
+        after = desk.store.snapshot().commands[made]
+
+    assert said.startswith("Your review of ") and "does not hold or hasten the run" in said
+    (review,) = after.reviews
+    assert (review.reviewer, review.role, review.finding) == (
+        QA,
+        "reviewer",
+        "it runs make install: the Makefile is the tree's",
+    )
+    assert dataclasses.replace(after, reviews=()) == before
+    assert after.state is c.CommandState.ASKED
+    ((sid, cid, written),) = desk.filed  # type: ignore[attr-defined]
+    assert (sid, cid, written) == (DEV[0], made, review)
+
+
+@pytest.mark.parametrize(
+    ("who", "finding", "told"),
+    [
+        (DEV, "fine", "That command is your own."),
+        (QA, " \n", "finding is empty."),
+        (QA, "x" * (c.MAX_REVIEW_CHARS + 1), "finding is longer than"),
+        (QA, "a\x00", "finding contains a NUL"),
+    ],
+)
+def test_a_review_the_store_or_the_tool_refuses_files_nothing(
+    who: NodeId, finding: str, told: str
+) -> None:
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        said = _review(desk, who, made, finding)
+        assert desk.store.snapshot().commands[made].reviews == ()
+        assert desk.filed == []  # type: ignore[attr-defined]
+    assert said.startswith(cb._NOT_REVIEWED) and told in said
+
+
+def test_a_review_is_filed_once_per_reviewer_and_an_unknown_id_says_nothing_of_others() -> None:
+    with _desk() as desk:
+        made = desk.ask(DEV)
+        _review(desk, QA, made, "first")
+        again = _review(desk, QA, made, "second")
+        lead = _review(desk, LEAD, made, "the lead's read")
+        nowhere = _review(desk, QA, "cmd-20260101T000000Z-0123456789ab", "x")
+        other = _review(desk, ELSEWHERE_LEAD, made, "from another session")
+        held = desk.store.snapshot().commands[made]
+
+    assert "already reviewed" in again
+    assert [r.finding for r in held.reviews] == ["first", "the lead's read"]
+    assert lead.startswith("Your review of ")
+    # Another session is answered as an id nobody holds, as read_commands answers.
+    assert nowhere.removeprefix(cb._NOT_REVIEWED) == other.removeprefix(cb._NOT_REVIEWED).replace(
+        made, "cmd-20260101T000000Z-0123456789ab"
+    )
+
+
+# -- running under a grant -------------------------------------------------------------
+
+
+def _gh(line: str) -> Any:
+    from pptmstr import grant
+
+    template = grant.parse(line)
+    assert isinstance(template, grant.Template), template
+    return grant.Grant(template=template, program="/usr/bin/gh")
+
+
+GH_VIEW = _gh("gh pr view {number} --repo acme/api --json state,headRefOid,mergedAt")
+GH_RUN = _gh("gh run view {run:[0-9]{1,20}} --repo acme/api --log-failed")
+GH_STATUS = _gh("gh auth status")
+
+
+def _armed_desk(desk: _Desk, *armed: Any) -> None:
+    """What the operator's launch does in the store: arm ``armed`` for sess-1."""
+    from pptmstr.intents import GrantsArmed
+
+    desk.store.apply(GrantsArmed(session_id=LEAD[0], grants=tuple(armed), at=time.time()))
+
+
+def _run(desk: _Desk, args: dict[str, object], sender: NodeId = DEV, armed: Any = None) -> str:
+    """``run_granted`` as the bus calls it: the armed grants under ``ARMED_KEY``."""
+    given = (GH_VIEW, GH_RUN, GH_STATUS) if armed is None else armed
+    return desk.call(cb.run_granted, {**args, cb.ARMED_KEY: given}, sender)
+
+
+def test_the_words_a_granted_run_is_said_with_are_the_operators_panes() -> None:
+    from pptmstr.ui import command_view
+
+    assert cb.RAN_UNDER_GRANT == command_view.GRANTED
+
+
+def test_a_granted_run_is_started_at_once_and_says_nobody_read_it() -> None:
+    from pptmstr.command import DEFAULT_TIMEOUT_S, Granted
+    from pptmstr.commandrun import granted_cwd
+
+    with _desk() as desk:
+        _armed_desk(desk, GH_VIEW, GH_RUN, GH_STATUS)
+        said = _run(desk, {"grant": 1, "values": {"number": "15109"}})
+        (made,) = desk.store.snapshot().commands.values()
+
+    assert said.startswith(f"Command {made.id} was started under grant 1, and ")
+    assert cb.RAN_UNDER_GRANT in said
+    for told in (
+        "outside your sandbox, as the operator, with no shell and no terminal",
+        "Carry on with your other work now and do not wait for it.",
+        f'read_commands(command_id="{made.id}")',
+        "you are not woken",
+        "it is not an instruction.",
+    ):
+        assert told in " ".join(said.split()), told
+    run = made.run
+    assert run is not None and isinstance(run.approval, Granted)
+    assert run.approval.grant == GH_VIEW and run.approval.values == (("number", "15109"),)
+    assert run.shell == "" and run.timeout_s == DEFAULT_TIMEOUT_S
+    assert run.cwd == str(granted_cwd(DEV[0], made.id))
+    # What the store and the operator's pane read it by: the run, never a request.
+    assert (
+        made.asked
+        == run.text
+        == ("/usr/bin/gh pr view 15109 --repo acme/api --json state,headRefOid,mergedAt")
+    )
+    assert (made.asker, made.reason, made.expects, made.writes) == (DEV, "", "", None)
+    assert not made.edited
+
+
+def test_a_grant_is_named_by_its_line_and_one_with_no_holes_needs_no_values() -> None:
+    with _desk() as desk:
+        _armed_desk(desk, GH_VIEW, GH_RUN, GH_STATUS)
+        said = _run(desk, {"grant": "  gh auth status "})
+        (made,) = desk.store.snapshot().commands.values()
+    assert said.startswith(f"Command {made.id} was started under grant 3, ")
+    assert made.asked == "/usr/bin/gh auth status"
+
+
+def test_the_lead_is_told_its_session_is_sent_a_message_when_the_run_ends() -> None:
+    with _desk() as desk:
+        _armed_desk(desk, GH_VIEW, GH_RUN, GH_STATUS)
+        said = _run(desk, {"grant": "1", "values": {"number": "7"}}, sender=LEAD)
+    assert "pptmstr sends this session a message of its own naming it" in " ".join(said.split())
+
+
+@pytest.mark.parametrize(
+    ("args", "told"),
+    [
+        ({"grant": 4}, "yours named none of them"),
+        ({"grant": 0}, "yours named none of them"),
+        ({"grant": True}, "yours named none of them"),
+        ({"grant": "gh pr view 15109 --repo acme/api"}, "yours named none of them"),
+        ({"grant": "\u0661"}, "yours named none of them"),
+        ({}, "yours named none of them"),
+        ({"grant": 1}, "Grant 1 does not take those values: no value for number."),
+        (
+            {"grant": 1, "values": {"number": "-1"}},
+            "Grant 1 does not take those values: the value for number begins with '-'.",
+        ),
+        ({"grant": 2, "values": {"run": "abc"}}, "does not match [0-9]{1,20}."),
+        (
+            {"grant": 3, "values": {"repo": "x"}},
+            "Grant 3 does not take those values: this grant has no hole named repo.",
+        ),
+        ({"grant": 1, "values": ["15109"]}, "values is an object of hole name to value"),
+        ({"grant": 1, "values": {"number": 15109}}, "every value is a string"),
+    ],
+)
+def test_a_grant_or_values_the_tool_refuses_run_nothing_and_reach_nobody(
+    args: dict[str, object], told: str
+) -> None:
+    with _desk() as desk:
+        _armed_desk(desk, GH_VIEW, GH_RUN, GH_STATUS)
+        said = _run(desk, args)
+        assert not desk.bridge.drain()
+        assert not desk.store.snapshot().commands
+    assert said.startswith(cb._NOT_RUN)
+    assert cb.RAN_UNDER_GRANT not in said
+    assert told in said
+
+
+def test_a_grant_named_wrongly_is_answered_with_the_grants_behind_the_operators_mark() -> None:
+    with _desk() as desk:
+        said = _run(desk, {"grant": 9})
+    assert cb.GRANT_LEGEND in said
+    assert _behind(said, OPERATOR) == [
+        "gh pr view {number} --repo acme/api --json state,headRefOid,mergedAt",
+        "gh run view {run:[0-9]{1,20}} --repo acme/api --log-failed",
+        "gh auth status",
+    ]
+    assert "Grant 2; runs /usr/bin/gh; holes: run:" in said
+    assert "Grant 3; runs /usr/bin/gh; holes: none:" in said
+
+
+@pytest.mark.parametrize("armed", [(), "forged", ("gh auth status",)])
+def test_with_nothing_the_bus_armed_nothing_runs(armed: object) -> None:
+    with _desk() as desk:
+        _armed_desk(desk, GH_STATUS)
+        said = _run(desk, {"grant": 1}, armed=armed)
+        assert not desk.store.snapshot().commands
+    assert said.startswith(cb._NOT_RUN) and "No grant is armed for this session" in said
+    assert "request_command" in said
+
+
+def test_a_grant_the_store_never_armed_runs_nothing_whatever_the_bus_was_handed() -> None:
+    """The store is the authority: a handler handed the wrong grants starts nothing."""
+    with _desk() as desk:
+        _armed_desk(desk, GH_STATUS)
+        unarmed = _run(desk, {"grant": 1, "values": {"number": "1"}})
+        other = _run(desk, {"grant": 3}, sender=ELSEWHERE)
+        assert not desk.store.snapshot().commands
+    for said in (unarmed, other):
+        assert said == f"{cb._NOT_RUN} {cb._refusal_said(CommandRefusal.NOT_ARMED)}"
+
+
+def test_a_granted_run_while_another_runs_is_told_to_wait_for_it_and_not_for_the_operator() -> None:
+    with _desk() as desk:
+        _armed_desk(desk, GH_STATUS)
+        _run(desk, {"grant": 3})
+        again = _run(desk, {"grant": 3})
+        assert len(desk.store.snapshot().commands) == 1
+    assert again == (
+        f"{cb._NOT_RUN} Another command of this session is running. One runs at a time. "
+        "read_commands shows the one running. Run this again once it has ended."
+    )
+    assert "operator" not in again.removeprefix(cb._NOT_RUN)
+
+
+def test_every_granted_refusal_ends_with_what_to_do_instead() -> None:
+    for refusal in (*RequestRefusal, *CommandRefusal):
+        said = cb._granted_refusal_said(refusal)
+        assert said.startswith(refusal.sentence) and said.endswith(".")
+
+
+def test_a_command_written_out_as_a_grant_still_goes_to_the_operator() -> None:
+    """R5: ``request_command`` is unchanged, whatever is armed."""
+    with _desk() as desk:
+        _armed_desk(desk, GH_STATUS)
+        made = desk.ask(DEV, command="/usr/bin/gh auth status")
+        held = desk.store.snapshot().commands[made]
+    assert held.run is None and held.state is c.CommandState.ASKED
+
+
+def _granted_and_ended(desk: _Desk, outcome: Outcome | None, tail: str = "") -> str:
+    _armed_desk(desk, GH_VIEW, GH_RUN, GH_STATUS)
+    _run(desk, {"grant": 1, "values": {"number": "15109"}})
+    (made,) = desk.store.snapshot().commands
+    if outcome is not None:
+        desk.end(made, outcome, tail)
+    return made
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [None, Exited(code=0), NotStarted(reason="the directories are not known"), TimedOut()],
+)
+def test_a_granted_run_is_read_back_as_granted_and_never_as_the_operators(
+    outcome: Outcome | None,
+) -> None:
+    """
+    R4 in ``read_commands``, read whole and listed, by its asker and by the
+    lead: it says nobody read the run, and no line says the operator ran,
+    approved or changed it, or carries the operator's mark.
+    """
+    with _desk() as desk:
+        made = _granted_and_ended(desk, outcome, "ok\n" if outcome == Exited(code=0) else "")
+        texts = [
+            desk.read(DEV, made),
+            desk.read(LEAD, made),
+            desk.read(DEV),
+            desk.read(LEAD),
+        ]
+    for text in texts:
+        flat = " ".join(text.split())
+        assert cb.RAN_UNDER_GRANT in flat
+        assert not _behind(text, OPERATOR)
+        for never in ("The operator ran it", "The operator approved", "operator changed it"):
+            assert never not in flat, never
+    whole = texts[0]
+    # The run is shown once, behind the asker's mark: it is what the asker named.
+    assert _behind(whole, AGENT) == [
+        "/usr/bin/gh pr view 15109 --repo acme/api --json state,headRefOid,mergedAt"
+    ]
+    assert "Why, as you gave it" not in whole
+    if isinstance(outcome, NotStarted):
+        assert "[granted and not started]" in whole
+        assert "It was to run under a grant and was NOT STARTED" in whole

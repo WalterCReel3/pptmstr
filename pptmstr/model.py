@@ -18,13 +18,16 @@ import dataclasses
 import enum
 import math
 import posixpath
+import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from types import MappingProxyType
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, Protocol, get_args
 
 from . import drawable, ids
 from .channels.records import (
+    AS_OF_OTHER_LINK_REF,
     EVERY_CHANNEL,
     LINK_MEMBERS,
     WITHDRAW_PEER_TOOL,
@@ -35,10 +38,12 @@ from .channels.records import (
     EveryChannel,
     LinkRefusal,
     MoveOwner,
+    Pause,
     PeerRefusal,
     ThreadMark,
     ThreadWakeHeld,
     WhoseMove,
+    WriteRequest,
     _channel_refusal,
     is_channel_name,
 )
@@ -49,10 +54,12 @@ from .command import (
     CommandState,
     RequestRefusal,
     command_refusal,
+    ran,
 )
 from .gate.diff import DiffText
 from .gate.policy import Policy
 from .gate.tools import peer_channel
+from .grant import Grant
 from .transcript import Transcript
 
 # (session_id, agent_id). Root sessions have agent_id None; sub-agents carry the
@@ -387,6 +394,22 @@ class PendingApproval:
     # the row to its width, so that the description gives way before the
     # subject does (``ui.inbox.summary_shown``).
     summary_peer: tuple[int, int] | None = None
+    # Each file a ``publish_contract`` names, as the call gives it, to its size in
+    # bytes when the call parked, or None where it could not be read; None on every
+    # other call. Measured once by ``gate.park.contract_sizes`` at the construction
+    # site and held, not derived, for ``texts``' reason: it needs the disk, and the
+    # store, which composes the row again whenever a link changes
+    # (``store.approvals._peer_row``), is pure. A file that changes size while the
+    # call waits shows its size at park.
+    measured: Mapping[str, int | None] | None = None
+    # For a ``request_session`` call, what pptmstr resolved it to when it parked:
+    # the worktree it would make -- placed path, the base commit pinned, and
+    # ``main_root``, which the requester's checkout claims for itself -- or why
+    # none can be made, which holds the approve. None on every other call, and
+    # on a request whose session has no shell to measure it. Measured once, on a
+    # worker, for ``measured``'s reason: it needs git (``rev-parse`` and
+    # ``worktree list`` only), and the store is pure.
+    resolved: RequestResolution | None = None
 
     @property
     def args(self) -> Mapping[str, Any]:
@@ -438,6 +461,7 @@ class ObligationKind(enum.Enum):
     WAKE_CHAIN = "wake chain"
     PEER_QUESTION = "unanswered peer question"
     PEER_HELD = "held peer mail"
+    CHECK_IN = "check-in due"
 
 
 # The kinds that tell the operator about two teams and owe the session they
@@ -445,8 +469,12 @@ class ObligationKind(enum.Enum):
 # the fleet (``Snapshot.detach_refusal``). An unanswered question would
 # otherwise hold an ended lead's card up until its link closed, and held mail
 # until the operator dismissed it, for something no run of that session acts
-# on. The row stays in NEEDS YOU either way.
-_ABOUT_TWO_TEAMS = frozenset({ObligationKind.PEER_QUESTION, ObligationKind.PEER_HELD})
+# on. A due check-in is the link's, and the operator renews or lifts it from
+# the link's menu whatever became of the session. The row stays in NEEDS YOU
+# either way.
+_ABOUT_TWO_TEAMS = frozenset(
+    {ObligationKind.PEER_QUESTION, ObligationKind.PEER_HELD, ObligationKind.CHECK_IN}
+)
 
 
 def _node_key(kind: ObligationKind, node: NodeId) -> str:
@@ -555,6 +583,12 @@ MAX_OPEN_SUBAGENT_DECISIONS = 24
 # returns one decision with all of them whole, and that reply has to fit the
 # bound the bus holds every board read to. tests/test_bus.py holds the sum to it.
 MAX_DECISION_TEXT_CHARS = 1_000
+
+# A decision's undo path (``Decision.undo``): the steps that reverse it and the
+# access they need. Smaller than the other texts because it is sized into the same
+# sum and the sum had this much left; as long as a command's undo
+# (``command.MAX_UNDO_CHARS``). A longer one names a file.
+MAX_DECISION_UNDO_CHARS = 300
 
 # How many tasks a decision may name as blocked.
 MAX_BLOCKED_TASKS = 8
@@ -676,6 +710,13 @@ class Decision:
     say", which is a different statement from either answer, and a default would
     put one of them in the asker's mouth.
 
+    ``undo`` is the asker's account of how to reverse the decision and the access
+    that needs, or None where it gave none -- every decision filed before the
+    field among them. It does not change ``reversible``: a decision filed
+    reversible with no undo is filed, not refused, and every surface says its
+    reversibility is claimed with no undo given (``reversible_claimed``).
+    Refusing it would teach agents to write filler.
+
     ``asker`` is the node the gate authenticated and ``raised_at`` the instant the
     reducer filed it; the ``DecisionRaised`` arm writes both, whatever the record
     it was handed says. ``outcome`` and ``first_delivered_at`` are written only by
@@ -717,6 +758,7 @@ class Decision:
     first_delivered_at: float | None = None
     channel: str | None = None
     link: ChannelId | None = None
+    undo: str | None = None
 
     def __post_init__(self) -> None:
         """
@@ -734,6 +776,16 @@ class Decision:
     def session_id(self) -> str:
         """The session it was raised in, which is its asker's."""
         return self.asker[0]
+
+    @property
+    def undo_given(self) -> bool:
+        """Whether the asker said how to undo it: an ``undo`` with something in it."""
+        return self.undo is not None and bool(self.undo.strip())
+
+    @property
+    def reversible_claimed(self) -> bool:
+        """Filed reversible with no undo given: shown as claimed, not as shown how."""
+        return self.reversible is True and not self.undo_given
 
     @property
     def is_open(self) -> bool:
@@ -994,6 +1046,38 @@ class PeerMailHeld:
         return f"{self.kind.value}:{self.link}:{self.node[0]}"
 
 
+@dataclass(frozen=True, slots=True)
+class CheckInDue:
+    """
+    The pause in force on the link ``link`` (named ``channel``) reached its
+    check-in, and its owner could not be told by a wake (R10 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md): the owner is the
+    operator, or a member lead whose session was not running at the check-in,
+    or one whose wake the link's chain held (``store.waking._peer_waking``).
+    ``node`` is the owner's root, or the paused member's when the operator owns
+    it. ``since`` is when the store was told the check-in passed, on the
+    store's clock: the check-in itself is wall clock.
+
+    Raised once per pause and check-in, from ``PeerWakes.check_in``; not
+    dismissable. Ended by the pause being set again (a renewal, with its new
+    check-in) or lifted, or by the link closing. ``summary`` is composed from
+    structure and holds nothing a lead wrote.
+    """
+
+    node: NodeId
+    since: float
+    summary: str
+    link: ChannelId
+    channel: str
+
+    kind: ClassVar[ObligationKind] = ObligationKind.CHECK_IN
+
+    @property
+    def key(self) -> str:
+        """Per link: a link holds at most one pause."""
+        return f"{self.kind.value}:{self.link}"
+
+
 # A tagged union, not a base class with five subclasses: the inbox renders one row
 # shape for all of them (glyph, identity, wait, summary) and a different body for
 # each when a row expands, and `match` over a union is what makes the store's own
@@ -1007,6 +1091,7 @@ Obligation = (
     | WakeChainHeld
     | PeerQuestionUnanswered
     | PeerMailHeld
+    | CheckInDue
 )
 
 
@@ -1042,6 +1127,17 @@ class CommandRefusal(enum.Enum):
     (``Snapshot.command_approval_refusal``). Nobody is parked on an approval,
     so the surface that offers it asks first and says which.
 
+    ``NO_SUCH_COMMAND``, ``NOT_IN_SESSION``, ``OWN_COMMAND`` and
+    ``ALREADY_REVIEWED`` turn a review away (``intents.CommandReviewed``): a
+    review is filed by an agent of the asker's session that is not the asker,
+    once.
+
+    ``NOT_GRANTED``, ``ANOTHER_ASKER`` and ``NOT_ARMED``, with ``BAD_ID``,
+    ``ALREADY_ASKED``, ``BAD_TIMEOUT`` and ``ALREADY_RUNNING_IN_SESSION``, turn a
+    granted run away (``intents.CommandGrantedRun``). ``NOT_ARMED`` is a grant
+    the operator has not armed for the asker's session, whether it was never
+    typed, was armed for another session, or was not confirmed again at resume.
+
     ``NOT_APPLIED`` is the member ``_apply`` never returns: the fallback for a
     request the store never saw, as on ``TaskRefusal``.
 
@@ -1057,6 +1153,12 @@ class CommandRefusal(enum.Enum):
     NOT_ASKED = "not_asked"
     BAD_TIMEOUT = "bad_timeout"
     ALREADY_RUNNING_IN_SESSION = "already_running_in_session"
+    NOT_IN_SESSION = "not_in_session"
+    OWN_COMMAND = "own_command"
+    ALREADY_REVIEWED = "already_reviewed"
+    NOT_GRANTED = "not_granted"
+    ANOTHER_ASKER = "another_asker"
+    NOT_ARMED = "not_armed"
     NOT_APPLIED = "not_applied"
 
     @property
@@ -1088,6 +1190,30 @@ _COMMAND_REFUSAL_SENTENCES = {
     CommandRefusal.ALREADY_RUNNING_IN_SESSION: (
         "Another command of this session is running. One runs at a time."
     ),
+    CommandRefusal.NOT_IN_SESSION: (
+        "That command was asked in another session, and only an agent of the "
+        "session that asked it may review it."
+    ),
+    CommandRefusal.OWN_COMMAND: (
+        "That command is your own. A review is another agent's read of it: ask "
+        "your reviewer, or your lead, to review it."
+    ),
+    CommandRefusal.ALREADY_REVIEWED: (
+        "You have already reviewed that command, and a review is filed once. "
+        "read_commands shows the command; post a concern if what you found changed."
+    ),
+    CommandRefusal.NOT_GRANTED: (
+        "That is not a run under a grant: its run names no grant, or the string "
+        "it says was asked is not the one the grant runs."
+    ),
+    CommandRefusal.ANOTHER_ASKER: (
+        "The command names another agent as its asker. A granted run is the "
+        "agent's that asks for it."
+    ),
+    CommandRefusal.NOT_ARMED: (
+        "That grant is not armed for this session. Only the grants the operator "
+        "armed for it run unread; ask for anything else with request_command."
+    ),
     CommandRefusal.NOT_APPLIED: (
         "The request was not applied: pptmstr stopped before it was read."
     ),
@@ -1116,6 +1242,87 @@ class NewWorktree:
     path: str
     base: str
     uncommitted_accepted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RequestHeld:
+    """
+    Why no worktree can be planned for a parked ``request_session``, in the
+    launcher's words (``launcher.WorktreeHeld``) or the request's own refusal:
+    the approve is held on it (``ui.review.withheld``). Not the uncommitted-
+    changes hold, which is asked only after the press (``launcher.read_checkout``
+    says why).
+    """
+
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class RequestRung:
+    """
+    The rung a parked ``request_session`` asks for and whether its session is
+    sandboxed, as measured at park, with the requester's rung and containment
+    they were judged against (S19): what its row draws as "runs: ...".
+
+    ``contained`` is ``launchrequest.contained`` of the requester and the call
+    as sent, the rule the launch applies. ``requester`` and
+    ``requester_contained`` are kept so a row whose policy the operator edits
+    asks that rule again of the edit (``ui.inbox.request_said``); the launch
+    refuses a request whose containment the requester's rung has since moved
+    (``app._launch_from_request``), so the row never shows one the launch does
+    not take.
+    """
+
+    asked: Policy
+    contained: bool
+    requester: Policy
+    requester_contained: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequestedWorktree(NewWorktree):
+    """
+    The worktree a parked ``request_session`` would make, with the rung and
+    containment it would run under (``RequestRung``): what
+    ``app._measure_request`` resolves a request to when it knows the requester.
+    A ``NewWorktree`` in every other respect, and planned and made as one.
+    """
+
+    rung: RequestRung
+
+
+# What a parked ``request_session`` resolves to at park: the worktree it would
+# make, with its rung when the requester was known (``RequestedWorktree``), or
+# why none can be made (``PendingApproval.resolved``).
+RequestResolution = NewWorktree | RequestHeld
+
+
+# How much reasoning a session asks the model for: the five levels the SDK's
+# ``ClaudeAgentOptions.effort`` and the CLI's ``--effort`` take (claude_agent_sdk
+# ``types.EffortLevel``), spelled here so the core imports no SDK. None is "the
+# model's own default, or the operator's Claude Code setting", and sends nothing
+# (planning/2026-11-20-effort-is-chosen-per-session-and-role.md, R1).
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+EFFORT_LEVELS: tuple[Effort, ...] = get_args(Effort)
+
+
+def stated_effort(raw: object) -> Effort | None:
+    """``raw`` as an effort level, or None for anything that is not one of the five."""
+    return raw if isinstance(raw, str) and raw in EFFORT_LEVELS else None  # type: ignore[return-value]
+
+
+@dataclass(frozen=True, slots=True)
+class LinkAsked:
+    """
+    One link New Task was pressed with: the running lead ``peer`` is to be
+    linked to the session the launch starts, as a channel called ``name`` with
+    ``charter``. An act asked of the window's channels, made when the session
+    is announced (``app._launch``), and never a property of the session.
+    """
+
+    peer: str
+    name: str
+    charter: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1260,6 +1467,43 @@ class LaunchSpec:
     # its own branch and be refused. A resume is built from the recorded directory
     # and never carries one either.
     worktree: NewWorktree | None = None
+    # The session's reasoning effort, or None for the model's own default, which
+    # puts no ``--effort`` on the CLI's argv at all (``Effort``). Carried by
+    # ``from_record`` like ``model`` and not dropped like ``policy``: it is cost,
+    # not permission.
+    effort: Effort | None = None
+    # The links to make between the session this starts and running leads,
+    # one ``ChannelLinked`` each at its announce, in order
+    # (planning/2026-11-20-a-session-can-start-linked.md, R4 and R7).
+    #
+    # **Defaulted, against the row-9 lesson above, on purpose**: every
+    # constructor but New Task's should drop it. ``from_record`` carries none, so
+    # Fork and Retry start unlinked; ``fleetsync.launched`` writes none, so a
+    # session's file never names its links and a resume recreates nothing; and
+    # ``launcher.resume_spec`` builds none. A link is an act on the window's
+    # channels, not a premise of the session.
+    links: tuple[LinkAsked, ...] = ()
+    # The grants the operator saw resolved in New Task and launches this
+    # session with (planning/2026-11-20-commands-are-granted-and-say-what-they-write.md
+    # R3): ``app._launch`` arms them (``intents.GrantsArmed``) and hands them to
+    # the session. Not carried by ``from_record``, for ``containment``'s reason:
+    # a grant is a permission, and a fork has no surface on which one is seen.
+    grants: tuple[Grant, ...] = ()
+    # Whether a session's ``request_session`` asked for this launch and the
+    # operator approved it (``launchrequest.spec_for`` is the only constructor
+    # that sets it). ``app._start_launch`` reads it twice: the worktree is made
+    # from a checkout nobody typed, so its git runs none of the programs that
+    # checkout configures; and the session it starts may not request another.
+    #
+    # A field and not the log's origin label, because the protection must not
+    # depend on which words a caller logs the launch under.
+    #
+    # Carried by a resume: ``fleetsync.launched`` marks the session file and
+    # ``launcher.resume_spec`` is given the mark, so a requested session stays
+    # one on every run. Not carried by ``from_record``, so a fork or a relaunch
+    # of a requested session starts as the operator's own launch would, able to
+    # request: the operator pressed it.
+    from_request: bool = False
 
     def __post_init__(self) -> None:
         # The session is started in ``cwd`` and the worktree is made at
@@ -1291,6 +1535,7 @@ class LaunchSpec:
             template=record.template,
             brief=record.brief,
             task_is_label=record.titled_by_label,
+            effort=record.effort,
         )
 
 
@@ -1396,6 +1641,131 @@ class DetachRefusal(enum.Enum):
     OWES = "something of it is waiting on you"
 
 
+# -- connector health ---------------------------------------------------------------
+# planning/2026-11-20-connectors-report-their-health.md, R1 and R4. Two signals kept
+# apart: the CLI's word for its connection to a connector's MCP server, and what that
+# connector's tools last did. Neither is inferred from the other: a connector can be
+# connected and fail every call, which is the outage one light would show green.
+
+# The word ``ConnectorReading.connection`` holds when the CLI said it is up.
+CONNECTED = "connected"
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorReading:
+    """
+    One admitted connector as one status read saw it.
+
+    ``connection`` is the CLI's word (``connected``, ``pending``, ``needs-auth``,
+    ``failed``, ``disabled``, or one a later CLI adds), held as text so a new word
+    is shown rather than refused; None is *unknown*: the read raised or timed out,
+    or the CLI's answer did not name this connector. ``error`` is the CLI's text
+    or why it is unknown. ``read_at`` is ``time.monotonic()``, as every time on a
+    record is.
+    """
+
+    name: str
+    connection: str | None
+    error: str | None
+    read_at: float
+
+    @property
+    def connected(self) -> bool:
+        return self.connection == CONNECTED
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorCall:
+    """
+    How one call to a connector's tools ended: ``ok`` or not, the error as the
+    tool result gave it, and when (``time.monotonic()``).
+    """
+
+    name: str
+    ok: bool
+    error: str | None
+    at: float
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorHealth:
+    """
+    What the store holds for one connector of a session: the last reading, since
+    when it has not read ``connected``, and the last call.
+
+    ``down_since`` is stamped by the reducer and by nothing else: the ``read_at``
+    of the first reading that was not ``connected`` -- an unknown one included --
+    kept through every reading after it that is not ``connected`` either, and
+    cleared by the first that is. A reading never says how long; only a run of
+    them does.
+    """
+
+    name: str
+    reading: ConnectorReading | None = None
+    down_since: float | None = None
+    last_call: ConnectorCall | None = None
+
+    @property
+    def connected(self) -> bool:
+        """Whether the last reading said ``connected``. False before any reading."""
+        return self.reading is not None and self.reading.connected
+
+
+# What an unknown reading says when the CLI's answer did not name a connector the
+# session holds.
+NOT_REPORTED = "not in the CLI's status answer"
+
+
+def _read(health: ConnectorHealth, reading: ConnectorReading) -> ConnectorHealth:
+    """``health`` after ``reading``, with ``down_since`` as ``ConnectorHealth`` says."""
+    if reading.connected:
+        down_since = None
+    elif health.down_since is not None:
+        down_since = health.down_since
+    else:
+        down_since = reading.read_at
+    return dataclasses.replace(health, reading=reading, down_since=down_since)
+
+
+def connectors_polled(
+    held: tuple[ConnectorHealth, ...],
+    readings: tuple[ConnectorReading, ...],
+    at: float,
+    failure: str | None,
+) -> tuple[ConnectorHealth, ...]:
+    """
+    A session's connectors after one status read (``intents.ConnectorsPolled``).
+
+    **No read leaves an old ``connected`` standing.** A read that failed makes
+    every held connector unknown at ``at``, with ``failure`` as its error, and its
+    readings are not believed. A read that worked and does not name a held
+    connector makes that one unknown (``NOT_REPORTED``). A reading for a name
+    not held adds it, after the held ones, in the read's order. The last call of
+    each is kept as it was: the two signals never touch.
+    """
+    if failure is not None:
+        return tuple(_read(h, ConnectorReading(h.name, None, failure, at)) for h in held)
+    named: dict[str, ConnectorReading] = {reading.name: reading for reading in readings}
+    unreported = {h.name: ConnectorReading(h.name, None, NOT_REPORTED, at) for h in held}
+    out = [_read(h, named.pop(h.name, unreported[h.name])) for h in held]
+    out += [_read(ConnectorHealth(name), reading) for name, reading in named.items()]
+    return tuple(out)
+
+
+def connector_called(
+    held: tuple[ConnectorHealth, ...], call: ConnectorCall
+) -> tuple[ConnectorHealth, ...]:
+    """
+    A session's connectors after one connector call ended
+    (``intents.ConnectorCallEnded``): the call is that connector's last, whatever
+    its reading says. A call to a connector no read has named yet adds it, with
+    no reading.
+    """
+    if not any(h.name == call.name for h in held):
+        return (*held, ConnectorHealth(call.name, last_call=call))
+    return tuple(dataclasses.replace(h, last_call=call) if h.name == call.name else h for h in held)
+
+
 @dataclass(frozen=True, slots=True)
 class AgentRecord:
     """One node in the agent tree."""
@@ -1472,8 +1842,48 @@ class AgentRecord:
     # is what the gate classifies an unspecified launch against -- there is no
     # "unknown" state to be honest about, only the default the gate already applies.
     policy: Policy = Policy.STRICT
+    # Whether the session's CLI process was started with sandbox settings
+    # (``driver.AgentSession.contained``), as its announce said; a sub-agent's is its
+    # session's. Stored for ``policy``'s reason: ``read_links`` tells a lead what its
+    # peer's boundary is, and that reader has the snapshot and no session object.
+    #
+    # None, unlike ``policy``, because here there is an unknown to be honest about: a
+    # record whose announce did not say has no default the process applies. Not that a
+    # sandbox works either way -- ``AgentSession._unpaired`` says what passing this
+    # does not establish. A recalled record's is ``Recalled.contained``.
+    contained: bool | None = None
+    # The reasoning effort this node was asked to run at, or None for the model's
+    # own default: a running root's is its launch's (``LaunchSpec.effort``), a
+    # recalled root's its session file's (``sessionfile.SessionFile.effort``), a
+    # sub-agent's its role's, or the session's for a role that names neither a
+    # model nor an effort (``driver.AgentSession._effort_for_type``). What the
+    # model actually ran at is not this.
+    effort: Effort | None = None
+    # The level its calls last reported running at (a hook input's ``effort.level``:
+    # after any downgrade for the model, a ``maxEffortLevel`` clamp or
+    # ``CLAUDE_CODE_EFFORT_LEVEL``), or None until a call has said. Text and not
+    # ``Effort``: it is the CLI's word, and a level a later CLI adds is shown as
+    # it came. Not a default and not inferred from ``effort``.
+    effort_applied: str | None = None
+    # The model id the CLI last reported this node's assistant messages under
+    # (``intents.ModelReported``), or None until one has in this run. ``model``
+    # is what was asked for, often an alias ("opus") the CLI resolves; this is
+    # what it resolved to. Not kept across a restart: a recalled root has none.
+    model_reported: str | None = None
     usage: UsageRollup = field(default_factory=UsageRollup)
     context: ContextSnapshot | None = None
+    # The session's admitted connectors, on its root's record only: a sub-agent
+    # runs inside its lead's CLI process and uses its MCP connections, so health
+    # is the process's (``ConnectorsPolled``, ``ConnectorCallEnded``). In the
+    # order each connector was first reported. Empty for a session with none.
+    connectors: tuple[ConnectorHealth, ...] = ()
+    # The grants the operator armed for this session (``intents.GrantsArmed``), on
+    # its root's record only: the store runs a ``CommandGrantedRun`` of any agent
+    # of the session only against one of these. On the record rather than the
+    # snapshot because the record is built again when the session is resumed
+    # (``AgentSpawned``), and a resumed session has nothing armed until the
+    # operator confirms its grants again.
+    armed_grants: tuple[Grant, ...] = ()
     # A tuple, not one slot. An assistant turn can contain several tool calls, the
     # CLI dispatches PreToolUse for all of them concurrently, and the gate parks a
     # future for each -- three at once, measured. A single slot silently discarded
@@ -1581,6 +1991,41 @@ class AgentRecord:
         return dataclasses.replace(self, **changes)
 
 
+def stated_title(rec: AgentRecord) -> str:
+    """
+    What ``rec`` is titled by, of what it states, or "" where it states
+    nothing: a sub-agent's role, falling back to its task, and a root's task.
+    ``card_title`` is this with the session id for "". A peer's identity
+    (``effects.peer_identity``) is this as it stands, because the description
+    it is put in says the session id already.
+    """
+    if rec.node_id[1] is not None:
+        return rec.agent_type or rec.task
+    return rec.task
+
+
+def card_title(rec: AgentRecord) -> str:
+    """
+    The fleet card's title for ``rec``: ``stated_title``, or the session id where
+    it states none. The one rule behind ``ui.session_menu.card_title`` (whose
+    docstring argues it) and fleet search.
+    """
+    return stated_title(rec) or rec.node_id[0]
+
+
+def project_name(rec: AgentRecord) -> str:
+    """
+    The name of the directory ``rec`` is filed under, read from the record alone:
+    the last part of its session base, or of its cwd where it records none; the
+    path whole where it has no last part ("/"); "" where it records neither.
+    ``ui.projects.project_key`` is the same reading through the disk.
+    """
+    base = rec.session_base or rec.cwd
+    if not base:
+        return ""
+    return PurePath(base).name or base
+
+
 ConcernId = str
 TaskId = str
 
@@ -1642,6 +2087,34 @@ class Basis(enum.Enum):
         if raw is None or not str(raw).strip():
             return None
         return cls(str(raw).strip().lower())
+
+
+class MessageStatus(enum.Enum):
+    """
+    How settled a peer message's sender says what it states is
+    (planning/2026-11-20-a-message-says-what-it-supersedes.md, R7).
+
+    ``PROVISIONAL`` may change and is not to be built on as final.
+    ``CONFIRMED`` is settled where it lives -- committed, merged, applied,
+    decided -- and its sender undertakes to supersede the message if it
+    changes. The sender's statement, like ``Basis``, and unstated is None
+    with no member of its own.
+    """
+
+    PROVISIONAL = "provisional"
+    CONFIRMED = "confirmed"
+
+    @classmethod
+    def stated(cls, raw: object) -> MessageStatus | None:
+        """As ``Basis.stated``: absent or blank is None, an unknown word ``ValueError``."""
+        if raw is None or not str(raw).strip():
+            return None
+        return cls(str(raw).strip().lower())
+
+
+# An ``as_of`` that says the state was observed in the turn the message is sent
+# from (R8). The other two forms are a command id and a peer message id.
+AS_OF_SENT = "sent"
 
 
 # The longest property a task may state.
@@ -1733,6 +2206,197 @@ class ConcernState(enum.Enum):
     POSTED = "posted"
     DELIVERED = "delivered"
     WITHDRAWN = "withdrawn"
+
+
+# A contract's name as ``channels.contracts.is_contract_name`` accepts it, spelled
+# here because the store may not import that module (it reads the disk).
+# tests/test_contracts_store.py holds the two to the same names.
+_CONTRACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_CONTRACT_MARK = re.compile(r"(?P<name>[^@]+)@v(?P<version>[1-9][0-9]{0,8})")
+
+
+class ContractFileIds(Protocol):
+    """One file of a version, as far as the store reads it: its name and its bytes' SHA-256."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def sha256(self) -> str: ...
+
+
+class ContractHop(Protocol):
+    """One link a forwarded version passed through, as far as the store reads it."""
+
+    @property
+    def channel(self) -> str: ...
+
+    @property
+    def link(self) -> str: ...
+
+    @property
+    def version(self) -> int: ...
+
+    @property
+    def publisher(self) -> tuple[str, ...]: ...
+
+
+class ContractOrigin(Protocol):
+    """
+    Where a forwarded version came from, as far as the store reads it: the
+    immediate source's link, name, version and publisher, the hops before it
+    (``earlier``), and ``first``, where its author published it.
+    """
+
+    @property
+    def channel(self) -> str: ...
+
+    @property
+    def link(self) -> str: ...
+
+    @property
+    def version(self) -> int: ...
+
+    @property
+    def publisher(self) -> tuple[str, ...]: ...
+
+    @property
+    def earlier(self) -> tuple[ContractHop, ...]: ...
+
+    @property
+    def first(self) -> ContractHop: ...
+
+
+class ContractVersion(Protocol):
+    """One version of a contract, as far as the store reads it."""
+
+    @property
+    def number(self) -> int: ...
+
+    @property
+    def publisher(self) -> tuple[str, ...]: ...
+
+    @property
+    def files(self) -> tuple[ContractFileIds, ...]: ...
+
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def confirmed(self) -> bool: ...
+
+    @property
+    def confirmed_at(self) -> float | None: ...
+
+    @property
+    def origin(self) -> ContractOrigin | None: ...
+
+
+class ContractFold(Protocol):
+    """
+    A contract's journal as ``channels.contracts.fold`` folds it
+    (``channels.contracts.Contract``), as far as the store reads it. A protocol
+    and not that class: ``channels.contracts`` reads the disk, and nothing the
+    store imports may (tests/test_layers.py). tests/test_contracts_store.py
+    holds the class to it. A contract reaches the store already folded, by the
+    shell that read its journal (``intents.ContractsRead``).
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def versions(self) -> tuple[ContractVersion, ...]: ...
+
+    @property
+    def read(self) -> Mapping[tuple[str, ...], int]: ...
+
+    @property
+    def latest(self) -> ContractVersion | None: ...
+
+    def changed_after_confirmation(self, number: int) -> bool: ...
+
+
+# The store's copy of every link's contract journals (``Snapshot.contracts``).
+LinkContracts = Mapping[ChannelId, Mapping[str, ContractFold]]
+
+
+def contract_mark(name: str, version: int) -> str:
+    """How a message names a contract version (R7 of the contracts record): ``name@vN``."""
+    return f"{name}@v{version}"
+
+
+def contract_marked(mark: str) -> tuple[str, int] | None:
+    """The name and version ``mark`` names, or None for text no publish wrote."""
+    found = _CONTRACT_MARK.fullmatch(mark)
+    if (
+        found is None
+        or _CONTRACT_NAME.fullmatch(found["name"]) is None
+        or found["name"].endswith(".")
+    ):
+        return None
+    return found["name"], int(found["version"])
+
+
+def contract_covers(new: ContractFold, held: ContractFold) -> bool:
+    """
+    Whether ``new`` is a fold of at least the records ``held`` was: every
+    version ``held`` places, ``new`` places by the same number, publisher and
+    files; every confirmation ``held`` holds, ``new`` holds; and every member's
+    latest read in ``held`` is at most its read in ``new``. A contract's journal
+    is only appended to, so of two folds of it the later covers the earlier.
+    A short or failed journal read can still produce a fold missing a version
+    an earlier read placed; that fold does not cover the held one, so the store
+    keeps the earlier, fuller fold, whose version's bytes are still on disk.
+    """
+    if len(new.versions) < len(held.versions):
+        return False
+    for was, now in zip(held.versions, new.versions, strict=False):
+        if (was.number, was.publisher, was.files) != (now.number, now.publisher, now.files):
+            return False
+        if was.confirmed_at is not None and now.confirmed_at is None:
+            return False
+    return all(new.read.get(reader, 0) >= number for reader, number in held.read.items())
+
+
+@dataclass(frozen=True, slots=True)
+class ContractStanding:
+    """
+    Where one member stands toward one contract on a live link it is on, derived
+    from the store's copy of the contract's journal (``Snapshot.contracts``) and
+    never stored (R8 of planning/2026-11-20-a-provider-publishes-its-contract.md).
+
+    ``newer`` is the consumer's question: the latest version is past the last one
+    this member read, or it never read one, and it did not publish the latest
+    itself. ``changed_after_confirmation`` is the latest version's: its files
+    (by name and SHA-256) differ from the latest earlier confirmed version's,
+    which is never routine churn. ``read`` is the latest version this member read, None for none.
+    """
+
+    link: ChannelId
+    name: str
+    latest: int
+    read: int | None
+    newer: bool
+    changed_after_confirmation: bool
+    published_by_you: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardedBehind:
+    """
+    A contract forwarded from ``source`` onto ``target`` whose source has a later
+    version than the latest forwarded (R10): ``forwarded`` is the newest source
+    version ``target`` holds a copy of, ``latest`` the source's newest. Derived
+    for a member of both links, the one who can forward it, by
+    ``bus._forwarding_behind``'s rule, and never stored.
+    """
+
+    source: ChannelId
+    target: ChannelId
+    name: str
+    forwarded: int
+    latest: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1835,11 +2499,48 @@ class Concern:
     # to that lead as withdrawn (``Snapshot.withdrawn_untold``). Set by the
     # read that lists it, so each withdrawal is listed once.
     withdrawal_told: bool = field(default=False, kw_only=True)
+    # The sender's statements about a peer message
+    # (planning/2026-11-20-a-message-says-what-it-supersedes.md), each None when
+    # not stated, and none of them pptmstr's. ``supersedes`` is the id of one of
+    # the sender's own earlier messages on the same link that this replaces;
+    # being superseded is derived from it and never stored
+    # (``Snapshot.superseded``). ``status`` is how settled the sender says it is.
+    # ``source`` is one line naming where a relayed fact lives.
+    #
+    # ``as_of`` is the reference the sender gave -- ``AS_OF_SENT``, a command id,
+    # or a message id handed on this link, or ``AS_OF_OTHER_LINK_REF`` in place of
+    # one handed on another link (``Snapshot.as_of_reference``) -- and
+    # ``as_of_wall`` the time pptmstr resolved it to, set exactly when ``as_of``
+    # is. **``as_of_wall`` is ``time.time()`` seconds, the
+    # one wall-clock time on a concern** -- every other is ``time.monotonic()``,
+    # which its name says. The exception is deliberate: one of the three things it
+    # resolves to, a command's ``End.at``, is wall-clock and the reducer reads no
+    # clock to translate it; the link log's writer translates only ``at``, so a
+    # wall time is written as it stands; and it is shown as a clock time and an
+    # age against the wall clock at the read.
+    supersedes: ConcernId | None = field(default=None, kw_only=True)
+    status: MessageStatus | None = field(default=None, kw_only=True)
+    as_of: str | None = field(default=None, kw_only=True)
+    as_of_wall: float | None = field(default=None, kw_only=True)
+    source: str | None = field(default=None, kw_only=True)
+    # A write request the message carries (``channels.records.WriteRequest``),
+    # or None for a message that asks for no outward write. The requester's
+    # words; nothing gates on it.
+    write: WriteRequest | None = field(default=None, kw_only=True)
+    # The contract version this message announces (``contract_mark``:
+    # ``name@vN``), or None for every message a lead wrote. **pptmstr's, never
+    # the sender's**: only the publish and forward paths set it, after the
+    # version landed on disk, and no tool takes it as an argument. A message is
+    # drawn as pptmstr announcing a version from this and nothing else, so a
+    # send_to_peer whose subject or text reads like an announcement is drawn
+    # as the lead's words, which it is.
+    contract: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         """
-        Refuses a concern with no channel that sets a peer-message field, and a
-        peer message that does not name its link.
+        Refuses a concern with no channel that sets a peer-message field, a
+        contract mark that is not one, and a peer message that does not name
+        its link.
 
         ``needs_answer``, ``re``, ``quiet`` and ``link`` ride only the
         ``peer-posted`` record, so a team concern carrying one would be filed as
@@ -1850,12 +2551,26 @@ class Concern:
         fields it has not checked.
         """
         if self.channel is None and (
-            self.needs_answer or self.re is not None or self.quiet or self.link is not None
+            self.needs_answer
+            or self.re is not None
+            or self.quiet
+            or self.link is not None
+            or self.supersedes is not None
+            or self.status is not None
+            or self.as_of is not None
+            or self.source is not None
+            or self.write is not None
+            or self.contract is not None
         ):
             raise ValueError(
-                "needs_answer, re, quiet and link are peer-message fields: a concern "
-                "with no channel cannot carry them"
+                "needs_answer, re, quiet and link, and supersedes, status, as_of, "
+                "source, write and contract, are peer-message fields: a concern with "
+                "no channel cannot carry them"
             )
+        if self.contract is not None and contract_marked(self.contract) is None:
+            raise ValueError("a contract mark is a contract's name and its version, name@vN")
+        if (self.as_of is None) != (self.as_of_wall is None):
+            raise ValueError("as_of is held with the time pptmstr resolved it to, or not at all")
         if self.channel is not None and self.link is None:
             raise ValueError("a peer message names the link it was sent over")
 
@@ -2395,12 +3110,34 @@ PEER_WAKE_CHAIN = 6
 
 
 @dataclass(frozen=True, slots=True)
+class CheckInTold:
+    """
+    That the check-in of ``pause``, the pause in force on a link, has passed
+    and has been told (``intents.LinkCheckInDue``): to its owner by a wake, or
+    to the operator as a ``CheckInDue`` row when ``to_operator``. Which of the
+    two is fixed at the tell, so an owner resumed later is not left without
+    either. ``at`` is when, on the store's clock.
+
+    Held whole and compared whole with the link's pause in force: a renewal is
+    a new pause (its ``set_at``), so it, a lift and a close each leave this
+    matching nothing, and it is dropped (``store.waking._still_owed``).
+    """
+
+    pause: Pause
+    at: float
+    to_operator: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PeerWakes:
     """
     What waking has done on one link (Decided 10): an entry of
-    ``Snapshot.peer_wakes``, keyed by the link's id. Only the store's, and
-    only this run's: none of it is written to a log, so a restart begins every
-    link with no chain.
+    ``Snapshot.peer_wakes``, keyed by the link's id. The store's. Who is still
+    to be told of a close, with how it closed (``closed_untold``,
+    ``closed_swept``, ``closed_unknown``), and the check-in told
+    (``check_in``) are written to the link's ``told`` log
+    (``channels.facts.told_facts``) and restored from it at the next start;
+    the rest is this run's, so a restart begins every link with no chain.
 
     ``chain`` is how many wakes agents' messages have ordered on the link
     since the operator last acted on it (``store.waking._peer_waking`` says what
@@ -2442,6 +3179,25 @@ class PeerWakes:
     after it re-arms that. A question is a
     thing the lead has already read, so naming it on every later wake would
     make each one about it.
+
+    ``closed_untold`` is every member session not yet told that the operator
+    closed the link with mail left on it (``Snapshot.left_on``): set at the
+    close, and let go of for a session by its next ``read_peer_messages``,
+    which lists it (``effects.PeerInboxDelivered.closed``). Until then each
+    of the session's settles wakes it on the link again. It is the one thing
+    kept for a link that is no longer live; ``without`` leaves it.
+
+    ``closed_swept`` says the link was closed by a relink's sweep
+    (``intents.LinkSwept``) and not by the operator's own close, and
+    ``closed_unknown`` that the sweep could not read the link's conversation,
+    so what it left is not known and no count of it is told
+    (``Snapshot.closed_left``). Both are about the close ``closed_untold``
+    tells, and are False for an operator's close.
+
+    ``check_in`` is the link's pause whose check-in has passed and been told
+    (``CheckInTold``), so the shell's word that it passed is acted on once per
+    pause and check-in, across frames. ``without`` leaves it, since it was
+    told whoever has resumed since.
     """
 
     chain: int = 0
@@ -2450,6 +3206,10 @@ class PeerWakes:
     untold: tuple[tuple[str, DecisionId], ...] = ()
     heard: frozenset[tuple[str, DecisionId]] = frozenset()
     owing: frozenset[str] = frozenset()
+    closed_untold: frozenset[str] = frozenset()
+    closed_swept: bool = False
+    closed_unknown: bool = False
+    check_in: CheckInTold | None = None
 
     def is_held(self, session_id: str) -> bool:
         return any(sid == session_id for sid, _ in self.held)
@@ -2470,6 +3230,34 @@ class PeerWakes:
             untold=tuple(u for u in self.untold if u[0] != session_id),
             owing=self.owing - {session_id},
         )
+
+
+@dataclass(frozen=True, slots=True)
+class LeftOn:
+    """
+    What a link holds that nothing will hand over or answer, as one member
+    sees it (``Snapshot.left_on``): messages it and the lead at the other end
+    have not read, and questions each read and has not answered, by id.
+
+    As a closed link's tell gives it (``Snapshot.closed_left``), ``swept``
+    says a relink's sweep closed the link and not the operator's own close,
+    and ``unknown`` that its conversation could not be read: then every
+    count is empty and is not a count, and nothing that tells it may say one.
+    """
+
+    link: ChannelId
+    name: str
+    peer: str
+    unread_by_you: tuple[ConcernId, ...] = ()
+    unread_by_peer: tuple[ConcernId, ...] = ()
+    you_owe: tuple[ConcernId, ...] = ()
+    owed_you: tuple[ConcernId, ...] = ()
+    swept: bool = False
+    unknown: bool = False
+
+    @property
+    def any(self) -> bool:
+        return bool(self.unread_by_you or self.unread_by_peer or self.you_owe or self.owed_you)
 
 
 @dataclass(slots=True)
@@ -2546,7 +3334,8 @@ class ThreadDecision:
 class ThreadParked:
     """
     A call parked for the operator's approval that acts across a link
-    (``Snapshot.parked_on``): a send, a withdrawal or a channel decision. Not
+    (``Snapshot.parked_on``): a send, a withdrawal, a channel decision, a
+    contract published or forwarded onto it, or a pause of it. Not
     a message yet, and nothing of it reaches the other lead until the
     operator approves it; one of the things ``Snapshot.whose_move`` counts as
     the operator's move, so the thread shows it where the header says so.
@@ -2985,6 +3774,13 @@ class Task:
     # declaration after this one, and that is the list a lead used to rewrite by
     # hand. Set by the declaration arm and never changed afterwards.
     after_all_writers: bool = False
+    # Of an after-all-writers task declared with the scoped word only
+    # (``ALL_WRITERS_UNDER``): the normalised path prefixes its writers are
+    # taken from. Empty is every writer on the board, which is also what a
+    # board log written before the field restores, so a build that does not
+    # know it waits on more writers and never on fewer. Set by the declaration
+    # arm with ``after_all_writers`` and never changed afterwards.
+    writers_under: tuple[str, ...] = ()
 
     # ``builtins.property`` by its full name below: inside this class the bare name
     # is the ``property`` field above.
@@ -3143,6 +3939,11 @@ class Task:
         waited for. Read on every call: the set is never stored.
 
         A task with no recorded declarer is on no board, so it has no writers.
+
+        A task declared with the scoped word (``writers_under``) counts only
+        the writers with at least one of ``touches`` under one of its
+        prefixes (``under``). The loop rule is the same: two scoped gates with
+        touches under each other's prefixes would each wait on the other.
         """
         if (
             not self.after_all_writers
@@ -3158,6 +3959,10 @@ class Task:
             and t.state is not TaskState.COMPLETED
             and t.touches
             and t.belongs_to(session_id)
+            and (
+                not self.writers_under
+                or any(under(p, prefix) for p in t.touches for prefix in self.writers_under)
+            )
         ]
         return tuple(t.id for t in sorted(found, key=lambda t: (t.declared_at, t.id)))
 
@@ -3205,6 +4010,56 @@ CLOSED_BY_OPERATOR = "closed by the operator"
 # declaration arm takes it out of ``depends_on`` and sets the flag, and refuses a
 # task with it as its id (``TaskRefusal.RESERVED_ID``).
 ALL_WRITERS = "all-writers"
+
+# What leads the scoped word: ``"all-writers:<prefix>"`` in ``depends_on`` means
+# every writer on this board with a file of ``touches`` under ``<prefix>``,
+# declared before or after me (``Task.writers_under``). One worktree's final
+# check is a gate on its directory and on no other's.
+ALL_WRITERS_UNDER = f"{ALL_WRITERS}:"
+
+
+def is_all_writers_word(entry: str) -> bool:
+    """
+    Whether a ``depends_on`` entry is ``ALL_WRITERS`` or the scoped word, so it
+    names a set of writers and not a task. The declaration arm takes every such
+    entry out of ``depends_on`` and refuses a task whose id is one
+    (``TaskRefusal.RESERVED_ID``).
+    """
+    return entry == ALL_WRITERS or entry.startswith(ALL_WRITERS_UNDER)
+
+
+def all_writers_scope(named: Iterable[str]) -> tuple[bool, tuple[str, ...]]:
+    """
+    What the gate words in ``named`` declare: whether the task waits on writers
+    at all, and the prefixes it waits on writers under, empty for every writer.
+
+    The prefixes are normalised as ``touches`` is (``normalised_touches``), so
+    ``./a/`` and ``a`` are one prefix and compare against the stored spelling.
+    The plain word takes in every writer, so beside it the scoped ones add
+    nothing and the answer is empty. So does a scoped word whose prefix
+    normalises to nothing (``""``, ``"."``, ``".."``): the whole tree is under
+    ``"."``, and reading it as no writers would let the gate run first.
+    """
+    words = [d for d in named if is_all_writers_word(d)]
+    if not words:
+        return False, ()
+    if ALL_WRITERS in words:
+        return True, ()
+    prefixes: list[str] = []
+    for word in words:
+        prefix = normalised_touches((word[len(ALL_WRITERS_UNDER) :],))
+        if not prefix:
+            return True, ()
+        prefixes.extend(p for p in prefix if p not in prefixes)
+    return True, tuple(prefixes)
+
+
+def under(path: str, prefix: str) -> bool:
+    """
+    Whether the normalised ``path`` is ``prefix`` or inside it, by whole
+    components: ``a/b`` is under ``a`` and ``a/bc`` is not.
+    """
+    return path == prefix or path.startswith(prefix if prefix.endswith("/") else f"{prefix}/")
 
 
 def stored_as_sent(task_id: str) -> bool:
@@ -3565,13 +4420,11 @@ class Restore:
     # from a log has entered the store for this session.
     at: float | None = None
     tasks: int = 0
-    # The board's own concerns: its team's mail. The messages its lead sent
-    # another team's lead are logged on the same board and counted apart in
-    # ``peer_messages``, so a count of "concerns" never includes another team.
+    # The board's own concerns: its team's mail. Peer messages are never among
+    # them: a conversation restores from its link's own log, not from a board's.
     concerns: int = 0
     unplaced: tuple[NotPlaced, ...] = ()
     decisions: int = 0
-    peer_messages: int = 0
     # ``boardlog.Board.short`` as the board handed over answered it: the log
     # holds more than its tasks, concerns and decisions show. Carried as the answer and not
     # worked out again from the fields below, which are some of the reasons and
@@ -3723,10 +4576,33 @@ class Snapshot:
     # reading by design (``Store.apply_all``). The shell takes it straight
     # before the apply (``app.begin_frame``), so the instant is early only by
     # the batch's own run, and ``linked_after`` counts a tie as after.
+    # A link New Task asked for is dated earlier, from its session's announce
+    # (``ChannelLinked.in_force_from``), on the same monotonic clock.
     channel_since: Mapping[ChannelId, float] = field(default_factory=_empty_map)
     # What waking has done on each link that has woken anybody, by link id
     # (``PeerWakes``). A link with no entry has ordered no wake this run.
     peer_wakes: Mapping[ChannelId, PeerWakes] = field(default_factory=_empty_map)
+    # The latest pause set on each link that has had one, lifted or not, by link
+    # id (``Pause``): from the links' pause logs and this process's acts. Keyed by
+    # link and never by session, since a pause is a link's (R7 of
+    # planning/2026-11-20-a-lead-reads-what-is-pending.md). Whether one is in
+    # force is ``pause_on``'s, derived and not stored.
+    pauses: Mapping[ChannelId, Pause] = field(default_factory=_empty_map)
+    # The members of each link still to be told that its pause was lifted (R11):
+    # both members at the lift, each let go of by its own lead's
+    # ``read_peer_messages``, and the link's entry dropped when a pause is set
+    # on it again. This run's alone: a lift restored from the log is not told
+    # again at every start, which is what keeps it told once
+    # (``lifts_untold_to``).
+    lift_untold: Mapping[ChannelId, frozenset[str]] = field(default_factory=_empty_map)
+    # Each link's published contracts, by link id and then by name, each as its
+    # journal on disk folds (``channels.contracts.fold``): read by the shell at
+    # startup and after every contract tool's write, and handed over whole
+    # (``intents.ContractsRead``), so the store keeps no second fold that could
+    # disagree with the disk. What each member has yet to read, and what was
+    # forwarded and has moved on, are derived from it (``contract_standing``,
+    # ``forwarded_behind``) and never stored.
+    contracts: LinkContracts = field(default_factory=_empty_map)
     # The questions between leads the shell has said are past their age
     # (``intents.PeerQuestionAged``) and that are still unanswered: one
     # ``PeerQuestionUnanswered`` row each. Stored because the age is the
@@ -3753,6 +4629,40 @@ class Snapshot:
             concerns=MappingProxyType({}),
             tasks=MappingProxyType({}),
         )
+
+    def pause_on(self, link: ChannelId) -> Pause | None:
+        """
+        The pause in force on ``link``, or None: one is held for it, nobody has
+        lifted it, and the link is held and live. A pause on a link that closes
+        ends with it (R12), so a closed link's last pause is still in
+        ``pauses`` and is in force nowhere.
+        """
+        pause = self.pauses.get(link)
+        channel = self.channels.get(link)
+        if pause is None or pause.lifted is not None or channel is None or not channel.live:
+            return None
+        return pause
+
+    def lifts_untold_to(self, session_id: str) -> tuple[tuple[ChannelId, Pause], ...]:
+        """
+        Each lifted pause ``session_id``'s lead is still to be told of
+        (``lift_untold``), by link id, on a link that is held and live and
+        whose latest pause is still the lifted one; ordered by link id. A link
+        closed since, or paused again, has nothing to tell.
+        """
+        told: list[tuple[ChannelId, Pause]] = []
+        for lid in sorted(self.lift_untold):
+            pause = self.pauses.get(lid)
+            channel = self.channels.get(lid)
+            if (
+                session_id in self.lift_untold[lid]
+                and pause is not None
+                and pause.lifted is not None
+                and channel is not None
+                and channel.live
+            ):
+                told.append((lid, pause))
+        return tuple(told)
 
     def inbox_of(self, node: NodeId) -> tuple[Concern, ...]:
         """
@@ -3942,6 +4852,117 @@ class Snapshot:
             if c.re is not None and c.state is not ConcernState.WITHDRAWN
         )
 
+    def superseded(self) -> Mapping[ConcernId, Concern]:
+        """
+        Each peer message a later one supersedes, with the message that does
+        (planning/2026-11-20-a-message-says-what-it-supersedes.md, R3). Derived,
+        as ``_answered`` is, and never stored.
+
+        A message supersedes the one its ``supersedes`` names when it is not
+        withdrawn, **or was withdrawn after its recipient was handed it**: the
+        reader saw the correction, and withdrawing it does not revive what it
+        replaced. One withdrawn before it was handed over never arrived, and the
+        old message stands as though no correction was sent. Only a message on
+        the same link from the same session counts: one that names another's,
+        or another link's, supersedes nothing (``peer_send_refusal`` refuses it,
+        and a log could still hold one).
+        """
+        out: dict[ConcernId, Concern] = {}
+        for later in sorted(self.concerns.values(), key=lambda c: (c.posted_at, c.id)):
+            if later.supersedes is None or not later.is_peer:
+                continue
+            if later.state is ConcernState.WITHDRAWN and later.delivered_at is None:
+                continue
+            old = self.concerns.get(later.supersedes)
+            if old is None or old.link != later.link or old.sender[0] != later.sender[0]:
+                continue
+            out[old.id] = later
+        return out
+
+    def left_on(self, link_id: ChannelId, session_id: str) -> LeftOn | None:
+        """
+        What the link ``link_id`` holds for ``session_id``'s lead and for the
+        lead at its other end that nothing will hand over or answer: messages
+        each has not read, and questions each read and has not answered, by
+        id, oldest first. None for a link the store does not hold or the
+        session is not on, and for one with nothing left on it.
+
+        Asked of a closed link (``PeerWakes.closed_untold``): a closed link
+        carries no answer and hands nothing over, so what it held at its
+        close is what it holds after.
+        """
+        link = self.channels.get(link_id)
+        if link is None or session_id not in link.members:
+            return None
+        peers = sorted(link.members - {session_id})
+        peer = peers[0] if peers else session_id
+        answered = self._answered()
+        superseded = self.superseded()
+        on = sorted(
+            (c for c in self.concerns.values() if c.link == link_id),
+            key=lambda c: (c.posted_at, c.id),
+        )
+
+        def unread(to: str) -> tuple[ConcernId, ...]:
+            return tuple(
+                c.id for c in on if c.state is ConcernState.POSTED and c.recipient == (to, None)
+            )
+
+        def owed(by: str) -> tuple[ConcernId, ...]:
+            return tuple(
+                c.id
+                for c in on
+                if c.needs_answer
+                and c.state is ConcernState.DELIVERED
+                and c.recipient[0] == by
+                and (c.id, by) not in answered
+                and c.id not in superseded
+            )
+
+        left = LeftOn(
+            link=link_id,
+            name=link.name,
+            peer=peer,
+            unread_by_you=unread(session_id),
+            unread_by_peer=unread(peer),
+            you_owe=owed(session_id),
+            owed_you=owed(peer),
+        )
+        return left if left.any else None
+
+    def closed_left(self, link_id: ChannelId, session_id: str) -> LeftOn | None:
+        """
+        What the closed link ``link_id`` is told to ``session_id``'s lead as
+        having left (``PeerWakes.closed_untold``): ``left_on``, marked swept
+        where a relink's sweep closed it; or, where the sweep could not read
+        its conversation, no count at all and marked unknown, whatever the
+        store holds of it, since what it holds may be short. None as for
+        ``left_on``, and for an unknown link the session is not on.
+        """
+        wakes = self.peer_wakes.get(link_id, PeerWakes())
+        link = self.channels.get(link_id)
+        if link is None or session_id not in link.members:
+            return None
+        if wakes.closed_unknown:
+            peers = sorted(link.members - {session_id})
+            return LeftOn(
+                link=link_id,
+                name=link.name,
+                peer=peers[0] if peers else session_id,
+                swept=wakes.closed_swept,
+                unknown=True,
+            )
+        left = self.left_on(link_id, session_id)
+        if left is None or not wakes.closed_swept:
+            return left
+        return dataclasses.replace(left, swept=True)
+
+    def closed_untold_to(self, session_id: str) -> tuple[ChannelId, ...]:
+        """The closed links ``session_id``'s lead is still to be told of, by id."""
+        return tuple(
+            sorted(lid for lid, w in self.peer_wakes.items() if session_id in w.closed_untold)
+        )
+
     def awaiting_answer(self) -> tuple[Concern, ...]:
         """
         Every question between leads that is owed an answer now (Decided 11),
@@ -3959,6 +4980,7 @@ class Snapshot:
         # test is ordered to turn team mail away first: only a peer message
         # carries ``re`` or ``needs_answer`` (``Concern.__post_init__``).
         answered = self._answered()
+        superseded = self.superseded()
         return tuple(
             sorted(
                 (
@@ -3971,6 +4993,7 @@ class Snapshot:
                     and (on := self.channels.get(c.link)) is not None
                     and on.live
                     and (c.id, c.recipient[0]) not in answered
+                    and c.id not in superseded
                 ),
                 key=lambda c: (c.delivered_at or 0.0, c.id),
             )
@@ -3991,9 +5014,11 @@ class Snapshot:
         A question already answered, by ``awaiting_answer``'s rule, is not
         here though it is unread: a reply may cite a message its sender was
         never handed (``peer_send_refusal`` asks only that the store holds it
-        and that it came over the same link).
+        and that it came over the same link). Nor is one a later message
+        supersedes (``superseded``): it is no longer asked.
         """
         answered = self._answered()
+        superseded = self.superseded()
         return tuple(
             sorted(
                 (
@@ -4003,6 +5028,7 @@ class Snapshot:
                     and c.state is ConcernState.POSTED
                     and self.peer_deliverable(c)
                     and (c.id, c.recipient[0]) not in answered
+                    and c.id not in superseded
                 ),
                 key=lambda c: (c.posted_at, c.id),
             )
@@ -4047,8 +5073,9 @@ class Snapshot:
     def parked_link(self, pending: PendingApproval) -> ChannelId | None:
         """
         The link a parked call would act on across, or None for a call that
-        acts on none: a send or a channel decision (``gate.tools.peer_channel``)
-        on the live link of that name that the caller's session is a member
+        acts on none: a send, a channel decision, a contract published or
+        forwarded onto it, or a pause (``gate.tools.peer_channel``) on the live
+        link of that name that the caller's session is a member
         of, or a withdrawal (``WITHDRAW_PEER_TOOL``) of a peer message the
         caller sent, on that message's link while it is live and the caller's
         session is on it -- the withdrawal the store would apply
@@ -4102,7 +5129,7 @@ class Snapshot:
             for _, at in wakes.held:
                 operators(on, at)
         for o in self.needs_you:
-            if isinstance(o, PeerMailHeld):
+            if isinstance(o, PeerMailHeld | CheckInDue):
                 operators(o.link, o.since)
 
         answered: set[tuple[ConcernId, str]] = set()
@@ -4167,12 +5194,15 @@ class Snapshot:
 
         1. **The operator's**, when anything on the link is parked on the
            operator: a call parked for approval that acts across it
-           (``parked_link``: a send, a withdrawal or a channel decision), an
+           (``parked_link``: a send, a withdrawal, a channel decision, a
+           contract published or forwarded onto it, or a pause), an
            open decision raised on it, a member's wake held by the chain
            (``PeerWakes.held``), or held mail the link does not hand over that
            NEEDS YOU raises a row for (a ``PeerMailHeld`` in ``needs_you``, so
            the mark and the row are one reading: a row dismissed for this run
-           is not counted). First because nothing a lead does moves any of
+           is not counted), or a pause whose check-in passed with nobody but
+           the operator to tell (a ``CheckInDue`` row, from when the store was
+           told it passed). First because nothing a lead does moves any of
            these, and a lead that is owed something behind one of them is
            waiting on the operator too.
         2. **Unreachable**, when a member session's lead has to act (as in 3)
@@ -4186,7 +5216,12 @@ class Snapshot:
            which the bus refuses to send and only a foreign log can carry,
            counts as a question here, as it does for NEEDS YOU's rows
            (``questions_unread``).
-        4. **Idle** otherwise. Quiet mail alone is idle: it asks nothing.
+        4. **Paused**, when nothing above holds and a pause is in force on
+           the link (``pause_on``): the pause's owner is the one to say when
+           it resumes, and the tier carries the pause. Below every tier that
+           is owed something, so unread mail on a paused link is still the
+           reader's move (R9 of planning/2026-11-20-a-lead-reads-what-is-pending.md).
+        5. **Idle** otherwise. Quiet mail alone is idle: it asks nothing.
 
         Within one tier the oldest instant wins, then the lower session id.
         ``since`` is that oldest instant: when the call was parked, the
@@ -4209,6 +5244,9 @@ class Snapshot:
             if since is not None:
                 owed.append((self.wakeable(member), since, member))
         if not owed:
+            pause = self.pause_on(link.id)
+            if pause is not None:
+                return WhoseMove(MoveOwner.PAUSED, pause=pause)
             return WhoseMove(MoveOwner.IDLE)
         running, since, member = min(owed)
         return WhoseMove(MoveOwner.MEMBER if running else MoveOwner.UNREACHABLE, member, since)
@@ -4312,7 +5350,14 @@ class Snapshot:
         return self.channel_since.get(link.id, math.inf) >= called_at
 
     def peer_send_refusal(
-        self, link: Channel, called_at: float | None, cites: ConcernId | None
+        self,
+        link: Channel,
+        called_at: float | None,
+        cites: ConcernId | None,
+        *,
+        sender: NodeId | None = None,
+        supersedes: ConcernId | None = None,
+        quiet: bool = False,
     ) -> PeerRefusal | None:
         """
         Why a message ``peer_route`` sends over ``link`` is not the one its
@@ -4321,17 +5366,101 @@ class Snapshot:
         message this store does not hold (``UNHELD_RE``) or a peer message sent
         over another link (``OTHER_LINK``). One naming team mail the store holds
         is left to its shape check.
+
+        Then ``supersedes`` (R2), which ``sender`` is asked of: one of the
+        sender's session's own messages, on this link, not withdrawn and not
+        already superseded, and never on a quiet message. Its ``as_of`` is
+        ``as_of_time``'s, asked separately because it answers with a time.
         """
         if self.linked_after(link, called_at):
             return PeerRefusal.LINKED_AFTER
-        if cites is None:
+        if cites is not None:
+            cited = self.concerns.get(cites)
+            if cited is None:
+                return PeerRefusal.UNHELD_RE
+            if cited.is_peer and cited.link != link.id:
+                return PeerRefusal.OTHER_LINK
+        if supersedes is None:
             return None
-        cited = self.concerns.get(cites)
-        if cited is None:
-            return PeerRefusal.UNHELD_RE
-        if cited.is_peer and cited.link != link.id:
-            return PeerRefusal.OTHER_LINK
+        if quiet:
+            return PeerRefusal.SUPERSEDES_QUIET
+        old = self.concerns.get(supersedes)
+        if old is None or not old.is_peer or sender is None or old.sender[0] != sender[0]:
+            return PeerRefusal.SUPERSEDES_NOT_YOURS
+        if old.link != link.id:
+            return PeerRefusal.SUPERSEDES_OTHER_LINK
+        if old.state is ConcernState.WITHDRAWN:
+            return PeerRefusal.SUPERSEDES_WITHDRAWN
+        if old.id in self.superseded():
+            return PeerRefusal.SUPERSEDES_SUPERSEDED
         return None
+
+    def as_of_time(
+        self,
+        sender: NodeId,
+        link: Channel,
+        as_of: str,
+        at: float,
+        wall_at: float | None,
+    ) -> float | PeerRefusal:
+        """
+        The wall-clock time ``as_of`` names, for a message ``sender`` sends over
+        ``link`` at ``at`` (the store's clock) and ``wall_at`` (the wall clock,
+        read with it), or why it names none (R8).
+
+        - ``AS_OF_SENT``: the send itself, ``wall_at``.
+        - A command id: a command of the sender's session that ran and ended
+          (``command.ran``), at its ``End.at``, which is wall-clock already.
+        - A message id: a peer message the sender's session was handed
+          (``delivered_at``) over ``link``, at its ``posted_at`` moved onto the
+          wall clock through the pair ``(at, wall_at)``. One handed over another
+          of the sender's links resolves the same way: the store's clock is one
+          clock for every link. What is stored for it is ``as_of_reference``'s.
+
+        Anything else -- a time an agent typed above all -- is
+        ``AS_OF_UNRESOLVED``, as is any reference on a send with no
+        ``wall_at``: no time pptmstr did not resolve is stored.
+        """
+        if wall_at is None:
+            return PeerRefusal.AS_OF_UNRESOLVED
+        if as_of == AS_OF_SENT:
+            return wall_at
+        if ids.is_command_id(as_of):
+            command = self.commands.get(as_of)
+            if (
+                command is None
+                or command.session_id != sender[0]
+                or command.end is None
+                or command.run is None
+                or not ran(command.end.outcome)
+            ):
+                return PeerRefusal.AS_OF_UNRESOLVED
+            return command.end.at
+        if ids.is_concern_id(as_of):
+            handed = self.concerns.get(as_of)
+            if (
+                handed is None
+                or not handed.is_peer
+                or handed.recipient[0] != sender[0]
+                or handed.delivered_at is None
+            ):
+                return PeerRefusal.AS_OF_UNRESOLVED
+            return wall_at + (handed.posted_at - at)
+        return PeerRefusal.AS_OF_UNRESOLVED
+
+    def as_of_reference(self, link: Channel, as_of: str) -> str:
+        """
+        The reference a message sent over ``link`` stores for an ``as_of`` that
+        ``as_of_time`` resolved: the reference as given, except a message handed
+        over another link, which is ``AS_OF_OTHER_LINK_REF``. That message's id
+        belongs to the other link's conversation and is never written into this
+        link's record; its resolved time is all this link keeps of it.
+        """
+        if ids.is_concern_id(as_of):
+            handed = self.concerns.get(as_of)
+            if handed is not None and handed.link != link.id:
+                return AS_OF_OTHER_LINK_REF
+        return as_of
 
     def peer_route(self, sender: NodeId, channel: str) -> tuple[Channel, NodeId] | PeerRefusal:
         """
@@ -4364,6 +5493,68 @@ class Snapshot:
             )
         )
 
+    def contract_standing(self, session_id: str) -> tuple[ContractStanding, ...]:
+        """
+        Where ``session_id`` stands toward every contract with a version on each
+        live link it is on (``Channel.joins``, as the peer reads check), by link
+        name and then contract name. A journal names a lead by its session alone
+        (``bus._contract_node``), which is the only reader a contract has.
+        """
+        reader = (session_id,)
+        found: list[ContractStanding] = []
+        for link in self.channels_of(session_id):
+            held = self.contracts.get(link.id, {})
+            for name in sorted(held):
+                contract = held[name]
+                latest = contract.latest
+                if latest is None:
+                    continue
+                read = contract.read.get(reader)
+                mine = latest.publisher[:1] == reader
+                found.append(
+                    ContractStanding(
+                        link=link.id,
+                        name=name,
+                        latest=latest.number,
+                        read=read,
+                        newer=not mine and (read is None or latest.number > read),
+                        changed_after_confirmation=contract.changed_after_confirmation(
+                            latest.number
+                        ),
+                        published_by_you=mine,
+                    )
+                )
+        return tuple(found)
+
+    def forwarded_behind(self, session_id: str) -> tuple[ForwardedBehind, ...]:
+        """
+        Every contract forwarded between two links ``session_id`` is on, onto a
+        live one, whose source now has a later version than the latest the
+        target was given (R10). Only a member of both is told: a member of the
+        target alone learns of it when the next version is forwarded. The rule
+        is ``bus._forwarding_behind``'s, over the store's copy of each journal.
+        """
+        mine = {c.id: c for c in self.channels.values() if session_id in c.members}
+        found: list[ForwardedBehind] = []
+        for target in sorted(mine.values(), key=lambda c: c.name):
+            if not target.live:
+                continue
+            held = self.contracts.get(target.id, {})
+            for name in sorted(held):
+                given: dict[ChannelId, int] = {}
+                for v in held[name].versions:
+                    origin = v.origin
+                    if origin is not None and origin.link in mine and origin.link != target.id:
+                        given[origin.link] = max(given.get(origin.link, 0), origin.version)
+                for source, forwarded in sorted(given.items()):
+                    at_source = self.contracts.get(source, {}).get(name)
+                    latest = None if at_source is None else at_source.latest
+                    if latest is not None and latest.number > forwarded:
+                        found.append(
+                            ForwardedBehind(source, target.id, name, forwarded, latest.number)
+                        )
+        return tuple(found)
+
     def _waiting_for(self, node: NodeId) -> tuple[Concern, ...]:
         """
         Everything posted to ``node`` and still waiting, oldest first.
@@ -4388,24 +5579,18 @@ class Snapshot:
         channel_id: ChannelId,
         name: str,
         members: frozenset[str],
-        recording: frozenset[str],
     ) -> LinkRefusal | None:
         """
         Why the operator may not link ``members`` as ``channel_id`` under
         ``name``, or None when they may.
 
-        **Running is the store's to see and recording is the shell's.** A
-        member is running when its root is in the store in a state that is not
-        final (``AgentState.is_final``): a closed card is DONE, and a FAILED
-        session can still answer. Whether a member's board is being recorded is
-        ``AppState.board_logs``, which the reducer cannot read, so the shell
-        says it: ``recording`` is the sessions it found recording when the act
-        was made. Within a process recording only ever stops, so a member that
-        was not recording then is not recording now, and that refusal is never
-        stale. The other direction does not hold: a member recording when the
-        shell looked may have stopped by the frame this is applied on, so a link
-        can be made with a member that no longer records. The window is that
-        one frame.
+        **A member is running when its root is in the store in a state that is
+        not final** (``AgentState.is_final``): a closed card is DONE, a card
+        recalled from its file is DONE until it is resumed, and a FAILED session
+        can still answer. Nothing about a member's board is asked: a link's
+        facts and its conversation are kept in its own log
+        (planning/2026-11-20-a-link-owns-its-conversation.md, R1), so whether a
+        board is recorded says nothing about what the link keeps.
         """
         if not is_channel_name(name):
             return LinkRefusal.BAD_NAME
@@ -4416,12 +5601,39 @@ class Snapshot:
         if self.live_channel(name) is not None:
             return LinkRefusal.NAME_LIVE
         for member in members:
-            root = self.nodes.get((member, None))
-            if root is None or root.state.is_final:
+            if not self._link_member_running(member):
                 return LinkRefusal.NOT_RUNNING
-        if not members <= recording:
-            return LinkRefusal.NOT_RECORDING
         return None
+
+    def link_refusal_before(
+        self, name: str, peer: str, own: str | None = None
+    ) -> LinkRefusal | None:
+        """
+        ``link_refusal`` asked before one member exists: why ``peer`` could not
+        be linked under ``name`` to a session New Task is about to start, or
+        None. ``own`` is that session's id when it is known -- a resume -- and
+        None for a new session, whose id is minted inside the launch.
+
+        The same rules in the same order, less the two that need the new
+        member: no id is minted yet, so none can be held, and the new session
+        is not asked to be running. A link to itself is ``NOT_A_PAIR``, as the
+        set of two ids would be one. Pinned to ``link_refusal`` by
+        ``test_the_check_before_launch_agrees_with_link_refusal``.
+        """
+        if not is_channel_name(name):
+            return LinkRefusal.BAD_NAME
+        if own is not None and peer == own:
+            return LinkRefusal.NOT_A_PAIR
+        if self.live_channel(name) is not None:
+            return LinkRefusal.NAME_LIVE
+        if not self._link_member_running(peer):
+            return LinkRefusal.NOT_RUNNING
+        return None
+
+    def _link_member_running(self, member: str) -> bool:
+        """``link_refusal``'s reading of running: a root in the store, not final."""
+        root = self.nodes.get((member, None))
+        return root is not None and not root.state.is_final
 
     def claimable_tasks(self) -> tuple[Task, ...]:
         """
@@ -4786,6 +5998,22 @@ class Snapshot:
         """
         root = self.nodes.get((session_id, None))
         return root is not None and root.detached and self.detach_refusal(session_id) is None
+
+    def fleet_roots(self) -> tuple[NodeId, ...]:
+        """
+        The fleet's cards: root sessions in spawn order (``order``), none of them
+        off the fleet (``off_fleet``). Sub-agents are pips on a card, never cards.
+
+        A session recalled from its file is on the fleet and is listed, after
+        everything this process launched. **This is the definition**: the fleet
+        view (``ui.projects.roots``) and fleet search read it here, so a session
+        is searched exactly when it has a card.
+        """
+        return tuple(
+            nid
+            for nid in self.order
+            if self.nodes[nid].parent is None and not self.off_fleet(nid[0])
+        )
 
     def children_of(self, node_id: NodeId | None) -> tuple[NodeId, ...]:
         return tuple(n for n in self.order if self.nodes[n].parent == node_id)

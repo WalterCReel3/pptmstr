@@ -30,6 +30,12 @@ onto the screen:
   cut into rows by ``wrap_shown`` and never by Dear ImGui;
 - the asker's reason and expectation, only as the value on the body's
   ``reason =`` and ``expects =`` lines, inside the body's border;
+- what the asker says the command writes and how to undo it, only behind the
+  author bar (``board_pane.author``) under a heading of this pane's that names
+  them as the asker's statement (``writes_heading``, ``undo_heading``), first
+  under the command and above the reason. The one line about them that is
+  pptmstr's own -- that its reading cannot confirm "nothing" (``unconfirmed``)
+  -- is a ``Line``, and holds no word of the asker's;
 - a program's output, drawn only by ``process_output``, under a legend that says
   it is nobody's instruction.
 
@@ -70,13 +76,16 @@ from typing import assert_never
 
 from imgui_bundle import imgui
 
-from .. import commandfile, commandtext
+from .. import commandfile, commandtext, shellscan
 from ..command import (
     COMMAND_TAG,
     DEFAULT_TIMEOUT_S,
     MAX_REASON_CHARS,
     MAX_TAIL_CHARS,
+    NOTHING,
     TIMEOUT_CHOICES_S,
+    UNREADABLE_IN_FILE,
+    WRITES_NOT_STATED,
     Cancelled,
     CancelledBy,
     Command,
@@ -85,15 +94,18 @@ from ..command import (
     End,
     EndUnknown,
     Exited,
+    Granted,
     Lapsed,
     NotStarted,
     Refused,
     Released,
+    Review,
     Survivor,
     TimedOut,
     Withdrawn,
     command_refusal,
     ran,
+    undo_impossible,
 )
 from ..commandrun import PROFILE_WARNING
 from ..ids import ID_HEX_CHARS
@@ -636,7 +648,7 @@ def warnings(
                 Tone.WARN,
             )
         )
-    if text != command.asked:
+    if _changed_by_you(command, text):
         lines.append(Line(EDITED, Tone.WARN))
     lines += text_warnings(text, where.roots)
     if among is not None and among.new:
@@ -651,6 +663,211 @@ def warnings(
             )
         )
     return tuple(lines)
+
+
+# -- what the asker says it writes --------------------------------------------------
+
+# What each flag that runs files the session can write is called on the line that
+# says pptmstr cannot confirm "nothing". The flag's whole sentence is behind the
+# row's question mark already; this is the short form for one line.
+_RUNS_SAID = {
+    commandtext.FlagKind.RUNS_GIT: "runs git, which runs this repository's hooks and config",
+    commandtext.FlagKind.RUNS_MAKE: "runs make, which runs the recipes of the Makefile it finds",
+    commandtext.FlagKind.RUNS_PACKAGE_SCRIPTS: "runs the scripts of a package.json",
+    commandtext.FlagKind.RUNS_PYTHON_BUILD: "runs a Python build or install from the directory",
+    commandtext.FlagKind.RUNS_INTERPRETER: "runs an interpreter on what the directory holds",
+    commandtext.FlagKind.RUNS_RELATIVE_PATH: "runs a script from the session's directory",
+    commandtext.FlagKind.RUNS_SESSION_PATH: "names files under the session's directory",
+    commandtext.FlagKind.RUNS_PROJECT_TOOL: "runs a tool that does what files in the directory say",
+}
+
+# How much of the read-only check's reason the line shows. It can quote a token
+# of the command, which the block above shows whole.
+_REFUSAL_CHARS = 120
+# How much of why a ``writes`` or ``undo`` could not be read its line shows.
+_UNREADABLE_CHARS = 200
+
+
+def unreadable_line(command: Command, key: str, heading: str) -> Line | None:
+    """
+    pptmstr's line for one of ``command.OPTIONAL_KEYS`` its file holds unreadable:
+    the heading, ``UNREADABLE_IN_FILE`` and the reason, in the warning colour.
+    None when the key was read. Never "not stated" and never "nothing".
+    """
+    why = command.unreadable_reason(key)
+    if why is None:
+        return None
+    shown = one_line(why)
+    if len(shown) > _UNREADABLE_CHARS:
+        shown = shown[: _UNREADABLE_CHARS - 3] + "..."
+    return Line(f"{heading}: {UNREADABLE_IN_FILE} - {shown}", Tone.WARN)
+
+
+UNCONFIRMED = "{role} says it writes nothing; pptmstr cannot confirm: {why}"
+# What a granted run's writes read as: a grant carries no statement of what it
+# writes, so ``WRITES_NOT_STATED``'s "asked before this field existed" is false
+# of it. The same words as ``commandbus``'s read_commands reply.
+WRITES_NOT_STATED_GRANTED = "writes: not stated; a grant says nothing of what its run writes"
+
+
+def writes_heading(command: Command, role: str) -> Line:
+    """
+    The heading over what the asker says the command writes. A request filed
+    before the field reads ``WRITES_NOT_STATED`` and nothing is drawn under it:
+    it is never shown as "nothing". A granted run, which no request stated
+    anything for, reads ``WRITES_NOT_STATED_GRANTED``. One whose file holds it
+    unreadable says so, with why (``unreadable_line``). Targets are in the
+    warning colour.
+    """
+    bad = unreadable_line(command, "writes", "writes")
+    if bad is not None:
+        return bad
+    match command.writes:
+        case None if granted(command):
+            return Line(WRITES_NOT_STATED_GRANTED, Tone.DIM)
+        case None:
+            return Line(WRITES_NOT_STATED, Tone.DIM)
+        case tuple() as targets:
+            return Line(
+                f"what {role} says it writes, in its words - {len(targets)} target(s), "
+                "not checked by pptmstr:",
+                Tone.WARN,
+            )
+        case _:
+            return Line(
+                f"what {role} says it writes, in its words, not checked by pptmstr:", Tone.DIM
+            )
+
+
+def writes_texts(command: Command) -> tuple[str, ...]:
+    """
+    What the asker wrote about what the command writes, one text per author bar:
+    ``nothing``, or each target as its environment and then what there. Empty
+    for a request that did not say. Never a line of this pane's.
+    """
+    match command.writes:
+        case None:
+            return ()
+        case tuple() as targets:
+            return tuple(f"{write.environment}: {write.target}" for write in targets)
+        case _:
+            return (NOTHING.value,)
+
+
+@functools.lru_cache(maxsize=64)
+def _cannot_confirm(text: str, roots: tuple[str, ...]) -> str | None:
+    found = commandtext.breakdown(text, roots)
+    for flag in found.flags:
+        said = _RUNS_SAID.get(flag.kind)
+        if said is not None:
+            return said
+    refused = shellscan.refusal(text)
+    if refused is None:
+        return None
+    shown = one_line(commandtext.visible(refused))
+    if len(shown) > _REFUSAL_CHARS:
+        shown = shown[: _REFUSAL_CHARS - 3] + "..."
+    return f"its read-only check refuses it: {shown}"
+
+
+def unconfirmed(command: Command, text: str, role: str, roots: tuple[str, ...] = ()) -> Line | None:
+    """
+    pptmstr's one line under an asker's "nothing" when its own reading of
+    ``text`` -- the string that would run or ran -- disagrees: the first flag
+    that says it runs files the session can write, else the read-only check's
+    refusal (``shellscan.refusal``). None when the asker did not say "nothing"
+    or nothing disagrees.
+
+    **Advisory, as the breakdown is.** Both readings are quote-blind and the
+    check is an allowlist built for inside the sandbox, so a line here is a
+    reason to read the command and its absence proves nothing. It makes the
+    asker's claim one that can be contradicted, and is the whole of what
+    pptmstr detects of a mislabel.
+    """
+    if command.writes is not NOTHING:
+        return None
+    why = _cannot_confirm(text, roots)
+    if why is None:
+        return None
+    return Line(UNCONFIRMED.format(role=role, why=why), Tone.WARN)
+
+
+CANNOT_BE_UNDONE = "cannot be undone"
+
+
+def undo_heading(command: Command, role: str) -> Line | None:
+    """
+    The heading over the asker's way back, or None when there is nothing to
+    say: no undo given and nothing written. ``none: <why>`` is headed "cannot
+    be undone" in the alarm colour, with the why behind the bar under it. An
+    undo its file holds unreadable says so, with why, and nothing is under it.
+    """
+    bad = unreadable_line(command, "undo", "how to undo it")
+    if bad is not None:
+        return bad
+    if command.undo is None and not isinstance(command.writes, tuple):
+        return None
+    if command.undo is not None and undo_impossible(command.undo):
+        return Line(f"how to undo it: {role} says it {CANNOT_BE_UNDONE}, in its words:", Tone.ALARM)
+    return Line(f"how to undo it, in {role}'s words, not checked by pptmstr:", Tone.DIM)
+
+
+def _writes(command: Command, text: str, role: str, roots: tuple[str, ...] = ()) -> None:
+    """What the asker says the command writes, and how to undo it, drawn first."""
+    _line(writes_heading(command, role))
+    colour = P.warn if isinstance(command.writes, tuple) else None
+    for said in writes_texts(command):
+        board_pane.author(said, colour)
+    contradicted = unconfirmed(command, text, role, roots)
+    if contradicted is not None:
+        _line(contradicted)
+    heading = undo_heading(command, role)
+    if heading is not None:
+        _line(heading)
+        if command.unreadable_reason("undo") is None:
+            _authored(command.undo or "")
+
+
+# -- reviews ----------------------------------------------------------------------
+# planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R9. Each is
+# another agent's read of the command, drawn behind the author bar; the row draws
+# them as soon as they are filed and holds nothing for them.
+
+NOT_REVIEWED = "not reviewed by any agent"
+# Over every review, said by this pane: what a review is not.
+REVIEWS_ADVISORY = (
+    "an agent's review is its read and not a check, and it shares this session's "
+    "sandbox: read the command yourself"
+)
+
+
+def review_heading(review: Review, now: float) -> Line:
+    """Who filed ``review`` and how long ago, over its finding. Holds no word of the finding."""
+    return Line(
+        f"reviewed by {one_line(review.role)} {format_elapsed(now - review.at)} ago:", Tone.DIM
+    )
+
+
+def _reviews(command: Command, now: float) -> None:
+    """Each review behind the author bar under its heading, or that there is none."""
+    imgui.spacing()
+    if not command.reviews:
+        _line(Line(NOT_REVIEWED, Tone.DIM))
+        return
+    _line(Line(REVIEWS_ADVISORY, Tone.WARN))
+    for review in command.reviews:
+        _line(review_heading(review, now))
+        board_pane.author(review.finding)
+
+
+def review_text(command: Command) -> list[str]:
+    """The reviews for the clipboard: who, and the finding behind ``ASKER_MARK``."""
+    if not command.reviews:
+        return [NOT_REVIEWED]
+    parts = [REVIEWS_ADVISORY]
+    for review in command.reviews:
+        parts += [f"reviewed by {one_line(review.role)}:", *_marked(review.finding, ASKER_MARK)]
+    return parts
 
 
 # What stands behind the row's question mark: the warnings said in full.
@@ -755,6 +972,29 @@ NO_REASON_GIVEN = "refused by you, with no reason given"
 WITHDRAWN = "withdrawn by its asker before you acted: nothing ran"
 LAPSED = "lapsed - asked before pptmstr last closed and never run"
 END_UNKNOWN = "end unknown - was running when pptmstr last closed; whether it finished is not known"
+# planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R4: said
+# wherever a granted run is, so it is never read as one the operator approved.
+GRANTED = "ran under a grant typed at launch; nobody read this run"
+# Where a request has its asker's reason and expectation. A grant has neither,
+# so nothing about them may read as an asker writing or leaving them empty.
+NO_REASON_GRANTED = "a grant carries no reason or expectation"
+
+
+def granted(command: Command) -> bool:
+    """
+    Whether ``command`` ran under a grant: nobody read it, so no line of this
+    pane's may say the operator approved, edited or was asked to run it.
+    """
+    return command.run is not None and isinstance(command.run.approval, Granted)
+
+
+def _changed_by_you(command: Command, text: str) -> bool:
+    """
+    Whether ``text`` is to be drawn as the operator's edit of what was asked. A
+    granted run's string is its template filled, which nobody edited, whatever
+    ``command.asked`` holds.
+    """
+    return text != command.asked and not granted(command)
 
 
 def still_running(left: Survivor) -> str:
@@ -815,7 +1055,19 @@ def row_state(command: Command, now: float) -> Line:
     then ``End.remarks`` -- the processes it left that were ended with it, and
     that its own were not confirmed gone, which is the alarm colour whatever
     the outcome beside it.
+
+    A granted run's line ends in ``GRANTED``, at least in the warning colour:
+    this line is what lists it among the operator's commands, so it is what
+    says it is not one of them.
     """
+    line = _standing(command, now)
+    if not granted(command):
+        return line
+    tone = Tone.ALARM if line.tone is Tone.ALARM else Tone.WARN
+    return Line(f"{line.text} - {GRANTED}", tone)
+
+
+def _standing(command: Command, now: float) -> Line:
     end = command.end
     if end is None:
         run = command.run
@@ -884,21 +1136,23 @@ def delivery_line(command: Command, role: str, *, restored: bool = False) -> Lin
 
     Unread is the warning colour: nothing wakes an asker for a result.
 
-    ``restored`` is whether the record came from a file and not from an agent
-    in this window. No file holds whether its asker read it, so "not yet read"
-    is then true of this window only, and the line says that instead.
+    Whether "not yet read" can be said is the record's own
+    (``Command.unread``): a command from files that did not record reads says
+    that nothing records it instead. ``restored`` is whether the record came
+    from a file and not from an agent in this window, and only words that line.
     """
     if command.end is None or isinstance(command.end.outcome, Withdrawn):
         return None
-    if command.first_delivered_at is None:
-        if restored:
-            return Line(
-                f"from before pptmstr restarted: not read by {role} in this window, and its"
-                " files do not say whether it was read before",
-                Tone.DIM,
-            )
+    if command.first_delivered_at is not None:
+        return Line(f"read by {role}", Tone.DIM)
+    if command.unread:
         return Line(f"not yet read by {role}", Tone.WARN)
-    return Line(f"read by {role}", Tone.DIM)
+    since = "from before pptmstr restarted: " if restored else ""
+    return Line(
+        f"{since}not read by {role} in this window, and no record says whether it was"
+        " read before",
+        Tone.DIM,
+    )
 
 
 def refusable(reason: str) -> bool:
@@ -932,6 +1186,11 @@ def asked_heading(role: str) -> str:
     return f"the command {role} asks you to run - all of it, and exactly:"
 
 
+def granted_asked_heading(role: str) -> str:
+    """What stands over what was asked of a granted run, which nobody was asked to read."""
+    return f"the command {role} asked to run under a grant - all of it, and exactly:"
+
+
 class Stage(enum.Enum):
     """Which tense a command's headings are in: it would run, is running, or ran."""
 
@@ -963,7 +1222,7 @@ def run_heading(command: Command) -> str:
     if stage is Stage.RUNNING:
         return RUNNING_HEADING
     if stage is Stage.NOT_STARTED:
-        return NOT_STARTED_HEADING
+        return GRANTED_NOT_STARTED_HEADING if granted(command) else NOT_STARTED_HEADING
     return RAN_HEADING
 
 
@@ -1002,6 +1261,7 @@ EDITED_BY_YOU = "edited by you - this, your text, is what runs:"
 RAN_HEADING = "what ran, exactly:"
 RUNNING_HEADING = "what is running, exactly:"
 NOT_STARTED_HEADING = "what you approved, exactly - it did not start:"
+GRANTED_NOT_STARTED_HEADING = "what the grant was to run, exactly - it did not start:"
 EDITING = (
     "editing the raw text - a character that draws as nothing draws as nothing here;"
     " run shows your text escaped before it can run"
@@ -1178,7 +1438,7 @@ def _command(command: Command, text: str, role: str, heading: str) -> None:
     was asked, what was asked is above it, dimmed and labelled as not running,
     in the tense the record is in (``stage_of``).
     """
-    if text != command.asked:
+    if _changed_by_you(command, text):
         stage = stage_of(command)
         imgui.text_colored(P.text_dim.vec4, edited_heading(role, stage))
         command_block(command.asked, key="asked", dim=True)
@@ -1201,6 +1461,10 @@ def _authored(text: str) -> None:
 
 def _asker_texts(command: Command, role: str) -> None:
     imgui.spacing()
+    _writes(command, command.asked if command.run is None else command.run.text, role)
+    if granted(command):
+        imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
+        return
     imgui.text_colored(P.text_dim.vec4, f"why {role} asks, in its words:")
     _authored(command.reason)
     imgui.text_colored(P.text_dim.vec4, f"what {role} expects it to change, in its words:")
@@ -1220,26 +1484,39 @@ def asker_value(text: str) -> str:
     return author_text(shown) + more
 
 
-def _body(command: Command, text: str, role: str, *, running: bool = False) -> None:
+def _body(
+    command: Command,
+    text: str,
+    role: str,
+    *,
+    running: bool = False,
+    roots: tuple[str, ...] = (),
+) -> None:
     """
     The body of a run, as a Bash approval's body is drawn: a bordered box with
     each argument under its name. ``text`` is the string that would run or is
     running, in its block; where it is not what was asked, what was asked is
-    under it, dimmed and named as not what runs. Then the asker's reason and
-    expectation, each the value of its line and nothing else.
+    under it, dimmed and named as not what runs. Then what the asker says it
+    writes and how to undo it (``_writes``), and the asker's reason and
+    expectation, each the value of its line and nothing else. A granted run
+    has neither, and one line says so where they would be.
     """
     flags = int(imgui.ChildFlags_.borders) | int(imgui.ChildFlags_.auto_resize_y)
     if imgui.begin_child("##body", imgui.ImVec2(-8.0, 0.0), flags):
         # A child is a window of its own, and starts with no wrap.
         imgui.push_text_wrap_pos(0.0)
-        edited = text != command.asked
+        edited = _changed_by_you(command, text)
         imgui.text_colored(P.text_dim.vec4, EDITED_FIELD if edited else COMMAND_FIELD)
         command_block(text)
         if edited:
             imgui.text_colored(P.text_dim.vec4, asked_field(role, running))
             command_block(command.asked, key="asked", dim=True)
-        imgui.text_colored(P.text.vec4, f"{REASON_FIELD} {asker_value(command.reason)}")
-        imgui.text_colored(P.text.vec4, f"{EXPECTS_FIELD} {asker_value(command.expects)}")
+        _writes(command, text, role, roots)
+        if granted(command):
+            imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
+        else:
+            imgui.text_colored(P.text.vec4, f"{REASON_FIELD} {asker_value(command.reason)}")
+            imgui.text_colored(P.text.vec4, f"{EXPECTS_FIELD} {asker_value(command.expects)}")
         imgui.pop_text_wrap_pos()
     imgui.end_child()
 
@@ -1331,7 +1608,8 @@ def _asked(
         # What the box holds now, which is what run would freeze this frame.
         text = state.candidate(command)
     else:
-        _body(command, text, role)
+        _body(command, text, role, roots=where.roots)
+    _reviews(command, now)
     if presses:
         imgui.spacing()
         _choices(state, command, where, actions, text)
@@ -1452,7 +1730,8 @@ def _running(
         f"glass:{command.id}",
         explanations(run.text, ran_in),
     )
-    _body(command, run.text, role, running=True)
+    _body(command, run.text, role, running=True, roots=ran_in.roots)
+    _reviews(command, now)
     if not presses or command.stop_asked_at is not None:
         return
     imgui.spacing()
@@ -1503,6 +1782,7 @@ def _ended(
         command_block(command.asked, dim=True)
         _hidden(command.asked)
     _asker_texts(command, role)
+    _reviews(command, now)
     if ran(end.outcome):
         imgui.spacing()
         imgui.text_colored(P.text_dim.vec4, output_heading(end.output_bytes, end.tail))
@@ -1568,6 +1848,28 @@ def _asker_text(heading: str, text: str) -> list[str]:
     return [heading, *_marked(text, ASKER_MARK)]
 
 
+def writes_lines(command: Command, role: str) -> list[str]:
+    """
+    What the asker says the command writes and how to undo it, for the
+    clipboard: the headings and pptmstr's line plain, the asker's texts behind
+    ``ASKER_MARK``. The line that cannot confirm "nothing" is about the string
+    that ran where there is one, and is read with no session directory.
+    """
+    text = command.asked if command.run is None else command.run.text
+    lines = [writes_heading(command, role).text]
+    for said in writes_texts(command):
+        lines += _marked(said, ASKER_MARK)
+    contradicted = unconfirmed(command, text, role)
+    if contradicted is not None:
+        lines.append(contradicted.text)
+    heading = undo_heading(command, role)
+    if heading is not None and command.unreadable_reason("undo") is not None:
+        lines.append(heading.text)
+    elif heading is not None:
+        lines += _asker_text(heading.text, command.undo or "")
+    return lines
+
+
 def command_text(command: Command, role: str, *, restored: bool = False) -> list[str]:
     """
     A command for the clipboard, whole, in any state: where it stands, the
@@ -1600,15 +1902,23 @@ def command_text(command: Command, role: str, *, restored: bool = False) -> list
     delivery = delivery_line(command, role, restored=restored)
     if delivery is not None:
         parts.append(delivery.text)
-    parts += ["", asked_heading(role), *_marked(command.asked, ASKER_MARK)]
+    heading = granted_asked_heading(role) if granted(command) else asked_heading(role)
+    parts += ["", heading, *_marked(command.asked, ASKER_MARK)]
     if run is not None:
-        if command.edited:
+        if granted(command):
+            parts += ["", GRANTED, *_marked(run.text, ASKER_MARK)]
+        elif command.edited:
             said = edited_by_you(stage_of(command))
             parts += ["", said, *_marked(run.text, OPERATOR_MARK)]
         else:
             parts += ["", NOT_EDITED]
-    parts += ["", *_asker_text(f"why {role} asks, in its words:", command.reason)]
-    parts += _asker_text(f"what {role} expects it to change, in its words:", command.expects)
+    parts += ["", *writes_lines(command, role)]
+    parts += ["", *review_text(command)]
+    if granted(command):
+        parts += ["", NO_REASON_GRANTED]
+    else:
+        parts += ["", *_asker_text(f"why {role} asks, in its words:", command.reason)]
+        parts += _asker_text(f"what {role} expects it to change, in its words:", command.expects)
     if end is not None and ran(end.outcome):
         parts += ["", output_heading(end.output_bytes, end.tail)]
         if end.tail:

@@ -1,6 +1,8 @@
 """
 Running a break-glass command: the operator's login shell, given exactly the
 string that was approved, bounded, killable, and never waited on by a frame.
+Or a granted one: the grant's program, given exactly its argument vector,
+under the same bounds.
 
 **What runs.** ``[run.shell, "-l", "-c", run.text]``, as an argument list. There
 is no ``shell=True`` and no quoting layer, so the argument after ``-c`` is
@@ -10,6 +12,24 @@ pipe; the shell leads a new session, and so a new process group; the directory i
 ``run.cwd``; the environment is ``environment()`` of pptmstr's own, for that
 directory and that command: one variable in it, ``COMMAND_TAG``, is set to a
 value made for this run.
+
+**What runs for a granted run** (``Run.approval`` is ``Granted``) is
+``Granted.argv`` itself, as the argument list: the resolved program first, then
+each argument of the template, with each hole's value as exactly one argument
+(``grant.Grant.argv``). No shell reads any of it, so no value is split,
+expanded or run. The directory is one made empty for this run alone, under
+the session's records (``granted_cwd``), which the sandbox denies writing
+(``gate.sandbox.denied_record_writes``): there is no repository there whose
+configuration names a program to run. The environment is ``environment()``
+of pptmstr's own with the template's own entries (``grant.Template.env``,
+typed by the operator) laid over it before anything is taken out, and nothing
+the asker gave. No login shell runs, so no profile does. A program that looks
+another up on ``PATH`` finds it in pptmstr's own ``PATH`` less what
+``environment()`` takes out, which for a granted run is also every entry
+inside a directory the session can write (``SessionWritable``); a runner that
+cannot say what those are starts no granted run. Everything after
+``Popen`` -- the session it leads, the log, the wind-down, the end -- is
+the same as for the operator's run.
 
 **The order of things, for one command.** ``Runner.start`` reserves the
 session's one slot and returns; everything else is on two threads of the
@@ -81,9 +101,19 @@ while this module still signals; that is also why "is it empty" is asked of
 
 Where ``/proc`` cannot be read -- there is none, or the read failed -- the
 session cannot be counted and only the shell's own group can be signalled:
-every wind-down then takes the whole grace, ``End.leftover`` is None,
-``End.unconfirmed`` says that nothing but the shell was seen to go
-(``UNCOUNTED``), and ``survivor`` answers ``NotLooked``.
+every wind-down then takes the whole grace, ``End.leftover`` is None, and
+``survivor`` answers ``NotLooked``. ``End.unconfirmed`` says that nothing but
+the shell was seen to go, and why. A read that failed is a fact about that
+command's look, and is said on its end with the error (``uncounted``); a
+``/proc`` that is there and cannot be stat'd is such a read, not a host
+without one. A host with no ``/proc`` is a fact about every command, and is
+said (``HOST_UNCOUNTED``) on the first end of each asker's commands that
+meets it -- the asker, not the session: a sub-agent does not read its
+sibling's ends -- and on every end that was a kill; a later command of that
+asker that exited by itself carries no ``unconfirmed``. Its ``leftover`` is
+None all the same,
+which is "not counted", so nothing it carries says its processes were seen
+to go.
 
 **The tag.** The shell is started with ``COMMAND_TAG`` in its environment, set
 to a value made for that run alone (``mint_tag``, 256 bits from the system's
@@ -247,12 +277,12 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from . import commandfile
+from . import commandfile, grant, sessionfile
 from .command import (
     COMMAND_TAG,
     MAX_CGROUP_CHARS,
@@ -266,6 +296,7 @@ from .command import (
     End,
     EndUnknown,
     Exited,
+    Granted,
     NotStarted,
     Outcome,
     Started,
@@ -273,6 +304,7 @@ from .command import (
     TimedOut,
     ps_line,
 )
+from .model import NodeId
 
 # Between ``SIGTERM`` and ``SIGKILL``.
 KILL_GRACE_S = 2.0
@@ -332,6 +364,49 @@ def passwd_shell() -> str | None:
         return pwd.getpwuid(os.getuid()).pw_shell or None
     except KeyError:
         return None
+
+
+# Under a session's records: the directory each granted run is started in is
+# made here, one for each command, by its id.
+GRANTED_DIR = "granted"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionWritable:
+    """
+    Every directory one session can write: ``session_dir``, where it was
+    launched, and ``others``, its sandbox's write allowlist. What
+    ``grant.resolve`` and ``grant.refuse_workdir`` take, and what a granted run
+    takes off its search paths.
+    """
+
+    session_dir: str
+    others: tuple[str, ...] = ()
+
+    @property
+    def directories(self) -> tuple[str, ...]:
+        return (self.session_dir, *self.others)
+
+
+# Why a granted run is not started when the runner cannot say what its session
+# writes: without that, nothing bounds where its programs are found.
+WRITABLE_UNKNOWN = (
+    "the directories this session can write are not known here, so where a granted"
+    " run finds its programs cannot be bounded"
+)
+
+
+def granted_cwd(session_id: str, command_id: str, root: Path | None = None) -> Path | None:
+    """
+    The directory a granted run is started in, ``<session's records>/granted/
+    <command id>``, or None for ids that have no directory. Pure: the runner
+    makes it, empty, just before the run, and refuses a run whose ``cwd`` is
+    not this. Whoever builds a granted ``Run`` gives it this ``cwd``.
+    """
+    if commandfile.command_dir(session_id, command_id, root) is None:
+        return None
+    directory = sessionfile.session_dir(session_id, root)
+    return None if directory is None else directory / GRANTED_DIR / command_id
 
 
 def _unusable(path: str) -> str | None:
@@ -417,17 +492,22 @@ def _is_inside(entry: str, base: str) -> bool:
     return real == base or real.startswith(base.rstrip(os.sep) + os.sep)
 
 
+_Sorted = tuple[list[str], list[str], list[str], list[str], list[str]]
+
+
 def _sorted_out(
-    environ: Mapping[str, str], cwd: str | None
-) -> dict[str, tuple[list[str], list[str], list[str], list[str]]]:
+    environ: Mapping[str, str], cwd: str | None, writable: Iterable[str] = ()
+) -> dict[str, _Sorted]:
     """
-    Each search path that is set, as four lists of its entries in their order:
-    kept, not absolute, inside ``cwd``, and pptmstr's virtualenv's ``bin``
-    (``PATH`` only). **Reads the disk** when ``cwd`` is given: every absolute
-    entry has its links followed.
+    Each search path that is set, as five lists of its entries in their order:
+    kept, not absolute, inside ``cwd``, pptmstr's virtualenv's ``bin`` (``PATH``
+    only), and inside one of ``writable`` and not ``cwd``. **Reads the disk**
+    when ``cwd`` or ``writable`` is given: every absolute entry, and each of
+    those directories, has its links followed.
     """
     venv_bin = _venv_bin(environ)
     base = None if cwd is None else os.path.realpath(cwd)
+    bases = tuple(dict.fromkeys(os.path.realpath(w) for w in writable))
     found = {}
     for name in _SEARCHED:
         if name not in environ:
@@ -436,6 +516,7 @@ def _sorted_out(
         relative: list[str] = []
         inside: list[str] = []
         venv: list[str] = []
+        written: list[str] = []
         for entry in environ[name].split(os.pathsep):
             if _is_relative(entry):
                 relative.append(entry)
@@ -443,9 +524,11 @@ def _sorted_out(
                 venv.append(entry)
             elif base is not None and _is_inside(entry, base):
                 inside.append(entry)
+            elif any(_is_inside(entry, b) for b in bases):
+                written.append(entry)
             else:
                 kept.append(entry)
-        found[name] = (kept, relative, inside, venv)
+        found[name] = (kept, relative, inside, venv, written)
     return found
 
 
@@ -470,6 +553,8 @@ def environment(
     environ: Mapping[str, str] | None = None,
     cwd: str | None = None,
     tag: str | None = None,
+    *,
+    writable: Iterable[str] = (),
 ) -> dict[str, str]:
     """
     What a command runs in: pptmstr's environment without the virtualenv pptmstr
@@ -490,27 +575,33 @@ def environment(
     From each of ``_SEARCHED`` every entry is taken out that is not an absolute
     path, the empty one among them, and every one that is ``cwd`` or inside it
     once its links are followed: ``<cwd>/node_modules/.bin``, a ``bin`` a
-    directory hook put there. One of them left with no entry is unset. The rest
-    is passed as it is, each list in its order.
+    directory hook put there. So is every one inside a directory of
+    ``writable``, which for a granted run is every directory the session can
+    write (``SessionWritable``): its ``cwd`` is not the session's, and a
+    ``bin`` of the session's on pptmstr's own ``PATH`` -- a virtualenv's, one
+    direnv put there -- would otherwise supply the program a granted one looks
+    up by name. One of them left with no entry is unset. The rest is passed as
+    it is, each list in its order.
 
     ``PATH`` is never left unset or empty: it is then ``os.defpath``. A shell
     reads an empty ``PATH`` as the current directory, and bash given none at
     all searches a default of its own that ends in ``.`` (both measured, bash
     5.2.15: ``x`` runs ``./x`` under ``PATH=`` and under no ``PATH``).
 
-    Pure when ``cwd`` is None, which is the part that does not depend on the
-    session; with a ``cwd`` it **reads the disk** to follow links.
+    Pure when ``cwd`` is None and ``writable`` empty, which is the part that
+    does not depend on the session; otherwise it **reads the disk** to follow
+    links.
 
     This is the environment the shell *starts* with. A login shell then runs
     the operator's profile, in the session's directory, and what that reads --
     and puts back on ``PATH`` -- is not this function's to bound.
     """
     env = dict(os.environ if environ is None else environ)
-    sorted_out = _sorted_out(env, cwd)
+    sorted_out = _sorted_out(env, cwd, writable)
     env.pop("VIRTUAL_ENV", None)
     for name in _SOURCED_BY_A_SHELL:
         env.pop(name, None)
-    for name, (kept, _relative, _inside, _venv) in sorted_out.items():
+    for name, (kept, _relative, _inside, _venv, _written) in sorted_out.items():
         if kept:
             env[name] = os.pathsep.join(kept)
         else:
@@ -540,16 +631,19 @@ def _entries(count: int) -> str:
 
 
 def environment_changes(
-    environ: Mapping[str, str] | None = None, cwd: str | None = None
+    environ: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+    *,
+    writable: Iterable[str] = (),
 ) -> tuple[str, ...]:
     """
     What ``environment`` changes in ``environ`` for a command run in ``cwd``,
-    one line each, for the row: what it takes out, and last the one variable
-    it sets, which is there for every command. With no ``cwd`` it is what is
-    changed whatever the directory is.
+    with ``writable`` taken off as well, one line each, for the row: what it
+    takes out, and last the one variable it sets, which is there for every
+    command. With no ``cwd`` it is what is changed whatever the directory is.
     """
     env = os.environ if environ is None else environ
-    sorted_out = _sorted_out(env, cwd)
+    sorted_out = _sorted_out(env, cwd, writable)
     lines: list[str] = []
     if env.get("VIRTUAL_ENV"):
         lines.append(f"VIRTUAL_ENV ({env['VIRTUAL_ENV']}) is unset")
@@ -562,7 +656,7 @@ def environment_changes(
             lines.append(
                 f"{name} ({env[name]}) is unset: a shell would run that file before the command"
             )
-    for name, (kept, relative, inside, _venv) in sorted_out.items():
+    for name, (kept, relative, inside, _venv, written) in sorted_out.items():
         reader = "a shell" if name == "PATH" else "a program"
         if relative:
             shown = ", ".join(repr(e) for e in dict.fromkeys(relative))
@@ -577,6 +671,13 @@ def environment_changes(
                 f"{len(inside)} {name} {_entries(len(inside))} inside the directory the "
                 f"command runs in ({shown}) {'is' if len(inside) == 1 else 'are'} taken off: "
                 "this session writes the files there"
+            )
+        if written:
+            shown = ", ".join(repr(e) for e in dict.fromkeys(written))
+            lines.append(
+                f"{len(written)} {name} {_entries(len(written))} inside a directory this "
+                f"session can write ({shown}) {'is' if len(written) == 1 else 'are'} taken off: "
+                "the session could have put the program there"
             )
         if not kept and name != "PATH":
             lines.append(f"{name} is unset: no entry of it is left")
@@ -667,7 +768,11 @@ def _alive() -> list[_Process] | None:
     ask. ``OSError`` when there is one and it could not be read through: the
     answer is then not known, and is not "none". One file read per process.
     """
-    if not os.path.exists(f"{_PROC}/self/stat"):
+    # Not ``os.path.exists``: it answers False for a stat that was refused,
+    # and a /proc that is there and cannot be read is not one that is absent.
+    try:
+        os.stat(f"{_PROC}/self/stat")
+    except FileNotFoundError:
         return None
     found = []
     for name in os.listdir(_PROC):
@@ -844,17 +949,32 @@ def _aim(alive: list[_Process], carry: frozenset[int]) -> tuple[tuple[int, ...],
     return tuple(sorted(groups)), tuple(sorted(pids))
 
 
+# The most of an error's text ``uncounted`` quotes.
+_MAX_WHY_CHARS = 100
+
+
+def _counted(sid: int) -> tuple[int, ...] | str:
+    """
+    ``session_members``, or why there is no answer: ``NO_PROC`` where this
+    host has no ``/proc``, and otherwise the error the read through it met.
+    Never raises.
+    """
+    try:
+        found = _session(sid)
+    except OSError as exc:
+        why = f"{type(exc).__name__}: {exc}"
+        return why if len(why) <= _MAX_WHY_CHARS else why[: _MAX_WHY_CHARS - 3] + "..."
+    return NO_PROC if found is None else tuple(p.pid for p in found)
+
+
 def session_members(sid: int) -> tuple[int, ...] | None:
     """
     The pids of the live processes in a session -- a zombie is not one -- or
     None where that cannot be told: no ``/proc``, or one that could not be
     read. Never raises. Reads ``/proc`` once through.
     """
-    try:
-        found = _session(sid)
-    except OSError:
-        return None
-    return None if found is None else tuple(p.pid for p in found)
+    found = _counted(sid)
+    return None if isinstance(found, str) else found
 
 
 def _groups(processes: list[_Process]) -> tuple[int, ...]:
@@ -1503,10 +1623,25 @@ def _session_groups(sid: int) -> list[int]:
     return sorted({sid, *_groups(members or [])})
 
 
-UNCOUNTED = (
-    "what was alive in its session could not be counted -- no /proc, or one that could"
-    " not be read -- so only its shell's own process group is known to have been"
-    " signalled, and nothing was seen to go but the shell"
+def uncounted(why: str) -> str:
+    """
+    ``End.unconfirmed`` for a command whose session could not be counted on a
+    host that has a ``/proc``: the read failed, and ``why`` is how.
+    """
+    return (
+        f"what was alive in its session could not be counted ({why}), so only its shell's"
+        " own process group is known to have been signalled, and nothing was seen to go"
+        " but the shell"
+    )
+
+
+# ``End.unconfirmed`` where this host has no ``/proc``. At most 280 characters,
+# so that it is shown whole behind "NOT CONFIRMED DEAD: " where a reply cuts a
+# remark (``commandbus._MAX_REMARK_CHARS``).
+HOST_UNCOUNTED = (
+    "this host has no /proc, so pptmstr counts no command's processes: only the shell's own"
+    " process group is signalled, and only the shell is seen to go. Said once to you:"
+    " a later command of yours that exits by itself is no more confirmed, and is not marked"
 )
 
 
@@ -1527,6 +1662,15 @@ class Runner:
     this process's. ``clock`` gives ``End.at`` and a stop's time; durations and
     the timeout are measured on ``time.monotonic``.
 
+    ``writable`` answers, for a session id, every directory that session can
+    write (``SessionWritable``), or None when it cannot say. It is asked once
+    for each granted run, **on that command's worker thread**, so it must not
+    block. A granted run is not started when it is not given or answers None:
+    the run's directory is refused if it is one of those (``grant.
+    refuse_workdir``), and every entry inside one is taken off each search path
+    (``environment``), so a program the session wrote is neither the one run
+    nor one the run finds by name. The operator's runs are not asked about.
+
     ``tail_bytes`` is at least 1: what is kept in memory of an output is cut
     back to it, and nothing can be cut back to none.
     """
@@ -1537,6 +1681,7 @@ class Runner:
         *,
         root: Path | None = None,
         environ: Mapping[str, str] | None = None,
+        writable: Callable[[str], SessionWritable | None] | None = None,
         clock: Callable[[], float] = time.time,
         grace_s: float = KILL_GRACE_S,
         drain_s: float = DRAIN_S,
@@ -1552,6 +1697,7 @@ class Runner:
         self._on_end = on_end
         self._root = root
         self._environ = environ
+        self._writable = writable
         self._clock = clock
         self._drain_s = drain_s
         self._max_log_bytes = max_log_bytes
@@ -1564,6 +1710,8 @@ class Runner:
         self._session: dict[str, CommandId] = {}
         self._taken: set[CommandId] = set()
         self._unreaped: list[Unconfirmed] = []
+        # The askers an end has already told that this host has no /proc.
+        self._told_uncountable: set[NodeId] = set()
 
     # -- the owner's side ----------------------------------------------------------
 
@@ -1791,21 +1939,39 @@ class Runner:
         asked = self._asked(job)
         if asked is not None:
             return self._not_started(_before_it_started(asked))
-        if not os.path.isdir(run.cwd):
-            return self._not_started(f"the directory {run.cwd} is not there")
-        problem = _unusable(run.shell)
-        if problem is not None:
-            return self._not_started(f"the shell {run.shell} {problem}")
+        argv: list[str]
+        base: Mapping[str, str] | None
+        taken: tuple[str, ...] = ()
+        match run.approval:
+            case Granted() as granted:
+                writes = None if self._writable is None else self._writable(command.session_id)
+                if writes is None:
+                    return self._not_started(WRITABLE_UNKNOWN)
+                refusal = self._granted_refusal(command, granted, writes)
+                if refusal is not None:
+                    return self._not_started(refusal)
+                argv = list(granted.argv)
+                ours = os.environ if self._environ is None else self._environ
+                base = {**ours, **dict(granted.grant.template.env)}
+                taken = writes.directories
+            case _:
+                if not os.path.isdir(run.cwd):
+                    return self._not_started(f"the directory {run.cwd} is not there")
+                problem = _unusable(run.shell)
+                if problem is not None:
+                    return self._not_started(f"the shell {run.shell} {problem}")
+                argv = [run.shell, "-l", "-c", run.text]
+                base = self._environ
 
         log = commandfile.open_log(command.session_id, command.id, self._root)
         if isinstance(log, commandfile.Unwritten):
             return self._not_started(f"{commandfile.LOG_NAME} could not be created: {log.reason}")
         try:
-            taken_out = environment_changes(self._environ, run.cwd)
+            taken_out = environment_changes(base, run.cwd, writable=taken)
             # Held by this frame and by the reader that takes it out of the
             # output, and by nothing that is written, shown or raised.
             value = mint_tag()
-            env = environment(self._environ, run.cwd, value)
+            env = environment(base, run.cwd, value, writable=taken)
             # Asked a second time, as the last thing before the process: every
             # step since the first asking reads or writes a disk, and may have
             # taken any length of time.
@@ -1814,7 +1980,7 @@ class Runner:
                 log.close()
                 return self._not_started(_before_it_started(asked))
             process = subprocess.Popen(
-                [run.shell, "-l", "-c", run.text],
+                argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -1862,6 +2028,54 @@ class Runner:
     def _not_started(self, reason: str) -> End:
         return End(outcome=NotStarted(reason), at=self._clock())
 
+    def _granted_refusal(
+        self, command: Command, granted: Granted, writes: SessionWritable
+    ) -> str | None:
+        """
+        Why a granted run cannot be started, or None once its directory has
+        been made, empty, for it. The directory is made here and nowhere
+        else, so a directory that is already there was not made for this
+        run, and may hold anything.
+
+        The program is checked against ``writes`` again, as found and with its
+        links followed: ``grant.resolve`` checked it at launch, and a link
+        on its way may have been changed since.
+        """
+        run = command.run
+        assert run is not None
+        expected = granted_cwd(command.session_id, command.id, self._root)
+        if expected is None or run.cwd != str(expected):
+            return f"a granted run runs only in the empty directory made for it, not {run.cwd}"
+        refused = grant.refuse_workdir(
+            run.cwd,
+            session_dir=writes.session_dir,
+            writable=writes.others,
+            realpath=os.path.realpath,
+        )
+        if refused is not None:
+            return refused.reason
+        program = granted.argv[0]
+        problem = _unusable(program)
+        if problem is not None:
+            return f"the program {program} {problem}"
+        dirs = writes.directories
+        bases = tuple(dict.fromkeys([*dirs, *(os.path.realpath(d) for d in dirs)]))
+        for candidate in dict.fromkeys((program, os.path.realpath(program))):
+            for base in bases:
+                if candidate == base or candidate.startswith(base.rstrip(os.sep) + os.sep):
+                    return f"the program {candidate} is inside {base}, which the session can write"
+        try:
+            parent = expected.parent
+            parent.mkdir(mode=0o700, exist_ok=True)
+            if parent.is_symlink() or not parent.is_dir():
+                return f"{parent} is not a directory of pptmstr's"
+            expected.mkdir(mode=0o700)
+        except FileExistsError:
+            return f"{expected} is there already, and was not made for this run"
+        except OSError as exc:
+            return f"{expected} could not be made: {type(exc).__name__}: {exc}"
+        return None
+
     def _not_seen_to_exit(self, job: _Job, pid: int, left: int | None) -> str:
         with self._changed:
             self._unreaped.append(Unconfirmed(job.command.id, pid, "sent SIGKILL and not gone"))
@@ -1894,7 +2108,7 @@ class Runner:
                 # ``close`` may have shortened the grace since, and an owner
                 # that gave up has no use for one.
                 kill_at = now if job.abandoned else min(kill_at, now + self._grace_s)
-            if session_members(pid) == ():
+            if _counted(pid) == ():
                 return None
             if now >= kill_at:
                 break
@@ -1904,16 +2118,32 @@ class Runner:
             # Each time round: a process may have made itself a group between
             # the last listing and the last signal.
             _signal_session(pid, signal.SIGKILL)
-            members = session_members(pid)
+            members = _counted(pid)
             if members == ():
                 return None
             # Where the session cannot be counted the shell is what can be
             # seen, and its going is all that was seen.
-            if members is None and _exited(pid):
-                return UNCOUNTED
+            if isinstance(members, str) and _exited(pid):
+                return HOST_UNCOUNTED if members == NO_PROC else uncounted(members)
             if time.monotonic() >= reap_by:
-                return self._not_seen_to_exit(job, pid, None if members is None else len(members))
+                left = None if isinstance(members, str) else len(members)
+                return self._not_seen_to_exit(job, pid, left)
             time.sleep(TICK_S)
+
+    def _host_uncounted(self, job: _Job, *, killed: bool) -> str | None:
+        """
+        ``HOST_UNCOUNTED``, on the first end of the job's asker to meet a host
+        with no ``/proc`` and on every end that was a kill; None on a later
+        one of that asker whose shell exited by itself. Keyed by asker and not
+        by session, because an end is read by the agent that asked it: a
+        sub-agent never sees the note on its sibling's. A kill not seen to
+        take is that command's own risk, and is said each time.
+        """
+        asker = job.command.asker
+        with self._changed:
+            told = asker in self._told_uncountable
+            self._told_uncountable.add(asker)
+        return None if told and not killed else HOST_UNCOUNTED
 
     def _follow(
         self,
@@ -1945,6 +2175,8 @@ class Runner:
                 unconfirmed = self._wind_down(job, pid)
         else:
             unconfirmed = self._wind_down(job, pid)
+        if unconfirmed == HOST_UNCOUNTED:
+            unconfirmed = self._host_uncounted(job, killed=forced is not None)
         output.finish(self._drain_s)
 
         code: int | None = None

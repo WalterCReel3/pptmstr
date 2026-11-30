@@ -1440,10 +1440,13 @@ def _expanded(monkeypatch, snap: Snapshot, obligation: Any, decisions: object) -
         "draw_row",
         lambda snap, state, bridge, owed, *, wrap: bodies.append(("decision", state, owed, wrap)),
     )
+    from pptmstr.ui import review
+
     inbox._row(
         snap,
         MagicMock(),
-        MagicMock(),
+        # A real one: the row reads the kept edit out of it (``state.edits``).
+        review.ReviewState(),
         MagicMock(),
         MagicMock(),
         MagicMock(),
@@ -2130,3 +2133,389 @@ def test_a_decision_with_no_channel_draws_the_row_it_drew_before(
 def test_only_a_decision_carries_a_channel_marker() -> None:
     write = approval(ROOT)
     assert inbox.channel_marker(snapshot(record(ROOT), needs_you=(write,)), write) is None
+
+
+# -- the write request a parked call carries out (hands-h5) --------------------------
+
+
+def _hands_snapshot(*, answered: bool = False) -> Any:
+    import dataclasses
+
+    from pptmstr.channels.records import Channel, WriteRequest
+    from pptmstr.model import Concern, ConcernState, PendingApproval, Snapshot
+
+    request = Concern(
+        "c-000000000001",
+        ("hub", None),
+        ("hands", None),
+        "please post",
+        "body",
+        posted_at=1.0,
+        state=ConcernState.DELIVERED,
+        delivered_at=2.0,
+        channel="deploys",
+        link="k1",
+        write=WriteRequest(
+            "slack #deploys", "Merged PR 12 :tada:", "PR 12 merged", 'dq-0123456789ab: "yes"'
+        ),
+    )
+    concerns = {request.id: request}
+    if answered:
+        reply = Concern(
+            "c-000000000002",
+            ("hands", None),
+            ("hub", None),
+            "posted",
+            "done",
+            posted_at=3.0,
+            channel="deploys",
+            link="k1",
+            re=request.id,
+        )
+        concerns[reply.id] = reply
+    snap = dataclasses.replace(
+        Snapshot.empty(),
+        concerns=MappingProxyType(concerns),
+        channels=MappingProxyType(
+            {
+                "k1": Channel(
+                    "k1", "deploys", frozenset({"hub", "hands"}), "Hands posts merges.", 0.5
+                )
+            }
+        ),
+    )
+
+    def parked(text: str) -> PendingApproval:
+        return PendingApproval(
+            "p1",
+            ("hands", None),
+            "mcp__slack__post_message",
+            "tu",
+            {"channel": "#deploys", "text": text},
+            "post",
+            5.0,
+        )
+
+    return snap, parked
+
+
+def test_the_row_names_the_request_a_call_carries_out_and_never_calls_approver_approval() -> None:
+    snap, parked = _hands_snapshot()
+    said = inbox.write_request_said(snap, parked("Merged PR 12 :tada:"))
+
+    assert said[0][0] == inbox.PANE
+    assert said[0][1].startswith("carries out c-000000000001 from the lead of session hub")
+    assert said[0][1].endswith("on #deploys; text identical")
+    assert (inbox.REQUESTER, "PR 12 merged") in said
+    assert (
+        inbox.PANE,
+        "approver, as the requester wrote it -- shown only, it approves nothing:",
+    ) in said
+    assert (inbox.REQUESTER, 'dq-0123456789ab: "yes"') in said
+    assert (inbox.OPERATOR, "Hands posts merges.") in said
+    # No line of this pane's holds the requester's words.
+    for who, text in said:
+        if who == inbox.PANE:
+            assert "Merged" not in text and "dq-0123456789ab" not in text
+
+
+def test_a_changed_text_is_shown_as_differing_with_the_diff_and_an_answered_one_is_not_open() -> (
+    None
+):
+    snap, parked = _hands_snapshot()
+    said = inbox.write_request_said(snap, parked("Merged PR 12 :TADA:"))
+    assert said[0][0] == inbox.WARN and said[0][1].startswith("differs from c-000000000001")
+    assert (inbox.DIFF, "+Merged PR 12 :TADA:") in said
+    assert not any("carries out c-" in text for _, text in said)
+
+    unrelated = inbox.write_request_said(snap, parked("lunch?"))
+    assert unrelated == [(inbox.PANE, "carries out no write request open for this session")]
+
+    done, parked_done = _hands_snapshot(answered=True)
+    assert inbox.write_request_said(done, parked_done("Merged PR 12 :tada:")) == []
+
+
+def test_an_edit_made_after_the_match_moves_the_line_to_what_approve_sends() -> None:
+    """
+    Approve sends the kept edit, so once the operator edits a call the row
+    carried out, the line is of the edit: "carries out" no longer, and back to
+    it when the edit restores the text. A draft that does not parse matches
+    nothing.
+    """
+    import json
+
+    snap, parked = _hands_snapshot()
+    call = parked("Merged PR 12 :tada:")
+    assert inbox.write_request_said(snap, call)[0][1].startswith("carries out c-000000000001")
+
+    edited = json.dumps({"channel": "#deploys", "text": "Merged PR 12 :TADA:"})
+    said = inbox.write_request_said(snap, call, edited)
+    assert said[0][0] == inbox.WARN
+    assert said[0][1].startswith("as edited, differs from c-000000000001")
+    assert (inbox.DIFF, "+Merged PR 12 :TADA:") in said
+    assert not any("carries out c-" in text for _, text in said)
+
+    unrelated = json.dumps({"channel": "#deploys", "text": "lunch?"})
+    assert inbox.write_request_said(snap, call, unrelated) == [
+        (inbox.PANE, "as edited, carries out no write request open for this session")
+    ]
+
+    restored = json.dumps({"channel": "#deploys", "text": "Merged PR 12 :tada:"})
+    assert inbox.write_request_said(snap, call, restored)[0][1].startswith(
+        "as edited, carries out c-000000000001"
+    )
+
+    assert inbox.write_request_said(snap, call, "{not json") == [
+        (inbox.PANE, "the edit is not valid JSON, so no write request is matched")
+    ]
+
+
+def test_the_row_draws_the_line_of_the_kept_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    ``_row`` hands ``write_request`` the kept edit for a connector call, not
+    only for a request for a session.
+    """
+    import json
+    from unittest.mock import MagicMock
+
+    from pptmstr.ui import review
+
+    snap, parked = _hands_snapshot()
+    call = parked("Merged PR 12 :tada:")
+    obligation = ApprovalNeeded(node=call.node, since=1.0, summary=call.summary, approval=call)
+    state = review.ReviewState()
+    state.edits[call.id] = json.dumps({"channel": "#deploys", "text": "lunch?"})
+    from tests.conftest import draw_through
+
+    # Every module's draws, not only inbox's: a requester's line goes through
+    # ``widgets.author``, and the real ImGui with no frame would crash, not fail.
+    fake = _stub_row_imgui(monkeypatch)
+    draw_through(monkeypatch, fake)
+    monkeypatch.setattr(inbox, "_expand_approval", lambda *_a, **_k: None)
+    inbox._row(
+        snap,
+        MagicMock(),
+        state,
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        obligation=obligation,
+        expanded=True,
+        now=100.0,
+        wrap=False,
+    )
+    drawn = [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
+    assert "as edited, carries out no write request open for this session" in drawn
+    assert not any("carries out c-000000000001" in text for text in drawn)
+
+
+# -- connector tools the operator marked read-only (hands-ro2) ------------------------
+
+_JIRA = "mcp__jira__search"
+_SLACK = "mcp__slack__post"
+
+
+def _marked_queue() -> tuple[Snapshot, ApprovalNeeded, ApprovalNeeded, ApprovalNeeded]:
+    write = approval(ROOT, "w1", at=1.0)
+    jira = approval(ROOT, "jira", at=2.0, tool=_JIRA)
+    slack = approval(ROOT, "slack", at=3.0, tool=_SLACK)
+    return snapshot(record(ROOT), needs_you=(write, jira, slack)), write, jira, slack
+
+
+def _expanded_text(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, state: Any, obligation: Any
+) -> list[str]:
+    """Every coloured string an expanded approval row drew above its body."""
+    from unittest.mock import MagicMock
+
+    fake = _stub_row_imgui(monkeypatch)
+    monkeypatch.setattr(inbox, "_expand_approval", lambda *_a, **_k: None)
+    monkeypatch.setattr(inbox, "write_request", lambda *_a, **_k: None)
+    inbox._row(
+        snap,
+        MagicMock(),
+        state,
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        obligation=obligation,
+        expanded=True,
+        now=100.0,
+        wrap=False,
+    )
+    return [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
+
+
+def test_a_marked_connector_calls_row_says_the_operator_marked_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The row says why a batch would send the call, and only on the call whose
+    exact tool is marked: not on the same server's other tool, and not on a call
+    that is no connector's.
+    """
+    from pptmstr.ui import review
+
+    snap, write, jira, slack = _marked_queue()
+    state = review.ReviewState(read_only=frozenset({_JIRA, "mcp__slack__search"}))
+
+    assert review.MARKED in _expanded_text(monkeypatch, snap, state, jira)
+    assert review.MARKED not in _expanded_text(monkeypatch, snap, state, slack)
+    assert review.MARKED not in _expanded_text(monkeypatch, snap, state, write)
+    unmarked = review.ReviewState()
+    assert review.MARKED not in _expanded_text(monkeypatch, snap, unmarked, jira)
+
+
+def _collapsed_row(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    state: Any,
+    obligation: Any,
+    ellipsis: Any = None,
+) -> list[str]:
+    """Every coloured string a collapsed row drew, with ``state`` as its review state."""
+    from unittest.mock import MagicMock
+
+    fake = _stub_row_imgui(monkeypatch)
+    if ellipsis is not None:
+        monkeypatch.setattr(inbox, "ellipsis", ellipsis)
+    inbox._row(
+        snap,
+        MagicMock(),
+        state,
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        obligation=obligation,
+        expanded=False,
+        now=100.0,
+    )
+    return [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
+
+
+def test_a_marked_calls_collapsed_row_says_so_ahead_of_its_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A batch approve sends a marked call whether or not its row was ever opened, so
+    the headline carries the marker, and only on the call to the exact marked tool.
+    The summary is still drawn, after it.
+    """
+    from pptmstr.ui import review
+
+    snap, write, jira, slack = _marked_queue()
+    state = review.ReviewState(read_only=frozenset({_JIRA, "mcp__slack__search"}))
+
+    drawn = _collapsed_row(monkeypatch, snap, state, jira)
+    assert inbox.MARKED_MARKER in drawn
+    assert drawn.index(inbox.MARKED_MARKER) == len(drawn) - 2
+    assert review.MARKED not in drawn
+    assert inbox.MARKED_MARKER not in _collapsed_row(monkeypatch, snap, state, slack)
+    assert inbox.MARKED_MARKER not in _collapsed_row(monkeypatch, snap, state, write)
+    unmarked = review.ReviewState()
+    assert inbox.MARKED_MARKER not in _collapsed_row(monkeypatch, snap, unmarked, jira)
+
+
+def test_the_marked_marker_is_paid_for_by_the_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The marker sits inside the summary zone: the summary's budget shrinks by its
+    width and gap, and the fixed columns before it are not touched.
+    """
+    from pptmstr.ui import review
+
+    snap, _, jira, _ = _marked_queue()
+    budget = lambda text, width: f"{width:.0f}"  # noqa: E731
+    marked = _collapsed_row(
+        monkeypatch, snap, review.ReviewState(read_only=frozenset({_JIRA})), jira, budget
+    )
+    plain = _collapsed_row(monkeypatch, snap, review.ReviewState(), jira, budget)
+    cost = 7.0 * len(inbox.MARKED_MARKER) + 10.0
+    assert float(marked[-1]) == float(plain[-1]) - cost
+    # Title and qualifier keep their budgets.
+    assert [line for line in marked if line != inbox.MARKED_MARKER][:-1] == plain[:-1]
+
+
+def _batch_labels(monkeypatch: pytest.MonkeyPatch, snap: Snapshot, state: Any) -> list[str]:
+    """What the batch controls drew: every button label and every dim line."""
+    from unittest.mock import MagicMock
+
+    from pptmstr.ui.focus import FocusState, Scope
+
+    fake = MagicMock()
+    fake.button.return_value = False
+    monkeypatch.setattr(inbox, "imgui", fake)
+    focus = FocusState()
+    focus.to_node(snap, ROOT, scope=Scope.SESSION)
+    inbox._batch_controls(snap, focus, state, MagicMock())
+    buttons = [str(c.args[0]) for c in fake.button.call_args_list]
+    lines = [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
+    return buttons + lines
+
+
+def test_the_batch_buttons_count_a_marked_call_and_hold_only_the_unmarked_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The buttons' counts are what a press sends, so they read the same markings
+    the press does: unmarked, both connector calls are held; marked, the jira
+    search is counted and only the Slack post is held.
+    """
+    from pptmstr.ui import review
+
+    snap, *_ = _marked_queue()
+
+    unmarked = _batch_labels(monkeypatch, snap, review.ReviewState())
+    assert "approve all 1 pending calls..." in unmarked
+    assert review.held_back(2) in unmarked
+
+    marked = review.ReviewState(read_only=frozenset({_JIRA}))
+    drawn = _batch_labels(monkeypatch, snap, marked)
+    assert "approve all 2 pending calls..." in drawn
+    assert review.held_back(1) in drawn
+
+
+def test_a_marking_in_settings_reaches_the_batch_each_frame_and_nothing_else_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The wiring (STYLE.md): ``begin_frame`` hands the review state the operator's
+    settings before the keys and panes read it, so a marking made there changes
+    what a batch sends, and taking it away takes it out again. Whatever was on the
+    review state before is replaced, not added to: settings are the only source.
+    """
+    import dataclasses
+    import inspect
+
+    from pptmstr import app
+    from pptmstr.bridge import Bridge
+    from pptmstr.settings import Settings
+    from pptmstr.store import Store
+    from pptmstr.ui import review
+
+    source = inspect.getsource(app.begin_frame)
+    assert "_feed_read_only(state)" in source
+    assert source.index("_feed_read_only(state)") < source.index("_handle_keys(state)")
+
+    snap, *_ = _marked_queue()
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    state.review.read_only = frozenset({_SLACK})
+
+    app._feed_read_only(state)
+    assert review.batch_split(snap.approvals, state.review.read_only)[1] == [
+        p for p in snap.approvals if p.tool_name in (_JIRA, _SLACK)
+    ], "a marking that is not the operator's settings moves nothing"
+
+    state.settings = dataclasses.replace(state.settings, read_only_connector_tools=(_JIRA,))
+    app._feed_read_only(state)
+    sendable, held = review.batch_split(snap.approvals, state.review.read_only)
+    assert [p.id for p in sendable] == ["w1", "jira"] and [p.id for p in held] == ["slack"]
+
+    state.settings = dataclasses.replace(state.settings, read_only_connector_tools=())
+    app._feed_read_only(state)
+    assert [p.id for p in review.batch_split(snap.approvals, state.review.read_only)[1]] == [
+        "jira",
+        "slack",
+    ]

@@ -137,12 +137,15 @@ Which fields of ``Settings`` each section owns: what its ``defaults`` button res
 and what its rows edit. Every field is in exactly one section or in ``READ_ONLY``.
 """
 
-READ_ONLY: tuple[str, ...] = ("admitted_connectors", "board_log")
+READ_ONLY: tuple[str, ...] = ("read_only_connector_tools", "admitted_connectors", "board_log")
 """
 Fields the dialog shows and does not edit, and that no ``defaults`` button restores.
 MCP connectors are records -- a name, a URL and an account identifier -- and
 admitting one decides what every session can reach, so it stays a deliberate
-hand-edit of the file; the dialog says where. ``board_log`` is edited only in the
+hand-edit of the file; the dialog says where. A connector tool marked read-only is
+a hand edit for the same kind of reason: it lets the batch approves send that
+tool's calls unopened, a tool is named whole and only a running server knows its
+tools' names, and this dialog has no text field. ``board_log`` is edited only in the
 file too, and is read once at startup: a ``defaults`` that restored it would switch
 board recording back on over the operator's hand edit.
 """
@@ -372,6 +375,8 @@ class Model:
     wrap: Toggle
     ended: Toggle
     caps: tuple[Choice, ...]
+    read_only_tools: tuple[str, ...]
+    read_only_note: str
     connectors: tuple[str, ...]
     connectors_note: str
     board_log_note: str
@@ -412,6 +417,8 @@ class Model:
                 READ_ONLY_PAGE,
                 "Read-only",
                 (
+                    *(Line(each) for each in self.read_only_tools),
+                    Line(self.read_only_note, dim=True),
                     *(Line(each) for each in self.connectors),
                     Line(f"{none}{self.connectors_note}", dim=True),
                     Line(self.board_log_note, dim=True),
@@ -670,6 +677,13 @@ def build(settings: Settings, known: Facts | None = None) -> Model:
             flip=FieldSet("hide_ended_subagents", not settings.hide_ended_subagents),
         ),
         caps=tuple(caps),
+        read_only_tools=settings.read_only_connector_tools,
+        read_only_note=(
+            f"{'' if settings.read_only_connector_tools else 'no connector tool marked - '}"
+            "a marked tool's calls are sent by approve all in an attended session; edit"
+            f" read_only_connector_tools in {known.path or 'settings.json'}, one whole"
+            " tool name each (mcp__server__tool)"
+        ),
         connectors=tuple(f"{each.name}  {each.url}" for each in settings.admitted_connectors),
         connectors_note=f"edit admitted_connectors in {known.path or 'settings.json'}",
         board_log_note=(

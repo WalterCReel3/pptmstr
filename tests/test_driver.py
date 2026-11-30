@@ -33,12 +33,14 @@ from claude_agent_sdk import (
 )
 
 from pptmstr.bridge import Bridge
-from pptmstr.driver import AgentSession, Translator, UncontainedAutonomy, _tool_topic
-from pptmstr.gate.policy import Policy, requires_containment
+from pptmstr.driver import AgentSession, Sent, Translator, UncontainedAutonomy, _tool_topic
+from pptmstr.gate.policy import Disposition, Policy, requires_containment
+from pptmstr.gate.sandbox import is_contained
 from pptmstr.intents import (
     AgentFinished,
     AgentSpawned,
     CompactionObserved,
+    ModelReported,
     StateChanged,
     SubagentDelivered,
     SubagentProgress,
@@ -62,6 +64,10 @@ from pptmstr.templates import Role, WorkTemplate
 from pptmstr.transcript import SegmentKind, Transcript
 
 NODE: NodeId = ("sess-1", None)
+
+# Settings that enable a sandbox the CLI refuses to run without, and nothing else:
+# the least a string must say to count as contained (`gate.sandbox.is_contained`).
+SANDBOX = '{"sandbox": {"enabled": true, "failIfUnavailable": true}}'
 
 
 def make() -> tuple[Translator, Transcript]:
@@ -263,6 +269,36 @@ def test_text_only_message_is_thinking() -> None:
     intents = tr.handle(AssistantMessage(content=[TextBlock(text="hi")], model="claude-opus-5"))
     state = next(i for i in intents if isinstance(i, StateChanged))
     assert state.state is AgentState.THINKING
+
+
+def _models(intents: list[Any]) -> list[ModelReported]:
+    return [i for i in intents if isinstance(i, ModelReported)]
+
+
+def test_the_model_a_message_reports_is_emitted_once_per_change_per_node() -> None:
+    """
+    eff-6b: the id the CLI ran a message under, emitted when it first appears
+    and again only when it changes, for the node the message is from. A
+    sub-agent's is its own, and a message with no id emits nothing.
+    """
+    tr, _ = make()
+    tr.subagent_by_tool_use = {"toolu_agent": SUB}
+
+    def said(model: str, parent: str | None = None) -> list[ModelReported]:
+        return _models(
+            tr.handle(
+                AssistantMessage(
+                    content=[TextBlock(text="hi")], model=model, parent_tool_use_id=parent
+                )
+            )
+        )
+
+    assert said("claude-opus-5-5") == [ModelReported(NODE, "claude-opus-5-5")]
+    assert said("claude-opus-5-5") == []
+    assert said("") == []
+    assert said("claude-haiku-5", "toolu_agent") == [ModelReported(SUB, "claude-haiku-5")]
+    assert said("claude-opus-5-5") == []
+    assert said("claude-sonnet-5") == [ModelReported(NODE, "claude-sonnet-5")]
 
 
 def test_usage_is_accrued_from_the_message() -> None:
@@ -1027,19 +1063,31 @@ def test_relaunching_a_team_session_relaunches_a_team(
         state = AppState(store=Store(), bridge=bridge, settings=Settings())
         state.pool = _RecordingPool()  # type: ignore[assignment]
         # What a relaunch of a team session passes, then what a relaunch of a
-        # sub-agent record or a solo session passes, then a name no template has.
-        for template in ("feature", None, "no-such-template"):
+        # sub-agent record or a solo session passes, then a name no template has --
+        # from a card, and from the command line.
+        from pptmstr.app import CLI_ORIGIN
+
+        for template, origin in (
+            ("feature", "relaunch"),
+            (None, "relaunch"),
+            ("no-such-template", "relaunch"),
+            ("no-such-template", CLI_ORIGIN),
+        ):
             _launch(
                 state,
                 LaunchSpec(
                     task="do a thing", model="claude-sonnet-5", cwd="/tmp", template=template
                 ),
+                origin=origin,
             )
         reasons = [_why_not_started(_settled(launch.future)) for launch in state.launches]
     finally:
         bridge.stop()
 
-    assert reasons == [None, None, None]
+    # A team this run does not have is refused from a card (the templates record's
+    # R10) and run as solo only from the command line, whose parser named it first.
+    assert reasons[:2] == [None, None] and reasons[3] is None
+    assert reasons[2] is not None and "which this run does not have" in reasons[2]
     assert [s.template.name for s in started] == ["feature", "solo", "solo"]
     assert started[0].template.roles, "a team template with no roles is a solo session"
     # The redirect above is only worth having if the seed went through it.
@@ -1656,15 +1704,12 @@ def test_a_poll_tick_does_not_end_the_read(monkeypatch) -> None:
     assert [i.state for i in finished] == [AgentState.DONE]
 
 
-def test_a_closed_stream_settles_everything_still_outstanding(monkeypatch) -> None:
+def test_a_closed_stream_ends_the_drain_and_leaves_its_workers_to_the_run(monkeypatch) -> None:
     """
-    The one collective verdict, and the only case that deserves one: a stream that has
-    ended can never deliver another message for anybody, where a quiet one says nothing
-    about anyone. It holds across both channels, not only this one -- the SDK reads the
-    transport in a single task that routes control frames to the hook callbacks, and the
-    end of this stream is that task's own teardown, so no SubagentStop can follow it.
-    Without this a record never reaches a terminal state, its card spins for the
-    session's life, and the capacity count can only shrink.
+    A stream that has ended can never deliver another message for anybody, where a
+    quiet one says nothing about anyone, so the drain stops at once and says so. It
+    ends nobody itself: ``run``'s stream-close arm does, by the one rule both loops
+    share (``test_workers_end_the_same_whichever_loop_reads_the_close``).
 
     Built on ``_Feed`` rather than a hand-written iterator on purpose: the verdict is
     only sound if the stream really ended, and only a generator can tell the difference
@@ -1677,27 +1722,20 @@ def test_a_closed_stream_settles_everything_still_outstanding(monkeypatch) -> No
     bridge = Bridge()
     session = AgentSession(bridge, task="lead")
 
-    async def start_two_then_read_a_closed_stream() -> None:
+    async def start_two_then_read_a_closed_stream() -> bool:
         await _fire_start(session, "alpha-id")
         await _fire_start(session, "beta-id")
         bridge.drain()
-        await asyncio.wait_for(
+        return await asyncio.wait_for(
             session._await_subagents(  # type: ignore[arg-type]
                 _Feed(ends_at_once=True), Translator(session.node_id, session.transcript)
             ),
             timeout=2.0,
         )
 
-    asyncio.run(start_two_then_read_a_closed_stream())
-
-    finished = [i for i in bridge.drain() if isinstance(i, AgentFinished)]
-    assert {i.node_id for i in finished} == {
-        (session.session_id, "alpha-id"),
-        (session.session_id, "beta-id"),
-    }
-    assert all(i.state is AgentState.FAILED for i in finished)
-    assert all("closed" in (i.error or "") for i in finished)
-    assert session._live_subagents == set()
+    assert asyncio.run(start_two_then_read_a_closed_stream()) is True
+    assert not [i for i in bridge.drain() if isinstance(i, AgentFinished)]
+    assert session._live_subagents == {"alpha-id", "beta-id"}
 
 
 def test_no_read_is_left_in_flight_when_the_wait_returns(monkeypatch) -> None:
@@ -2062,9 +2100,10 @@ def test_a_template_becomes_agent_definitions() -> None:
 def test_a_role_without_a_model_inherits_the_sessions() -> None:
     from pptmstr.bridge import Bridge
     from pptmstr.driver import AgentSession
-    from pptmstr.templates import FEATURE
 
-    options = AgentSession(Bridge(), task="t", model="claude-opus-4-5", template=FEATURE)._options()
+    options = AgentSession(
+        Bridge(), task="t", model="claude-opus-4-5", template=_template_with_model(None)
+    )._options()
 
     assert options.agents is not None
     # "inherit", not the session's model string: the launcher's choice applies to
@@ -2078,7 +2117,16 @@ def _template_with_model(model: str | None) -> WorkTemplate:
         name="two-model",
         description="d",
         lead_prompt="p",
-        roles=(Role(name="builder", description="d", prompt="p", model=model),),
+        # A role naming a model names an effort (``templates.Role``).
+        roles=(
+            Role(
+                name="builder",
+                description="d",
+                prompt="p",
+                model=model,
+                effort=None if model is None else "high",
+            ),
+        ),
     )
 
 
@@ -2130,6 +2178,19 @@ def test_a_role_with_no_model_of_its_own_is_recorded_as_the_sessions() -> None:
     (spawned,) = bridge.drain()
     assert isinstance(spawned, AgentSpawned)
     assert spawned.model == "claude-sonnet-5"
+
+
+def test_a_session_given_no_model_takes_the_catalogs_default() -> None:
+    """
+    The driver keeps no model id of its own. A second spelling of the default
+    goes stale on its own schedule, and a launch that names no model would then
+    run on a different model from the one the launcher offers as the default.
+    """
+    from pptmstr import model_catalog
+
+    assert AgentSession(Bridge(), task="t").model == model_catalog.DEFAULT_MODEL
+    assert AgentSession(Bridge(), task="t", model="").model == model_catalog.DEFAULT_MODEL
+    assert AgentSession(Bridge(), task="t", model="claude-opus-5-5").model == "claude-opus-5-5"
 
 
 def test_an_agent_type_outside_the_template_falls_back_to_the_session_model() -> None:
@@ -2219,7 +2280,7 @@ def test_a_resumed_launch_asks_for_its_own_briefing_and_not_the_recorded_one() -
 
     assert isinstance(prompt, dict)
     assert prompt["type"] == "preset"
-    briefing = lead_briefing(FEATURE, session.policy)
+    briefing = lead_briefing(FEATURE, session.policy, subagent_cap=session.subagent_cap)
     assert prompt["append"] == "\n\n".join(t for t in (briefing, fences.session_prompt()) if t)
     # `is False`, not falsy: the SDK forwards the key only when it is a bool, so a
     # None here is the omitted key under another spelling.
@@ -3901,6 +3962,83 @@ def test_a_write_outside_the_region_is_denied_and_told_where_the_region_is(
     assert str(tmp_path / "work") in spec["permissionDecisionReason"]
 
 
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_refused_read_of_a_link_names_the_peer_tools(tmp_path: Path, policy: Policy) -> None:
+    """
+    classify's DENY carries no reason, and the generic sentence would leave an agent
+    refused a link's log to try another path. The refusal it receives is the gate's
+    own, which names the tool that does read a link, on every rung and for an
+    operator who is attached as well.
+    """
+    from pptmstr.channels import log as channel_log
+
+    message = channel_log.root() / "brand" / "link-1" / "messages" / "m1.json"
+    message.parent.mkdir(parents=True, exist_ok=True)
+    message.write_text("{}\n", encoding="utf-8")
+    session = AgentSession(
+        Bridge(), task="lead", policy=policy, interactive=True, cwd=str(tmp_path)
+    )
+
+    spec = _gate(session, "Read", {"file_path": str(message)})
+
+    assert spec["permissionDecision"] == "deny"
+    assert "read_peer_messages" in spec["permissionDecisionReason"]
+    assert str(channel_log.root()) in spec["permissionDecisionReason"]
+    assert "not permitted by policy" not in spec["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize(
+    ("tool", "key", "args"),
+    [
+        ("Write", "file_path", {"content": "x"}),
+        ("Edit", "file_path", {"old_string": "a", "new_string": "b"}),
+        ("NotebookEdit", "notebook_path", {"new_source": "x"}),
+    ],
+)
+def test_a_refused_write_into_a_link_names_the_peer_tools(
+    tmp_path: Path, policy: Policy, tool: str, key: str, args: dict
+) -> None:
+    """
+    The write half of the read test above: a write tool aimed at a link's log is
+    refused with ``channels_written``'s reason, which says pptmstr writes a link
+    only through send_to_peer, and never with the generic sentence an agent
+    answers by trying another path. Every rung, an operator attached.
+    """
+    from pptmstr.channels import log as channel_log
+
+    message = channel_log.root() / "brand" / "link-1" / "messages" / "m1.json"
+    message.parent.mkdir(parents=True, exist_ok=True)
+    message.write_text("{}\n", encoding="utf-8")
+    session = AgentSession(
+        Bridge(), task="lead", policy=policy, interactive=True, cwd=str(tmp_path)
+    )
+
+    spec = _gate(session, tool, {key: str(message), **args})
+
+    assert spec["permissionDecision"] == "deny"
+    reason = spec["permissionDecisionReason"]
+    assert "send_to_peer" in reason and "read_peer_messages" in reason
+    assert str(channel_log.root()) in reason
+    assert "not permitted by policy" not in reason
+    assert message.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_any_other_denial_keeps_the_policy_sentence(tmp_path: Path, monkeypatch) -> None:
+    """
+    channels_read is the only DENY classify gives today; a DENY from anywhere else
+    says exactly what it said before, and not a reason borrowed from the link rule.
+    """
+    from pptmstr import driver as driver_mod
+
+    monkeypatch.setattr(driver_mod, "classify", lambda *args, **kwargs: Disposition.DENY)
+
+    spec = _gate(_autonomous(tmp_path), "Read", {"file_path": str(tmp_path / "a.py")})
+
+    assert spec["permissionDecision"] == "deny"
+    assert spec["permissionDecisionReason"].endswith("\n----\nRead is not permitted by policy")
+
+
 def test_a_symlink_out_of_the_region_is_followed(tmp_path: Path) -> None:
     """
     The escape that a string comparison misses. The link is inside the region by
@@ -4057,22 +4195,46 @@ def _briefing_spy(monkeypatch) -> dict[str, list]:
     that passed the wrong policy, or none.
 
     Whether the session said it is contained is recorded beside it, under
-    ``contained``: one entry for each call of either builder, in call order.
+    ``contained``: one entry for each call of either builder, in call order. The
+    grants it was handed are recorded the same way under ``grants``.
     """
     from pptmstr import driver as driver_mod
 
-    seen: dict[str, list] = {"lead": [], "worker": [], "contained": []}
+    seen: dict[str, list] = {
+        "lead": [],
+        "worker": [],
+        "contained": [],
+        "grants": [],
+        "from_request": [],
+    }
     real_lead, real_worker = driver_mod.lead_briefing, driver_mod.worker_prompt
 
-    def lead(template, policy=Policy.STRICT, contained=False):
+    def lead(
+        template,
+        policy=Policy.STRICT,
+        contained=False,
+        grants=(),
+        from_request=False,
+        subagent_cap=None,
+    ):
         seen["lead"].append(policy)
         seen["contained"].append(contained)
-        return real_lead(template, policy, contained)
+        seen["grants"].append(tuple(grants))
+        seen["from_request"].append(from_request)
+        return real_lead(
+            template,
+            policy,
+            contained,
+            grants,
+            from_request=from_request,
+            subagent_cap=subagent_cap,
+        )
 
-    def worker(role, brief=None, policy=Policy.STRICT, contained=False):
+    def worker(role, brief=None, policy=Policy.STRICT, contained=False, grants=()):
         seen["worker"].append(policy)
         seen["contained"].append(contained)
-        return real_worker(role, brief, policy, contained)
+        seen["grants"].append(tuple(grants))
+        return real_worker(role, brief, policy, contained, grants)
 
     monkeypatch.setattr(driver_mod, "lead_briefing", lead)
     monkeypatch.setattr(driver_mod, "worker_prompt", worker)
@@ -4150,7 +4312,7 @@ def test_the_pair_is_checked_for_absence_at_every_combination() -> None:
     autonomous session with containment starts, and so does an ordinary one
     without it, which is every session this application has ever run.
     """
-    contained = "{}"
+    contained = SANDBOX
     assert AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS)._uncontained_autonomy()
     assert (
         AgentSession(
@@ -4208,7 +4370,7 @@ def test_a_contained_autonomous_session_is_not_refused(monkeypatch, tmp_path: Pa
 
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", explode)
     session = AgentSession(
-        Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}", cwd=str(tmp_path)
+        Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(tmp_path)
     )
 
     asyncio.run(session.run())
@@ -4278,7 +4440,9 @@ def test_an_autonomous_session_does_not_start_inside_pptmstrs_own_checkout(
         "link-below": link / "pptmstr",
     }[where]
     spawned = _spawn_recorder(monkeypatch)
-    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}", cwd=str(cwd))
+    session = AgentSession(
+        Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(cwd)
+    )
 
     state, error = _started_state(session)
 
@@ -4301,7 +4465,7 @@ def test_an_autonomous_session_with_no_directory_is_judged_by_this_processs(
     spawned = _spawn_recorder(monkeypatch)
 
     state, _ = _started_state(
-        AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}")
+        AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX)
     )
 
     assert spawned == []
@@ -4317,7 +4481,7 @@ def test_an_autonomous_session_whose_directory_cannot_be_located_does_not_start(
     spawned = _spawn_recorder(monkeypatch)
 
     state, error = _started_state(
-        AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}", cwd=str(loop))
+        AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(loop))
     )
 
     assert spawned == []
@@ -4333,7 +4497,7 @@ def test_a_sibling_named_after_the_checkout_is_not_refused(tmp_path: Path, monke
 
     asyncio.run(
         AgentSession(
-            Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}", cwd=str(sibling)
+            Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(sibling)
         ).run()
     )
 
@@ -4352,7 +4516,7 @@ def test_a_session_that_parks_its_writes_may_start_inside_the_checkout(
     spawned = _spawn_recorder(monkeypatch)
 
     asyncio.run(AgentSession(Bridge(), "t", cwd=str(checkout)).run())
-    asyncio.run(AgentSession(Bridge(), "t", cwd=str(checkout), containment="{}").run())
+    asyncio.run(AgentSession(Bridge(), "t", cwd=str(checkout), containment=SANDBOX).run())
 
     assert spawned == [True, True]
 
@@ -4367,7 +4531,9 @@ def test_the_directory_is_resolved_afresh_each_time_it_is_asked_about(
     checkout = _stand_in_checkout(tmp_path, monkeypatch)
     sub = tmp_path / "proj" / "sub"
     sub.mkdir(parents=True)
-    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}", cwd=str(sub))
+    session = AgentSession(
+        Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(sub)
+    )
     assert session._own_checkout_refusal() is None
 
     sub.rmdir()
@@ -4626,7 +4792,7 @@ def test_the_live_refusal_asks_the_rung_and_not_its_name() -> None:
             uncontained.set_policy(rung)
             assert uncontained.policy is rung
 
-        contained = AgentSession(Bridge(), "t", containment="{}")
+        contained = AgentSession(Bridge(), "t", containment=SANDBOX)
         contained.set_policy(rung)
         assert contained.policy is rung
 
@@ -4639,7 +4805,7 @@ def test_narrowing_is_never_refused_whatever_the_session_was_started_with() -> N
     `run` that refuses it), and the way out of it cannot be behind the same check.
     """
     for policy in Policy:
-        for containment in (None, "{}"):
+        for containment in (None, SANDBOX):
             session = AgentSession(Bridge(), "t", policy=policy, containment=containment)
 
             session.revoke_policy()
@@ -4724,7 +4890,7 @@ def test_a_contained_session_narrowed_from_the_top_rung_can_be_widened_back_live
     it should be is the operator's question and this test only makes changing the
     answer a deliberate act.
     """
-    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}")
+    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX)
 
     session.revoke_policy()
     assert session.policy is Policy.STRICT
@@ -4769,9 +4935,9 @@ def test_the_field_behind_containment_is_assignable_and_the_guard_would_believe_
     """
     session = AgentSession(Bridge(), "t")
 
-    session._containment = "{}"
+    session._containment = SANDBOX
 
-    assert session.containment == "{}"
+    assert session.containment == SANDBOX
     session.set_policy(Policy.AUTONOMOUS)
     assert session.policy is Policy.AUTONOMOUS
 
@@ -4816,11 +4982,11 @@ def test_nothing_in_the_application_assigns_the_field_behind_containment() -> No
 
 def test_the_guard_reads_the_value_the_options_carry() -> None:
     """
-    The other half of the same claim: the string the guard counts as present is
+    The other half of the same claim: the string the guard counts as contained is
     the one that reaches `ClaudeAgentOptions.settings`, not a second field that
     happens to agree with it.
     """
-    session = AgentSession(Bridge(), "t", containment='{"sandbox": {}}')
+    session = AgentSession(Bridge(), "t", containment=SANDBOX)
 
     assert session._options().settings is session.containment
     assert session._unpaired(Policy.AUTONOMOUS) is False
@@ -5638,18 +5804,20 @@ def test_a_start_callback_that_raises_does_not_end_the_run(monkeypatch) -> None:
 
 def test_send_says_whether_a_client_took_the_text() -> None:
     """
-    False is a text that was dropped: nothing was connected. The caller records
-    "the last message this session was sent" from the answer, and a dropped one
-    is not that.
+    ``DROPPED`` is a text that was dropped: nothing was connected. The caller
+    records "the last message this session was sent" in ``on_handed``, which a
+    dropped one never calls.
     """
     session = AgentSession(Bridge(), task="t")
+    handed: list[str] = []
 
-    async def both() -> tuple[bool, bool]:
-        before = await session.send("too early")
+    async def both() -> tuple[Sent, Sent]:
+        before = await session.send("too early", lambda: handed.append("too early"))
         session._client = _FakeClient([])  # type: ignore[assignment]
-        return before, await session.send("now")
+        return before, await session.send("now", lambda: handed.append("now"))
 
-    assert asyncio.run(both()) == (False, True)
+    assert asyncio.run(both()) == (Sent.DROPPED, Sent.HANDED)
+    assert handed == ["now"]
 
 
 class _RefusesItsText(_FakeClient):
@@ -5707,7 +5875,7 @@ def test_a_message_is_said_to_be_read_only_once_the_client_has_taken_it() -> Non
             seen.append(len([i for i in bridge.drain() if isinstance(i, StateChanged)]))
 
     session._client = Client()  # type: ignore[assignment]
-    assert asyncio.run(session.send("and then the tests")) is True
+    assert asyncio.run(session.send("and then the tests")) is Sent.HANDED
     assert seen == [0], "nothing was said while the text was still ours"
     (said,) = [i for i in bridge.drain() if isinstance(i, StateChanged)]
     assert said.state is AgentState.THINKING
@@ -5754,7 +5922,9 @@ def _served_tools(session: AgentSession) -> set[str]:
 _COMMAND_NAMES = {"request_command", "read_commands", "withdraw_command"}
 
 
-@pytest.mark.parametrize("containment", [None, "", " ", "\n\t", "{}", " {} ", "x"])
+@pytest.mark.parametrize(
+    "containment", [None, "", " ", "\n\t", "{}", " {} ", "x", '{"disableAllHooks": true}', SANDBOX]
+)
 def test_contained_is_the_guards_own_reading_of_the_settings_string(
     containment: str | None,
 ) -> None:
@@ -5770,11 +5940,11 @@ def test_contained_is_the_guards_own_reading_of_the_settings_string(
     assert needing
     for rung in needing:
         assert session.contained is not session._unpaired(rung)
-    assert session.contained is bool((containment or "").strip())
+    assert session.contained is is_contained(containment)
 
 
 @pytest.mark.parametrize("policy", list(Policy))
-@pytest.mark.parametrize("containment", [None, "", " ", "{}"])
+@pytest.mark.parametrize("containment", [None, "", " ", "{}", SANDBOX])
 def test_a_session_has_the_command_tools_exactly_when_its_process_is_contained(
     policy: Policy, containment: str | None
 ) -> None:
@@ -5783,7 +5953,7 @@ def test_a_session_has_the_command_tools_exactly_when_its_process_is_contained(
     Keyed on the containment and not on the gate: a contained session at STRICT
     has the three, and no rung gives them to a session with no sandbox.
     """
-    contained = bool((containment or "").strip())
+    contained = is_contained(containment)
     if requires_containment(policy) and not contained:
         # The arrangement the driver refuses to start; it is still constructible,
         # and its server must not have the tools either.
@@ -5798,7 +5968,7 @@ def test_narrowing_a_contained_session_does_not_take_the_command_tools_away() ->
     """The sandbox is still on the process after the rung moves, so the tools are still its."""
     from pptmstr.bus import qualified
 
-    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="{}")
+    session = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX)
     session.set_policy(Policy.STRICT)
 
     assert session.contained and _COMMAND_NAMES <= _served_tools(session)
@@ -5817,7 +5987,7 @@ def test_the_gate_stamps_a_command_tool_for_a_contained_session_and_for_no_other
     forged = {"command": "make install", FROM_KEY: ["s9", None], EDITED_KEY: True}
     node = ("s1", "agent-7")
     for name in sorted(_COMMAND_NAMES):
-        stamped = AgentSession(Bridge(), "t", containment="{}")._stamp_bus_call(
+        stamped = AgentSession(Bridge(), "t", containment=SANDBOX)._stamp_bus_call(
             qualified(name), forged, node
         )
         assert stamped is not None
@@ -5826,12 +5996,12 @@ def test_the_gate_stamps_a_command_tool_for_a_contained_session_and_for_no_other
             session = AgentSession(Bridge(), "t", containment=absent)
             assert session._stamp_bus_call(qualified(name), forged, node) is None
     # The tools every session has are stamped for both.
-    for containment in (None, "{}"):
+    for containment in (None, SANDBOX):
         session = AgentSession(Bridge(), "t", containment=containment)
         assert session._stamp_bus_call(qualified("read_board"), {}, node) is not None
 
 
-@pytest.mark.parametrize("containment", [None, "{}"])
+@pytest.mark.parametrize("containment", [None, SANDBOX])
 def test_the_prompts_and_the_tool_lists_are_built_from_the_sessions_containment(
     containment: str | None, monkeypatch
 ) -> None:
@@ -5867,6 +6037,157 @@ def test_the_prompts_and_the_tool_lists_are_built_from_the_sessions_containment(
     assert bool(set(COMMAND_TOOL_NAMES) & set(restricted)) is session.contained
     for definition in team.values():
         assert ("request_command" in definition.prompt) is session.contained
+
+
+# -- run_granted follows the grants the session was started with -------------------------
+
+
+def _armed() -> tuple[Any, ...]:
+    """Two grants as ``grant.resolve`` makes them, with the program already resolved."""
+    from pptmstr import grant
+
+    made = []
+    for line in ("gh pr view {number} --repo acme/api", "gh pr diff {number} --repo acme/api"):
+        template = grant.parse(line)
+        assert isinstance(template, grant.Template), template
+        made.append(grant.Grant(template=template, program="/usr/bin/gh"))
+    return tuple(made)
+
+
+def _granted_template() -> WorkTemplate:
+    return WorkTemplate(
+        name="t",
+        description="d",
+        lead_prompt="p",
+        roles=(
+            Role(name="builder", description="d", prompt="p"),
+            Role(name="reviewer", description="d", prompt="p", tools=("Read",)),
+        ),
+    )
+
+
+@pytest.mark.parametrize("containment", [None, SANDBOX])
+def test_a_session_started_with_no_grants_has_no_run_granted_anywhere(
+    containment: str | None, monkeypatch
+) -> None:
+    """
+    The default, and the must-not-break: no grants handed in means no tool on the
+    server, no stamp for a call naming it, and no briefing or role list that names
+    it -- contained or not.
+    """
+    from pptmstr.bus import qualified
+    from pptmstr.templates import GRANTED_HEADING, GRANTED_TOOL_NAME
+
+    seen = _briefing_spy(monkeypatch)
+    session = AgentSession(
+        Bridge(), task="lead", template=_granted_template(), containment=containment
+    )
+
+    assert session.grants == ()
+    assert "run_granted" not in _served_tools(session)
+    assert session._stamp_bus_call(qualified("run_granted"), {}, ("s1", None)) is None
+    prompt, team = session._system_prompt(), session._team()
+    assert prompt is not None and team is not None
+    assert seen["grants"] == [()] * 3
+    assert "run_granted" not in str(prompt) and GRANTED_HEADING not in str(prompt)
+    for definition in team.values():
+        assert "run_granted" not in definition.prompt
+        assert GRANTED_TOOL_NAME not in (definition.tools or ())
+
+
+def test_a_session_started_with_grants_has_run_granted_on_every_side() -> None:
+    """
+    A contained session handed grants offers the tool, stamps a call to it, and
+    names it in the lead's briefing, in each worker's prompt and in a restricted
+    role's tool list. One of the four missing is a tool offered that the gate
+    leaves unstamped, or one named that the server does not have.
+    """
+    from pptmstr.bus import EDITED_KEY, FROM_KEY, qualified
+    from pptmstr.templates import GRANTED_HEADING, GRANTED_TOOL_NAME
+
+    armed = _armed()
+    session = AgentSession(
+        Bridge(), task="lead", template=_granted_template(), containment=SANDBOX, grants=armed
+    )
+
+    assert session.grants == armed
+    assert "run_granted" in _served_tools(session)
+    forged = {"grant": 1, FROM_KEY: ["s9", None], EDITED_KEY: True}
+    stamped = session._stamp_bus_call(qualified("run_granted"), forged, ("s1", "agent-7"))
+    assert stamped is not None
+    assert (list(stamped[FROM_KEY]), stamped[EDITED_KEY]) == (["s1", "agent-7"], False)
+    prompt, team = session._system_prompt(), session._team()
+    assert prompt is not None and team is not None
+    assert GRANTED_HEADING in str(prompt)
+    for definition in team.values():
+        assert GRANTED_HEADING in definition.prompt
+    restricted = team["reviewer"].tools
+    assert restricted is not None and GRANTED_TOOL_NAME in restricted
+
+
+def test_grants_handed_to_an_uncontained_session_give_it_no_run_granted() -> None:
+    """
+    Every reader of ``grants`` also requires containment, so a launch that hands
+    grants to a session with no sandbox still has no way to run them.
+    """
+    from pptmstr.bus import qualified
+    from pptmstr.templates import GRANTED_HEADING, GRANTED_TOOL_NAME
+
+    session = AgentSession(Bridge(), task="lead", template=_granted_template(), grants=_armed())
+
+    assert "run_granted" not in _served_tools(session)
+    assert session._stamp_bus_call(qualified("run_granted"), {}, ("s1", None)) is None
+    assert GRANTED_HEADING not in str(session._system_prompt())
+    team = session._team()
+    assert team is not None
+    assert GRANTED_TOOL_NAME not in (team["reviewer"].tools or ())
+
+
+def test_a_stamped_run_granted_call_reaches_the_handler_and_runs_under_the_grant() -> None:
+    """
+    End to end through the session's own server: the call the gate stamped is
+    the call the handler accepts, and the store records it as the stamped
+    sender's run under the grant the session was handed. Unstamped, the bus
+    refuses it (``bus.UnstampedCall``), which is what a stamp set that left
+    ``run_granted`` out would do to every call.
+    """
+    from pptmstr.bus import SERVER_NAME, qualified
+    from pptmstr.command import Granted
+    from pptmstr.intents import GrantsArmed
+    from tests.mcp_wire import call_tool
+
+    armed = _armed()
+    bridge = Bridge()
+    bridge.start()
+    try:
+        session = AgentSession(bridge, task="lead", containment=SANDBOX, grants=armed)
+        session.announce()
+        store = Store()
+        store.apply_all(bridge.drain())
+        store.apply(GrantsArmed(session_id=session.session_id, grants=armed, at=time.time()))
+        server = session._mcp_servers()[SERVER_NAME]["instance"]
+        args = {"grant": 2, "values": {"number": "15109"}}
+        stamped = session._stamp_bus_call(qualified("run_granted"), args, session.node_id)
+        assert stamped is not None
+
+        unstamped = bridge.submit(call_tool(server, "run_granted", dict(args))).result(5.0)
+        pending = bridge.submit(call_tool(server, "run_granted", stamped))
+        deadline = time.monotonic() + 5.0
+        while not pending.done():
+            for effect in store.apply_all(bridge.drain(), now=time.monotonic()):
+                bridge.settle(effect)
+            assert time.monotonic() < deadline, "run_granted was never answered"
+            time.sleep(0.002)
+        answer = pending.result(timeout=5.0)
+    finally:
+        bridge.stop()
+
+    assert unstamped.is_error
+    assert not answer.is_error, answer.content
+    (made,) = store.snapshot().commands.values()
+    assert answer.text.startswith(f"Command {made.id} was started under grant 2")
+    assert made.asker == session.node_id and made.run is not None
+    assert isinstance(made.run.approval, Granted) and made.run.approval.grant == armed[1]
 
 
 # -- tool entries --------------------------------------------------------------
@@ -6209,8 +6530,1459 @@ def test_a_send_that_raised_opens_no_turn_and_the_next_prompt_owns_the_answer(
 
     if behind:
         t.end_turn()
-    assert asyncio.run(session.send("kept")) is True
+    assert asyncio.run(session.send("kept")) is Sent.HANDED
     t.append(SegmentKind.OUTPUT, "the answer")
     t.end_turn()
     assert t.turn_prose() == "the answer"
     assert t.turn() == (t.text().index("the answer"), False)
+
+
+# -- effort (planning/2026-11-20-effort-is-chosen-per-session-and-role.md, R1) ----------
+
+
+def _with_cli(options: Any) -> Any:
+    """``options`` with a CLI path, which the transport needs to lay out its argv."""
+    import dataclasses
+
+    return dataclasses.replace(options, cli_path="/usr/bin/claude")
+
+
+def test_a_session_with_no_effort_builds_the_argv_it_always_did() -> None:
+    """The property eff-1 may not break: None puts no ``--effort`` on argv."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    plain = AgentSession(Bridge(), task="t", cwd="/w")
+    argv = SubprocessCLITransport("", _with_cli(plain._options()))._build_command()
+
+    assert plain._options().effort is None
+    assert "--effort" not in argv
+
+
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_a_session_asks_the_cli_for_the_effort_it_was_launched_with(level: str) -> None:
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    asked = AgentSession(Bridge(), task="t", cwd="/w", effort=level)  # type: ignore[arg-type]
+    argv = SubprocessCLITransport("", _with_cli(asked._options()))._build_command()
+
+    at = argv.index("--effort")
+    assert argv[at + 1] == level and argv.count("--effort") == 1
+    plain = SubprocessCLITransport(
+        "", _with_cli(AgentSession(Bridge(), task="t", cwd="/w")._options())
+    )
+
+    # The same argv but for the effort, the session's own minted id aside.
+    def same(args: list[str], drop: tuple[str, ...] = ()) -> list[str]:
+        return [a for a in args if a not in drop and not a.startswith("--session-id")]
+
+    assert same(argv, ("--effort", level)) == same(plain._build_command())
+
+
+def test_the_announce_carries_the_effort_and_the_record_keeps_it_for_a_relaunch() -> None:
+    from pptmstr.model import LaunchSpec
+
+    bridge = Bridge()
+    session = AgentSession(bridge, task="t", cwd="/w", effort="xhigh")
+    session.announce()
+    (spawned,) = [i for i in bridge.drain() if isinstance(i, AgentSpawned)]
+    assert spawned.effort == "xhigh"
+
+    store = Store()
+    store.apply(spawned)
+    record = store.snapshot().nodes[session.node_id]
+    assert record.effort == "xhigh"
+    assert LaunchSpec.from_record(record).effort == "xhigh"
+
+
+# -- sb-2: a gate moved while the session runs is told to it -----------------------------
+
+
+class _Queries:
+    """A connected client that keeps what it was handed."""
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    async def query(self, prompt: str, session_id: str = "default") -> None:
+        self.queries.append(prompt)
+
+
+def _moved_while_running(*moves: Policy) -> tuple[AgentSession, _Queries]:
+    """A connected session told STRICT, its gate moved through ``moves`` at once."""
+    session = AgentSession(Bridge(), task="t", cwd="/w")
+    client = _Queries()
+
+    async def scenario() -> None:
+        session._loop = asyncio.get_running_loop()
+        session._policy_told = Policy.STRICT
+        session._client = client  # type: ignore[assignment]
+        for move in moves:
+            session.set_policy(move)
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+    return session, client
+
+
+def test_a_gate_moved_while_the_session_runs_is_told_to_it_once() -> None:
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    session, client = _moved_while_running(Policy.PERMISSIVE)
+
+    (notice,) = client.queries
+    assert notice.startswith(PPTMSTR_SAYS + "\n")
+    assert "moved this session's gate while it runs" in notice
+    assert "gate `strict`, not contained until now; gate `permissive`, not contained" in notice
+    assert "A `Bash` command that only reads runs without approval" in notice
+    assert session._policy_told is Policy.PERMISSIVE
+    (line,) = [s for s in session.transcript.segments() if s.kind is SegmentKind.NOTICE]
+    assert notice.strip() in session.transcript.read(line.start, line.end)
+
+
+def test_moves_that_land_together_are_one_notice_of_where_the_gate_ends_up() -> None:
+    _, client = _moved_while_running(Policy.PERMISSIVE, Policy.STRICT, Policy.PERMISSIVE)
+    (notice,) = client.queries
+    assert "gate `permissive`" in notice.split("from now on")[0]
+
+
+def test_a_move_undone_before_it_is_told_tells_nothing() -> None:
+    session, client = _moved_while_running(Policy.PERMISSIVE, Policy.STRICT)
+    assert client.queries == [] and session._policy_told is Policy.STRICT
+
+
+def test_a_move_before_the_session_runs_is_left_to_the_prompt() -> None:
+    session = AgentSession(Bridge(), task="t", cwd="/w")
+    session.set_policy(Policy.PERMISSIVE)
+    assert session._loop is None and not session._tell_asked
+
+
+def test_a_notice_leaves_the_sessions_displayed_state_alone() -> None:
+    """sb-1's resume notice went out before the opening text and showed the card working."""
+    bridge = Bridge()
+    session = AgentSession(bridge, task="t", cwd="/w")
+    client = _Queries()
+    session._client = client  # type: ignore[assignment]
+
+    assert asyncio.run(session.notify("This message is from pptmstr, not from the operator.\nx"))
+
+    assert client.queries and bridge.drain() == []
+
+
+def test_a_resume_into_another_write_region_is_told_and_the_same_one_is_not() -> None:
+    from pptmstr.driver import LastRan, mode_change_notice
+
+    moved = mode_change_notice(LastRan(Policy.STRICT, True, "/a"), Policy.STRICT, True, "/b")
+    assert moved is not None and "different containment" in moved
+    assert "contained to `/a` then; gate `strict`, contained to `/b` now" in moved
+    assert "a write outside `/b` is denied" in moved
+    assert mode_change_notice(LastRan(Policy.STRICT, True, "/a"), Policy.STRICT, True, "/a") is None
+    # A run whose region nothing recorded is compared by the flag alone.
+    assert mode_change_notice(LastRan(Policy.STRICT, True), Policy.STRICT, True, "/b") is None
+
+
+def test_every_pptmstr_message_opens_with_the_same_sentence() -> None:
+    from pptmstr.waketext import PPTMSTR_SAYS, WAKE_HEADING
+
+    assert PPTMSTR_SAYS == "This message is from pptmstr, not from the operator."
+    assert WAKE_HEADING == f"{PPTMSTR_SAYS} Waiting for you:"
+
+
+# -- eff-3: a role's effort -----------------------------------------------------------
+
+
+def _role_template(**fields: object) -> WorkTemplate:
+    return WorkTemplate(
+        name="t",
+        description="d",
+        lead_prompt="p",
+        roles=(Role(name="builder", description="d", prompt="p", **fields),),  # type: ignore[arg-type]
+    )
+
+
+def test_a_role_with_no_effort_gives_the_definition_it_gave_before() -> None:
+    """The property eff-3 may not break, and what reaches the wire: no effort key."""
+    import dataclasses
+
+    from claude_agent_sdk import AgentDefinition
+
+    session = AgentSession(Bridge(), task="t", template=_role_template(), effort="max")
+    team = session._team()
+    assert team is not None
+    (definition,) = team.values()
+
+    assert definition.effort is None
+    before = AgentDefinition(
+        description=definition.description,
+        prompt=definition.prompt,
+        tools=definition.tools,
+        model="inherit",
+    )
+    assert definition == before
+    assert "effort" not in {k for k, v in dataclasses.asdict(definition).items() if v is not None}
+
+
+def test_a_role_that_names_an_effort_is_sent_it() -> None:
+    session = AgentSession(Bridge(), task="t", template=_role_template(effort="low"))
+    team = session._team()
+    assert team is not None and team["builder"].effort == "low"
+
+
+@pytest.mark.parametrize(
+    ("fields", "session_effort", "asked"),
+    [
+        ({}, None, None),
+        ({}, "xhigh", "xhigh"),
+        ({"effort": "low"}, "xhigh", "low"),
+        ({"model": "claude-opus-5-5", "effort": "medium"}, "xhigh", "medium"),
+    ],
+    ids=["neither", "session-level", "role-level", "own-model"],
+)
+def test_a_sub_agents_record_says_the_effort_it_was_asked_to_run_at(
+    fields: dict[str, object], session_effort: str | None, asked: str | None
+) -> None:
+    bridge = Bridge()
+    session = AgentSession(
+        bridge,
+        task="t",
+        template=_role_template(**fields),
+        effort=session_effort,  # type: ignore[arg-type]
+    )
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-2", "Explore"), None, None))  # type: ignore[arg-type]
+
+    builder, explorer = [i for i in bridge.drain() if isinstance(i, AgentSpawned)]
+    assert builder.effort == asked
+    assert explorer.effort is None, "a type outside the template was asked nothing by us"
+
+
+# -- the effort a call ran at ---------------------------------------------------------
+
+
+def _effort_emits(bridge) -> list:
+    from pptmstr.intents import EffortApplied
+
+    return [i for i in bridge.drain() if isinstance(i, EffortApplied)]
+
+
+def test_a_calls_reported_effort_is_emitted_for_its_node_when_it_changes() -> None:
+    import asyncio
+
+    from pptmstr.bridge import Bridge
+    from pptmstr.driver import AgentSession
+    from pptmstr.intents import EffortApplied
+
+    bridge = Bridge()
+    session = AgentSession(bridge, task="lead")
+
+    def call(level: object, agent_id: str | None = None) -> None:
+        data = _gate_input("Read", {"file_path": "/tmp/x"}, agent_id)
+        data["effort"] = {"level": level}
+        asyncio.run(session._pre_tool_use(data, None, None))
+
+    call("high")
+    call("high")
+    call("medium")
+    call("max", "agent-qa")
+    asyncio.run(
+        _fire_post_with_effort(session, "agent-qa", {"level": "max"}),
+    )
+    asyncio.run(_fire_post_with_effort(session, "agent-qa", {"level": "low"}))
+
+    assert _effort_emits(bridge) == [
+        EffortApplied(session.node_id, "high"),
+        EffortApplied(session.node_id, "medium"),
+        EffortApplied((session.session_id, "agent-qa"), "max"),
+        EffortApplied((session.session_id, "agent-qa"), "low"),
+    ]
+
+
+async def _fire_post_with_effort(session, agent_id: str, effort: object) -> None:
+    data: dict = {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": "/tmp/x"},
+        "tool_use_id": "tu-9",
+        "agent_id": agent_id,
+        "session_id": "sess-1",
+        "cwd": "/tmp",
+        "transcript_path": "/tmp/t.jsonl",
+        "tool_response": {"type": "text"},
+        "effort": effort,
+    }
+    await session._post_tool_use(data, "tu-9", None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "effort", [None, {}, {"level": ""}, {"level": 3}, "high", ["high"]], ids=repr
+)
+def test_a_hook_input_without_an_effort_level_records_nothing_and_decides_the_same(
+    effort: object,
+) -> None:
+    """
+    The property: an input with no ``effort`` (an older CLI, a model without
+    effort) or one of another shape emits nothing, and the gate's answer is the
+    one it gives a call that reports a level.
+    """
+    import asyncio
+
+    from pptmstr.bridge import Bridge
+    from pptmstr.bus import qualified
+    from pptmstr.driver import AgentSession
+
+    bridge = Bridge()
+    session = AgentSession(bridge, task="lead")
+    for plain in (
+        _gate_input("Read", {"file_path": "/tmp/x"}),
+        _gate_input(qualified("claim_task"), {}, "agent-qa"),
+    ):
+        with_effort = dict(plain, effort={"level": "high"})
+        odd = dict(plain)
+        if effort is not None:
+            odd["effort"] = effort
+
+        first = _without_call_time(asyncio.run(session._pre_tool_use(odd, None, None)))
+        assert _effort_emits(bridge) == []
+        second = _without_call_time(asyncio.run(session._pre_tool_use(with_effort, None, None)))
+        assert first == second
+        assert len(_effort_emits(bridge)) == 1
+
+
+def _without_call_time(out: dict) -> dict:
+    """A decision with the bus stamp's clock reading taken out, which differs per call."""
+    spec = dict(out.get("hookSpecificOutput", {}))
+    if "updatedInput" in spec:
+        spec["updatedInput"] = {k: v for k, v in spec["updatedInput"].items() if k != "_called_at"}
+    return {**out, "hookSpecificOutput": spec}
+
+
+# -- connector health (conn-3) --------------------------------------------------------
+
+
+class _StatusClient:
+    """As much of ``ClaudeSDKClient`` as a status read uses, counting the reads."""
+
+    def __init__(self, answer: object = None, *, raises: Exception | None = None) -> None:
+        self.answer = answer
+        self.raises = raises
+        self.reads = 0
+        self.hold = False
+
+    async def get_mcp_status(self) -> object:
+        self.reads += 1
+        if self.hold:
+            await asyncio.Event().wait()
+        if self.raises is not None:
+            raise self.raises
+        return self.answer
+
+
+def _connected_session(*names: str) -> Any:
+    from pptmstr.bridge import Bridge
+    from pptmstr.driver import AgentSession
+    from pptmstr.settings import McpConnector
+
+    connectors = tuple(McpConnector(name=n, url="https://x", id="mcpsrv_x") for n in names)
+    return AgentSession(Bridge(), task="lead", connectors=connectors)
+
+
+def _polled(bridge: Any) -> list[Any]:
+    from pptmstr.intents import ConnectorCallEnded, ConnectorsPolled
+
+    return [i for i in bridge.drain() if isinstance(i, ConnectorsPolled | ConnectorCallEnded)]
+
+
+def test_readings_are_the_admitted_connectors_as_the_cli_reports_them() -> None:
+    from pptmstr.driver import connector_readings
+    from pptmstr.model import ConnectorReading
+
+    servers = [
+        {"name": "pptmstr", "status": "connected"},
+        {"name": "slack", "status": "failed", "error": "upstream 503\nsecond line"},
+        {"name": "jira", "status": "needs-auth"},
+        {"name": 3},
+        "not a server",
+    ]
+    assert connector_readings({"slack", "jira", "github"}, servers, 7.0) == (
+        ConnectorReading("slack", "failed", "upstream 503 second line", 7.0),
+        ConnectorReading("jira", "needs-auth", None, 7.0),
+    )
+    assert connector_readings({"slack"}, {"not": "a list"}, 7.0) == ()
+
+
+def test_a_session_with_no_connector_starts_no_poll_and_sends_no_mcp_status() -> None:
+    """The property's second half."""
+    import asyncio as aio
+
+    from pptmstr import driver
+
+    session = _connected_session()
+    client = _StatusClient({"mcpServers": []})
+    session._client = client
+
+    async def run() -> None:
+        before = len(aio.all_tasks())
+        async with session._connector_poll():
+            assert len(aio.all_tasks()) == before
+            await session._read_connectors()
+            session._read_connectors_soon()
+        assert driver.CONNECTOR_POLL_S == 60.0
+
+    aio.run(run())
+    assert client.reads == 0 and _polled(session.bridge) == []
+
+
+def test_the_poll_reads_on_its_own_task_and_a_failed_read_is_said_as_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio as aio
+
+    from pptmstr import driver
+    from pptmstr.intents import ConnectorsPolled
+    from pptmstr.model import ConnectorReading
+
+    monkeypatch.setattr(driver, "CONNECTOR_POLL_S", 0.001)
+    session = _connected_session("slack")
+    good = _StatusClient({"mcpServers": [{"name": "slack", "status": "connected"}]})
+    session._client = good
+
+    async def run() -> None:
+        async with session._connector_poll():
+            while good.reads < 2:
+                await aio.sleep(0.001)
+
+    aio.run(run())
+    first, *_ = _polled(session.bridge)
+    assert isinstance(first, ConnectorsPolled) and first.failure is None
+    assert first.readings == (ConnectorReading("slack", "connected", None, first.at),)
+
+    session._client = _StatusClient(raises=RuntimeError("Control request timeout: mcp_status"))
+    aio.run(session._read_connectors())
+    (failed,) = _polled(session.bridge)
+    assert failed.readings == () and failed.failure == (
+        "RuntimeError: Control request timeout: mcp_status"
+    )
+
+
+def test_a_connector_call_outcome_is_recorded_and_its_error_read_is_not_awaited() -> None:
+    """
+    The property's first half: the message loop hands the read to a task of its
+    own, so a status read that never answers holds nothing.
+    """
+    import asyncio as aio
+
+    from claude_agent_sdk import ToolResultBlock, UserMessage
+
+    from pptmstr.driver import Translator
+    from pptmstr.intents import ConnectorCallEnded
+    from pptmstr.model import ConnectorCall
+
+    session = _connected_session("slack")
+    stuck = _StatusClient({"mcpServers": []})
+    stuck.hold = True
+    session._client = stuck
+    translator = Translator(session.node_id, session.transcript)
+    translator._tool_names.update(
+        {"tu-ok": "mcp__slack__post_message", "tu-bad": "mcp__slack__post_message", "tu-x": "Read"}
+    )
+    message = UserMessage(
+        content=[
+            ToolResultBlock(tool_use_id="tu-ok", content="posted", is_error=False),
+            ToolResultBlock(
+                tool_use_id="tu-bad",
+                content=[{"type": "text", "text": "channel_not_found"}],
+                is_error=True,
+            ),
+            ToolResultBlock(tool_use_id="tu-x", content="file", is_error=True),
+        ]
+    )
+
+    async def run() -> None:
+        async with session._connector_poll():
+            session._connector_outcomes(message, translator)
+            await aio.sleep(0.01)
+            assert stuck.reads == 1 and len(session._connector_reads) == 1
+
+    aio.run(run())
+    ended = [i for i in _polled(session.bridge) if isinstance(i, ConnectorCallEnded)]
+    assert [(e.call.name, e.call.ok, e.call.error) for e in ended] == [
+        ("slack", True, None),
+        ("slack", False, "channel_not_found"),
+    ]
+    assert isinstance(ended[0].call, ConnectorCall)
+
+
+def test_a_call_the_gate_refused_is_never_a_connector_failure() -> None:
+    """An operator's "no" arrives as an error result, and is not an outage."""
+    from claude_agent_sdk import ToolResultBlock, UserMessage
+
+    from pptmstr.driver import Translator
+
+    session = _connected_session("slack")
+    translator = Translator(session.node_id, session.transcript)
+    translator._tool_names["tu-no"] = "mcp__slack__post_message"
+    denied = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    session._note_refused({"tool_use_id": "tu-no"}, denied)  # type: ignore[arg-type]
+
+    session._connector_outcomes(
+        UserMessage(
+            content=[ToolResultBlock(tool_use_id="tu-no", content="rejected", is_error=True)]
+        ),
+        translator,
+    )
+    assert _polled(session.bridge) == []
+
+
+def _refused(session: Any, call: str) -> None:
+    denied = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    session._note_refused({"tool_use_id": call}, denied)
+
+
+def _results(*calls: tuple[str, bool]) -> Any:
+    from claude_agent_sdk import ToolResultBlock, UserMessage
+
+    return UserMessage(
+        content=[
+            ToolResultBlock(
+                tool_use_id=call,
+                content="PreToolUse:mcp__slack__post_message hook error: no" if bad else "ok",
+                is_error=bad,
+            )
+            for call, bad in calls
+        ]
+    )
+
+
+@pytest.mark.parametrize("names", [("slack",), ()])
+def test_a_refused_calls_id_leaves_the_set_when_its_result_arrives(names: tuple) -> None:
+    """
+    conn-probe2 measured a hook-denied call getting one error result and no Post
+    hook. That result is where its id leaves ``_gate_refused``, with connectors
+    or without; it is still not a connector's outcome, and an id whose result has
+    not come stays.
+    """
+    from pptmstr.driver import Translator
+
+    session = _connected_session(*names)
+    translator = Translator(session.node_id, session.transcript)
+    translator._tool_names.update({"tu-no": "mcp__slack__post_message", "tu-later": "Read"})
+    _refused(session, "tu-no")
+    _refused(session, "tu-later")
+
+    session._connector_outcomes(_results(("tu-no", True)), translator)
+
+    assert session._gate_refused == {"tu-later"}
+    assert _polled(session.bridge) == []
+
+
+def test_a_refused_call_is_skipped_before_it_is_pruned() -> None:
+    """
+    The order that keeps the property: the id is checked against the set before
+    it is discarded, so its own result is never read as the connector's, even in
+    a message that also carries a real outcome.
+    """
+    from pptmstr.driver import Translator
+
+    session = _connected_session("slack")
+    translator = Translator(session.node_id, session.transcript)
+    translator._tool_names.update(
+        {"tu-no": "mcp__slack__post_message", "tu-yes": "mcp__slack__post_message"}
+    )
+    _refused(session, "tu-no")
+    session._connector_outcomes(_results(("tu-no", True), ("tu-yes", False)), translator)
+    ended = _polled(session.bridge)
+    assert [(e.call.name, e.call.ok) for e in ended] == [("slack", True)]
+    assert session._gate_refused == set()
+
+
+def _calls_then_results(monkeypatch: pytest.MonkeyPatch, refused: str | None) -> Any:
+    """
+    Run a slack-connected session through ``run`` on a fed client: one assistant
+    message calling ``tu-a`` and ``tu-b`` on slack, then each result twice, in two
+    messages. ``refused`` is noted as the gate's refusal before the results come.
+    The order ``run`` reads in (connector outcomes, then the translator) is the
+    thing under test, so the messages go through ``run`` and not to the two
+    halves by hand.
+    """
+    import asyncio as aio
+
+    from claude_agent_sdk import AssistantMessage, ToolUseBlock
+
+    from pptmstr.driver import AgentSession
+
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = _connected_session("slack")
+    assert isinstance(session, AgentSession)
+    calls = AssistantMessage(
+        content=[
+            ToolUseBlock(id=call, name="mcp__slack__post_message", input={})
+            for call in ("tu-a", "tu-b")
+        ],
+        model="m",
+    )
+
+    async def main() -> None:
+        running = aio.ensure_future(session.run())
+        await _quiet()
+        await client.feed.put(calls)
+        if refused is not None:
+            _refused(session, refused)
+        await _quiet()
+        await client.feed.put(_results(("tu-a", refused == "tu-a"), ("tu-b", False)))
+        await client.feed.put(_results(("tu-a", refused == "tu-a"), ("tu-b", False)))
+        await _quiet()
+        await client.feed.put(None)
+        await running
+
+    aio.run(main())
+    return session
+
+
+def test_an_allowed_calls_repeated_result_is_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.intents import ConnectorCallEnded
+
+    session = _calls_then_results(monkeypatch, refused=None)
+    ended = [i for i in session.bridge.drain() if isinstance(i, ConnectorCallEnded)]
+    assert [e.call.ok for e in ended] == [True, True], "tu-a and tu-b, once each"
+
+
+def test_a_refused_calls_repeated_result_is_never_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The repeat is what conn-prune opened: the first result takes the id out of
+    ``_gate_refused``, so only the tool name's leaving stops the second counting.
+    """
+    from pptmstr.intents import ConnectorCallEnded
+
+    session = _calls_then_results(monkeypatch, refused="tu-a")
+    ended = [i for i in session.bridge.drain() if isinstance(i, ConnectorCallEnded)]
+    assert [e.call.ok for e in ended] == [True], "tu-b once, and tu-a never"
+    assert session._gate_refused == set()
+
+
+def test_a_root_connector_result_read_while_the_lead_waits_on_its_workers_is_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    conn-drain: the lead's turn ends with a worker still running, so the next
+    messages are read by ``_await_subagents`` and not by ``run``'s loop. A
+    connector result there is counted, once, before the drain ends, and a
+    refused call's is not, as in ``run``.
+
+    Only the root's results are fed. Whether a sub-agent's connector results
+    reach this stream at all is unmeasured (O4 in
+    planning/2026-11-20-connectors-report-their-health.md); the drain counts
+    whatever arrives, and this test does not claim either way.
+    """
+    import asyncio as aio
+    import time
+
+    from claude_agent_sdk import AssistantMessage, ToolUseBlock
+
+    from pptmstr.intents import ConnectorCallEnded
+
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = _connected_session("slack")
+    counted: list[list[bool]] = []
+
+    async def main() -> None:
+        running = aio.ensure_future(session.run())
+        await _quiet()
+        await client.feed.put(
+            AssistantMessage(
+                content=[
+                    ToolUseBlock(id=call, name="mcp__slack__post_message", input={})
+                    for call in ("tu-a", "tu-b")
+                ],
+                model="m",
+            )
+        )
+        await _quiet()
+        _refused(session, "tu-a")
+        session._live_subagents.add("worker")
+        session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
+        await client.feed.put(result())
+        await _quiet()
+        session.bridge.drain()
+
+        await client.feed.put(_results(("tu-a", True), ("tu-b", False)))
+        await client.feed.put(_results(("tu-a", True), ("tu-b", False)))
+        await _quiet()
+        assert session._live_subagents, "still in the drain"
+        counted.append(
+            [i.call.ok for i in session.bridge.drain() if isinstance(i, ConnectorCallEnded)]
+        )
+
+        session._live_subagents.clear()
+        await client.feed.put(_working("done"))
+        await _quiet()
+        await client.feed.put(None)
+        await running
+
+    aio.run(main())
+    assert counted == [[True]], "tu-b once, in the drain; tu-a never"
+    assert session._gate_refused == set()
+
+
+def _resumed_into_the_drain(monkeypatch: pytest.MonkeyPatch, in_drain: list[object]) -> Any:
+    """
+    Run a resumed, slack-connected session through ``run`` on a fed client: the
+    lead's turn ends with a worker live, so ``in_drain`` is read by
+    ``_await_subagents`` and not by ``run``'s loop. Returns the session once its
+    run is over; whatever it emitted after the lead's turn is left on its bridge.
+    """
+    import asyncio as aio
+    import time
+
+    from pptmstr.bridge import Bridge
+    from pptmstr.driver import AgentSession
+    from pptmstr.settings import McpConnector
+
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = AgentSession(
+        Bridge(),
+        task="carry on",
+        resume=_RESUMED_ID,
+        connectors=(McpConnector(name="slack", url="https://x", id="mcpsrv_x"),),
+    )
+
+    async def main() -> None:
+        running = aio.ensure_future(session.run())
+        await _quiet()
+        session._live_subagents.add("worker")
+        session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
+        await client.feed.put(result(session_id=_RESUMED_ID))
+        await _quiet()
+        assert session._live_subagents, "in the drain"
+        session.bridge.drain()
+        for message in in_drain:
+            await client.feed.put(message)
+        await _quiet()
+        session._live_subagents.clear()
+        await client.feed.put(_working("done"))
+        await _quiet()
+        await client.feed.put(None)
+        await running
+
+    aio.run(main())
+    return session
+
+
+def test_an_init_frame_read_while_the_lead_waits_gets_every_step_runs_loop_gives_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    drain-shared: a held prompt released during the drain starts a turn, and the
+    CLI's ``init`` frame for it is read there. The briefing floor's notice and the
+    connectors' first reading come off it as they do in ``run``, and its id is
+    checked.
+    """
+    from pptmstr.driver import resume_briefing_notice
+    from pptmstr.intents import ConnectorsPolled
+
+    init = _init(_RESUMED_ID, "2.1.200")
+    init.data["mcp_servers"] = [{"name": "slack", "status": "connected"}]
+    session = _resumed_into_the_drain(monkeypatch, [init])
+
+    polled = [i for i in session.bridge.drain() if isinstance(i, ConnectorsPolled)]
+    assert [[(r.name, r.connection) for r in p.readings] for p in polled] == [
+        [("slack", "connected")]
+    ]
+    notice = resume_briefing_notice("2.1.200")
+    assert notice is not None
+    assert session.transcript.text().count(notice) == 1
+    assert session._identity_confirmed
+
+
+def test_a_result_naming_another_session_read_while_the_lead_waits_fails_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.intents import AgentFinished
+
+    other = "99999999-8888-7777-6666-555555555555"
+    session = _resumed_into_the_drain(monkeypatch, [result(session_id=other)])
+
+    (finished,) = [
+        i
+        for i in session.bridge.drain()
+        if isinstance(i, AgentFinished) and i.node_id == session.node_id
+    ]
+    assert finished.state is AgentState.FAILED
+    assert finished.error is not None and other in finished.error
+
+
+def test_a_root_turn_that_fails_while_the_lead_waits_ends_the_session_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    drain-result: a released turn of the root's that errors inside the drain is a
+    standing failure exactly as it is in ``run``'s loop. The drain's end does not
+    say the root is awaiting input over it, and the stream's close re-asserts it
+    rather than ending the session DONE.
+    """
+    from pptmstr.intents import AgentFinished, StateChanged
+
+    failed = result(
+        session_id=_RESUMED_ID, is_error=True, subtype="error_during_execution", errors=["boom"]
+    )
+    session = _resumed_into_the_drain(monkeypatch, [_init(_RESUMED_ID, "2.1.300"), failed])
+
+    root = [i for i in session.bridge.drain() if i.node_id == session.node_id]
+    finished = [i for i in root if isinstance(i, AgentFinished)]
+    assert [f.state for f in finished] == [AgentState.FAILED, AgentState.FAILED]
+    assert finished[-1] is finished[0], "the held failure is re-asserted, not a new one"
+    assert finished[-1].error is not None and "boom" in finished[-1].error
+    assert not [
+        i for i in root if isinstance(i, StateChanged) and i.state is AgentState.AWAITING_INPUT
+    ]
+
+
+def test_a_root_turn_that_answers_while_the_lead_waits_clears_a_standing_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The other half of holding it as ``run`` does: a good result read in the
+    drain clears the failure an earlier one left standing, so the session ends
+    DONE.
+    """
+    from pptmstr.intents import AgentFinished, StateChanged
+
+    failed = result(session_id=_RESUMED_ID, is_error=True, subtype="error_during_execution")
+    session = _resumed_into_the_drain(monkeypatch, [failed, result(session_id=_RESUMED_ID)])
+
+    root = [i for i in session.bridge.drain() if i.node_id == session.node_id]
+    finished = [i for i in root if isinstance(i, AgentFinished)]
+    assert [f.state for f in finished] == [AgentState.FAILED, AgentState.DONE]
+    # The good result, with the worker still live, moves the row off FAILED to
+    # SUPERVISING, as ``run``'s loop says it after a lead turn that leaves workers.
+    after_failure = root[root.index(finished[0]) + 1 :]
+    states = [i.state for i in after_failure if isinstance(i, StateChanged)]
+    assert states[0] is AgentState.SUPERVISING
+
+
+def _closed_with_a_worker_live(
+    monkeypatch: pytest.MonkeyPatch, lead_result: ResultMessage, then: list[object]
+) -> AgentSession:
+    """
+    Run a resumed session whose lead turn ends on ``lead_result`` with a worker
+    live, feed ``then``, and end the stream once. A good ``lead_result`` puts
+    ``then`` and the end in ``_await_subagents``; an error one leaves a failure
+    standing, so there is no drain and ``run``'s loop reads them.
+
+    ``_Turns`` has one end marker on one shared queue, and a read after it is taken
+    waits for good: the run must end on the one end, wherever it was read.
+    """
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = AgentSession(Bridge(), task="carry on", resume=_RESUMED_ID)
+
+    async def main() -> None:
+        running = asyncio.ensure_future(session.run())
+        await _quiet()
+        session._live_subagents.add("worker")
+        session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
+        await client.feed.put(lead_result)
+        await _quiet()
+        session.bridge.drain()
+        for message in then:
+            await client.feed.put(message)
+        await client.feed.put(None)
+        await asyncio.wait_for(running, timeout=2.0)
+
+    asyncio.run(main())
+    return session
+
+
+def test_a_stream_that_ends_while_the_lead_waits_ends_the_run_on_that_one_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    drain-eos: the drain takes the stream's end, and ``run`` goes to its close
+    without reading again, so the session ends DONE and its worker FAILED, once.
+    """
+    session = _closed_with_a_worker_live(monkeypatch, result(session_id=_RESUMED_ID), [])
+
+    emitted = session.bridge.drain()
+    root = [i for i in emitted if isinstance(i, AgentFinished) and i.node_id == session.node_id]
+    assert [f.state for f in root] == [AgentState.DONE]
+    (worker,) = [
+        i
+        for i in emitted
+        if isinstance(i, AgentFinished) and i.node_id == (session.session_id, "worker")
+    ]
+    assert worker.state is AgentState.FAILED
+    assert worker.error is not None and "closed" in worker.error
+    assert session._live_subagents == set() and session._given_up == {}
+
+
+@pytest.mark.parametrize("in_the_drain", [True, False])
+def test_workers_end_the_same_whichever_loop_reads_the_close(
+    monkeypatch: pytest.MonkeyPatch, in_the_drain: bool
+) -> None:
+    """
+    drain-eos: with a root failure standing when the stream closes, the worker
+    ends CANCELLED with the session (``_settle_subagents_at_run_end``) whether
+    the drain read the close or ``run``'s loop did.
+    """
+    from pptmstr.intents import TopicChanged
+    from pptmstr.model import ENDED_WITH_SESSION_TOPIC
+
+    failed = result(
+        session_id=_RESUMED_ID, is_error=True, subtype="error_during_execution", errors=["boom"]
+    )
+    if in_the_drain:
+        session = _closed_with_a_worker_live(monkeypatch, result(session_id=_RESUMED_ID), [failed])
+    else:
+        session = _closed_with_a_worker_live(monkeypatch, failed, [])
+
+    emitted = session.bridge.drain()
+    root = [i for i in emitted if isinstance(i, AgentFinished) and i.node_id == session.node_id]
+    assert root[-1].state is AgentState.FAILED
+    node = (session.session_id, "worker")
+    (worker,) = [i for i in emitted if isinstance(i, AgentFinished) and i.node_id == node]
+    assert worker.state is AgentState.CANCELLED
+    topics = [i.topic for i in emitted if isinstance(i, TopicChanged) and i.node_id == node]
+    assert topics == [ENDED_WITH_SESSION_TOPIC]
+
+
+def test_the_briefing_floor_notice_is_said_once_across_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The CLI sends an ``init`` frame before every turn
+    (notes/2026-10-16-does-the-cli-start-turns-unprompted.md), and a resumed
+    session on a CLI below the floor is told so once, not once per turn.
+    """
+    from pptmstr.driver import resume_briefing_notice
+
+    old = "2.1.200"
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = AgentSession(Bridge(), task="carry on", resume=_RESUMED_ID)
+
+    async def main() -> None:
+        running = asyncio.ensure_future(session.run())
+        await _quiet()
+        await client.feed.put(_init(_RESUMED_ID, old))
+        await client.feed.put(result(session_id=_RESUMED_ID))
+        await _quiet()
+        await session.send("and again")
+        await client.feed.put(_init(_RESUMED_ID, old))
+        await client.feed.put(result(session_id=_RESUMED_ID))
+        await _quiet()
+        await client.feed.put(None)
+        await running
+
+    asyncio.run(main())
+    notice = resume_briefing_notice(old)
+    assert notice is not None
+    assert session.transcript.text().count(notice) == 1
+    assert len(client.asked) == 2, "two turns were asked for, each with its own init frame"
+
+
+def test_the_tool_name_map_holds_only_calls_still_waiting_for_a_result() -> None:
+    from claude_agent_sdk import AssistantMessage, ToolUseBlock
+
+    from pptmstr.driver import Translator
+
+    session = _connected_session()
+    translator = Translator(session.node_id, session.transcript)
+    translator.handle(
+        AssistantMessage(
+            content=[
+                ToolUseBlock(id="tu-a", name="Read", input={}),
+                ToolUseBlock(id="tu-b", name="Read", input={}),
+            ],
+            model="m",
+        )
+    )
+    translator.handle(_results(("tu-a", False)))
+    assert translator._tool_names == {"tu-b": "Read"}
+    translator.handle(_results(("tu-b", False), ("tu-b", False)))
+    assert translator._tool_names == {}
+    assert "Read" in translator.transcript.text()
+
+
+def test_an_admitted_name_holding_a_double_underscore_matches_its_tools() -> None:
+    """
+    Admission takes any string, so a name may hold ``__``; split at the first one
+    it would never match. Matched against the admitted names, the longer of two
+    that both prefix a tool wins.
+    """
+    session = _connected_session("my__server", "my")
+    assert session._connector_of("mcp__my__server__post") == "my__server"
+    assert session._connector_of("mcp__my__post") == "my"
+    assert session._connector_of("mcp__myother__post") is None
+    assert session._connector_of("mcp__my") is None
+
+
+def test_the_init_frame_is_the_first_reading_and_a_spaced_name_matches_its_tools() -> None:
+    from claude_agent_sdk import SystemMessage
+
+    session = _connected_session("claude.ai Asana")
+    session._note_connectors_init(
+        SystemMessage(
+            subtype="init",
+            data={"mcp_servers": [{"name": "claude.ai Asana", "status": "pending"}]},
+        )
+    )
+    (first,) = _polled(session.bridge)
+    assert [(r.name, r.connection) for r in first.readings] == [("claude.ai Asana", "pending")]
+    assert session._connector_of("mcp__claude_ai_Asana__create_task") == "claude.ai Asana"
+    assert session._connector_of("mcp__pptmstr__read_board") is None
+
+
+def test_only_an_admitted_connector_is_reconnected_and_toggle_is_never_called() -> None:
+    """The property: a name outside ``Session.connectors`` reaches no client call."""
+    import asyncio as aio
+
+    class _Reconnecting(_StatusClient):
+        def __init__(self) -> None:
+            super().__init__({"mcpServers": []})
+            self.reconnected: list[str] = []
+            self.toggled: list[object] = []
+
+        async def reconnect_mcp_server(self, name: str) -> None:
+            self.reconnected.append(name)
+
+        async def toggle_mcp_server(self, *args: object) -> None:  # pragma: no cover
+            self.toggled.append(args)
+
+    session = _connected_session("slack")
+    client = _Reconnecting()
+
+    async def run() -> tuple[str | None, str | None, str | None]:
+        not_running = await session.reconnect_connector("slack")
+        session._client = client
+        async with session._connector_poll():
+            refused = await session.reconnect_connector("pptmstr")
+            done = await session.reconnect_connector("slack")
+            await aio.sleep(0.01)
+        return not_running, refused, done
+
+    not_running, refused, done = aio.run(run())
+    assert not_running == "the session is not running"
+    assert refused == "'pptmstr' is not a connector admitted to this session"
+    assert done is None
+    assert client.reconnected == ["slack"] and client.toggled == []
+    # A status read follows the reconnect, so the card shows what came of it.
+    assert client.reads == 1
+
+
+def test_nothing_in_pptmstr_calls_toggle_mcp_server() -> None:
+    import re
+    from pathlib import Path
+
+    import pptmstr
+
+    root = Path(pptmstr.__file__).parent
+    for source in root.rglob("*.py"):
+        assert not re.search(r"\.toggle_mcp_server\(", source.read_text()), source
+
+
+def test_the_containment_notice_says_what_a_linked_worktree_adds() -> None:
+    """
+    The notice's "a write outside ... is denied" carries the briefing's own
+    sentence for a linked worktree, so the two cannot disagree about it.
+    """
+    from pptmstr.driver import LastRan, mode_change_notice
+    from pptmstr.templates import SANDBOX_WORKTREE_WRITES
+
+    moved = mode_change_notice(LastRan(Policy.STRICT, False), Policy.STRICT, True, "/b")
+    assert moved is not None
+    assert f"a write outside `/b` is denied. {SANDBOX_WORKTREE_WRITES}" in moved
+    uncontained = mode_change_notice(LastRan(Policy.STRICT, True), Policy.STRICT, False)
+    assert uncontained is not None and SANDBOX_WORKTREE_WRITES not in uncontained
+
+
+# -- sb-5: a notice and an operator prompt never reach the CLI queued together ----------
+
+
+class _Turns:
+    """
+    A connected client whose stream the test feeds, one message at a time, and
+    which keeps every prompt it was handed in order.
+
+    Models only what the driver can observe of the CLI: what it was asked, and the
+    messages the test chooses to say came back.
+    """
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.feed: asyncio.Queue[object] = asyncio.Queue()
+
+    async def __aenter__(self) -> _Turns:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    async def query(self, prompt: str, session_id: str = "default") -> None:
+        self.asked.append(prompt)
+
+    async def get_context_usage(self) -> dict:
+        raise RuntimeError("no CLI attached")
+
+    async def receive_messages(self):
+        while True:
+            message = await self.feed.get()
+            if message is None:
+                return
+            yield message
+
+
+def _working(text: str = "working") -> AssistantMessage:
+    return AssistantMessage(content=[TextBlock(text=text)], model="m")
+
+
+async def _quiet() -> None:
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+def _authors_queued_together(asked: list[str], ended: int) -> bool:
+    """
+    Whether the prompts handed after the ``ended``-th one (every one before it
+    has had its turn end) hold both pptmstr's words and the operator's.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    waiting = asked[ended:]
+    ours = [p.startswith(PPTMSTR_SAYS) for p in waiting]
+    return any(ours) and not all(ours)
+
+
+def _run_turns(monkeypatch: pytest.MonkeyPatch, scenario: Any) -> _Turns:
+    """Run a session on a ``_Turns`` client, ``scenario(session, client)`` driving it."""
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = AgentSession(Bridge(), task="first", cwd="/w")
+
+    async def main() -> None:
+        running = asyncio.ensure_future(session.run())
+        await _quiet()
+        try:
+            await scenario(session, client)
+        finally:
+            await client.feed.put(None)
+            await running
+
+    asyncio.run(main())
+    return client
+
+
+def test_a_live_notice_and_an_operator_prompt_typed_mid_turn_go_as_separate_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    builder-67's scenario on sb-4. The operator moves the gate while a turn runs,
+    so its notice is due, and types a message before the turn ends. Handed to the
+    CLI together, both would sit in its queue and be taken as one entry opening
+    with pptmstr's sentence. Each goes only once nothing of the other author's is
+    waiting: the notice at the turn's end, the operator's message at the notice's.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        assert client.asked == ["first"]
+        await client.feed.put(_working())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        assert await session.send("second") is Sent.HELD
+        await _quiet()
+        assert not _authors_queued_together(client.asked, 0)
+        assert client.asked == ["first"], "the turn under way is the operator's"
+
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[1].startswith(PPTMSTR_SAYS), "the notice, at the turn's end"
+        assert client.asked[2:] == []
+        assert not _authors_queued_together(client.asked, 1)
+
+        await client.feed.put(_working("read it"))
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[2:] == ["second"]
+
+    _run_turns(monkeypatch, scenario)
+
+
+def test_two_operator_prompts_typed_mid_turn_go_to_the_cli_at_once_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same-author prompts are not held: the CLI queues them as it always did."""
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await _quiet()
+        assert await session.send("second") is Sent.HANDED
+        assert await session.send("third") is Sent.HANDED
+        assert client.asked == ["first", "second", "third"]
+
+    _run_turns(monkeypatch, scenario)
+
+
+def test_a_notice_due_while_the_session_is_idle_goes_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await client.feed.put(result())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        assert len(client.asked) == 2 and client.asked[1].startswith(PPTMSTR_SAYS)
+        # And the operator's next message waits for the notice's turn.
+        assert await session.send("second") is Sent.HELD
+        assert client.asked[2:] == []
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[2:] == ["second"]
+
+    _run_turns(monkeypatch, scenario)
+
+
+def test_a_turn_the_cli_started_on_its_own_does_not_end_the_operators(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A result whose ``origin`` names something other than a human answers a turn
+    the CLI injected (a background task's notification), not the prompt handed
+    to it, so the notice still waits for the operator's turn to end.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        await client.feed.put(result(origin={"kind": "task-notification"}))
+        await _quiet()
+        assert client.asked == ["first"]
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[1].startswith(PPTMSTR_SAYS)
+
+    _run_turns(monkeypatch, scenario)
+
+
+def test_an_operator_prompt_still_held_when_the_stream_ends_says_it_was_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    And its ``on_handed`` is never called (sb-6): the shell records nothing as
+    sent that never reached the CLI.
+    """
+    sessions: list[AgentSession] = []
+    handed: list[str] = []
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        sessions.append(session)
+        await client.feed.put(_working())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
+
+    client = _run_turns(monkeypatch, scenario)
+    assert client.asked == ["first"]
+    text = sessions[0].transcript.text()
+    assert "> second" in text and "not sent" in text
+    assert handed == []
+
+
+def test_a_held_operator_prompt_is_told_handed_once_when_it_goes_and_not_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    sb-6: ``send`` answers ``HELD`` and calls nothing while the prompt waits
+    behind the notice; the release hands it over and calls ``on_handed`` once,
+    and a later result calls it no more.
+    """
+    handed: list[str] = []
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
+        await client.feed.put(result())
+        await _quiet()
+        assert handed == [] and "second" not in client.asked, "the notice's turn is under way"
+
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[-1] == "second" and handed == ["second"]
+        await client.feed.put(result())
+        await _quiet()
+        assert handed == ["second"]
+
+    _run_turns(monkeypatch, scenario)
+
+
+def _resumed_under_a_new_gate(
+    monkeypatch: pytest.MonkeyPatch, scenario: Any
+) -> tuple[_Turns, list[list[str]]]:
+    """
+    A resume whose rung moved since its last run, so a notice goes ahead of
+    its opening and the outbox holds the opening behind the notice's turn, run
+    on a ``_Turns`` client with ``scenario(session, client)`` driving it; and
+    what the client had been asked each time ``on_started`` was called.
+    """
+    from pptmstr.driver import LastRan
+
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    session = AgentSession(
+        Bridge(),
+        task="carry on",
+        resume="sess-old",
+        policy=Policy.PERMISSIVE,
+        last_ran=LastRan(Policy.STRICT, False),
+        cwd="/w",
+    )
+    started: list[list[str]] = []
+    session.on_started = lambda: started.append(list(client.asked))
+
+    async def main() -> None:
+        running = asyncio.ensure_future(session.run())
+        await _quiet()
+        try:
+            await scenario(session, client)
+        finally:
+            await client.feed.put(None)
+            await running
+
+    asyncio.run(main())
+    return client, started
+
+
+def test_an_opening_held_behind_a_resume_notice_is_said_started_only_when_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    sb-7: ``on_started`` is what the shell records the opening as sent from
+    (``app._note_started``), so it is called at the opening's hand-over, once,
+    and not while the notice's turn holds it.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        assert len(client.asked) == 1 and client.asked[0].startswith(PPTMSTR_SAYS)
+        await client.feed.put(_working("read the notice"))
+        await _quiet()
+        assert client.asked[1:] == []
+        await client.feed.put(result(session_id="sess-old"))
+        await _quiet()
+        assert client.asked[1:] == ["carry on"]
+        await client.feed.put(result(session_id="sess-old"))
+        await _quiet()
+
+    client, started = _resumed_under_a_new_gate(monkeypatch, scenario)
+
+    assert client.asked[1:] == ["carry on"]
+    assert len(started) == 1 and started[0][1:] == ["carry on"]
+
+
+def test_an_opening_still_held_when_the_run_ends_is_never_said_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    sb-7: the run ends inside the notice's turn, so the opening never reached
+    the CLI, and nothing records it as sent.
+    """
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working("read the notice"))
+        await _quiet()
+
+    client, started = _resumed_under_a_new_gate(monkeypatch, scenario)
+
+    assert len(client.asked) == 1 and "carry on" not in client.asked
+    assert started == []
+
+
+def test_what_became_of_a_send_is_no_truth_value() -> None:
+    with pytest.raises(TypeError):
+        bool(Sent.HELD)
+
+
+def test_a_notice_due_behind_a_queued_operator_prompt_waits_for_that_prompts_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The operator's second message, typed mid-turn, went to the CLI's queue as it
+    always has. The notice due after it must wait for the turn that message will
+    get, not only the one under way, or the two sit in the queue together.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await _quiet()
+        assert await session.send("second") is Sent.HANDED
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        assert client.asked == ["first", "second"]
+
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked == ["first", "second"], "'second' is still in the queue"
+
+        await client.feed.put(_working("answering second"))
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[2].startswith(PPTMSTR_SAYS)
+
+    _run_turns(monkeypatch, scenario)
+
+
+def test_held_prompts_go_while_the_session_waits_on_its_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The wiring in the sub-agent drain: a result read there lets a held prompt go,
+    and one held for the lead's own result goes before the drain, not after it.
+    """
+    from pptmstr.waketext import PPTMSTR_SAYS
+
+    async def scenario(session: AgentSession, client: _Turns) -> None:
+        await client.feed.put(_working())
+        await _quiet()
+        session.set_policy(Policy.PERMISSIVE)
+        await _quiet()
+        session._live_subagents.add("worker")
+        session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
+
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[1].startswith(PPTMSTR_SAYS), "before the drain"
+        assert await session.send("second") is Sent.HELD
+        assert client.asked[2:] == []
+
+        await client.feed.put(result())
+        await _quiet()
+        assert client.asked[2:] == ["second"], "released inside the drain"
+        session._live_subagents.clear()
+        await client.feed.put(_working("done"))
+        await _quiet()
+
+    _run_turns(monkeypatch, scenario)

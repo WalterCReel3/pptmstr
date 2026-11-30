@@ -9,13 +9,13 @@ Pure: no SDK, no clock, no IO. Nothing outside ``pptmstr.store`` imports it
 from __future__ import annotations
 
 import dataclasses
+import posixpath
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from ..effects import Effect, TaskWriteSettled
 from ..intents import TaskReleased
 from ..model import (
-    ALL_WRITERS,
     MAX_WITHDRAWAL_REASON_CHARS,
     ClaimRefusal,
     NodeId,
@@ -24,6 +24,10 @@ from ..model import (
     TaskId,
     TaskRefusal,
     TaskState,
+    all_writers_scope,
+    is_all_writers_word,
+    normalised_touches,
+    relative_write,
     stored_as_sent,
 )
 
@@ -145,22 +149,84 @@ def _already_behind(
     )
 
 
-def _as_asked(task: Task) -> Task:
+def launch_dir(snap: Snapshot, node: NodeId | None) -> str | None:
     """
-    ``task`` with ``ALL_WRITERS`` taken out of ``depends_on`` and stated as
-    ``after_all_writers``. A task that does not name it is returned unchanged.
+    The directory ``node``'s session was launched in, as an absolute path, or
+    None when the snapshot cannot say: its ``session_base``, else its ``cwd``,
+    the pair ``model.relative_write`` places a write against.
+    """
+    record = None if node is None else snap.nodes.get(node)
+    if record is None:
+        return None
+    base = record.session_base or record.cwd
+    if not base or not posixpath.isabs(base):
+        return None
+    return posixpath.normpath(base)
 
-    The word names a set and not a task, so it is not kept as a dependency id:
-    left in, ``blocked_on`` would look it up and report a missing task. Done in
-    the arm, so every emitter of ``TaskDeclared`` gets the same reading, a dry
-    run included.
+
+def _rebased(path: str, base: str) -> str:
     """
-    if ALL_WRITERS not in task.depends_on:
-        return task
+    ``path`` relative to ``base`` when it is an absolute path under it, ``"."``
+    when it is ``base`` itself, and as given otherwise. Lexical, as
+    ``relative_write`` is, whose absolute branch this is: a symlinked spelling
+    of ``base`` is not reconciled.
+    """
+    cleaned = path.strip()
+    if not posixpath.isabs(cleaned):
+        return path
+    if posixpath.normpath(cleaned) == base:
+        return "."
+    placed = relative_write(cleaned, base, base)
+    return path if placed is None else placed
+
+
+def _rebased_all(paths: Iterable[str], base: str | None) -> tuple[str, ...]:
+    if base is None:
+        return tuple(paths)
+    return tuple(_rebased(p, base) for p in paths)
+
+
+def _as_asked(task: Task, base: str | None = None) -> Task:
+    """
+    ``task`` with ``ALL_WRITERS`` and the scoped word (``ALL_WRITERS_UNDER``)
+    taken out of ``depends_on`` and stated as ``after_all_writers`` and
+    ``writers_under`` (``model.all_writers_scope``), and with every absolute
+    path in ``touches`` or in a scoped prefix that lies under ``base`` written
+    relative to it.
+
+    The words name a set and not a task, so they are not kept as dependency
+    ids: left in, ``blocked_on`` would look them up and report a missing task.
+    Done in the arm, so every emitter of ``TaskDeclared`` gets the same
+    reading, a dry run included.
+
+    **``base`` is the declarer's launch directory** (``launch_dir``). A scoped
+    gate compares spellings, so a writer that names ``<base>/.worktrees/a/x``
+    and a gate on ``.worktrees/a`` would otherwise not meet, and the gate would
+    run before the writer finished. Rebasing puts both in the units a
+    declaration is written in, the ones ``relative_write`` measures writes in.
+    An absolute path outside ``base`` is kept as given, so it still meets the
+    same absolute spelling.
+
+    **Where ``base`` is None, an absolute prefix makes the gate plain.** It
+    cannot be placed, and a prefix that matches no writer would let the gate
+    run first; every writer is more than it asked for and never fewer, which
+    is how a prefix of the whole tree is read too.
+    """
+    touches = _rebased_all(task.touches, base)
+    gate, prefixes = all_writers_scope(task.depends_on)
+    if not gate:
+        return dataclasses.replace(task, touches=touches)
+    if prefixes:
+        placed = _rebased_all(prefixes, base)
+        unplaced = base is None and any(posixpath.isabs(p) for p in prefixes)
+        whole = any(p == "." for p in placed)
+        prefixes = () if unplaced or whole else normalised_touches(placed)
     return dataclasses.replace(
         task,
-        depends_on=tuple(d for d in task.depends_on if d != ALL_WRITERS),
+        touches=touches,
+        depends_on=tuple(d for d in task.depends_on if not is_all_writers_word(d)),
         after_all_writers=True,
+        writers_under=prefixes,
     )
 
 
@@ -174,7 +240,8 @@ def _declaration_refusal(
     Re-declaring an existing id is refused rather than merged: the only way it
     happens is a retry, and overwriting would silently unclaim work somebody is
     doing. A cycle is refused for the reason ``_would_cycle`` gives. The id
-    ``ALL_WRITERS`` is refused because ``depends_on`` could never name it, and
+    ``ALL_WRITERS``, or one with its scoped prefix, is refused because
+    ``depends_on`` could never name it, and
     an id the store would not hold as sent because no later call could
     (``model.stored_as_sent``; ``new.id`` has been through ``drawable.text``
     already, which that predicate answers for alike). So is such an id in
@@ -186,7 +253,7 @@ def _declaration_refusal(
     The answer is a value the caller has to look at, rather than a dropped write
     the caller reports as a success.
     """
-    if new.id == ALL_WRITERS:
+    if is_all_writers_word(new.id):
         return TaskRefusal.RESERVED_ID, ()
     if not stored_as_sent(new.id) or not all(stored_as_sent(d) for d in new.depends_on):
         return TaskRefusal.ESCAPED_ID, ()

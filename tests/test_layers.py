@@ -394,9 +394,24 @@ NO_IMGUI: dict[str, Claim] = {
     "pptmstr.ui.span_layout": Claim("pptmstr/ui/span_layout.py", "No ImGui here"),
     # ui/splash.py:11
     "pptmstr.ui.splash": Claim("pptmstr/ui/splash.py", "No ImGui here, and no clock read"),
+    # fleetsearch.py:69
+    "pptmstr.fleetsearch": Claim(
+        "pptmstr/fleetsearch.py",
+        "Pure: reads the snapshot and its arguments, writes nothing, imports no imgui",
+    ),
+    # pending.py:35
+    "pptmstr.pending": Claim("pptmstr/pending.py", "Pure: no SDK, no UI, no clock, no IO"),
+    # pendingtext.py:25
+    "pptmstr.pendingtext": Claim("pptmstr/pendingtext.py", "Pure: no SDK, no UI, no clock, no IO"),
+    # writematch.py:8
+    "pptmstr.writematch": Claim("pptmstr/writematch.py", "Pure: no SDK, no UI, no clock, no IO"),
     # ui/typeset/parts.py:4
     "pptmstr.ui.typeset.parts": Claim(
         "pptmstr/ui/typeset/parts.py", "Pure: no library, no ImGui, no state"
+    ),
+    # ui/launch_facts.py:8
+    "pptmstr.ui.launch_facts": Claim(
+        "pptmstr/ui/launch_facts.py", "A leaf of ``ui``: no ImGui, and nothing of ``ui`` imported."
     ),
 }
 
@@ -954,6 +969,10 @@ PURE: dict[str, Claim] = {
     ),
     # channels/text.py
     "pptmstr.channels.text": Claim("pptmstr/channels/text.py", "Pure: no SDK, no clock, no IO"),
+    # checkin.py
+    "pptmstr.checkin": Claim(
+        "pptmstr/checkin.py", "Pure: no clock, no IO, and nothing imported from pptmstr"
+    ),
     # decisiontext.py
     "pptmstr.decisiontext": Claim("pptmstr/decisiontext.py", "Pure: no SDK, no clock, no IO"),
     # waketext.py
@@ -980,6 +999,8 @@ PURE: dict[str, Claim] = {
     "pptmstr.channels.records": Claim(
         "pptmstr/channels/records.py", "It is pure: no disk, no clock, no entropy"
     ),
+    # runmetrics.py:3
+    "pptmstr.runmetrics": Claim("pptmstr/runmetrics.py", "Pure: no disk, no clock, no network"),
     # ui/clip.py:4
     "pptmstr.ui.clip": Claim("pptmstr/ui/clip.py", "Pure: one function of a string and a limit"),
     # figures/__init__.py:4

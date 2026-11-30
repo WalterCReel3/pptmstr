@@ -70,7 +70,7 @@ def _spawns() -> tuple[AgentSpawned, ...]:
 
 
 def link(cid: str, name: str, *members: str) -> ChannelLinked:
-    return ChannelLinked(cid, name, frozenset(members), "charter", 1.0, frozenset(members))
+    return ChannelLinked(cid, name, frozenset(members), "charter", 1.0)
 
 
 def run(snap: Snapshot, *intents: Intent) -> tuple[Snapshot, tuple[Any, ...]]:

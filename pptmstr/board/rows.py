@@ -199,6 +199,9 @@ class BoardTask:
     # Its declarer named ``model.ALL_WRITERS``: it waits on every writer on this
     # board, including writers declared after it (``model.Task.after_all_writers``).
     after_all_writers: bool = False
+    # The prefixes those writers are under, empty for every writer on the board
+    # (``model.Task.writers_under``).
+    writers_under: tuple[str, ...] = ()
     # Who those writers are at the time of this read (``model.Task.writers``).
     # They are also in ``blocked_on``. They are listed here as well because a
     # reader of the row cannot tell them from declared dependencies, and the
@@ -229,10 +232,21 @@ def all_writers_label(row: BoardTask) -> str:
     """
     if not row.after_all_writers:
         return ""
+    which = writers_scope_label(row.writers_under)
     if row.state is TaskState.COMPLETED:
-        return "declared to wait on every writer on this board"
+        return f"declared to wait on {which}"
     now = ", ".join(row.writers) if row.writers else "none unfinished"
-    return f"waits on every writer on this board, declared before or after it (now: {now})"
+    return f"waits on {which}, declared before or after it (now: {now})"
+
+
+def writers_scope_label(writers_under: tuple[str, ...]) -> str:
+    """
+    Which writers a gate waits on, in words: every one on the board, or every
+    one with a file under its prefixes (``model.Task.writers_under``).
+    """
+    if not writers_under:
+        return "every writer on this board"
+    return f"every writer on this board under {' or '.join(writers_under)}"
 
 
 def version_label(row: BoardTask) -> str:
@@ -475,6 +489,7 @@ def board_tasks(snap: Snapshot, session_id: str) -> tuple[BoardTask, ...]:
                 withdrawn_by_lead=task.withdrawn_by_lead,
                 withdrawal_edited=task.withdrawal_edited,
                 after_all_writers=task.after_all_writers,
+                writers_under=task.writers_under,
                 writers=task.writers(snap.tasks),
                 superseded=tuple(
                     BoardVersion(
@@ -563,11 +578,10 @@ def board_concerns(snap: Snapshot, session_id: str) -> tuple[BoardConcern, ...]:
     another session cannot arise through ``post_concern`` (roles resolve within a
     session) and would still belong on its sender's board if it did.
 
-    **A message between leads is not here.** It is filed in its sender's log
-    like a concern, if that session was recording its board when it was sent,
-    but it is not mail inside the team: a worker reading the board would be
-    reading another team's words to its lead, and a team count would count
-    them. ``read_peer_messages`` is where a lead reads them.
+    **A message between leads is not here.** It is kept in its link's own log
+    (``channels.log``), never in a board log, and it is not mail inside the
+    team: a worker reading the board would be reading another team's words to
+    its lead, and a team count would count them. ``read_peer_messages`` is where a lead reads them.
     """
     rows = [
         BoardConcern(

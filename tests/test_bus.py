@@ -18,18 +18,21 @@ from collections.abc import Iterable, Iterator
 
 import pytest
 
-from pptmstr import boardlog, commandbus
+from pptmstr import boardlog, commandbus, grant
 from pptmstr import replies as replies_mod
 from pptmstr.bridge import Bridge
-from pptmstr.bus import CALLED_AT_KEY, FROM_KEY, build_server
+from pptmstr.bus import CALLED_AT_KEY, FROM_KEY, NOT_WIRED, build_server
 from pptmstr.channels.records import MAX_CHANNEL_CHARS, Charter
 from pptmstr.effects import BoardDelivered, ClaimSettled, InboxDelivered, TaskWriteSettled
 from pptmstr.intents import (
+    AgentSpawned,
     BoardRead,
     BoardRestored,
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     DecisionAnswered,
     DecisionDismissed,
     InboxRead,
@@ -48,6 +51,8 @@ from pptmstr.model import (
     ClaimRefusal,
     Concern,
     ConcernState,
+    ConnectorCall,
+    ConnectorReading,
     NodeId,
     Provenance,
     Task,
@@ -138,14 +143,25 @@ class _Session:
     ``contained`` is ``AgentSession.contained``: what ``build_server`` asks before
     it registers the command tools. No containment unless a test says otherwise,
     which is every session this suite drove before those tools existed.
+
+    ``link_log`` is set only when a test gives one (``bus.link_log_of``): a
+    session that carries none is ``NOT_WIRED``, and one given None records no link.
     """
 
     ROLES: dict[str, NodeId] = {"lead": LEAD, "builder": DEV, "reviewer": QA}
 
-    def __init__(self, bridge: Bridge, brief: str | None = None, contained: bool = False) -> None:
+    def __init__(
+        self,
+        bridge: Bridge,
+        brief: str | None = None,
+        contained: bool = False,
+        link_log: object = NOT_WIRED,
+    ) -> None:
         self.bridge = bridge
         self.brief = brief
         self.contained = contained
+        if link_log is not NOT_WIRED:
+            self.link_log = link_log
 
     def resolve_role(self, name: str) -> NodeId | None:
         return self.ROLES.get(name)
@@ -169,11 +185,18 @@ class _Bus:
     rather than as a passing test.
     """
 
-    def __init__(self, bridge: Bridge, brief: str | None = None, contained: bool = False) -> None:
+    def __init__(
+        self,
+        bridge: Bridge,
+        brief: str | None = None,
+        contained: bool = False,
+        link_log: object = NOT_WIRED,
+        armed: tuple[grant.Grant, ...] = (),
+    ) -> None:
         self.bridge = bridge
-        self.server = build_server(_Session(bridge, brief, contained), commandbus.TOOLS)[  # type: ignore[arg-type]
-            "instance"
-        ]
+        self.server = build_server(
+            _Session(bridge, brief, contained, link_log), commandbus.TOOLS, armed  # type: ignore[arg-type]
+        )["instance"]
 
     def call(
         self,
@@ -211,11 +234,16 @@ class _Bus:
 
 
 @contextlib.contextmanager
-def _live_bus(brief: str | None = None, contained: bool = False) -> Iterator[_Bus]:
+def _live_bus(
+    brief: str | None = None,
+    contained: bool = False,
+    link_log: object = NOT_WIRED,
+    armed: tuple[grant.Grant, ...] = (),
+) -> Iterator[_Bus]:
     bridge = Bridge()
     bridge.start()
     try:
-        yield _Bus(bridge, brief, contained)
+        yield _Bus(bridge, brief, contained, link_log, armed)
     finally:
         bridge.stop()
 
@@ -1115,7 +1143,15 @@ def test_the_gate_and_the_bus_agree_on_tool_names() -> None:
     stays free of SDK imports. That is a deliberate duplication, and this is what
     keeps the two copies honest.
     """
-    from pptmstr.bus import BUS_TOOLS, COMMAND_TOOLS, PEER_TOOLS, offered_tools, qualified
+    from pptmstr.bus import (
+        BUS_TOOLS,
+        COMMAND_TOOLS,
+        GRANTED_TOOLS,
+        PEER_TOOLS,
+        SESSION_TOOLS,
+        offered_tools,
+        qualified,
+    )
     from pptmstr.gate.tools import (
         _BUS_AMEND,
         _BUS_DECLARE,
@@ -1137,19 +1173,39 @@ def test_the_gate_and_the_bus_agree_on_tool_names() -> None:
         _BUS_AMEND,
         _BUS_PEER,
         _BUS_WITHDRAW,
+        qualified("publish_contract"),
+        qualified("forward_contract"),
+        qualified("pause_link"),
     }
-    # Every name a server can have, which is a contained session's list: the gate's
-    # policy is not told which session is asking and names the command tools for
-    # all of them.
-    assert BUS_AUTO | reviewed == set(offered_tools(True))
-    assert BUS_AUTO - set(BUS_TOOLS) == set(COMMAND_TOOLS) | {
+    # Every name a server can have, which is the list of a contained session with
+    # grants armed: the gate's policy is not told which session is asking and
+    # names the command tools and ``run_granted`` for all of them. Less the
+    # request for a session, which is in no table at all (S5): not BUS_AUTO,
+    # and not REVIEW, which AUTONOMOUS releases whole.
+    assert BUS_AUTO | reviewed == set(offered_tools(True, granted=True)) - SESSION_TOOLS
+    assert SESSION_TOOLS == {qualified("request_session")}
+    assert not SESSION_TOOLS & (BUS_AUTO | REVIEW)
+    assert BUS_AUTO - set(BUS_TOOLS) == set(COMMAND_TOOLS) | set(GRANTED_TOOLS) | {
         qualified("read_peer_messages"),
         qualified("withdraw_peer_message"),
+        qualified("read_peer_history"),
+        qualified("read_links"),
+        qualified("read_pending"),
+        qualified("read_contract"),
+        qualified("confirm_contract"),
     }
     assert PEER_TOOLS == {
         qualified("send_to_peer"),
         qualified("read_peer_messages"),
         qualified("withdraw_peer_message"),
+        qualified("read_peer_history"),
+        qualified("read_links"),
+        qualified("read_pending"),
+        qualified("pause_link"),
+        qualified("publish_contract"),
+        qualified("read_contract"),
+        qualified("confirm_contract"),
+        qualified("forward_contract"),
     }
     assert {qualified(f"{verb}_decision") for verb in ("raise", "withdraw")} <= BUS_AUTO
     assert qualified("read_decisions") in BUS_AUTO
@@ -1164,12 +1220,12 @@ def test_every_tool_the_server_offers_is_one_the_gate_stamps(contained: bool) ->
     unstamped and raises on every call. Held for both kinds of session, since the
     two have different servers.
     """
-    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, offered_tools, qualified
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, offered_tools, qualified
 
     announced = {qualified(name) for name in _announced_schemas(contained)}
 
     assert announced == set(offered_tools(contained))
-    assert offered_tools(False) == BUS_TOOLS | PEER_TOOLS
+    assert offered_tools(False) == BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
 
 
 def test_the_stamped_names_are_read_off_the_table_and_the_peer_names_are_on_it() -> None:
@@ -1180,13 +1236,14 @@ def test_the_stamped_names_are_read_off_the_table_and_the_peer_names_are_on_it()
     ``BUS_TOOLS`` and not these; a spelling that matched no record would subtract
     nothing and hand a worker the peer tools, so each one must name a record.
     """
-    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, TOOLS, qualified
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, TOOLS, qualified
 
     on_table = {qualified(spec.name) for spec in TOOLS}
 
     assert len(on_table) == len(TOOLS)
     assert PEER_TOOLS <= on_table
-    assert BUS_TOOLS == on_table - PEER_TOOLS
+    assert SESSION_TOOLS <= on_table
+    assert BUS_TOOLS == on_table - PEER_TOOLS - SESSION_TOOLS
 
 
 def test_a_message_between_agents_is_reviewed() -> None:
@@ -1414,6 +1471,9 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     # "List the tasks on your board that can be claimed now" -- the board is the
     # caller's own, so there is nothing to pass.
     "ready": {},
+    # "Read the health of your session's connectors" -- the session is the
+    # caller's own, so there is nothing to pass.
+    "read_connectors": {},
     # "Omit task_id to be given the oldest task whose dependencies are all met."
     "claim_task": {},
     # "Omit it and the board generates one" / "Omit it for a title-only task" /
@@ -1438,6 +1498,13 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     # "Omit it for every decision you have raised."
     "read_decisions": {},
     "withdraw_decision": {"decision_id": "dq-1"},
+    # "branch ... task ... reason" are required; the rest are omitted for their
+    # defaults.
+    "request_session": {
+        "branch": "feat-x",
+        "task": "Build X.\nIts brief, on more than one line.",
+        "reason": "independent work",
+    },
     # "needs_answer ... re ... quiet" are each for a message that has one, so
     # what is left is the channel and what is said on it.
     "send_to_peer": {"channel": "brand", "subject": "the hero image", "body": "ready?"},
@@ -1445,10 +1512,41 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     "read_peer_messages": {},
     # Both required: the id send_to_peer gave, and the reason quoted to the lead.
     "withdraw_peer_message": {"message_id": "c-0123456789ab", "reason": "the wrong lead"},
+    # "Omit it to read from the newest."
+    "read_peer_history": {"channel": "brand"},
+    # Takes nothing.
+    "read_links": {},
+    "read_pending": {},
+    # "Omit it to set or renew one", so a set: who waits, on what, who says it
+    # happened, and when somebody looks again; left_behind is "Optional".
+    "pause_link": {
+        "channel": "brand",
+        "paused": "me",
+        "trigger": "the API review lands",
+        "owner": "peer",
+        "check_in": "2099-12-01T09:00",
+    },
+    # "status is provisional ... until you confirm it", and commit and repo are
+    # each "as you state it": the link, the name, the files and the manifest remain.
+    "publish_contract": {
+        "channel": "brand",
+        "name": "hero.schema",
+        "files": ["schema/hero.json"],
+        "manifest": "the hero image's fields",
+    },
+    # "Omit name to list the link's contracts", "Omit it for the latest".
+    "read_contract": {"channel": "brand"},
+    "confirm_contract": {"channel": "brand", "name": "hero.schema", "version": 1},
+    "forward_contract": {
+        "from_link": "brand",
+        "name": "hero.schema",
+        "version": 1,
+        "to_link": "shop",
+    },
 }
 
 
-# The same table for the three tools only a contained session's server has. Kept
+# The same table for the tools only a contained session's server has. Kept
 # apart from the one above, which is every session's: one table would say an
 # uncontained session documents a call it cannot make.
 COMMAND_CALLS: dict[str, dict[str, object]] = {
@@ -1457,10 +1555,16 @@ COMMAND_CALLS: dict[str, dict[str, object]] = {
         "command": "make install",
         "reason": "the sandbox denies the network",
         "expects": "the virtualenv gains the package",
+        "writes": "nothing",
     },
     # "Omit it for a list, which shows no output."
     "read_commands": {},
     "withdraw_command": {"command_id": "cmd-20261013T000000Z-0123456789ab"},
+    # "What you found, in your words ... Required." -- and which command.
+    "review_command": {
+        "command_id": "cmd-20261013T000000Z-0123456789ab",
+        "finding": "it writes only .venv",
+    },
 }
 
 
@@ -1470,9 +1574,11 @@ def test_the_wire_lists_every_tool_the_gate_stamps() -> None:
     installed: what ``tools/list`` answers over the SDK's bridge is the set
     ``BUS_TOOLS`` names, so a helper that silently listed nothing could not pass.
     """
-    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, qualified
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, qualified
 
-    assert {qualified(name) for name in _announced_schemas()} == BUS_TOOLS | PEER_TOOLS
+    assert {qualified(name) for name in _announced_schemas()} == (
+        BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
+    )
 
 
 def test_a_run_says_which_mcp_and_sdk_it_ran_against() -> None:
@@ -1526,6 +1632,9 @@ def test_an_argument_a_tool_cannot_work_without_is_still_required() -> None:
         ("send_to_peer", "subject"),
         ("send_to_peer", "body"),
         ("withdraw_peer_message", "message_id"),
+        ("request_session", "branch"),
+        ("request_session", "task"),
+        ("request_session", "reason"),
     ):
         args = dict(documented[name])
         del args[needed]
@@ -3816,6 +3925,26 @@ def test_the_digest_tool_says_what_it_is_for_and_that_reading_moves_the_mark() -
     assert _announced_schemas()["read_digest"].get("required", []) == []
 
 
+def test_a_solo_lead_is_told_the_resume_step_by_read_pending_in_the_briefings_words() -> None:
+    """
+    A solo lead's briefing is empty, so read_pending's description is the only
+    place it learns to call it first when resumed or woken. A team lead reads
+    both, so the description's step is the briefing's own sentence, markup aside,
+    and neither can be reworded without the other.
+    """
+    from pptmstr.templates import FEATURE, SOLO, lead_briefing
+
+    described = " ".join(_announced_descriptions()["read_pending"].split())
+    job = lead_briefing(FEATURE).split("## Your job", 1)[1].split("\n\n", 2)[1]
+    step = " ".join(job.replace("**", "").replace("`", "").replace("()", "").split())
+    sentence = step.split(". ", 1)[0] + "."
+
+    assert sentence.startswith("When your session is resumed")
+    assert sentence in described
+    assert "read_board is" in described
+    assert "read_pending" not in lead_briefing(SOLO)
+
+
 def test_a_release_through_the_tool_is_stamped_on_the_clock_a_digest_mark_is() -> None:
     """
     Both intents are read off the queue before either is applied, which is one
@@ -5811,6 +5940,7 @@ _ASKED: dict[str, object] = {
     "evidence": "EVIDENCE: the migration fails on 3 rows",
     "recommendation": "RECOMMEND: keep the old schema",
     "reversible": True,
+    "undo": "UNDO: run the down migration; needs the deploy role",
 }
 
 
@@ -6408,11 +6538,14 @@ def _worst_case(store: Store) -> tuple[dict[str, object], str]:
     for tid in ids:
         store.apply(TaskDeclared(Task(id=tid, title="x"), node_id=LEAD))
     # One character that is not a break, or the text is blank and is refused.
+    from pptmstr.model import MAX_DECISION_UNDO_CHARS
+
     asked = {
         name: "x" + "\n" * (MAX_DECISION_TEXT_CHARS - 1)
         for name in ("question", "if_unanswered", "evidence", "recommendation")
     }
-    return {**asked, "blocks": ids, "standing": "taken"}, "\n" * MAX_ANSWER_CHARS
+    undo = "x" + "\n" * (MAX_DECISION_UNDO_CHARS - 1)
+    return {**asked, "undo": undo, "blocks": ids, "standing": "taken"}, "\n" * MAX_ANSWER_CHARS
 
 
 def test_one_decision_at_its_largest_is_read_back_inside_the_bound_with_its_answer_whole() -> None:
@@ -6440,8 +6573,12 @@ def test_one_decision_at_its_largest_is_read_back_inside_the_bound_with_its_answ
         assert len(text) <= _MAX_BOARD_CHARS, len(text)
         assert _answer_shown(text) == answer
         # Each text of the asker's is there whole too: its lines, every one quoted.
-        assert sum(line == "| " for line in text.split("\n")) == 4 * 998
-        assert sum(line == "| x" for line in text.split("\n")) == 4
+        from pptmstr.model import MAX_DECISION_UNDO_CHARS
+
+        assert sum(line == "| " for line in text.split("\n")) == 4 * 998 + (
+            MAX_DECISION_UNDO_CHARS - 2
+        )
+        assert sum(line == "| x" for line in text.split("\n")) == 5
     # Not a bound met by luck: this reply is most of the way to it.
     assert max(len(text) for text in replies) > _MAX_BOARD_CHARS - 4_000
 
@@ -6462,7 +6599,7 @@ def test_the_sizes_a_decision_may_have_sum_to_less_than_one_reply_may_be(
     from pptmstr import model as m
     from pptmstr.decisiontext import _DECISION_FRAME_CHARS
 
-    texts = 4 * (3 * m.MAX_DECISION_TEXT_CHARS + 2)
+    texts = 4 * (3 * m.MAX_DECISION_TEXT_CHARS + 2) + (3 * m.MAX_DECISION_UNDO_CHARS + 2)
     answer = 3 * m.MAX_ANSWER_CHARS + 2
     ids = m.MAX_BLOCKED_TASKS * (2 * MAX_ID_CHARS + 4)
     assert texts + answer + ids + _DECISION_FRAME_CHARS <= replies_mod._MAX_BOARD_CHARS
@@ -7935,12 +8072,24 @@ def test_a_removed_sessions_id_cannot_write_the_tools_own_line() -> None:
 
 # -- the command tools: a contained session's and no other's -----------------------------
 
-_COMMAND_NAMES = {"request_command", "read_commands", "withdraw_command"}
+_COMMAND_NAMES = {"request_command", "read_commands", "withdraw_command", "review_command"}
+
+
+def _gh(line: str) -> grant.Grant:
+    """A grant as ``grant.resolve`` makes one, with its program already resolved."""
+    template = grant.parse(line)
+    assert isinstance(template, grant.Template), template
+    return grant.Grant(template=template, program="/usr/bin/gh")
+
+
+_GH_VIEW = _gh("gh pr view {number} --repo acme/api")
+_GH_DIFF = _gh("gh pr diff {number} --repo acme/api")
 
 _COMMAND_ASKED: dict[str, object] = {
     "command": "make install",
     "reason": "the sandbox denies the network",
     "expects": "the virtualenv gains the package",
+    "writes": "nothing",
 }
 
 
@@ -7949,8 +8098,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "c154a6babd17e9ddd52f6ede0e9060fe7224baf341da6950616678ea045aaa84",
-    True: "988d508cd6399759ada064cec8e8d5b130014d4619db4f53c17e8e2fb9a796de",
+    False: "19f4fdbdaf775ec7e3a620aa77182c0723c9a1c0babbf59747b84e5abdaf9cb4",
+    True: "37c33542149968bcecf3e6a63eefc539413de01815eaa590952428781a4fff56",
 }
 
 
@@ -7972,11 +8121,20 @@ def test_every_server_announces_the_tools_it_did_byte_for_byte(contained: bool) 
         "send_to_peer",
         "read_peer_messages",
         "withdraw_peer_message",
+        "read_peer_history",
+        "read_links",
+        "read_pending",
+        "pause_link",
+        "publish_contract",
+        "read_contract",
+        "confirm_contract",
+        "forward_contract",
         "read_board",
         "read_task",
         "read_digest",
         "why_blocked",
         "ready",
+        "read_connectors",
         "claim_task",
         "declare_task",
         "amend_task",
@@ -7986,6 +8144,7 @@ def test_every_server_announces_the_tools_it_did_byte_for_byte(contained: bool) 
         "raise_decision",
         "read_decisions",
         "withdraw_decision",
+        "request_session",
     }
     assert set(announced) == (expected | _COMMAND_NAMES if contained else expected)
     digest = hashlib.sha256(json.dumps(announced, sort_keys=True).encode()).hexdigest()
@@ -8020,7 +8179,8 @@ def test_the_replies_laid_out_with_the_shared_marks_are_unchanged() -> None:
         "The command, as builder asked for it:\n| make install\n"
         "Why, as builder gave it:\n| the sandbox denies the network\n"
         "What builder expected it to change, as builder stated it:\n"
-        "| the virtualenv gains the package\n\n"
+        "| the virtualenv gains the package\n"
+        "What it writes, as the asker stated it: nothing. pptmstr has not checked this.\n\n"
         "NOTHING HAS RUN. The operator has not acted on it. When it ends, pptmstr sends "
         "this session a message naming it, and builder is not woken; nothing here is "
         'yours to act on: read_commands(command_id="<id>") shows where it stands if your '
@@ -8065,11 +8225,20 @@ _ANNOUNCED_ORDER = [
     "send_to_peer",
     "read_peer_messages",
     "withdraw_peer_message",
+    "read_peer_history",
+    "read_links",
+    "read_pending",
+    "pause_link",
+    "publish_contract",
+    "read_contract",
+    "confirm_contract",
+    "forward_contract",
     "read_board",
     "read_task",
     "read_digest",
     "why_blocked",
     "ready",
+    "read_connectors",
     "claim_task",
     "declare_task",
     "amend_task",
@@ -8079,6 +8248,7 @@ _ANNOUNCED_ORDER = [
     "raise_decision",
     "read_decisions",
     "withdraw_decision",
+    "request_session",
 ]
 
 
@@ -8088,7 +8258,9 @@ def test_every_server_announces_its_tools_in_the_order_it_did(contained: bool) -
 
     announced = asyncio.run(listed_tools(_server(_Contained(Bridge(), contained))))
     assert list(announced) == _ANNOUNCED_ORDER + (
-        ["request_command", "read_commands", "withdraw_command"] if contained else []
+        ["request_command", "read_commands", "withdraw_command", "review_command"]
+        if contained
+        else []
     )
 
 
@@ -8161,7 +8333,7 @@ def _reply_corpus() -> list[tuple[str, str]]:
             )
         )
     pair = frozenset({"sess-1", "sess-2"})
-    store.apply(ChannelLinked("k1", "brand", pair, "the charter", 1.0, pair))
+    store.apply(ChannelLinked("k1", "brand", pair, "the charter", 1.0))
     said: list[tuple[str, str]] = []
     called: set[str] = set()
     z, c = _PEER_LEAD, _STRANGER_LEAD
@@ -8462,6 +8634,35 @@ def _reply_corpus() -> list[tuple[str, str]]:
             z,
         )
         say("read_peer.lead_reply", "read_peer_messages", {"channel": "brand"}, LEAD)
+        say("read_peer_history.lead", "read_peer_history", {"channel": "brand"}, LEAD)
+        say("read_peer_history.sub_agent", "read_peer_history", {"channel": "brand"}, DEV)
+        say("read_peer_history.not_on", "read_peer_history", {"channel": "ops"}, z)
+        say("read_links.lead", "read_links", {}, LEAD)
+        say("read_links.sub_agent", "read_links", {}, DEV)
+        say("read_pending.lead", "read_pending", {}, LEAD)
+        say("read_pending.sub_agent", "read_pending", {}, DEV)
+        pause = DOCUMENTED_CALLS["pause_link"]
+        say("pause_link.sub_agent", "pause_link", pause, DEV)
+        say("pause_link.own_owner", "pause_link", {**pause, "owner": "me"}, LEAD)
+        # An accepted pause names its check-in in the machine's time zone, so its
+        # words are not the same on every machine; tests/test_peer_tools.py holds
+        # what they say. The round holds the refusals, which change nothing.
+        say("pause_link.lift_none", "pause_link", {"channel": "brand", "lift": True}, LEAD)
+        # A contract's accepted calls read and write a link's directory on disk
+        # (tests/test_contract_tools.py); the round holds the refusal every
+        # sub-agent is given before anything is read.
+        for name, args in DOCUMENTED_CALLS.items():
+            if name.endswith("_contract"):
+                say(f"{name}.sub_agent", name, args, DEV)
+        say("read_connectors.none", "read_connectors", {}, LEAD)
+        store.apply(_CONNECTORS_POLLED)
+        store.apply(_CONNECTOR_CALL_FAILED)
+        say("read_connectors.lead", "read_connectors", {}, LEAD)
+        say("read_connectors.sub_agent", "read_connectors", {}, DEV)
+        say("read_connectors.other_session", "read_connectors", {}, z)
+        # Not released by the operator's own approve, so refused before anything
+        # is read of it: the only reply this round can reach without a shell.
+        say("request_session.unseen", "request_session", DOCUMENTED_CALLS["request_session"], LEAD)
 
         raise_ = "raise_decision"
         say("raise.bad_standing", raise_, {**asked, "standing": "sort of"}, DEV)
@@ -8678,8 +8879,8 @@ _REPLY_DIGESTS: dict[str, str] = {
     "send_to_peer.both_flags": "f0afab26454b3edc",
     "send_to_peer.unknown": "b0e98654014b8c16",
     "send_to_peer.not_member": "60bb2552f0f79a83",
-    "send_to_peer.ok": "b4e559e9ddb69c8e",
-    "send_to_peer.quiet": "2f2c0f8752542051",
+    "send_to_peer.ok": "21ab0a03099b56c3",
+    "send_to_peer.quiet": "af4a6da492760701",
     "read_peer.sub_agent": "9f6a019a8985fb4d",
     "read_peer.bad_name": "227d3bbb75a5dd0f",
     "read_peer.not_on": "de8d47db93b60c81",
@@ -8688,32 +8889,50 @@ _REPLY_DIGESTS: dict[str, str] = {
     "withdraw_peer.long_reason": "2da6d322bf2eef75",
     "withdraw_peer.ok": "199d65680f00d27f",
     "withdraw_peer.again": "a7c1688a38009e7d",
-    "read_peer.z": "fde984c9959868f3",
-    "read_peer.z_again": "af3f52c7531da683",
+    "read_peer.z": "0049cbde32fa4f48",
+    "read_peer.z_again": "e90947d46b867c70",
     "read_peer.lead": "ca789f694d8a2ed4",
-    "send_to_peer.reply": "8f10e70fdf5a659d",
-    "read_peer.lead_reply": "7aa1188ec26ac0dc",
+    "send_to_peer.reply": "f878bed2ade9ccfe",
+    "read_peer.lead_reply": "7d40f277e63c59db",
+    "read_peer_history.lead": "89ed2e110f450021",
+    "read_peer_history.sub_agent": "6d322f92fdd5b8dc",
+    "read_peer_history.not_on": "5512ad05d00b148a",
+    "read_links.lead": "b0fd92d67eefa5f2",
+    "read_pending.lead": "6d3ed5e8f56b112b",
+    "read_pending.sub_agent": "2ea4ff2250d5cb1a",
+    "pause_link.sub_agent": "cbfd98d94a8e724a",
+    "pause_link.own_owner": "85a3379931d3c08d",
+    "pause_link.lift_none": "df59c0a8d769c100",
+    "publish_contract.sub_agent": "6be5591f27ead6a8",
+    "read_contract.sub_agent": "ee92c54a2f4e0246",
+    "confirm_contract.sub_agent": "498adf18c67ff0a9",
+    "forward_contract.sub_agent": "a559ebd7f2ce6516",
+    "read_connectors.none": "e150a265bd2f055c",
+    "read_connectors.lead": "7f4ef5a4557f62f2",
+    "read_connectors.sub_agent": "7f4ef5a4557f62f2",
+    "read_connectors.other_session": "e150a265bd2f055c",
+    "read_links.sub_agent": "6d322f92fdd5b8dc",
     "raise.bad_standing": "6992bd312d5a23ff",
-    "raise.string_blocks": "548df87cfcb13e70",
+    "raise.string_blocks": "e623a957faa2c77f",
     "raise.unknown_block": "5b11b9c7b75bfecf",
     "raise.long_question": "1a1f542605bad27e",
-    "raise.ok": "61c28ea94e6ecde6",
+    "raise.ok": "33cdc63763aba7ac",
     "raise.unstated_reversible": "3a3acdd51d8f7049",
     "raise.channel_not_lead": "a48c0ba8670eafee",
     "raise.channel_bad": "f35d8f036fbb90e3",
     "raise.channel_unknown": "3be4471a8261bbfa",
-    "raise.channel": "887752e6e71811da",
-    "read_decisions.qa": "6179a8a65e8e6a2f",
-    "read_decisions.qa_one": "e82f2bf4885f5f8f",
-    "read_decisions.lead": "65406f98fabceca5",
+    "raise.channel": "4143b907a4bf4fec",
+    "read_decisions.qa": "0520be86a25da19a",
+    "read_decisions.qa_one": "d060b9a9e48b625c",
+    "read_decisions.lead": "f89452d95e91b8c6",
     "read_decisions.unknown": "7c47a2d2cd621618",
-    "read_decisions.z": "992a210cf9acabc3",
+    "read_decisions.z": "da2ba7e850a73fe6",
     "withdraw_decision.answered": "7e1c5491e9b46a3d",
     "withdraw_decision.unknown": "e01df8e0d2e7b006",
-    "raise.again": "59e779fa7e0b1604",
+    "raise.again": "e92855900d0fde88",
     "withdraw_decision.not_yours": "6633b725a0bc586e",
     "withdraw_decision.ok": "364ce6b9424c595f",
-    "read_decisions.dev": "fc74007c4f0dfea7",
+    "read_decisions.dev": "fbb05b3ec18112b6",
     "send_to_peer.closed": "60bb2552f0f79a83",
     "read_peer.closed": "7fe9f00be4cb7abc",
     "read_digest.end": "920c2251e3d9d560",
@@ -8725,6 +8944,7 @@ _REPLY_DIGESTS: dict[str, str] = {
     "finished.read_board": "9211bd1c199c64fd",
     "finished.read_digest": "e58d7cd42ccb3a2e",
     "withdraw.held_live_by_another": "40445d9146275ec8",
+    "request_session.unseen": "fc72bfd0eaee0f8a",
 }
 
 
@@ -8764,12 +8984,12 @@ def test_the_command_tools_are_announced_as_their_own_module_describes_them() ->
     """
     import asyncio
 
-    from pptmstr.bus import COMMAND_TOOLS, qualified
+    from pptmstr.bus import COMMAND_TOOLS, GRANTED_TOOLS, qualified
 
-    assert {qualified(spec.name) for spec in commandbus.TOOLS} == set(COMMAND_TOOLS)
-    assert {spec.name for spec in commandbus.TOOLS} == _COMMAND_NAMES
+    assert {qualified(spec.name) for spec in commandbus.TOOLS} == COMMAND_TOOLS | GRANTED_TOOLS
+    assert {spec.name for spec in commandbus.TOOLS} == _COMMAND_NAMES | {"run_granted"}
 
-    server = _server(_Contained(Bridge()))
+    server = build_server(_Contained(Bridge()), commandbus.TOOLS, (_GH_VIEW,))["instance"]  # type: ignore[arg-type]
     announced = asyncio.run(listed_tools(server))
     for spec in commandbus.TOOLS:
         assert announced[spec.name]["description"] == spec.description
@@ -8788,6 +9008,88 @@ def test_a_session_that_cannot_say_whether_it_is_contained_is_not_given_a_server
 
     with pytest.raises(AttributeError, match="contained"):
         build_server(_Mute(Bridge()), commandbus.TOOLS)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("contained", [False, True])
+@pytest.mark.parametrize("armed", [(), (_GH_VIEW,)])
+def test_run_granted_is_on_a_server_only_where_it_is_contained_and_grants_are_armed(
+    contained: bool, armed: tuple[grant.Grant, ...]
+) -> None:
+    """
+    cmd-G4b's must-not-break: a session without armed grants never has the
+    tool. Read off what each server announces, and held to the names the gate
+    stamps for it (``offered_tools``), since a tool on the server and off that
+    list reaches its handler unstamped.
+    """
+    import asyncio
+
+    from pptmstr.bus import offered_tools, qualified
+
+    server = build_server(_Contained(Bridge(), contained), commandbus.TOOLS, armed)["instance"]  # type: ignore[arg-type]
+    announced = set(asyncio.run(listed_tools(server)))
+
+    assert ("run_granted" in announced) is (contained and bool(armed))
+    assert {qualified(name) for name in announced} == offered_tools(contained, bool(armed))
+    # The rest of a contained server is what it was without grants.
+    assert announced - {"run_granted"} == set(_announced_schemas(contained))
+
+
+def test_the_granted_names_are_spelled_as_commandbus_spells_them() -> None:
+    """The bus spells them because it imports nothing of ``commandbus``."""
+    from pptmstr import bus
+
+    assert bus.GRANTED_TOOL == commandbus.GRANTED_TOOL == commandbus.RUN_GRANTED.name
+    assert bus.ARMED_KEY == commandbus.ARMED_KEY
+    assert bus.GRANTED_TOOLS == {bus.qualified(commandbus.GRANTED_TOOL)}
+    assert not bus.GRANTED_TOOLS & bus.COMMAND_TOOLS
+
+
+def _granted_team(store: Store, armed: tuple[grant.Grant, ...]) -> None:
+    from pptmstr.intents import GrantsArmed
+
+    _team(store)
+    store.apply(GrantsArmed(session_id=LEAD[0], grants=armed, at=time.time()))
+
+
+def test_a_granted_run_through_the_server_is_handed_the_bus_grants_and_not_the_callers() -> None:
+    """
+    The wiring: the call an agent makes runs under the grants the bus was
+    handed, whatever it put under ``ARMED_KEY`` itself, and the store records
+    it running under the grant, asked by the stamped sender.
+    """
+    from pptmstr.command import Granted
+
+    store = Store()
+    _granted_team(store, (_GH_VIEW, _GH_DIFF))
+    with _live_bus(contained=True, armed=(_GH_VIEW, _GH_DIFF)) as bus:
+        said = bus.call(
+            store,
+            "run_granted",
+            {"grant": 2, "values": {"number": "15109"}, commandbus.ARMED_KEY: []},
+            sender=DEV,
+        )
+    (made,) = store.snapshot().commands.values()
+    assert said.startswith(f"Command {made.id} was started under grant 2, and ")
+    assert commandbus.RAN_UNDER_GRANT in said
+    assert made.asker == DEV and made.run is not None
+    assert isinstance(made.run.approval, Granted) and made.run.approval.grant == _GH_DIFF
+    assert made.run.text == made.asked == "/usr/bin/gh pr diff 15109 --repo acme/api"
+
+
+def test_a_grant_the_bus_was_handed_and_the_store_never_armed_runs_nothing() -> None:
+    """
+    The bus is not the authority. A server handed a grant the operator did not
+    arm for this session in the store -- a driver that passed the wrong ones --
+    still runs nothing: the store refuses it, and the reply says nothing ran.
+    """
+    store = Store()
+    _granted_team(store, (_GH_VIEW,))
+    with _live_bus(contained=True, armed=(_GH_DIFF,)) as bus:
+        said = bus.call(store, "run_granted", {"grant": 1, "values": {"number": "1"}}, sender=DEV)
+
+    assert said.startswith("NOTHING RAN under a grant")
+    assert "That grant is not armed for this session." in said
+    assert not store.snapshot().commands
 
 
 def test_a_request_through_the_registered_tool_reaches_the_store_and_is_answered_from_it() -> None:
@@ -10161,3 +10463,235 @@ def test_the_cap_cuts_the_far_end_of_the_chain_and_keeps_the_nearest_roots() -> 
     assert "... and 1 more not listed." in said
     assert "further along" not in said
     assert "far" not in said.split("... and 1 more", 1)[0]
+
+
+# -- a decision's undo ------------------------------------------------------------------
+
+
+def test_a_decisions_undo_is_kept_and_read_back_as_the_askers() -> None:
+    store = Store()
+    _team(store)
+    with _live_bus() as bus:
+        made = _raised(bus, store)
+        mine = bus.call(store, "read_decisions", {"decision_id": made}, sender=DEV)
+
+    assert store.snapshot().decisions[made].undo == _ASKED["undo"]
+    assert (
+        "If unanswered, as you stated it:\n| I keep the old schema\n"
+        "How to undo it, as you stated it:\n| UNDO: run the down migration; needs the deploy role\n"
+    ) in mine
+    assert "reversible: yes" in mine
+
+
+@pytest.mark.parametrize("undo", [None, "", "  \n "])
+def test_reversible_with_no_undo_is_filed_and_said_to_be_claimed(undo: object) -> None:
+    """Filed, not refused: refusing would teach agents to write filler."""
+    store = Store()
+    _team(store)
+    asked = {k: v for k, v in _ASKED.items() if k != "undo"}
+    if undo is not None:
+        asked["undo"] = undo
+    with _live_bus() as bus:
+        said = bus.call(store, "raise_decision", asked, sender=DEV)
+        (made,) = store.snapshot().decisions.values()
+        read = bus.call(store, "read_decisions", {"decision_id": made.id}, sender=DEV)
+
+    assert made.reversible is True and made.undo is None
+    assert "reversible: claimed, with no undo given; " in said
+    assert "reversible: claimed, with no undo given" in read
+    assert "How to undo it" not in read
+
+
+def test_an_undo_with_reversible_false_or_unstated_says_what_it_said() -> None:
+    store = Store()
+    _team(store)
+    with _live_bus() as bus:
+        no = bus.call(store, "raise_decision", {**_ASKED, "reversible": False}, sender=DEV)
+        unsaid = bus.call(store, "raise_decision", {**_ASKED, "reversible": None}, sender=DEV)
+    assert "reversible: no; " in no and "reversible: unstated; " in unsaid
+
+
+def test_an_undo_longer_than_its_bound_is_refused_and_files_nothing() -> None:
+    from pptmstr.model import MAX_DECISION_UNDO_CHARS
+
+    store = Store()
+    _team(store)
+    with _live_bus() as bus:
+        said = bus.call(
+            store,
+            "raise_decision",
+            {**_ASKED, "undo": "u" * (MAX_DECISION_UNDO_CHARS + 1)},
+            sender=DEV,
+        )
+        at_bound = bus.call(
+            store, "raise_decision", {**_ASKED, "undo": "u" * MAX_DECISION_UNDO_CHARS}, sender=DEV
+        )
+    assert said.startswith("The decision was NOT raised. undo is ")
+    assert f"the limit is {MAX_DECISION_UNDO_CHARS}" in said
+    assert at_bound.startswith("Decision ")
+    assert len(store.snapshot().decisions) == 1
+
+
+# -- conn-5: read_connectors ------------------------------------------------------
+
+_CONNECTORS_POLLED = ConnectorsPolled(
+    LEAD,
+    (
+        ConnectorReading("slack", "connected", None, 1.0),
+        ConnectorReading("claude.ai Jira", "failed", 'HTTP 401 "bad token"\nretry', 1.0),
+    ),
+    1.0,
+)
+_CONNECTOR_CALL_FAILED = ConnectorCallEnded(
+    DEV, ConnectorCall("slack", False, "channel_not_found", 2.0)
+)
+
+
+def test_read_connectors_says_both_signals_of_each_connector_apart() -> None:
+    """
+    R1: the connection and the last call are two lines, and neither is read into
+    the other -- a connected connector whose last call failed says both.
+    """
+    store = Store()
+    _team(store)
+    store.apply(_CONNECTORS_POLLED)
+    store.apply(_CONNECTOR_CALL_FAILED)
+    with _live_bus() as bus:
+        said = bus.call(store, "read_connectors", {}, sender=LEAD)
+
+    lines = said.splitlines()
+    slack = lines.index("- slack")
+    assert lines[slack + 1].startswith("  connection: connected, read ")
+    assert "not connected" not in lines[slack + 1]
+    assert lines[slack + 2].startswith("  last call: failed, ")
+    assert lines[slack + 2].endswith(', error "channel_not_found"')
+    jira = lines.index('- "claude.ai Jira"')
+    assert ", not connected for " in lines[jira + 1]
+    # The error is one line, between quotes, with its quote marks escaped: a
+    # connector's text never lays out a line of the tool's.
+    assert lines[jira + 1].endswith(', error "HTTP 401 \\"bad token\\" retry"')
+    assert lines[jira + 2] == "  last call: none recorded"
+    assert "Nothing was read live for this call" in said
+
+
+def test_read_connectors_reads_the_sessions_root_for_any_of_its_agents_and_no_other() -> None:
+    """
+    Health is the CLI process's, so a sub-agent reads its lead's readings; a
+    lead of another session reads its own, which here is none.
+    """
+    store = Store()
+    _team(store)
+    store.apply(
+        AgentSpawned(
+            node_id=_PEER_LEAD, parent=None, task="other", model="m", started_at=0.0, cwd="/w"
+        )
+    )
+    store.apply(_CONNECTORS_POLLED)
+    with _live_bus() as bus:
+        lead = bus.call(store, "read_connectors", {}, sender=LEAD)
+        sub = bus.call(store, "read_connectors", {}, sender=DEV)
+        other = bus.call(store, "read_connectors", {}, sender=_PEER_LEAD)
+    assert lead == sub
+    assert "- slack" in lead
+    assert other.startswith("No connector reading is held for your session")
+    assert "slack" not in other
+
+
+def test_a_failed_status_read_is_said_as_unknown_and_keeps_down_since() -> None:
+    """The store's no-stale-green rule, as the agent is told it."""
+    store = Store()
+    _team(store)
+    store.apply(_CONNECTORS_POLLED)
+    store.apply(ConnectorsPolled(LEAD, (), 5.0, failure="TimeoutError: mcp_status"))
+    with _live_bus() as bus:
+        said = bus.call(store, "read_connectors", {}, sender=LEAD)
+    lines = said.splitlines()
+    connection = lines[lines.index("- slack") + 1]
+    assert connection.startswith("  connection: unknown, read ")
+    assert ", not connected for " in connection
+    assert connection.endswith(', error "TimeoutError: mcp_status"')
+
+
+def test_read_connectors_emits_nothing_but_the_board_read_and_reaches_no_client() -> None:
+    """
+    The property conn-5 must not break: it issues no control request and
+    touches no connector. The handler is handed a session that has no client
+    at all (``_Session``), so a control request has nothing to go through, and
+    the only intent it puts on the bridge is the snapshot read that writes
+    nothing.
+    """
+    store = Store()
+    _team(store)
+    store.apply(_CONNECTORS_POLLED)
+    with _live_bus() as bus:
+        assert not hasattr(_Session(bus.bridge), "client")
+        seen: list[object] = []
+        drain = bus.bridge.drain
+
+        def recorded() -> list[object]:
+            got = list(drain())
+            seen.extend(got)
+            return got
+
+        bus.bridge.drain = recorded  # type: ignore[method-assign]
+        bus.call(store, "read_connectors", {}, sender=LEAD)
+    assert seen and all(isinstance(intent, BoardRead) for intent in seen)
+
+
+def test_read_connectors_runs_unattended_on_every_rung_and_is_no_connector() -> None:
+    from pptmstr.bus import BUS_TOOLS, qualified
+    from pptmstr.gate.classify import classify
+    from pptmstr.gate.policy import Disposition, Policy
+    from pptmstr.gate.tools import BUS_AUTO, connector
+    from pptmstr.templates import BUS_TOOL_NAMES
+
+    name = qualified("read_connectors")
+    assert name in BUS_AUTO and name in BUS_TOOLS and name in BUS_TOOL_NAMES
+    assert not connector(name)
+    for policy in Policy:
+        assert classify(name, {}, policy) is Disposition.AUTO_APPROVE, policy
+
+
+def test_the_reply_says_the_drivers_poll_interval() -> None:
+    """The bus cannot import the driver, which imports it; the two are held here."""
+    from pptmstr import bus, driver
+
+    assert bus._CONNECTOR_POLL_SAID_S == driver.CONNECTOR_POLL_S
+    assert bus._CONNECTOR_ERROR_SAID == driver._CONNECTOR_ERROR_CHARS
+
+
+def test_request_sessions_description_offers_only_what_its_refusals_allow() -> None:
+    """
+    An ordinary solo lead's only account of request_session: it has no briefing
+    (templates.lead_briefing). The
+    rungs it offers are the ones launchrequest.ceiling_refusal lets through,
+    it says what a requested session is refused (FROM_A_REQUESTED_SESSION) and
+    what a refused requester puts in its result (driver._no_launch_reason), and
+    it carries the asking advice the briefing gives.
+    """
+    from pptmstr import launchrequest
+    from pptmstr.bus import TOOLS
+
+    described = _announced_descriptions()["request_session"]
+    told = " ".join(described.split())
+    (tool,) = [spec for spec in TOOLS if spec.name == "request_session"]
+    policy = tool.schema["properties"]["policy"]["description"]
+    assert "strict (the default), permissive or autonomous" in policy
+    assert "One above your own is started contained" in policy
+    for said in (
+        "a session started from a request may not",
+        "it asks the session that requested it, over its link",
+        "Ask when the work is independent of yours",
+        "in another repository",
+        "the size of a lead's work",
+        "may run under any rung, autonomous included",
+        "one above your own rung, or any that needs it, is contained",
+        "a session running autonomous cannot request one",
+        "The operator approving is the only thing that starts one",
+        "its branch, its task and why",
+        "the operator can start it from New Task",
+    ):
+        assert said in told, said
+    assert "cannot request another session" in launchrequest.FROM_A_REQUESTED_SESSION
+    task = tool.schema["properties"]["task"]["description"]
+    assert "Lead with the work it is to put on its board" in task

@@ -195,16 +195,29 @@ def standing_line(standing: Standing, role: str) -> Line:
     return Line(f"already taken by {role}, who asks you to ratify it", warn=True)
 
 
-def reversible_line(reversible: bool | None) -> Line:
+# A decision its asker says can be undone and gives no undo for
+# (planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R8).
+REVERSIBLE_CLAIMED = "reversible: claimed, with no undo given"
+
+# Beside every undo an asker gives. The run this came from lost an operator's admin
+# access to a change whose undo needed it: a correct undo the change made unreachable.
+UNDO_QUESTION = "Does this change remove the access its undo needs?"
+
+
+def reversible_line(reversible: bool | None, undo: str | None = None) -> Line:
     """
     Whether it can be undone, as its asker states it.
 
     Only "cannot" is the warning colour: it is the one of the three that changes
     how carefully an answer has to be read. "Did not say" is dim rather than
-    plain, so it does not read as the reassuring statement beside it.
+    plain, so it does not read as the reassuring statement beside it. A "can"
+    with no ``undo`` given is ``REVERSIBLE_CLAIMED``, in the warning colour too:
+    the reassurance is a claim nobody showed how to make good.
     """
+    if reversible is True and not (undo and undo.strip()):
+        return Line(REVERSIBLE_CLAIMED, warn=True)
     if reversible is True:
-        return Line("its asker says this can be undone")
+        return Line("its asker says this can be undone, and how: below")
     if reversible is False:
         return Line("its asker says this cannot be undone", warn=True)
     return Line("its asker did not say whether this can be undone", dim=True)
@@ -275,7 +288,10 @@ def blocks_text(decision: Decision) -> str:
 
 def standing_facts(decision: Decision, role: str) -> tuple[Line, ...]:
     """What is true of a decision open or closed: whose it is, and whether it undoes."""
-    return (standing_line(decision.standing, role), reversible_line(decision.reversible))
+    return (
+        standing_line(decision.standing, role),
+        reversible_line(decision.reversible, decision.undo),
+    )
 
 
 def facts(owed: DecisionOwed, role: str) -> tuple[Line, ...]:
@@ -402,14 +418,22 @@ def sections(decision: Decision, role: str) -> tuple[Section, ...]:
     its own heading.
 
     The evidence and the recommendation are two entries and the recommendation
-    is the last: what is known, then what the asker wants done with it.
+    is the last: what is known, then what the asker wants done with it. An undo,
+    where the asker gave one, follows what happens unanswered, under a heading
+    that carries ``UNDO_QUESTION``.
     """
+    undo = (
+        ()
+        if decision.undo is None
+        else (Section(f"how {role} says to undo it. {UNDO_QUESTION}", decision.undo),)
+    )
     return (
         Section(f"what {role} asks:", decision.question),
         Section(
             f"the tasks it blocks, as {role} names them:", blocks_text(decision), BLOCKS_NOTHING
         ),
         Section(f"what happens if you do not answer, as {role} states it:", decision.if_unanswered),
+        *undo,
         Section(f"the evidence {role} gives:", decision.evidence),
         Section(
             f"what {role} recommends -- its view, apart from the evidence above:",

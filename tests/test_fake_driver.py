@@ -10,7 +10,7 @@ import asyncio
 
 from pptmstr.bridge import Bridge
 from pptmstr.fake_driver import FakeDriver
-from pptmstr.intents import DecisionAnswered, DecisionDismissed
+from pptmstr.intents import ApprovalRequested, DecisionAnswered, DecisionDismissed
 from pptmstr.model import DecisionOwed, Snapshot, Standing
 from pptmstr.store import Store
 from pptmstr.transcript import SegmentKind, Transcript
@@ -174,3 +174,22 @@ def test_the_streamed_report_writes_the_same_tool_lines_and_entries() -> None:
     assert lines == list(_REPORT_TOOL_LINES)
     entries = transcript.tool_entries(before, transcript.published_length)
     assert len(entries) == 4 and all(e.result is not None for e in entries)
+
+
+def test_a_parked_call_holds_its_own_copy_of_the_fixtures_args() -> None:
+    """
+    The fixtures are module-level dicts shared by every park of the same call, so
+    a park that handed its fixture over would let one park's args change under
+    another's. One level is what is pinned: nothing writes a nested value.
+    """
+    bridge = Bridge()
+    driver = FakeDriver(bridge)
+    fixture: dict[str, object] = {"command": "pytest -q", "description": "Run the tests"}
+    driver._park(("sess-copy", None), ("Bash", fixture))
+    (parked,) = [i.pending for i in bridge.drain() if isinstance(i, ApprovalRequested)]
+
+    assert parked.raw_args is not fixture and parked.raw_args == fixture
+    fixture["command"] = "rm -rf ."
+    fixture["added"] = True
+    del fixture["description"]
+    assert parked.raw_args == {"command": "pytest -q", "description": "Run the tests"}

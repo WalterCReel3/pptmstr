@@ -353,14 +353,36 @@ def test_an_operator_prompt_that_begins_like_a_wake_is_still_the_operators() -> 
 
 
 def test_only_the_wake_writes_a_notice_and_only_the_operators_send_a_prompt() -> None:
-    """Read off the driver's source: each kind has the one writer it says it has."""
+    """
+    Read off the driver's source: each kind has the writers it says it has. A
+    notice is pptmstr's own text, written where a wake (``_wake_now``) or a
+    notice (``_notify_now``) is handed over and nowhere else; a prompt is the
+    operator's text from ``send``, written at its hand-over (``_send_now``) or,
+    for one still held when the run ends, withdrawn as not sent
+    (``_drop_held``, which passes a held notice over).
+    """
+    import ast
+
     from pptmstr import driver
 
-    source = inspect.getsource(driver)
-    assert source.count("append(SegmentKind.NOTICE") == 1
-    assert "append(SegmentKind.NOTICE" in inspect.getsource(AgentSession.wake)
-    assert source.count("append(SegmentKind.SYSTEM") == 1
-    assert "append(SegmentKind.SYSTEM" in inspect.getsource(AgentSession.send)
+    def writers(kind: str) -> set[str]:
+        tree = ast.parse(inspect.getsource(driver))
+        return {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "append"
+                and call.args
+                and ast.unparse(call.args[0]) == f"SegmentKind.{kind}"
+                for call in ast.walk(node)
+            )
+        }
+
+    assert writers("NOTICE") == {"_wake_now", "_notify_now"}
+    assert writers("SYSTEM") == {"_send_now", "_drop_held"}
 
 
 # -- the transcript: a wake opens a turn as a prompt does --------------------------------

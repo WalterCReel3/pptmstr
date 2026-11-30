@@ -161,6 +161,9 @@ def test_adding_a_tool_to_the_review_list_releases_it_under_the_autonomous_polic
             "mcp__pptmstr__amend_task",
             "mcp__pptmstr__send_to_peer",
             "mcp__pptmstr__withdraw_task",
+            "mcp__pptmstr__publish_contract",
+            "mcp__pptmstr__forward_contract",
+            "mcp__pptmstr__pause_link",
         }
     )
 
@@ -402,6 +405,12 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     ("mcp__pptmstr__read_inbox", {}, Disposition.AUTO_APPROVE),
     # Another team's lead's messages, reviewed at their send on the sender's rung.
     ("mcp__pptmstr__read_peer_messages", {}, Disposition.AUTO_APPROVE),
+    # The same messages re-read, and the caller's own links, on the same grounds.
+    ("mcp__pptmstr__read_peer_history", {"channel": "brand"}, Disposition.AUTO_APPROVE),
+    ("mcp__pptmstr__read_links", {}, Disposition.AUTO_APPROVE),
+    # What those reads would hand over, counted and named by id, for the caller's
+    # own session and links; it marks nothing and shows no body.
+    ("mcp__pptmstr__read_pending", {}, Disposition.AUTO_APPROVE),
     # A withdrawal with no reason hands the other lead no words; one with a
     # reason is a send (Decided 1), parked where ``send_to_peer`` is.
     (
@@ -427,6 +436,9 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     ("mcp__pptmstr__read_digest", {}, Disposition.AUTO_APPROVE),
     ("mcp__pptmstr__why_blocked", {"task_id": "t-1"}, Disposition.AUTO_APPROVE),
     ("mcp__pptmstr__ready", {}, Disposition.AUTO_APPROVE),
+    # pptmstr's own record of the session's connectors: it sends the CLI no
+    # control request and calls no connector, so it reaches none on any rung.
+    ("mcp__pptmstr__read_connectors", {}, Disposition.AUTO_APPROVE),
     ("mcp__pptmstr__read_board", {"open_only": True}, Disposition.AUTO_APPROVE),
     # A dry run declares nothing, so it is not the declaration ``REVIEW`` parks.
     (
@@ -459,7 +471,8 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     # A command for the operator to run, in a row of its own in their queue: the
     # row is the review, and nothing runs on the call. Pinned with a command in it
     # because the gate matches on the name and never reads the string -- the
-    # operator does. A contained session's server alone has these three.
+    # operator does. A contained session's server alone has these and
+    # review_command.
     (
         "mcp__pptmstr__request_command",
         {"command": "rm -rf /", "reason": "r", "expects": "e"},
@@ -471,6 +484,19 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
         {"command_id": "cmd-20261013T000000Z-0123456789ab"},
         Disposition.AUTO_APPROVE,
     ),
+    # An agent's read of a command, filed on the command's row as its words. It
+    # writes a record and moves nothing: Run is offered with or without one, so
+    # parking it would put an advisory finding ahead of the row it is about.
+    # Pinned with a finding in it, which reaches the operator and the session's
+    # lead unreviewed on every rung.
+    (
+        "mcp__pptmstr__review_command",
+        {"command_id": "cmd-20261013T000000Z-0123456789ab", "finding": "it runs make test"},
+        Disposition.AUTO_APPROVE,
+    ),
+    # A run under a grant the operator typed at launch, which is their read of it;
+    # the store starts it only against a grant armed for the asker's session.
+    ("mcp__pptmstr__run_granted", {"grant": "1", "values": {}}, Disposition.AUTO_APPROVE),
     # Mutating.
     ("Write", {"file_path": "/tmp/a", "content": "x"}, Disposition.REQUIRE_APPROVAL),
     ("Edit", {"file_path": "/tmp/a"}, Disposition.REQUIRE_APPROVAL),
@@ -492,6 +518,20 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     ("mcp__pptmstr__declare_task", {"title": "x", "dry_run": 1}, Disposition.REQUIRE_APPROVAL),
     ("mcp__pptmstr__amend_task", {"task_id": "t1", "detail": "x"}, Disposition.REQUIRE_APPROVAL),
     ("mcp__pptmstr__send_to_peer", {"channel": "brand"}, Disposition.REQUIRE_APPROVAL),
+    # A contract version is a send to the lead across the link, by its publisher
+    # or by a forwarder; reading and confirming are a link member's own acts.
+    ("mcp__pptmstr__publish_contract", {"channel": "brand"}, Disposition.REQUIRE_APPROVAL),
+    ("mcp__pptmstr__forward_contract", {"to_link": "brand"}, Disposition.REQUIRE_APPROVAL),
+    ("mcp__pptmstr__read_contract", {"channel": "brand"}, Disposition.AUTO_APPROVE),
+    # A read that copies the version into the caller's tree is a write there.
+    (
+        "mcp__pptmstr__read_contract",
+        {"channel": "brand", "name": "api", "into": "vendor"},
+        Disposition.REQUIRE_APPROVAL,
+    ),
+    ("mcp__pptmstr__confirm_contract", {"channel": "brand"}, Disposition.AUTO_APPROVE),
+    # A pause is put on a link and read by the lead at its other end.
+    ("mcp__pptmstr__pause_link", {"channel": "brand", "lift": True}, Disposition.REQUIRE_APPROVAL),
     # A decision raised on a channel: the other link's lead reads it as soon as
     # it is filed, so it is gated as the send above is, by its argument.
     (
@@ -733,6 +773,9 @@ def test_a_message_to_another_agent_still_parks_under_permissive() -> None:
         "mcp__pptmstr__declare_task",
         "mcp__pptmstr__amend_task",
         "mcp__pptmstr__send_to_peer",
+        "mcp__pptmstr__publish_contract",
+        "mcp__pptmstr__forward_contract",
+        "mcp__pptmstr__pause_link",
     ):
         assert classify(tool, {"to": "lead"}, Policy.PERMISSIVE) is Disposition.REQUIRE_APPROVAL
 
@@ -1248,7 +1291,14 @@ def test_a_row_that_reaches_nobody_has_no_peer_span() -> None:
 
 # The calls whose row the store composes again (``store.approvals._peer_row``): one
 # that names a peer channel, and a withdrawal of a message to a peer.
-_STORE_RECOMPOSES = (PEER_MESSAGE_TOOL, PEER_DECISION_TOOL, WITHDRAW_PEER_TOOL)
+_STORE_RECOMPOSES = (
+    PEER_MESSAGE_TOOL,
+    PEER_DECISION_TOOL,
+    WITHDRAW_PEER_TOOL,
+    "mcp__pptmstr__publish_contract",
+    "mcp__pptmstr__forward_contract",
+    "mcp__pptmstr__pause_link",
+)
 
 
 def test_the_store_composes_rows_only_for_calls_that_carry_no_records_mark() -> None:
@@ -1948,6 +1998,12 @@ def _my_log() -> Path:
     return log
 
 
+# Refused, either way a call can be: a search that contains the links' conversations
+# (``gate.reach.channels_read``) is refused outright on every rung, and one that
+# reaches only the records waits for an operator.
+REFUSED_ANYWAY = frozenset({Disposition.REQUIRE_APPROVAL, Disposition.DENY})
+
+
 def _gate(
     tool: str,
     tool_input: Mapping[str, Any],
@@ -2135,10 +2191,8 @@ def test_a_search_rooted_above_the_records_is_a_read_of_them(
 
     for tool in ("Grep", "Glob"):
         search = {"pattern": "**/output.log", "path": above}
-        assert _gate(tool, search, cwd=work) is Disposition.REQUIRE_APPROVAL, tool
-    assert _gate("Glob", {"pattern": f"{above}/**/output.log"}, cwd=work) is (
-        Disposition.REQUIRE_APPROVAL
-    )
+        assert _gate(tool, search, cwd=work) in REFUSED_ANYWAY, tool
+    assert _gate("Glob", {"pattern": f"{above}/**/output.log"}, cwd=work) in REFUSED_ANYWAY
     # One file above the records is not a search of what is beside it.
     assert _gate("Read", {"file_path": above}, cwd=work) is Disposition.AUTO_APPROVE
 
@@ -2155,17 +2209,17 @@ def test_a_session_running_above_the_records_searches_them_by_default(
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     (tmp_path / "Source").mkdir()
 
-    assert _gate("Grep", {"pattern": "x"}, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
-    assert _gate("Glob", {"pattern": "**/*.py"}, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
-    assert _gate("Glob", {"pattern": "*.py"}, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
+    assert _gate("Grep", {"pattern": "x"}, cwd=tmp_path) in REFUSED_ANYWAY
+    assert _gate("Glob", {"pattern": "**/*.py"}, cwd=tmp_path) in REFUSED_ANYWAY
+    assert _gate("Glob", {"pattern": "*.py"}, cwd=tmp_path) in REFUSED_ANYWAY
     assert _gate("Glob", {"pattern": "Source/**/*.py"}, cwd=tmp_path) is Disposition.AUTO_APPROVE
     assert _gate("Grep", {"pattern": "x", "path": "Source"}, cwd=tmp_path) is (
         Disposition.AUTO_APPROVE
     )
     reaching = {"pattern": ".config/pptmstr/sess*/**"}
-    assert _gate("Glob", reaching, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
+    assert _gate("Glob", reaching, cwd=tmp_path) in REFUSED_ANYWAY
     braces = {"pattern": "{Source,.config}/**"}
-    assert _gate("Glob", braces, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
+    assert _gate("Glob", braces, cwd=tmp_path) in REFUSED_ANYWAY
 
 
 def test_a_padded_path_is_read_both_ways(tmp_path: Path) -> None:
@@ -2283,7 +2337,7 @@ def test_a_root_reached_through_a_link_is_a_root_under_both_names(
     assert _gate("Read", direct, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL
     for above in (tmp_path / "home", tmp_path / "dotfiles"):
         search = {"pattern": "x", "path": str(above)}
-        assert _gate("Grep", search, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL, above
+        assert _gate("Grep", search, cwd=tmp_path) in REFUSED_ANYWAY, above
 
 
 # -- the same, for the shell reads PERMISSIVE admits -----------------------------
@@ -2323,7 +2377,7 @@ def test_an_admitted_shell_read_does_not_reach_another_sessions_records(tmp_path
         f"cat shortcut/{THEIRS}/commands/c1/output.log",
         f"echo ===; cat {log} | head -n 3",
     ]:
-        assert _shell(command, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL, command
+        assert _shell(command, cwd=tmp_path) in REFUSED_ANYWAY, command
 
 
 def test_a_shell_read_is_followed_through_its_cd(tmp_path: Path) -> None:
@@ -2348,7 +2402,7 @@ def test_a_shell_read_is_followed_through_its_cd(tmp_path: Path) -> None:
         "cd -; cd /etc; grep -r x",
         f"cd -P {inside} && cat c1/output.log",
     ]:
-        assert _shell(command, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL, command
+        assert _shell(command, cwd=tmp_path) in REFUSED_ANYWAY, command
 
     # A `cd -` alone, or followed only by absolute paths, has placed everything.
     assert _shell("cd - && cat /etc/hostname", cwd=tmp_path) is Disposition.AUTO_APPROVE
@@ -2403,11 +2457,11 @@ def test_a_session_running_above_the_records_has_no_admitted_shell_read(
     work.mkdir()
 
     for command in ["grep -r token", "ls", "git status", "cat *"]:
-        assert _shell(command, cwd=tmp_path) is Disposition.REQUIRE_APPROVAL, command
+        assert _shell(command, cwd=tmp_path) in REFUSED_ANYWAY, command
         assert _shell(command, cwd=work) is Disposition.AUTO_APPROVE, command
-    assert _shell("ls ..", cwd=work) is Disposition.REQUIRE_APPROVAL
-    assert _shell("cd .. && ls", cwd=work) is Disposition.REQUIRE_APPROVAL
-    assert _shell("cat ../*/x", cwd=work) is Disposition.REQUIRE_APPROVAL
+    assert _shell("ls ..", cwd=work) in REFUSED_ANYWAY
+    assert _shell("cd .. && ls", cwd=work) in REFUSED_ANYWAY
+    assert _shell("cat ../*/x", cwd=work) in REFUSED_ANYWAY
 
 
 def test_a_shell_read_of_the_sessions_own_records_is_admitted(tmp_path: Path) -> None:
@@ -2668,7 +2722,8 @@ def test_ordinary_writes_are_released_as_they_were(tmp_path: Path) -> None:
     for target in [
         tmp_path / "x.py",
         beside,
-        _records_root().parent / "settings.json",
+        # settings.json is beside the roots too, and is DENY (tests/test_gate_reach.py).
+        _records_root().parent / "notes.md",
         Path("relative.py"),
     ]:
         for tool, tool_input in _writes_of(str(target)):
@@ -2900,6 +2955,249 @@ def test_a_withdrawal_names_no_channel_so_the_gate_never_makes_one_up() -> None:
     reasoned = {"message_id": "c-0123456789ab", "reason": "wrong lead", "channel": "brand"}
     assert peer_channel(_WITHDRAW_PEER, reasoned) is None
     assert peer_channel(_WITHDRAW_PEER, {"message_id": "c-0123456789ab"}) is None
+
+
+# -- contracts and pauses across a link ----------------------------------------------
+
+_PUBLISH = "mcp__pptmstr__publish_contract"
+_FORWARD = "mcp__pptmstr__forward_contract"
+_PAUSE = "mcp__pptmstr__pause_link"
+_READ_CONTRACT = "mcp__pptmstr__read_contract"
+
+
+def test_a_contract_publish_forward_and_pause_name_the_link_they_reach() -> None:
+    """
+    Each puts something on a link that the lead at its other end reads, so the
+    store puts its row on that link and names whom: a publish and a pause by
+    ``channel``, a forward by ``to_link`` -- where the version goes, never
+    ``from_link``, where it is only read from.
+    """
+    assert peer_channel(_PUBLISH, {"channel": " brand "}) == "brand"
+    assert peer_channel(_PAUSE, {"channel": "brand", "lift": True}) == "brand"
+    assert peer_channel(_FORWARD, {"from_link": "web", "to_link": "brand"}) == "brand"
+    assert peer_channel(_FORWARD, {"from_link": "web", "channel": "web"}) == "?"
+    assert peer_channel(_READ_CONTRACT, {"channel": "brand", "into": "v"}) is None
+    assert peer_channel("mcp__pptmstr__confirm_contract", {"channel": "brand"}) is None
+
+
+def test_a_publishs_row_names_the_link_the_contract_and_each_file() -> None:
+    args = {
+        "channel": "brand",
+        "name": "api",
+        "files": ["spec/openapi.yaml", 'say "hi".md'],
+        "manifest": "first cut",
+    }
+    assert summarize(_PUBLISH, args, 200, reaches="session z") == (
+        'publish api to the lead on #brand (session z): 2 file(s) "spec/openapi.yaml", '
+        '"say \\"hi\\".md"'
+    )
+    assert summarize(_PUBLISH, {"channel": "brand", "name": "api"}) == (
+        "publish api to the lead on #brand: names no list of files, which the bus refuses"
+    )
+
+
+def test_a_publishs_row_says_each_size_it_is_given() -> None:
+    """
+    The sizes are measured on the disk, so ``compose`` takes them; one it was
+    not given a size for, or that could not be read, says so and no number.
+    """
+    args = {"channel": "brand", "name": "api", "files": ["a", "b", "c", "d"]}
+    sizes = {"a": 900, "b": 12_345, "c": None, "e": 7}
+    row = gate_rows.compose(_PUBLISH, args, width=200, sizes=sizes).text
+    assert row == (
+        'publish api to the lead on #brand: 4 file(s) "a" 900 B, "b" 12.1 KB, '
+        '"c" cannot be read, "d"'
+    )
+    big = gate_rows.compose(_PUBLISH, args, width=200, sizes={"a": 3 * 1024**3}).text
+    assert '"a" 3.0 GB' in big
+
+
+def test_a_publishs_row_is_one_row_at_the_park_and_at_the_store(tmp_path: Path) -> None:
+    """
+    The store composes a publish's row again with the call and the sizes the
+    driver measured at park, held on the record (``PendingApproval.measured``,
+    ``store.approvals._peer_row``), so the driver's row says nothing the
+    store's does not: ``summary_of`` measures nothing itself and, given the
+    reading, composes what ``compose`` does with it. A size on the driver's
+    row alone would vanish at the first link change, under the operator's eye.
+    """
+    from pptmstr.intents import AgentSpawned, ApprovalRequested, ChannelClosed, ChannelLinked
+    from pptmstr.model import PendingApproval, Snapshot
+    from pptmstr.store import _apply
+
+    (tmp_path / "a.yaml").write_text("x" * 5000)
+    args = {"channel": "brand", "name": "api", "files": ["a.yaml"]}
+    measured = gate_park.contract_sizes(_PUBLISH, args, cwd=str(tmp_path))
+    parked = gate_park.summary_of(_PUBLISH, args, cwd=str(tmp_path), measured=measured)
+    assert parked == gate_rows.compose(_PUBLISH, args, sizes=measured)
+    assert parked.text.endswith(': 1 file(s) "a.yaml" 4.9 KB')
+    assert gate_park.summary_of(_PUBLISH, args, cwd=str(tmp_path)) == gate_rows.compose(
+        _PUBLISH, args
+    )
+
+    lead = ("s", None)
+    snap = Snapshot.empty()
+    for node in (lead, ("z", None)):
+        spawned = AgentSpawned(
+            node_id=node, parent=None, task="do a thing", model="m", started_at=0.0, cwd="/w"
+        )
+        snap, _ = _apply(snap, spawned, 0.0)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({"s", "z"}), "c", 1.0), 1.0)
+    pending = PendingApproval(
+        id="p",
+        node=lead,
+        tool_name=_PUBLISH,
+        tool_use_id="tu",
+        raw_args=args,
+        summary=parked.text,
+        requested_at=2.0,
+        measured=measured,
+    )
+    snap, _ = _apply(snap, ApprovalRequested(lead, pending), 2.0)
+    linked = snap.nodes[lead].pending[0].summary
+    assert linked.startswith("publish api to the lead on #brand (session z"), linked
+    assert linked.endswith(': 1 file(s) "a.yaml" 4.9 KB'), linked
+    snap, _ = _apply(snap, ChannelClosed("k1", 3.0), 3.0)
+    assert snap.nodes[lead].pending[0].summary == (
+        'publish api to the lead on #brand (it reaches no lead now): 1 file(s) "a.yaml" 4.9 KB'
+    )
+
+
+def test_a_forwards_row_names_both_links_and_the_version() -> None:
+    args = {"from_link": "web", "to_link": "brand", "name": "api", "version": 3}
+    assert summarize(_FORWARD, args, reaches="session z") == (
+        "forward api v3 from #web to the lead on #brand (session z)"
+    )
+    assert summarize(_FORWARD, {**args, "version": "v2"}) == (
+        "forward api v2 from #web to the lead on #brand"
+    )
+
+
+def test_a_pauses_row_says_who_waits_who_ends_it_when_and_quotes_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The check-in is said in the operator's machine's local time, the handler's
+    rule (``bus._check_in``); TZ is fixed here so the row is pinned on any
+    machine. The trigger and what is left behind are the agent's words, so
+    they stand between quotes, escaped (``effects.between_quotes``).
+    """
+    import time
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        args = {
+            "channel": "brand",
+            "paused": "peer",
+            "owner": "operator",
+            "check_in": "2099-12-01T09:00",
+            "trigger": 'v2 "lands"',
+            "left_behind": "branch x",
+        }
+        assert summarize(_PAUSE, args, 300, reaches="session z") == (
+            "pause the link with the lead on #brand (session z): the other lead's session "
+            "waits, the operator says when, check-in 2099-12-01 09:00 UTC; "
+            'until "v2 \\"lands\\"", left behind "branch x"'
+        )
+        # A check-in that names its zone is said in the local one.
+        zoned = {**args, "check_in": "2099-12-01T09:00+02:00", "left_behind": ""}
+        assert 'check-in 2099-12-01 07:00 UTC; until "v2' in summarize(_PAUSE, zoned, 300)
+        assert "left behind" not in summarize(_PAUSE, zoned, 300)
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+
+def test_a_pauses_row_says_what_the_bus_would_refuse() -> None:
+    args = {"channel": "brand", "paused": "both", "owner": "me", "check_in": "soon"}
+    row = summarize(_PAUSE, args, 400)
+    assert 'paused "both", which the bus refuses' in row
+    assert "this lead says when" in row
+    assert 'check-in "soon", which the bus refuses' in row
+    assert row.endswith("until no trigger, which the bus refuses")
+    assert "no check-in, which the bus refuses" in summarize(
+        _PAUSE, {"channel": "brand", "trigger": "t"}, 400
+    )
+
+
+def test_a_lifts_row_is_a_lift_by_the_handlers_reading() -> None:
+    assert summarize(_PAUSE, {"channel": "brand", "lift": True}, reaches="session z") == (
+        "lift the pause on the link with the lead on #brand (session z)"
+    )
+    assert summarize(_PAUSE, {"channel": "brand", "lift": "true"}).startswith("lift ")
+    # ``1 in (True, "true")`` holds in Python, so the handler lifts on it too.
+    assert summarize(_PAUSE, {"channel": "brand", "lift": 1}).startswith("lift ")
+    # Anything else the handler reads as a set, and so does the row.
+    for other in (False, "yes", None):
+        assert summarize(_PAUSE, {"channel": "brand", "lift": other}).startswith("pause ")
+
+
+def test_a_read_that_copies_files_says_what_and_where() -> None:
+    args = {"channel": "brand", "name": "api", "into": "vendor/api"}
+    assert summarize(_READ_CONTRACT, args) == "copy api latest from #brand into vendor/api"
+    assert summarize(_READ_CONTRACT, {**args, "version": 2}) == (
+        "copy api v2 from #brand into vendor/api"
+    )
+    # With no name the handler lists the link's contracts and copies nothing.
+    assert summarize(_READ_CONTRACT, {"channel": "brand", "into": "v"}) == (
+        "list the contracts on #brand; into is ignored, nothing is copied"
+    )
+
+
+def test_a_parked_contract_or_pause_sits_on_its_link_and_names_whom_it_reaches() -> None:
+    """
+    The store side of the rows above: each parked call is on the link it acts
+    across (``Snapshot.parked_link``), so the link is the operator's move, and
+    its row names the lead at the other end, through the same re-compose a
+    parked send gets (``store.approvals._peer_row``), relink included.
+    """
+    from pptmstr.channels.records import MoveOwner, WhoseMove
+    from pptmstr.intents import AgentSpawned, ApprovalRequested, ChannelClosed, ChannelLinked
+    from pptmstr.model import PendingApproval, Snapshot
+    from pptmstr.store import _apply
+
+    lead, z_lead = ("s", None), ("z", None)
+    snap = Snapshot.empty()
+    for node in (lead, z_lead, ("w", None)):
+        spawned = AgentSpawned(
+            node_id=node, parent=None, task="do a thing", model="m", started_at=0.0, cwd="/w"
+        )
+        snap, _ = _apply(snap, spawned, 0.0)
+    snap, _ = _apply(snap, ChannelLinked("k0", "web", frozenset({"s", "w"}), "c", 1.0), 1.0)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({"s", "z"}), "c", 1.0), 1.0)
+    calls = {
+        _PUBLISH: {"channel": "brand", "name": "api", "files": ["a.yaml"]},
+        _FORWARD: {"from_link": "web", "to_link": "brand", "name": "api", "version": 1},
+        _PAUSE: {"channel": "brand", "lift": True},
+    }
+    for i, (tool, args) in enumerate(calls.items()):
+        parked = PendingApproval(
+            id=f"p{i}",
+            node=lead,
+            tool_name=tool,
+            tool_use_id=f"tu{i}",
+            raw_args=args,
+            summary="as the driver had it",
+            requested_at=2.0,
+        )
+        snap, _ = _apply(snap, ApprovalRequested(lead, parked), 2.0)
+
+    brand = snap.channels["k1"]
+    for row in snap.nodes[lead].pending:
+        assert snap.parked_link(row) == "k1", row.tool_name
+        assert 'session z, card "do a thing"' in row.summary, row.summary
+        assert row.summary_peer is not None
+    assert snap.whose_move(brand) == WhoseMove(MoveOwner.OPERATOR, since=2.0)
+    rows = {row.tool_name: row.summary for row in snap.nodes[lead].pending}
+    assert rows[_PUBLISH].startswith("publish api to the lead on #brand (session z")
+    assert rows[_PUBLISH].endswith(': 1 file(s) "a.yaml"')
+    assert rows[_FORWARD].startswith("forward api v1 from #web to the lead on #brand (session z")
+
+    snap, _ = _apply(snap, ChannelClosed("k1", 3.0), 3.0)
+    for row in snap.nodes[lead].pending:
+        assert "(it reaches no lead now)" in row.summary, row.summary
+        assert snap.parked_link(row) is None
 
 
 def test_a_parked_withdrawal_reads_as_its_message_its_link_and_the_reason_it_sends() -> None:

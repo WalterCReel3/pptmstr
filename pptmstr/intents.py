@@ -30,17 +30,30 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .boardlog import Board, Clock
-from .channels.records import Channel, ChannelId, ChannelScope
+from .channels.records import (
+    Channel,
+    ChannelId,
+    ChannelScope,
+    Pause,
+    PauseParty,
+    WriteRequest,
+)
 from .command import Command, CommandId, End
 from .gate.policy import Policy
+from .grant import Grant
 from .model import (
     AgentState,
     Basis,
     Concern,
     ConcernId,
+    ConnectorCall,
+    ConnectorReading,
     ContextSnapshot,
+    ContractFold,
     Decision,
     DecisionId,
+    Effort,
+    MessageStatus,
     NodeId,
     PendingApproval,
     Recalled,
@@ -85,6 +98,11 @@ class AgentSpawned:
     # calls under its session's policy. A sub-agent's record showing STRICT under an
     # under-gated session would be a reassurance the gate does not honour.
     policy: Policy | None = None
+    # Whether the session's CLI was started with sandbox settings
+    # (``AgentRecord.contained``). None means "inherit from the parent", resolved in
+    # the store like ``policy``: a sub-agent runs inside its session's process. A
+    # root announced with None is a root whose containment is not known.
+    contained: bool | None = None
     # Supplied by the spawner rather than created by the store. The driver writes
     # into it directly from the asyncio thread (I7), so both sides must hold the
     # same object -- letting the store build its own would give the UI an empty
@@ -94,6 +112,10 @@ class AgentSpawned:
     # original task nothing recorded, and not a prompt
     # (``AgentRecord.task_is_label``).
     task_is_label: bool = False
+    # The reasoning effort the node was asked to run at, or None for the model's
+    # own default: a root's launch's (``LaunchSpec.effort``), a sub-agent's from
+    # its role (``driver.AgentSession._effort_for_type``).
+    effort: Effort | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +150,66 @@ class ContextPolled:
 
     node_id: NodeId
     context: ContextSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class EffortApplied:
+    """
+    A node's tool call reported the effort level it ran at, and it differs from
+    what that node last reported (``AgentRecord.effort_applied``). Emitted from
+    the PreToolUse and PostToolUse hooks only when the hook input carries an
+    ``effort.level``; an input without one emits nothing.
+    """
+
+    node_id: NodeId
+    level: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReported:
+    """
+    A node's assistant message reported the model id the CLI ran it under
+    (``AssistantMessage.model``), and it differs from what that node last
+    reported (``AgentRecord.model_reported``). Emitted by the driver only on a
+    change, and never with an empty id: a message without one emits nothing.
+    """
+
+    node_id: NodeId
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorsPolled:
+    """
+    One status read of a session's admitted connectors (``get_mcp_status``, or the
+    ``init`` frame's ``mcp_servers``): a reading per connector the CLI named.
+
+    ``failure`` is set when the read itself raised or timed out, and then every
+    connector the session's record holds becomes *unknown* at ``at``: a read
+    that did not happen never leaves the last ``connected`` standing, which is
+    the stale green this exists to remove. A read that succeeded and does not
+    name a connector the record holds makes that one unknown too. ``node_id``
+    may be any node of the session: health is its root's (``AgentRecord.connectors``).
+
+    ``at`` is ``time.monotonic()``.
+    """
+
+    node_id: NodeId
+    readings: tuple[ConnectorReading, ...]
+    at: float
+    failure: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorCallEnded:
+    """
+    A call to one of a session's connector tools came back, ok or not. Recorded on
+    its session root's record whichever agent made it, since that agent used the
+    root's connection.
+    """
+
+    node_id: NodeId
+    call: ConnectorCall
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +258,12 @@ class ApprovalResolved:
     # arrive as a refusal with a reason, like an operator's, and only this
     # tells them apart (``store.waking._moved`` counts only the operator's).
     from_operator: bool = True
+    # The wall-clock time of the operator's approve on the call's own row with
+    # its body whole on screen (``ui.review.resolve`` with ``unread=False``), and
+    # None for every other resolution: a refusal, a batch, the host's. Carried
+    # from ``bridge.Decision.seen_at`` by the gate. A connector call resolved with
+    # it set leaves a seen record in its session's board log (``boardlog.Seen``).
+    seen_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +435,12 @@ class PeerSent:
     hands it over -- or refuses it and files nothing. The reply is a
     ``PeerSettled`` on ``request_id``.
 
+    ``basis`` is the sender's own word for how it knows what it says
+    (``model.Basis``), or None when it gave none: kept on the message, written
+    to its link's log and shown to the reader beside the text. An operator's
+    edit in flight leaves it as the sender gave it, with ``edited`` set, as on
+    a concern.
+
     ``node_id`` is the gate's, as on ``ConcernPosted``, and is the sender:
     nothing the sender wrote names who is speaking. ``concern_id`` is minted by
     the bus in the shape ``ids.is_concern_id`` reads, so a declaration's
@@ -374,6 +468,28 @@ class PeerSent:
     re: ConcernId | None = None
     quiet: bool = False
     called_at: float | None = None
+    basis: Basis | None = None
+    # The sender's statements of
+    # planning/2026-11-20-a-message-says-what-it-supersedes.md, as
+    # ``model.Concern`` holds them; ``supersedes`` and ``as_of`` are checked
+    # against the store where it is filed (``Snapshot.peer_send_refusal``,
+    # ``Snapshot.as_of_time``), and ``as_of`` is kept with the time it resolved to.
+    supersedes: ConcernId | None = None
+    status: MessageStatus | None = None
+    as_of: str | None = None
+    source: str | None = None
+    # The wall clock read with ``at``, by the bus that stamps ``at``: what lets the
+    # reducer, which reads no clock, put an ``as_of`` on the wall clock. None is a
+    # send no wall clock was read for, which may carry no ``as_of``.
+    wall_at: float | None = None
+    # The contract version this message announces (``model.contract_mark``), set
+    # only by ``bus._announce`` once the version is on disk, and None for every
+    # send_to_peer: no tool takes it as an argument. It is what a message is drawn
+    # as pptmstr's announcement from (``model.Concern.contract``).
+    contract: str | None = None
+    # A write request the message carries (``channels.records.WriteRequest``),
+    # checked whole by the bus; its ``text`` is kept byte for byte.
+    write: WriteRequest | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,9 +507,8 @@ class PeerInboxRead:
     (``Snapshot.peer_deliverable``). A message whose link is not live in this
     run -- closed since it was sent, or not restored at this start -- is not
     handed over, by that link or by a later one under the same name: it is held,
-    waiting in the store and kept in its sender's log if that session was
-    recording its board when it was sent, and the reply counts it, with no
-    text. Whether a later run hands it over is that run's link's to say.
+    waiting in the store and kept in that link's own log, and the reply counts
+    it, with no text. Whether a later run hands it over is that run's link's to say.
 
     ``channel`` is a name -- what the lead knows a link by -- or
     ``EVERY_CHANNEL``, never None, which on a concern means team mail.
@@ -984,7 +1099,9 @@ class CommandRequested:
     An agent asked the operator to run a command.
 
     The handler builds ``command`` and the store does not take its word for it.
-    The arm keeps the id and the three texts and builds the record again: the
+    The arm keeps the id, the three texts and what the asker says it writes and
+    how to undo it (``Command.writes``, ``Command.undo``), and builds the record
+    again: the
     asker is ``node_id``, the sender the gate authenticated, the instant is
     ``at``, and there is no run, no stop, no end and no delivery stamp, so a
     command cannot arrive approved or already run.
@@ -1070,6 +1187,82 @@ class CommandWithdrawn:
 
     node_id: NodeId  # the asker
     command_id: CommandId
+    request_id: str | None
+    at: float
+
+
+@dataclass(frozen=True, slots=True)
+class GrantsArmed:
+    """
+    The operator armed ``grants`` for ``session_id``: the grant templates an
+    agent of that session may run with no person reading the run.
+
+    **The operator's alone.** ``node_id`` None marks it as theirs and the arm
+    applies nothing that names a node.
+
+    The set replaces whatever the session had armed, and an empty one disarms
+    it. Held on the session's root record (``AgentRecord.armed_grants``), so it
+    is applied only once that record exists, and a resume, which builds the
+    record again (``AgentSpawned``), starts with nothing armed until this is
+    sent again for it. More than ``grant.MAX_TEMPLATES`` is not applied.
+    """
+
+    session_id: str
+    grants: tuple[Grant, ...]
+    at: float
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandGrantedRun:
+    """
+    An agent ran a command under a grant the operator armed for its session.
+
+    ``command`` is built by the handler, with its ``run`` already made:
+    ``approval`` ``Granted``, no shell, ``text`` the grant's argument vector
+    quoted, and ``cwd`` the run's own empty directory
+    (``commandrun.granted_cwd``), which the store cannot compute and the runner
+    refuses any other than. ``asked`` is the run's ``text``: nobody asked
+    anyone, and the record shows what ran.
+
+    The store does not take its word for the rest. Refused: an id that is not a
+    command id, or one it already holds; a run that is not ``Granted``, or whose
+    ``asked`` is not its ``text``; a command naming an asker other than
+    ``node_id``; a grant that is not one of those armed for the asker's session;
+    texts ``command.request_refusal`` refuses; a timeout not in
+    ``command.TIMEOUT_CHOICES_S``; and another command of the session running.
+    Accepted, the command is recorded running and ordered to run with an
+    ``effects.CommandToRun``, as an operator's approval is. The reply is a
+    ``CommandSettled`` effect either way.
+
+    **``at`` is the wall clock**, as on every command intent.
+    """
+
+    node_id: NodeId  # the asker
+    command: Command
+    request_id: str | None
+    at: float
+
+
+@dataclass(frozen=True, slots=True)
+class CommandReviewed:
+    """
+    An agent of the asker's session filed its read of a command
+    (``command.Review``).
+
+    Applied only for an agent of the session the command was asked in that is
+    not its asker, once per agent and command, with a finding
+    ``command.review_refusal`` passes; in any state of the command, since a
+    review changes nothing about it. ``role`` is what the session calls the
+    reviewer, as the handler read it. ``at`` is the wall clock, as on every
+    command intent. The reply is a ``CommandSettled`` effect, and nothing
+    else: no run waits on it.
+    """
+
+    node_id: NodeId  # the reviewer
+    command_id: CommandId
+    role: str
+    finding: str
     request_id: str | None
     at: float
 
@@ -1197,6 +1390,9 @@ class SessionRecalled:
     session_base: str | None = None
     template: str | None = None
     brief: str | None = None
+    # The effort the file says the session was last launched asking for, or None
+    # for the model's default, so its card's resume opens at that level.
+    effort: Effort | None = None
     # No node: nothing an agent did, and the record it makes carries no stamp of
     # this process's clock.
     node_id: NodeId | None = None
@@ -1271,20 +1467,20 @@ class ChannelLinked:
     The operator linked two leads' sessions as a channel under ``name``.
 
     Honoured only where ``Snapshot.link_refusal`` gives none: a plain name no
-    open channel has, exactly two members, each a running session whose board
-    is being recorded, and an id the store does not hold. Refused, the store is
-    unchanged and the shell says why (``app._record_channels``).
+    open channel has, exactly two members, each a session running in this
+    window, and an id the store does not hold. Neither member's board is asked
+    about: a link keeps its own log. Refused, the store is unchanged and the
+    shell says why (``app._record_channels``).
 
-    **The shell mints what the reducer cannot**: ``channel_id`` is a fresh uuid,
-    ``at`` is the wall-clock time the channel is created at, and ``recording``
-    is the sessions ``AppState.board_logs`` showed recording when the act was
-    made -- a fact of the shell the store has no other way to see.
+    **The shell mints what the reducer cannot**: ``channel_id`` is a fresh uuid
+    and ``at`` is the wall-clock time the channel is created at.
 
-    **Only ``app.link_leads`` builds this**, and the store trusts its
-    ``recording``. The store cannot check it: whether a board is recorded is
-    ``AppState.board_logs``, which lives in the shell and which the pure
-    reducer cannot read. A second builder would have to state the same fact the
-    same way, or link a session whose board nobody writes.
+    ``in_force_from`` is a link New Task asked for: the monotonic instant of its
+    session's announce, which precedes every call that session makes, and is
+    the clock the gate stamps a call on. The store dates the link from it
+    (``Snapshot.channel_since``), so the session's first call is never taken
+    for one made before its own link. None for a link from the link form,
+    dated from the frame that applies it.
 
     The fact goes to the channel's own log from the shell, never from here
     (``channels.facts.outcomes``).
@@ -1295,9 +1491,9 @@ class ChannelLinked:
     members: frozenset[str]
     charter: str
     at: float
-    recording: frozenset[str]
     # No node: an operator's act.
     node_id: NodeId | None = None
+    in_force_from: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1315,6 +1511,106 @@ class ChannelClosed:
 
 
 @dataclass(frozen=True, slots=True)
+class LinkCharterEdited:
+    """
+    The operator replaced the charter of the live link ``channel_id`` with
+    ``charter``, as typed, from the link's menu (``ui/charter_form``).
+
+    **Only the operator's.** No bus tool makes one, and the store refuses one
+    that names a node, so nothing an agent sends can reach it. Honoured only on
+    a link the store holds live, and only when the text differs from the
+    charter in force, so an edit that changes nothing is written and told to
+    nobody. The length limit is the shell's, as at linking
+    (``ui.charter_form.submitted``).
+
+    ``at`` is the wall-clock time of the edit, minted by the shell. The fact
+    goes to the link's charter directory from the shell, never from here
+    (``channels.facts.charter_facts``).
+    """
+
+    channel_id: ChannelId
+    charter: str
+    at: float
+    # No node: an operator's act. One that names a node is refused.
+    node_id: NodeId | None = None
+
+
+# The longest trigger, or text left behind, a pause holds, in characters: a
+# paragraph each. Both are read by the lead at the link's other end, and their
+# record has to fit one ``files.MAX_RECORD_BYTES`` with room to spare.
+MAX_PAUSE_TEXT_CHARS = 2000
+
+
+@dataclass(frozen=True, slots=True)
+class LinkPaused:
+    """
+    A pause set on the link ``channel_id``, or set again over the one it holds
+    (planning/2026-11-20-a-lead-reads-what-is-pending.md, R6 and R11): by the
+    member lead ``node_id`` names, through ``pause_link``, or by the operator,
+    from the link's menu, with no node.
+
+    **Who set it is the node and not an argument**: the store writes
+    ``Pause.set_by`` from ``node_id`` -- the lead's session, or the operator for
+    none -- so a lead cannot say the operator set its check-in, which is what
+    tells pause-3 a check-in that counts toward the wake chain from one that
+    does not.
+
+    Honoured only on a link the store holds live, by a member's lead or the
+    operator, for a pause the link can hold (``Pause.fits``) whose two texts are
+    within ``MAX_PAUSE_TEXT_CHARS``; otherwise the store is unchanged. A pause
+    already held is replaced, lifted or not. **The shell mints** ``at``, the
+    wall-clock instant it is set at; ``check_in`` is a wall-clock instant too.
+    """
+
+    channel_id: ChannelId
+    paused: str
+    trigger: str
+    owner: PauseParty
+    check_in: float
+    left_behind: str
+    at: float
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LinkPauseLifted:
+    """
+    The pause in force on ``channel_id`` is lifted, by the member lead
+    ``node_id`` names or by the operator, with no node, at ``at`` (wall clock,
+    the shell's). The pause stays in the store with who lifted it and when,
+    for both members to be told. A link with no pause in force, a caller who is
+    not a member's lead, and a link not live are left as they are.
+    """
+
+    channel_id: ChannelId
+    at: float
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LinkCheckInDue:
+    """
+    The shell's word that the wall clock has reached the check-in of the pause
+    on ``channel_id`` that was set at ``set_at`` with check-in ``check_in``
+    (R10 of planning/2026-11-20-a-lead-reads-what-is-pending.md). The two
+    instants name the pause, wall clock as ``Pause`` holds them, so a word
+    about a pause renewed or lifted since does nothing.
+
+    The store tells it once per pause and check-in (``model.CheckInTold``): a
+    wake to its owner's lead, or a ``model.CheckInDue`` row for the operator
+    when the operator owns it or the owner cannot be woken. The shell compares
+    each frame (``app._check_for_due_check_ins``), because the reducer reads
+    no clock.
+    """
+
+    channel_id: ChannelId
+    set_at: float
+    check_in: float
+    # No node: the shell's, as ``SessionSettled`` is.
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelsRestored:
     """
     The links the channel logs held that restore as they were, read once at
@@ -1323,9 +1619,107 @@ class ChannelsRestored:
     -- is not here, and so never enters the store. A channel the store already holds
     under an id is left as the store has it. The shell's, with no node; every
     time on these records is the log's.
+
+    ``messages`` is link mail read from the links' own logs
+    (``channels.facts.conversation``), on the store's clock. The shell reads
+    every link's conversation at startup and hands each message to the store
+    when a session it is from or to is launched, straight behind that root's
+    announce and ahead of its ``SessionSettled``, so restored mail wakes a
+    resumed lead as mail sent in the run does. The store places a message only
+    while a root record of its sender's or its recipient's session is there,
+    and only under an id it does not hold: mail between two sessions with no
+    card stays with the shell (planning/2026-11-20-a-link-owns-its-conversation.md,
+    R5). Again the same message changes nothing.
     """
 
     channels: tuple[Channel, ...]
+    node_id: NodeId | None = None
+    messages: tuple[Concern, ...] = ()
+    # Each link's pause as its pause log folds (``channels.facts.paused``), by
+    # link id, wall clock as written. Placed only for a link the store holds
+    # after this step and has no pause for: a pause set in this run is newer
+    # than any the log held at startup.
+    pauses: tuple[tuple[ChannelId, Pause], ...] = ()
+    # Each closed link's leads still to be told it closed with mail on it, as its
+    # told log folds (``channels.facts.untold``), by link id. Taken only for a
+    # link the store holds closed, and only where this run has set none
+    # (``store.waking``): it is ``PeerWakes.closed_untold`` carried across a restart.
+    untold: tuple[tuple[ChannelId, frozenset[str]], ...] = ()
+    # Of the links in ``untold``, those a relink's sweep closed, and those whose
+    # conversation the sweep could not read, as the told log folds
+    # (``channels.facts.Untold``): ``PeerWakes.closed_swept`` and
+    # ``closed_unknown`` carried across a restart with who is to be told.
+    untold_swept: frozenset[ChannelId] = frozenset()
+    untold_unknown: frozenset[ChannelId] = frozenset()
+    # Each link's leads still to be told of a lift, as its told log folds
+    # (``channels.facts.remembered``), by link id, with the lifted pause's
+    # ``set_at``. Taken only where the pause the link holds after this step is
+    # that one, lifted, and this run has set none: it is
+    # ``Snapshot.lift_untold`` carried across a restart.
+    lifts: tuple[tuple[ChannelId, float, frozenset[str]], ...] = ()
+    # Each link's latest check-in told, as its told log folds, by link id: the
+    # pause's ``set_at``, its ``check_in`` and whether the operator was told.
+    # Taken only where that pause is in force after this step and this run has
+    # marked none (``store.waking``): it is ``PeerWakes.check_in`` carried
+    # across a restart, so the shell's word that it passed tells nobody again.
+    checked_in: tuple[tuple[ChannelId, float, float, bool], ...] = ()
+    # Each link's contracts as their journals fold (``channels.contracts.read``),
+    # by link id, read beside its conversation. Placed as ``ContractsRead`` places
+    # them, and only for a link the store holds after this step.
+    contracts: tuple[tuple[ChannelId, tuple[ContractFold, ...]], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LinkSwept:
+    """
+    A relink's sweep closed ``channel``, an earlier link under the name just
+    linked, and its conversation left mail for ``untold``, its members, to be
+    told of (``channels.log.SweptClose``, ``channels.facts.LinkLeftUntold``).
+    Emitted mid-run, as the shell drains the sweep's report; a startup restore
+    is ``ChannelsRestored``.
+
+    ``channel`` is the link as the sweep closed it: never live. The store holds
+    it if it does not yet, and each of ``untold`` on it is told as for a close
+    in this run: woken now if running, at its next ``SessionSettled`` if not,
+    and let go by its next read (``store.waking``). A link the store already
+    held is the store's own close to tell of, and this changes nothing for it.
+    The link's mail needs no carrying: the store takes link mail for a link it
+    does not hold (``records.channel_as_linked``), handed over at each member's
+    launch from the startup read. The shell's, with no node.
+
+    ``unknown`` says the sweep could not read the conversation, so whether it
+    left mail is not known (``channels.log.SweptClose.unknown``): its members
+    are told so, with no count, and never as though it left nothing.
+    """
+
+    channel: Channel
+    untold: frozenset[str]
+    node_id: NodeId | None = None
+    unknown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ContractsRead:
+    """
+    Contracts on one link as the shell just read their journals from disk
+    (``channels.contracts.read``), each folded whole: after a contract tool's
+    write landed -- a publish, a forward, a confirmation, a read -- and never
+    instead of one. The store keeps each as its copy of that journal
+    (``Snapshot.contracts``) and derives from it; it folds nothing itself, so
+    what it holds is what the disk said.
+
+    **Placed only when it covers what the store holds** (``contract_covers``).
+    Two calls on one contract each read the journal after their own append, and
+    their intents may arrive in either order; every append adds to a fold and
+    takes nothing away, so of two reads the later one covers the earlier, and
+    the earlier one arriving second is dropped rather than put back over it.
+    A link the store does not hold places nothing.
+    """
+
+    channel_id: ChannelId
+    contracts: tuple[ContractFold, ...]
+    # The shell's, as ``ChannelsRestored`` is: the journal is the record of who
+    # did what, and this only carries it.
     node_id: NodeId | None = None
 
 
@@ -1472,6 +1866,11 @@ Intent = (
     | TopicChanged
     | UsageAccrued
     | ContextPolled
+    | ConnectorsPolled
+    | ConnectorCallEnded
+    | EffortApplied
+    | ModelReported
+    | CommandReviewed
     | CompactionObserved
     | ApprovalRequested
     | ApprovalResolved
@@ -1506,6 +1905,8 @@ Intent = (
     | CommandApproved
     | CommandRefused
     | CommandWithdrawn
+    | GrantsArmed
+    | CommandGrantedRun
     | CommandStopAsked
     | CommandEnded
     | CommandsRead
@@ -1515,7 +1916,13 @@ Intent = (
     | FailedSessionClosed
     | ChannelLinked
     | ChannelClosed
+    | LinkCharterEdited
+    | LinkPaused
+    | LinkPauseLifted
+    | LinkCheckInDue
     | ChannelsRestored
+    | LinkSwept
+    | ContractsRead
     | SessionSettled
     | WakeChainReleased
     | PeerWakeSent

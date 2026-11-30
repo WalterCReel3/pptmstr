@@ -268,12 +268,16 @@ def test_what_a_row_says_a_rung_releases_is_the_classifiers_answer() -> None:
 # -- agreement with the driver ------------------------------------------------------
 
 # How a session's containment reaches the guard, and what the menu is told about it.
-# The blanks are the guard's own edge: neither puts settings on the process.
+# The blanks are the guard's own edge: neither puts settings on the process. "{}"
+# puts settings there that name no sandbox, and a sandbox that is enabled without
+# failIfUnavailable can be absent at run time (`gate.sandbox.is_contained`).
 CONTAINMENTS: tuple[tuple[str | None, bool], ...] = (
     (None, False),
     ("", False),
     (" ", False),
-    ("{}", True),
+    ("{}", False),
+    ('{"sandbox": {"enabled": true}}', False),
+    ('{"sandbox": {"enabled": true, "failIfUnavailable": true}}', True),
 )
 
 

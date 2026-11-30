@@ -19,15 +19,25 @@ them.
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from imgui_bundle import imgui
 
 from ..gate.policy import Policy
-from ..model import AgentRecord, AgentState, EndedHow, LaunchSpec, NodeId, Snapshot
+from ..model import (
+    AgentRecord,
+    AgentState,
+    ConnectorHealth,
+    EndedHow,
+    LaunchSpec,
+    NodeId,
+    Snapshot,
+)
 from ..theme import STATE_GLYPH, STATE_LABEL, Color, P
-from . import gate_menu, projects, session_details, session_menu
+from . import fleet_view, gate_menu, projects, session_details, session_menu, widgets
 from .widgets import (
     ago,
     closed_line,
@@ -38,6 +48,7 @@ from .widgets import (
     format_elapsed,
     gate_adds,
     one_line,
+    running_model,
     short_model,
 )
 
@@ -55,6 +66,12 @@ class HealthActions:
     # converging. Narrowing only: the session exposes no widening write, so there
     # is no lever back from here.
     revoke_policy: Callable[[NodeId], None]
+    # Ask a session's CLI to reconnect one of its admitted connectors, by name
+    # (connectors R8). None draws no reconnect button.
+    reconnect: Callable[[NodeId, str], None] | None = None
+    # Where a press is noted, so the row acknowledges it until a reading answers.
+    # None notes nothing and draws no acknowledgement.
+    asks: ReconnectAsks | None = None
 
 
 def _small() -> None:
@@ -153,7 +170,8 @@ def recalled_lines(root: AgentRecord, now_wall: float | None) -> tuple[str, ...]
         lines.append(f"it said: {flat_line(recalled.error)}")
     elif session_details.failed_then_closed(recalled):
         lines.append(f"it had failed before it was closed: {flat_line(recalled.error or '')}")
-    lines.append(short_model(root.model) if root.model else "model not known")
+    model = running_model(root)
+    lines.append(short_model(model) if model else "model not known")
     lines.append(flat_line(root.cwd) if root.cwd else "directory not known")
     granted = root.granted_policy
     lines.append(
@@ -200,6 +218,248 @@ def _recalled(root: AgentRecord, actions: HealthActions, now_wall: float | None)
     if refusal is not None:
         imgui.end_disabled()
         imgui.text_disabled(refusal)
+
+
+# -- connector health ---------------------------------------------------------------
+# planning/2026-11-20-connectors-report-their-health.md, R1 and R5. The two signals
+# are said apart, on two lines, and neither is inferred from the other.
+
+# A connector named by a call before any status read named it.
+NOT_READ = "not read yet"
+# ``ConnectorReading.connection is None``: pptmstr's own read failed or the CLI did
+# not name it. Not "failed": nothing said the connector was down.
+UNKNOWN = "unknown"
+
+
+def first_line(text: str | None) -> str:
+    """
+    The first line of ``text`` that has anything on it, flattened; "" for none.
+
+    Where an error is cut to one line (R1), for the card and the parked call alike;
+    the reducer and the emitter hold it as given.
+    """
+    for line in (text or "").splitlines():
+        if line.strip():
+            return flat_line(line)
+    return ""
+
+
+def connection_text(health: ConnectorHealth, now: float) -> str:
+    """
+    What the CLI last said of ``health``'s connection, with how long there has
+    been no ``connected`` reading and its error cut to one line.
+
+    The duration is worded as the absence of a connected reading and not as the
+    word's: ``down_since`` starts at the first reading that is not ``connected``,
+    an unknown one included (``model.ConnectorHealth``), so a run that began
+    ``failed`` and reads unknown now is one span, and "unknown for 5m" would
+    claim pptmstr's reads had failed for all of it. An unknown reading is never
+    worded "failed": what failed was pptmstr's read. An error that adds nothing to the word -- the
+    claude.ai proxy's may be generic (O3) -- is still said: whether it does is not
+    something this build has measured.
+    """
+    reading = health.reading
+    if reading is None:
+        return NOT_READ
+    word = reading.connection if reading.connection is not None else UNKNOWN
+    if reading.connected:
+        return word
+    text = word
+    if health.down_since is not None:
+        text += f", no connected reading for {format_elapsed(now - health.down_since)}"
+    error = first_line(reading.error)
+    if error:
+        text += f": {error}"
+    return text
+
+
+def call_text(health: ConnectorHealth, now: float) -> str | None:
+    """How ``health``'s last call ended and how long ago, or None before any call."""
+    call = health.last_call
+    if call is None:
+        return None
+    when = f"{format_elapsed(now - call.at)} ago"
+    if call.ok:
+        return f"last call ok, {when}"
+    error = first_line(call.error)
+    return f"last call failed, {when}" + (f": {error}" if error else "")
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorRow:
+    """One admitted connector as HEALTH draws it: two signals, one colour."""
+
+    name: str
+    connection: str
+    call: str | None
+    failing: bool
+    # Whether the last reading said connected: what a reconnect is offered on (R8).
+    connected: bool = True
+    # When the last reading was taken (the store's clock), None before any. What
+    # a reconnect press is answered by: a reading taken after it.
+    read_at: float | None = None
+
+
+def connector_rows(root: AgentRecord, now: float) -> tuple[ConnectorRow, ...]:
+    """
+    One row per connector the session holds, in the order each was first
+    reported; () for a session with none, which then draws exactly what it drew
+    before connectors had health. A row is failing by the rule the fleet card's
+    marker uses (``fleet_view.connector_down``), so the two cannot disagree.
+    """
+    return tuple(
+        ConnectorRow(
+            h.name,
+            connection_text(h, now),
+            call_text(h, now),
+            fleet_view.connector_down(h),
+            h.connected,
+            h.reading.read_at if h.reading is not None else None,
+        )
+        for h in root.connectors
+    )
+
+
+RECONNECT = "reconnect"
+
+
+@dataclass(frozen=True, slots=True)
+class ReconnectAsk:
+    """
+    One reconnect press: when (``at``, the store's clock; ``wall``, the wall clock
+    or None where the caller has none) and, once the session has answered, why it
+    did not reconnect and when that answer was recorded (``refused_at``, the
+    store's clock). ``refusal`` stays None for a reconnect the CLI took: what came
+    of that is the next reading's to say, not this record's.
+    """
+
+    at: float
+    wall: float | None
+    refusal: str | None = None
+    refused_at: float | None = None
+
+    @property
+    def latest(self) -> float:
+        """The later of the press and its refusal: what a reading must postdate."""
+        return self.at if self.refused_at is None else max(self.at, self.refused_at)
+
+
+class ReconnectAsks:
+    """
+    The last reconnect press per (session, connector), held for the health card.
+
+    Presentation state, not a fact about the connector: the store's reading is
+    the only word on health, and an ask is drawn only while no reading has been
+    taken since it (``ask_line``). Nothing clears an ask; a later reading
+    outranks it. A mutable cell because a press is noted on the UI thread and its
+    refusal arrives on the asyncio thread; the lock makes each a single step.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._asks: dict[tuple[NodeId, str], ReconnectAsk] = {}
+
+    def asked(self, session: NodeId, name: str, at: float, wall: float | None) -> None:
+        with self._lock:
+            self._asks[(session, name)] = ReconnectAsk(at, wall)
+
+    def refused(self, session: NodeId, name: str, reason: str, at: float | None = None) -> None:
+        """
+        Put ``reason`` on the last press of ``name``, stamped ``at``: the store's
+        clock, ``time.monotonic()``, read here when the caller gives none. Two
+        presses in flight at once both land on the later one, which is the one
+        drawn; each answer is in the log whatever is drawn.
+
+        The stamp is what keeps a refusal on screen when a routine poll landed
+        between the press and the answer: that reading postdates the press but
+        not the refusal (``ask_line``).
+        """
+        stamp = time.monotonic() if at is None else at
+        with self._lock:
+            ask = self._asks.get((session, name))
+            if ask is not None:
+                self._asks[(session, name)] = replace(ask, refusal=reason, refused_at=stamp)
+
+    def get(self, session: NodeId, name: str) -> ReconnectAsk | None:
+        with self._lock:
+            return self._asks.get((session, name))
+
+
+def ask_line(ask: ReconnectAsk | None, read_at: float | None) -> str | None:
+    """
+    What the row says of a reconnect press, or None once a reading taken after
+    the press and after its refusal, if any, has landed (``read_at``,
+    ``ReconnectAsk.latest``) -- or when there was none. It says the press was
+    asked and, when the session would not, why; it never says the connector is
+    up, because only a reading can.
+
+    A press still unanswered when a poll lands is hidden by that reading; a
+    refusal that follows it brings the line back, since the reading does not
+    postdate it.
+    """
+    if ask is None or (read_at is not None and read_at >= ask.latest):
+        return None
+    when = f" {time.strftime('%H:%M:%S', time.localtime(ask.wall))}" if ask.wall is not None else ""
+    text = f"{RECONNECT} asked{when}"
+    if ask.refusal is not None:
+        text += f", not reconnected: {first_line(ask.refusal)}"
+    return text
+
+
+def _acknowledgement(
+    asks: ReconnectAsks, session: NodeId, row: ConnectorRow
+) -> tuple[str, Color] | None:
+    """
+    ``ask_line`` for ``row``'s last press, dim while waiting and warned once
+    refused. The connector's name is the key it is found by and is not drawn.
+    """
+    ask = asks.get(session, row.name)
+    said = ask_line(ask, row.read_at)
+    if ask is None or said is None:
+        return None
+    return said, P.warn if ask.refusal is not None else P.text_dim
+
+
+def _connectors(
+    rows: tuple[ConnectorRow, ...],
+    session: NodeId | None = None,
+    reconnect: Callable[[NodeId, str], None] | None = None,
+    asks: ReconnectAsks | None = None,
+    now: float = 0.0,
+    now_wall: float | None = None,
+) -> None:
+    """
+    The connector rows. A failing one is coloured; the card's state glyph is not
+    touched, because a session with a dead connector is not a failed session. A
+    row whose connection is not ``connected`` carries a reconnect button, which
+    asks for that connector by its admitted name and nothing else (R8). A press
+    is noted in ``asks`` at ``now`` and acknowledged under the row until the next
+    reading lands, since a reconnect's outcome reaches the row only by a status
+    read that can be up to a minute away.
+    """
+    imgui.spacing()
+    imgui.separator()
+    imgui.text_disabled("connectors")
+    for row in rows:
+        imgui.text_colored((P.warn if row.failing else P.text).vec4, f"  {one_line(row.name)}")
+        imgui.same_line()
+        imgui.text_colored((P.warn if row.failing else P.text_dim).vec4, row.connection)
+        if reconnect is not None and session is not None and not row.connected:
+            imgui.same_line()
+            if widgets.small_button(f"{RECONNECT}##connector:{row.name}"):
+                if asks is not None:
+                    asks.asked(session, row.name, now, now_wall)
+                reconnect(session, row.name)
+        if asks is not None and session is not None:
+            acknowledged = _acknowledgement(asks, session, row)
+            if acknowledged is not None:
+                _small()
+                imgui.text_colored(acknowledged[1].vec4, f"    {acknowledged[0]}")
+                _normal()
+        if row.call is not None:
+            _small()
+            imgui.text_colored(P.text_dim.vec4, f"    {row.call}")
+            _normal()
 
 
 SESSION_SPEND = "the session's, estimated, not billing"
@@ -263,7 +523,7 @@ def draw(
     imgui.same_line()
     imgui.text_disabled(format_elapsed((root.ended_at or now) - root.started_at))
 
-    imgui.text_disabled(short_model(root.model))
+    imgui.text_disabled(short_model(running_model(root)))
     imgui.text_disabled(one_line(root.cwd) if root.cwd else "(the orchestrator's directory)")
     gate = gate_line(policy)
     if gate is not None:
@@ -306,6 +566,10 @@ def draw(
     _small()
     imgui.text_colored(P.text_dim.vec4, SESSION_TOKENS)
     _normal()
+
+    rows = connector_rows(root, now)
+    if rows:
+        _connectors(rows, session, actions.reconnect, actions.asks, now, now_wall)
 
     subs = snap.subagents_of(session)
     if subs:

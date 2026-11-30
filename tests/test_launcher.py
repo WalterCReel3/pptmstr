@@ -16,21 +16,28 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from pptmstr import cli_version, templates
+from pptmstr import cli_version, grant, grantpresets, templates
+from pptmstr.commandrun import SessionWritable
 from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy
-from pptmstr.model import LaunchSpec
+from pptmstr.model import LaunchSpec, LinkAsked, NewWorktree, Snapshot
 from pptmstr.model_catalog import DEFAULT_MODEL, FALLBACK_MODELS
 from pptmstr.sessions import Overlay, SessionMark, SessionRow, load_overlay, overlay_path
-from pptmstr.ui import launcher, widgets
+from pptmstr.ui import launch_facts, launcher, widgets
 from pptmstr.ui.launcher import LauncherState, SessionPicker, age_label
+from pptmstr.ui.link_form import LaunchLink
+from tests.conftest import draw_through
+
+# The shell's longest charter, as ``app`` hands it to ``draw``; a number of the
+# test's, since only ``app`` may import ``channels.log``.
+CHARTER_CAP = 8192
 
 
 def _row(
@@ -952,11 +959,14 @@ def test_the_one_rule_for_a_resumes_rung_is_what_both_surfaces_ask() -> None:
         needs = policy is Policy.AUTONOMOUS
         refused = launcher.RESUME_HOLD_REFUSED.format(rung=policy.value)
         hold = launcher.resume_gate_hold
-        assert hold(policy, None, answered) is None
-        assert hold(policy, "no", answered) == (refused if needs else None)
-        assert hold(policy, "no", unanswered) == (refused if needs else None)
-        assert hold(policy, None, unanswered) == (launcher.RESUME_HOLD_CHECKING if needs else None)
-        assert hold(policy, None, cannot) == (launcher.RESUME_HOLD_CLI if needs else None)
+        assert hold(policy, None, answered, contained=False) is None
+        assert hold(policy, "no", answered, contained=False) == (refused if needs else None)
+        assert hold(policy, "no", unanswered, contained=False) == (refused if needs else None)
+        checking = launcher.RESUME_HOLD_CHECKING if needs else None
+        assert hold(policy, None, unanswered, contained=False) == checking
+        assert hold(policy, None, cannot, contained=False) == (
+            launcher.RESUME_HOLD_CLI if needs else None
+        )
         for refusal, gate in (("no", answered), (None, unanswered), (None, cannot)):
             built = launcher.resume_spec(
                 session_id="a",
@@ -971,6 +981,8 @@ def test_the_one_rule_for_a_resumes_rung_is_what_both_surfaces_ask() -> None:
                 template=None,
                 brief=None,
                 subagent_cap=None,
+                from_request=False,
+                contained=False,
             )
             if needs:
                 assert isinstance(built, launcher.ResumeHeld)
@@ -1431,6 +1443,9 @@ def _run_draw(
     expand: bool = False,
     click_row: int | None = None,
     recorder: launcher.Recorder = lambda session_id: None,
+    expand_links: bool = False,
+    snap: Snapshot | None = None,
+    tick: str | None = None,
 ) -> tuple[MagicMock, list[LaunchSpec]]:
     """
     Run ``draw`` against a fake imgui and hand back the fake and what was launched.
@@ -1453,7 +1468,9 @@ def _run_draw(
     going through the button at all.
 
     ``expand`` opens the session list and ``click_row`` is the index of the row in
-    it that answers as clicked.
+    it that answers as clicked. ``expand_links`` opens the links section, and
+    ``snap`` is the frame's snapshot its rows are checked against. ``tick`` is
+    the label of a check box that answers as clicked.
     """
     if settle:
         worker = state.version_gate.request(prober=prober)
@@ -1463,12 +1480,16 @@ def _run_draw(
 
     fake = MagicMock()
     fake.begin_popup_modal.side_effect = lambda *a, **k: (True, True)
-    fake.collapsing_header.side_effect = lambda *a, **k: expand
+    fake.collapsing_header.side_effect = lambda label, *a, **k: (
+        expand_links if launcher._LINKS_ID in label else expand
+    )
     drawn_rows = iter(range(10_000))
     fake.selectable.side_effect = lambda *a, **k: (next(drawn_rows) == click_row, False)
     fake.get_content_region_avail.return_value.x = 400.0
     fake.calc_text_size.return_value.x = 100.0
-    fake.checkbox.side_effect = lambda label, value: (False, value)
+    fake.checkbox.side_effect = lambda label, value: (
+        (True, not value) if label == tick else (False, value)
+    )
     fake.combo.side_effect = lambda label, index, items: (False, index)
     fake.input_text_with_hint.side_effect = lambda label, hint, value: (False, value)
     fake.input_int.side_effect = lambda label, value, *a, **k: (False, value)
@@ -1477,6 +1498,8 @@ def _run_draw(
     )
     fake.small_button.side_effect = lambda label, *a, **k: label == press
     fake.is_key_pressed.side_effect = lambda *a, **k: False
+    # No popup over New Task: the teams panel opens only from its button.
+    fake.is_popup_open.return_value = False
     # No window from an earlier frame, so ``draw`` has nothing to move back into
     # view; a bare mock here would be a window whose position cannot be compared.
     fake.internal.find_window_by_name.return_value = None
@@ -1485,7 +1508,11 @@ def _run_draw(
     fake_widgets = MagicMock()
     fake_widgets.ellipsis.side_effect = lambda text, width: text
     fake_widgets.flat_line.side_effect = widgets.flat_line
-    fake_widgets.multiline_input.side_effect = lambda *a, **k: (submit, state.task)
+    # The grants box hands back what it holds; every other box answers as the
+    # task box does.
+    fake_widgets.multiline_input.side_effect = lambda label, value, *a, **k: (
+        (False, value) if label == launcher.GRANTS_ID else (submit, state.task)
+    )
     # The two gate helpers run for real, because what they return is the thing under
     # test rather than scenery. They are pure -- set lookups and the shell scan, no
     # imgui and no IO -- so calling through costs nothing a fake would have saved. Left
@@ -1503,7 +1530,7 @@ def _run_draw(
     fake_widgets.help_showing.return_value = False
     fake.widgets = fake_widgets
 
-    monkeypatch.setattr(launcher, "imgui", fake)
+    draw_through(monkeypatch, fake)
     # The small buttons are drawn through ``widgets``: the fake answers for them.
     fake_widgets.small_button = fake.small_button
     monkeypatch.setattr(launcher, "widgets", fake_widgets)
@@ -1528,6 +1555,8 @@ def _run_draw(
         subagent_cap=subagent_cap,
         live=live,
         recorder=recorder,
+        snap=snap,
+        charter_cap=CHARTER_CAP,
     )
     return fake, launched
 
@@ -2911,6 +2940,9 @@ def _full_draft(tmp_path: Path) -> LauncherState:
         template_index=1,
         policy=Policy.AUTONOMOUS,
         subagent_cap=2,
+        grants="gh pr view {n} --repo a/b",
+        presets=frozenset({grantpresets.INTERPRETER_KEY}),
+        preset_repo="acme/api",
     )
 
 
@@ -2971,6 +3003,9 @@ class _RealFrames:
         self.scanner: launcher.Scanner = lambda cwd: ((), {})
         # Set to draw the session list open, as a click on its header leaves it.
         self.open_list = False
+        # Set to draw the links section open, and the snapshot its rows offer.
+        self.open_links = False
+        self.snap: Snapshot | None = None
         self.popup_open = False
         self.buttons: dict[str, tuple[float, float]] = {}
         # For ``button``: the rectangle it was given, top and bottom, and the name
@@ -3011,7 +3046,9 @@ class _RealFrames:
                 return bool(pressed)
 
             def collapsing_header(self, label: str) -> bool:
-                if outer.open_list:
+                # The session list's header, and not the links section's.
+                links = launcher._LINKS_ID in label
+                if outer.open_links if links else outer.open_list:
                     imgui.set_next_item_open(True)
                 return bool(imgui.collapsing_header(label))
 
@@ -3023,7 +3060,7 @@ class _RealFrames:
             buttons[label] = ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
             return pressed
 
-        self._monkeypatch.setattr(launcher, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(widgets, "small_button", small_button)
         return self
 
@@ -3044,6 +3081,8 @@ class _RealFrames:
                 wrap=True,
                 scanner=self.scanner,
                 prober=_meets,
+                snap=self.snap,
+                charter_cap=CHARTER_CAP,
             )
             # Asked inside the frame, at the level ``draw`` opened it from.
             self.popup_open = bool(self.imgui.is_popup_open(launcher.TITLE))
@@ -4550,7 +4589,7 @@ def test_git_passes_over_a_git_directory_the_read_passes_over(tmp_path: Path) ->
         git_uses_it = toplevel(directory) == str(directory)
         assert git_uses_it is used, directory.name
         assert git_uses_it or toplevel(directory) == str(main), directory.name
-        assert launcher._reads_as_git_dir(str(directory / ".git")) is used, directory.name
+        assert launch_facts._reads_as_git_dir(str(directory / ".git")) is used, directory.name
         expected = None if used else launcher.OutsideGit(str(main / ".git"))
         assert launcher.git_layout(str(directory)) == expected, directory.name
 
@@ -4558,7 +4597,7 @@ def test_git_passes_over_a_git_directory_the_read_passes_over(tmp_path: Path) ->
     legacy = shape("symlink-head", None, *both)
     (legacy / ".git" / "HEAD").symlink_to("refs/heads/main")
     assert toplevel(legacy) == str(legacy)
-    assert not launcher._reads_as_git_dir(str(legacy / ".git"))
+    assert not launch_facts._reads_as_git_dir(str(legacy / ".git"))
 
 
 def test_an_empty_git_directory_does_not_earn_only(
@@ -4807,7 +4846,7 @@ def _click_row(
     fake_widgets = MagicMock()
     fake_widgets.ellipsis.side_effect = lambda text, width: text
     fake_widgets.flat_line.side_effect = widgets.flat_line
-    monkeypatch.setattr(launcher, "imgui", fake)
+    draw_through(monkeypatch, fake)
     # The small buttons are drawn through ``widgets``: the fake answers for them.
     fake_widgets.small_button = fake.small_button
     monkeypatch.setattr(launcher, "widgets", fake_widgets)
@@ -4997,7 +5036,7 @@ def test_the_way_back_to_a_new_session_is_under_the_pick_and_nowhere_else(
 
     fake, _ = _run_draw(monkeypatch, state, expand=True)
     buttons = {str(call.args[0]) for call in fake.small_button.call_args_list}
-    assert buttons == {"+", "rescan"}
+    assert buttons == {"+", "rescan", launcher.COMPARE_TEAMS, launcher.LINK_AFFORDANCE}
     (header,) = [str(call.args[0]) for call in fake.collapsing_header.call_args_list[:1]]
     assert header == f"resume an existing session instead{launcher._RESUME_ID}"
 
@@ -5005,7 +5044,13 @@ def test_the_way_back_to_a_new_session_is_under_the_pick_and_nowhere_else(
     state.picker.pick(state.picker.rows[0], state.cwd)
     fake, _ = _run_draw(monkeypatch, state, expand=True)
     buttons = {str(call.args[0]) for call in fake.small_button.call_args_list}
-    assert buttons == {"+", "rescan", launcher._UNPICK}
+    assert buttons == {
+        "+",
+        "rescan",
+        launcher._UNPICK,
+        launcher.COMPARE_TEAMS,
+        launcher.LINK_AFFORDANCE,
+    }
     assert not any("closes New Task" in line or "resume form" in line for line in _lines(fake))
     assert state.brief == " /some/brief "
 
@@ -5397,7 +5442,7 @@ def test_a_live_session_is_marked_on_its_row_before_it_is_clicked(
     fake_widgets = MagicMock()
     fake_widgets.ellipsis.side_effect = lambda text, width: text
     fake_widgets.flat_line.side_effect = widgets.flat_line
-    monkeypatch.setattr(launcher, "imgui", fake)
+    draw_through(monkeypatch, fake)
     # The small buttons are drawn through ``widgets``: the fake answers for them.
     fake_widgets.small_button = fake.small_button
     monkeypatch.setattr(launcher, "widgets", fake_widgets)
@@ -5426,7 +5471,7 @@ def test_a_session_labelled_by_a_prompt_typed_on_several_lines_is_one_row(
     fake_widgets = MagicMock()
     fake_widgets.ellipsis.side_effect = lambda text, width: text
     fake_widgets.flat_line.side_effect = widgets.flat_line
-    monkeypatch.setattr(launcher, "imgui", fake)
+    draw_through(monkeypatch, fake)
     # The small buttons are drawn through ``widgets``: the fake answers for them.
     fake_widgets.small_button = fake.small_button
     monkeypatch.setattr(launcher, "widgets", fake_widgets)
@@ -5495,7 +5540,9 @@ def test_the_modal_stays_on_the_display_when_it_grows_after_opening(
     _settled(state)
     state.request_open()
     with _RealFrames(monkeypatch, state) as real:
-        real.io.display_size = real.imgui.ImVec2(1280.0, 720.0)
+        # Tall enough that the list has room to grow the modal by more than the
+        # bound below, with the links section's header under the team row.
+        real.io.display_size = real.imgui.ImVec2(1280.0, 760.0)
         real.frame(4)
         _, top_before, _, height_before, _ = _modal_rect(real)
 
@@ -5505,8 +5552,8 @@ def test_the_modal_stays_on_the_display_when_it_grows_after_opening(
 
         assert height > height_before + 100.0, "opening the list no longer grows the modal"
         # The fixture has to be the hazard: grown from where it stood, it overhangs.
-        assert top_before + height > 720.0
-        assert top >= 0.0 and top + height <= 720.0
+        assert top_before + height > 760.0
+        assert top >= 0.0 and top + height <= 760.0
         assert left >= 0.0 and left + width <= 1280.0
         for label in ("launch", "cancel"):
             assert top <= real.placed[label][0] and real.placed[label][1] <= top + height
@@ -6035,3 +6082,1139 @@ def test_a_rung_the_rule_says_needs_containment_is_contained_by_a_new_session(
     assert not refused.dangerous_engaged
     assert refused.granted_policy is Policy.STRICT
     assert (spec.policy, spec.containment) == (Policy.STRICT, None)
+
+
+# ---------------------------------------------------------------------------
+# A new worktree may need setting up (2026-10-07 D6)
+# ---------------------------------------------------------------------------
+
+
+def _plan(run_in: str) -> NewWorktree:
+    return NewWorktree(
+        run_in=run_in,
+        main_root=run_in,
+        branch="feat-x",
+        path=f"/home/op/.pptmstr/worktrees/{os.path.basename(run_in)}/feat-x",
+        base="0123456789abcdef0123456789abcdef01234567",
+    )
+
+
+def _unset(said: list[widgets.Notice]) -> list[widgets.Notice]:
+    return [n for n in said if launcher.WORKTREE_UNSET in n.line]
+
+
+def test_a_planned_worktree_says_it_is_a_fresh_checkout_that_may_need_setting_up() -> None:
+    said = launcher.worktree_notices(_plan("/src/app"), None)
+
+    (unset,) = _unset(said)
+    assert unset.line.startswith("a fresh checkout of committed files: ")
+    assert "git-ignored" in unset.line and "may need setting up" in unset.line
+    # Quiet: the operator asked for a worktree, and nothing about it is wrong yet.
+    assert unset.tone is launcher.Tone.QUIET
+    assert unset.help is not None and unset.help.paragraphs == launcher.WORKTREE_UNSET_HELP
+    # Where the session runs is still said first.
+    assert said[0].line.startswith("runs in a new worktree at")
+
+
+def test_the_setup_notice_guesses_nothing_about_the_project() -> None:
+    """
+    D6 and the operator's "pptmstr still guesses nothing": the words are the same
+    whatever the project is, and none of them is a command to run.
+    """
+    python = _unset(launcher.worktree_notices(_plan("/src/a-python-app"), None))
+    node = _unset(launcher.worktree_notices(_plan("/elsewhere/web"), None))
+    assert python == node
+
+    (unset,) = python
+    assert unset.help is not None
+    words = " ".join((unset.line, *unset.help.paragraphs))
+    for command in ("`", "$ ", "pip", "npm", "make ", "uv ", "poetry", "bootstrap", "cargo"):
+        assert command not in words, command
+
+
+def test_the_setup_notice_presumes_no_checkout_the_worktree_came_from() -> None:
+    """
+    The words are shown for every linked worktree, and one of a bare repository or
+    a submodule has no main checkout to name.
+    """
+    words = " ".join((launcher.WORKTREE_UNSET, *launcher.WORKTREE_UNSET_HELP))
+    for presumed in ("main checkout", "checkout it was made from"):
+        assert presumed not in words, presumed
+
+
+def test_a_held_worktree_says_nothing_about_setting_one_up() -> None:
+    held = launcher.WorktreeHeld("not a git repository")
+    assert _unset(launcher.worktree_notices(held, None)) == []
+
+
+def test_accepting_uncommitted_changes_keeps_the_setup_notice() -> None:
+    plan = replace(_plan("/src/app"), uncommitted_accepted=True)
+    said = launcher.worktree_notices(plan, None)
+    assert len(_unset(said)) == 1
+    assert said[-1].tone is launcher.Tone.WARN and "goes ahead without them" in said[-1].line
+
+
+# ---------------------------------------------------------------------------
+# Reasoning effort: chosen beside the model, kept with the session
+# ---------------------------------------------------------------------------
+
+
+def test_the_effort_combo_offers_the_default_then_every_level() -> None:
+    from pptmstr.model import EFFORT_LEVELS
+
+    assert launcher.EFFORT_OPTIONS == ("default", *EFFORT_LEVELS)
+    assert launcher.effort_at(0) is None and launcher.effort_index(None) == 0
+    for level in EFFORT_LEVELS:
+        assert launcher.effort_at(launcher.effort_index(level)) == level
+    assert launcher.effort_at(len(launcher.EFFORT_OPTIONS)) is None
+
+
+def test_an_effort_fixed_by_the_environment_is_said_and_not_undone() -> None:
+    assert launcher.effort_fixed({}) is None
+    assert launcher.effort_fixed({"CLAUDE_CODE_EFFORT_LEVEL": ""}) is None
+    said = launcher.effort_fixed({"CLAUDE_CODE_EFFORT_LEVEL": "medium"})
+    assert said is not None and said.tone is widgets.Tone.WARN
+    assert said.line.startswith("effort fixed by CLAUDE_CODE_EFFORT_LEVEL=medium")
+    odd = launcher.effort_fixed({"CLAUDE_CODE_EFFORT_LEVEL": "a\nb"})
+    assert odd is not None and "\n" not in odd.line
+
+
+def test_a_new_session_and_a_resume_carry_the_effort_on_screen(tmp_path: Path) -> None:
+    state = LauncherState(task="t", cwd=str(tmp_path), effort="high")
+    assert state.spec().effort == "high"
+    assert LauncherState(task="t", cwd=str(tmp_path)).spec().effort is None
+
+    state.picker = _loaded(_row("a", cwd=str(tmp_path)))
+    state.picker.pick(state.picker.rows[0], state.cwd)
+    resumed = state.resumed()
+    assert isinstance(resumed, LaunchSpec) and resumed.effort == "high"
+
+
+def test_a_failed_launch_hands_its_effort_back_and_a_launch_keeps_it(tmp_path: Path) -> None:
+    state = LauncherState(task="t", cwd=str(tmp_path), effort="xhigh")
+    draft = state.draft()
+    assert draft.effort == "xhigh"
+    assert launcher.left_by_launch(draft).effort == "xhigh"
+
+    state.effort = None
+    state._load(draft)
+    assert state.effort == "xhigh"
+
+
+def test_a_pick_sets_the_effort_the_session_recorded(tmp_path: Path) -> None:
+    state = LauncherState(task="t", cwd=str(tmp_path))
+    state.picker = _loaded(_row("a", cwd=str(tmp_path)))
+
+    state.pick_session(
+        state.picker.rows[0],
+        recorder=lambda session_id: launcher.Recorded("claude-opus-5", None, None, "max"),
+    )
+
+    assert state.effort == "max"
+    resumed = state.resumed()
+    assert isinstance(resumed, LaunchSpec) and resumed.effort == "max"
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [None, launcher.Recorded("", None, None), launcher.Recorded("claude-opus-5", None, None, None)],
+    ids=["no record", "a record that says nothing", "a record at the model's own effort"],
+)
+def test_a_record_that_names_no_effort_leaves_the_combo_as_it_was(
+    tmp_path: Path, recorded: launcher.Recorded | None
+) -> None:
+    """The property: as ``pick_session`` does for model, nothing is put back to a default."""
+    state = LauncherState(task="t", cwd=str(tmp_path), effort="low")
+    state.picker = _loaded(_row("a", cwd=str(tmp_path)))
+
+    state.pick_session(state.picker.rows[0], recorder=lambda session_id: recorded)
+
+    assert state.picker.picked is not None
+    assert state.effort == "low"
+
+
+def test_the_session_file_is_read_for_its_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr import sessionfile
+
+    found = sessionfile.SessionFile(session_id="a", model="claude-opus-5", effort="high")
+    monkeypatch.setattr(sessionfile, "read", lambda session_id: found)
+    recorded = launcher.read_recorded("a")
+    assert recorded is not None and recorded.effort == "high"
+
+
+def test_the_effort_combo_is_drawn_under_the_model_and_changes_the_draft(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state = LauncherState(task="t", cwd=str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "medium")
+    fake, _ = _run_draw(monkeypatch, state)
+
+    labels = [c.args[0] for c in fake.combo.call_args_list]
+    assert labels.index("reasoning effort") == labels.index("model") + 1
+    effort_call = fake.combo.call_args_list[labels.index("reasoning effort")]
+    assert effort_call.args[1:] == (0, list(launcher.EFFORT_OPTIONS))
+    fake.set_item_tooltip.assert_any_call(launcher.EFFORT_TOOLTIP)
+    noticed = [c.args[0] for c in launcher.widgets.notice.call_args_list]  # type: ignore[attr-defined]
+    assert launcher.effort_fixed({"CLAUDE_CODE_EFFORT_LEVEL": "medium"}) in noticed
+
+    fake.combo.side_effect = lambda label, index, items: (
+        (True, items.index("high")) if label == "reasoning effort" else (False, index)
+    )
+    assert launcher.effort_combo(None, {}) == "high"
+    # Unchanged this frame, the level stands as it was.
+    fake.combo.side_effect = lambda label, index, items: (False, index)
+    assert launcher.effort_combo("low", {}) == "low"
+
+
+# -- tpl-T4: user templates in the team combo -------------------------------------------
+
+
+@pytest.fixture
+def a_user_template() -> Iterator[templates.WorkTemplate]:
+    from pptmstr.templates import Role, WorkTemplate
+
+    made = WorkTemplate(
+        name="design",
+        description="Writes a design note.",
+        lead_prompt="Lead it.",
+        roles=(Role(name="writer", description="d", prompt="p"),),
+    )
+    templates.use_loaded((made,))
+    yield made
+    templates.use_loaded(())
+
+
+def test_the_combo_lists_the_built_ins_then_the_operators_and_reads_the_one_chosen(
+    a_user_template: templates.WorkTemplate,
+) -> None:
+    """R9, and the index past the built-ins that used to read off ``BUILT_IN`` alone."""
+    names = templates.names()
+    assert names == (*(t.name for t in templates.BUILT_IN), "design")
+    assert launcher.chosen_template(len(templates.BUILT_IN)) is a_user_template
+    assert launcher.chosen_template(len(names)) is templates.SOLO
+    assert launcher.chosen_template(0) is templates.SOLO
+
+
+def test_the_panel_lists_every_team_the_combo_offers_and_where_an_operators_came_from(
+    a_user_template: templates.WorkTemplate,
+) -> None:
+    """R9: the operator's template says its file, and a built-in says none."""
+    shown = launcher.teams_shown()
+    assert [team.heading for team in shown] == list(templates.names())
+    assert [team.summary for team in shown] == [
+        *(t.description for t in templates.BUILT_IN),
+        "Writes a design note.",
+    ]
+    assert [team.source for team in shown[: len(templates.BUILT_IN)]] == [None] * len(
+        templates.BUILT_IN
+    )
+    design = shown[-1].source
+    assert design is not None
+    assert design.startswith("from ") and design.endswith("templates/design.toml")
+    assert shown[-1].members == (
+        launcher.RoleShown("writer — d", "session model, session effort · can edit"),
+    )
+
+
+def test_the_panel_says_each_built_in_roles_purpose_what_it_runs_on_and_whether_it_edits() -> None:
+    """
+    R7, and the operator's ruling of 2026-11-23: a built-in role names no model
+    and no effort, so the driver sends it ``inherit`` and no effort, and the
+    panel says it runs on what the session was given.
+    """
+    by_heading = {team.heading: team for team in launcher.teams_shown()}
+    assert by_heading["solo"].members == ()
+    assert by_heading["feature"].members == (
+        launcher.RoleShown(
+            "builder — Implements the change. Works one claimed task at a time.",
+            "session model, session effort · can edit",
+        ),
+        launcher.RoleShown(
+            "reviewer — Reads what the builder produced and tries to break it. Cannot edit.",
+            "session model, session effort · read-only",
+        ),
+    )
+    assert [m.runs for m in by_heading["research"].members] == [
+        "session model, session effort · read-only",
+        "session model, session effort · read-only",
+    ]
+
+
+def test_a_role_says_whether_it_follows_the_session_an_alias_or_an_id() -> None:
+    def role(name: str, **fields: object) -> templates.Role:
+        return templates.Role(name=name, description="d", prompt="p", **fields)  # type: ignore[arg-type]
+
+    assert [
+        launcher.role_runs_on(r)
+        for r in (
+            role("plain"),
+            role("same", model="inherit"),
+            role("lower", effort="low"),
+            role("cheap", model="sonnet", effort="medium"),
+            role("pinned", model="claude-opus-5-5", effort="max"),
+            role("odd", model="m\x00x", effort="low"),
+        )
+    ] == [
+        "session model, session effort",
+        "session model, session effort",
+        "session model, low",
+        "sonnet (an alias: the CLI runs its latest model), medium",
+        "claude-opus-5-5, max",
+        "m\\u0000x, low",
+    ]
+
+
+def test_a_role_says_it_can_edit_is_read_only_or_names_the_tools_it_was_given() -> None:
+    """
+    Only the two lists pptmstr knows the reach of are named by it: any other
+    list an operator wrote is said as written, since one that holds neither
+    ``Edit`` nor ``Write`` may still hold ``Bash``.
+    """
+
+    def role(tools: tuple[str, ...] | None) -> templates.Role:
+        return templates.Role(name="r", description="d", prompt="p", tools=tools)
+
+    assert launcher.role_reach(role(None)) == "can edit"
+    assert launcher.role_reach(role(templates.READ_ONLY_TOOLS)) == "read-only"
+    assert launcher.role_reach(role(("Read", "Grep"))) == "only Read, Grep"
+    assert launcher.role_reach(role(("Read", "B\x00sh"))) == "only Read, B\\u0000sh"
+
+
+def test_files_that_did_not_load_are_counted_under_the_combo_and_said_whole_in_the_panel(
+    tmp_path: Path,
+) -> None:
+    """R7: the reason is the panel's, and the line under the combo points there."""
+    from pptmstr.template_files import TemplateRefused
+
+    state = LauncherState(task="t", cwd=str(tmp_path))
+    assert launcher.team_warnings(state) == ()
+    state.templates_refused = (
+        TemplateRefused(tmp_path / "deep.toml", "unknown key 'permission_mode'"),
+        TemplateRefused(tmp_path / "x.toml", "it is not UTF-8 text"),
+    )
+    (counted,) = launcher.team_warnings(state)
+    assert counted.line == f"2 team file(s) not loaded -- {launcher.COMPARE_TEAMS} says why"
+    assert counted.tone is launcher.Tone.WARN
+    assert launcher.refused_shown(state.templates_refused) == (
+        f"{tmp_path / 'deep.toml'}: unknown key 'permission_mode'",
+        f"{tmp_path / 'x.toml'}: it is not UTF-8 text",
+    )
+
+
+def test_a_picked_sessions_team_this_run_lacks_is_said_whatever_the_combo_holds(
+    tmp_path: Path,
+) -> None:
+    """
+    R10: never resumed as another team without the operator seeing it. The team
+    it resumes as is the combo's, so the line does not name it, and stays as it
+    is however the combo moves.
+    """
+    state = LauncherState(task="t", cwd=str(tmp_path), template_index=2)
+    state.picker = _loaded(_row("a", cwd=str(tmp_path)))
+    recorded = launcher.Recorded("", "gone-team", None)
+
+    state.pick_session(state.picker.rows[0], recorder=lambda session_id: recorded)
+
+    assert state.template_index == 2 and state.team_missing == "gone-team"
+    said = launcher.team_warnings(state)
+    (missing,) = said
+    assert missing.line == "this session ran as 'gone-team', a team this run does not have"
+    assert missing.tone is launcher.Tone.WARN and missing.help is not None
+    for index in range(len(templates.names())):
+        state.template_index = index
+        assert launcher.team_warnings(state) == said
+
+
+def test_nothing_new_task_says_changes_with_the_team_combo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, a_user_template: templates.WorkTemplate
+) -> None:
+    """
+    The operator's complaint of 2026-11-23: text under the combo that came and
+    went with what it held. Every team draws the same lines and the same buttons;
+    what a team is lives behind ``COMPARE_TEAMS``.
+    """
+    drawn = set()
+    for index in range(len(templates.names())):
+        state = LauncherState(task="t", cwd=str(tmp_path), template_index=index)
+        with monkeypatch.context() as each:
+            fake, _ = _run_draw(each, state)
+            buttons = tuple(str(call.args[0]) for call in fake.small_button.call_args_list)
+            drawn.add((tuple(_lines(fake)), buttons))
+            fake.begin_popup_modal.assert_called_once()
+    (only,) = drawn
+    assert launcher.COMPARE_TEAMS in only[1]
+
+
+def test_the_teams_panel_opens_over_new_task_and_its_escape_is_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, a_user_template: templates.WorkTemplate
+) -> None:
+    """
+    In Dear ImGui itself: the link opens the panel over New Task, the panel
+    draws every team the combo offers, and the Escape that closes it leaves New
+    Task open with what it held. A second Escape is New Task's.
+    """
+    state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), template_index=1)
+    _settled(state)
+    state.request_open()
+    listed: list[tuple[launcher.TeamShown, ...]] = []
+    real_shown = launcher.teams_shown
+
+    def noted() -> tuple[launcher.TeamShown, ...]:
+        listed.append(real_shown())
+        return listed[-1]
+
+    monkeypatch.setattr(launcher, "teams_shown", noted)
+    with _RealFrames(monkeypatch, state) as real:
+        real.frame(4)
+        assert not listed
+        real.click(launcher.COMPARE_TEAMS)
+        panel = real.imgui.internal.find_window_by_name(launcher.TEAMS_TITLE)
+        assert panel is not None and panel.active
+        assert real.popup_open and state.is_open
+        assert listed and [t.heading for t in listed[-1]] == list(templates.names())
+
+        real.io.add_key_event(real.imgui.Key.escape, True)
+        real.frame()
+        real.io.add_key_event(real.imgui.Key.escape, False)
+        real.frame(2)
+        assert not panel.active
+        assert real.modal_was_drawn() and state.is_open
+        assert state.task == A_PREMISE and state.template_index == 1
+
+        real.io.add_key_event(real.imgui.Key.escape, True)
+        real.frame()
+        real.io.add_key_event(real.imgui.Key.escape, False)
+        real.frame(2)
+        assert not state.is_open
+
+
+# -- New Task's links (planning/2026-11-20-a-session-can-start-linked.md) ----------
+
+_PEER = "lead-peer"
+_OTHER = "lead-other"
+
+
+def _leads(*, ended: tuple[str, ...] = (), live: tuple[str, ...] = ()) -> Snapshot:
+    """
+    Two running leads by the real reducer, those in ``ended`` finished, and a
+    live link between them under each name in ``live``.
+    """
+    from pptmstr.intents import AgentFinished, AgentSpawned, ChannelLinked, StateChanged
+    from pptmstr.model import AgentState
+    from pptmstr.store import Store
+
+    store = Store()
+    for sid in (_PEER, _OTHER):
+        store.apply(AgentSpawned((sid, None), None, f"{sid} work", "m", 0.0), now=1.0)
+        store.apply(StateChanged((sid, None), AgentState.THINKING), now=1.0)
+    for at, name in enumerate(live):
+        store.apply(ChannelLinked(f"ch-{at}", name, frozenset({_PEER, _OTHER}), "", 1.0), now=1.0)
+    for sid in ended:
+        store.apply(AgentFinished((sid, None), AgentState.DONE, 2.0), now=2.0)
+    return store.snapshot()
+
+
+def _linked_draft(tmp_path: Path, *rows: LaunchLink) -> LauncherState:
+    return LauncherState(task=A_PREMISE, cwd=str(tmp_path), links=list(rows))
+
+
+def _hold(state: LauncherState, snap: Snapshot | None, unlisted: str | None = None) -> str | None:
+    return state.links_hold(snap, charter_cap=CHARTER_CAP, unlisted=unlisted)
+
+
+def test_a_launch_with_no_link_rows_is_the_launch_there_was(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    The property's first half: no rows, no snapshot, no cap -- nothing about
+    links is read, nothing holds, and the spec carries none.
+    """
+    state = LauncherState(task=A_PREMISE, cwd=str(tmp_path))
+    assert state.links_hold(None, charter_cap=None, unlisted="unlisted") is None
+
+    _, launched = _run_draw(monkeypatch, state, click_launch=True)
+
+    assert len(launched) == 1 and launched[0].links == ()
+
+
+def test_the_rows_travel_on_the_spec_in_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rows = (
+        LaunchLink(_PEER, "brand", "share the brand board"),
+        LaunchLink(_OTHER, "ops", ""),
+        # The same peer on a second row, under another name: allowed, as Link
+        # leads allows it (the record's O2).
+        LaunchLink(_PEER, "brand-2", ""),
+    )
+    state = _linked_draft(tmp_path, *rows)
+    drafts: list[launcher.Draft] = []
+
+    _, launched = _run_draw(monkeypatch, state, click_launch=True, snap=_leads(), drafts=drafts)
+
+    assert [spec.links for spec in launched] == [
+        tuple(LinkAsked(r.peer or "", r.name, r.charter) for r in rows)
+    ]
+    assert drafts[0].links == rows
+    # ``left_by_launch`` and the press agree: the rows went with the launch.
+    assert state.links == [] and state.draft() == launcher.left_by_launch(drafts[0])
+
+
+@pytest.mark.parametrize(
+    "rows, snap, said",
+    [
+        ((LaunchLink(None, "brand"),), _leads(), "link 1 (#brand): choose the lead to link to"),
+        ((LaunchLink(_PEER, "Brand"),), _leads(), "link 1 (#Brand): the name is not one"),
+        ((LaunchLink(_PEER, "brand"),), _leads(live=("brand",)), "a live channel already has"),
+        ((LaunchLink(_PEER, "brand"),), _leads(ended=(_PEER,)), "a member is not a running"),
+        (
+            (LaunchLink(_PEER, "brand"), LaunchLink(_OTHER, "brand")),
+            _leads(),
+            "link 2 (#brand): another link of this launch has that name",
+        ),
+        ((LaunchLink(_PEER, "brand", "x" * (CHARTER_CAP + 1)),), _leads(), "the charter is"),
+        ((LaunchLink(_PEER, "brand"),), None, "the running sessions have not been read yet"),
+    ],
+    ids=["no-peer", "bad-name", "name-live", "peer-ended", "name-twice", "charter", "no-snap"],
+)
+def test_a_link_that_cannot_be_made_holds_the_launch_and_keeps_every_row(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    rows: tuple[LaunchLink, ...],
+    snap: Snapshot | None,
+    said: str,
+) -> None:
+    """
+    R3: a refusal costs the operator nothing they typed. The hold names the row,
+    is drawn beside the button, and the press starts nothing.
+    """
+    state = _linked_draft(tmp_path, *rows)
+    before = state.draft()
+
+    fake, launched = _run_draw(monkeypatch, state, click_launch=True, snap=snap)
+
+    reason = _hold(state, snap)
+    assert reason is not None and said in reason
+    assert launched == [] and state.is_open
+    assert state.draft() == before and tuple(state.links) == rows
+    assert reason in _behind(fake)
+
+
+def test_logs_that_could_not_be_listed_hold_a_linked_launch(tmp_path: Path) -> None:
+    state = _linked_draft(tmp_path, LaunchLink(_PEER, "brand"))
+
+    reason = _hold(state, _leads(), unlisted="permission denied")
+
+    assert reason is not None and "could not be listed at startup" in reason
+    assert _hold(state, _leads()) is None
+
+
+def test_a_window_that_cannot_say_the_charter_cap_holds_rows_it_cannot_check(
+    tmp_path: Path,
+) -> None:
+    state = _linked_draft(tmp_path, LaunchLink(_PEER, "brand"))
+
+    assert state.links_hold(_leads(), charter_cap=None, unlisted=None) == launcher.LINKS_UNCHECKED
+
+
+def test_a_failed_launch_hands_its_rows_back(tmp_path: Path) -> None:
+    """R6: the rows are part of the draft, so a launch that started nothing returns them."""
+    rows = (LaunchLink(_PEER, "brand", "the charter"),)
+    state = _linked_draft(tmp_path, *rows)
+    draft = state.draft()
+
+    state.launched()
+    assert state.links == []
+    state.report_failure(draft, "the application is shutting down")
+
+    assert tuple(state.links) == rows and state.draft() == draft
+
+
+def test_a_resume_from_new_task_may_link_and_not_to_itself(tmp_path: Path) -> None:
+    """
+    R8: the picked session's spec carries the rows; R2: the picked session is not
+    its own peer.
+    """
+    row = _row(_OTHER, cwd=str(tmp_path))
+    state = _picked(tmp_path, row, task="carry on")
+    state.links = [LaunchLink(_PEER, "brand")]
+
+    resumed = state.resumed()
+    assert isinstance(resumed, LaunchSpec)
+    assert resumed.resume == _OTHER and resumed.links == (LinkAsked(_PEER, "brand", ""),)
+    assert _hold(state, _leads()) is None
+
+    state.links = [LaunchLink(_OTHER, "brand")]
+    reason = _hold(state, _leads())
+    assert reason is not None and "a link joins exactly two sessions" in reason
+
+
+def test_a_resume_spec_built_for_the_resume_form_carries_no_links() -> None:
+    spec = launcher.resume_spec(
+        session_id="s",
+        cwd="/tmp",
+        policy=Policy.STRICT,
+        refusal=None,
+        gate=launcher.VersionGate(),
+        task="t",
+        task_is_label=False,
+        message="m",
+        model=DEFAULT_MODEL,
+        template="solo",
+        brief=None,
+        subagent_cap=None,
+        from_request=False,
+        contained=False,
+        effort=None,
+    )
+    assert isinstance(spec, LaunchSpec) and spec.links == ()
+
+
+def test_a_fork_or_retry_and_the_session_file_carry_no_links() -> None:
+    """
+    R7: links are acts on the window's channels and never a premise of the
+    session. ``from_record`` builds none, and ``fleetsync.launched`` writes none,
+    so a resume recreates nothing.
+    """
+    from pptmstr import fleetsync
+
+    rec = _leads().get((_PEER, None))
+    assert rec is not None
+    assert LaunchSpec.from_record(rec).links == ()
+
+    linked = LaunchSpec(
+        task="t", model=DEFAULT_MODEL, cwd="/tmp", links=(LinkAsked(_PEER, "brand", "c"),)
+    )
+    change = fleetsync.launched(linked, "s", Policy.STRICT, False, 1.0)
+    written = repr(change)
+    assert "brand" not in written and "link" not in written.lower()
+
+
+def test_the_links_section_draws_its_rows_with_the_link_forms_peer_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    In Dear ImGui itself: the section opens under the modal with two rows, each
+    with the link form's peer list, balances its ids and windows across frames,
+    and a click on "add a link" adds a third. Nothing here claims a pixel.
+    """
+    state = _linked_draft(tmp_path, LaunchLink(_PEER, "brand"), LaunchLink(None, "ops"))
+    _settled(state)
+    state.request_open()
+    with _RealFrames(monkeypatch, state) as real:
+        # Tall enough that the whole body is on the display, the button included.
+        real.io.display_size = real.imgui.ImVec2(1280.0, 1600.0)
+        real.snap = _leads()
+        real.open_links = True
+        real.frame(4)
+        assert real.popup_open
+        real.click("add a link")
+
+    assert len(state.links) == 3
+    assert state.links[:2] == [LaunchLink(_PEER, "brand"), LaunchLink(None, "ops")]
+
+
+def _launch_button_with_no_links(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[float, float, str]:
+    """Where the launch button is drawn for a draft with no link rows."""
+    state = _linked_draft(tmp_path)
+    _settled(state)
+    state.request_open()
+    with _RealFrames(monkeypatch, state) as real:
+        real.io.display_size = real.imgui.ImVec2(1280.0, 1600.0)
+        real.snap = _leads()
+        real.frame(4)
+        return real.placed["launch"]
+
+
+def test_with_no_link_rows_the_dialog_is_as_tall_as_without_links_at_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    In Dear ImGui itself: a draft with no rows draws no links section, and the
+    "link…" button that stands for it sits on the team row, so the launch button
+    is where it is when nothing about links is drawn.
+    """
+    drawn = _launch_button_with_no_links(monkeypatch, tmp_path)
+    with monkeypatch.context() as bare:
+        bare.setattr(launcher, "_link_affordance", lambda state: False)
+        without = _launch_button_with_no_links(bare, tmp_path)
+
+    assert drawn == without
+
+
+def test_the_link_affordance_adds_a_row_and_shows_it_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    With no rows there is no header to open, only "link…"; a press adds one row
+    and draws the section open under it, with nothing else opened by the test.
+    """
+    state = _linked_draft(tmp_path)
+    _settled(state)
+    state.request_open()
+    with _RealFrames(monkeypatch, state) as real:
+        real.io.display_size = real.imgui.ImVec2(1280.0, 1600.0)
+        real.snap = _leads()
+        real.frame(4)
+        assert launcher.LINK_AFFORDANCE in real.buttons
+        assert "add a link" not in real.buttons
+        real.click(launcher.LINK_AFFORDANCE)
+        assert real.popup_open
+
+    assert state.links == [LaunchLink()]
+    assert "add a link" in real.buttons
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "pptmstr.app",
+        "pptmstr.ui.session_details",
+        "pptmstr.ui.health",
+        "pptmstr.ui.review",
+        "pptmstr.ui.detail",
+        "pptmstr.ui.effort_text",
+        "pptmstr.ui.launcher",
+        "pptmstr.ui.link_form",
+        "pptmstr.ui.session_menu",
+    ],
+)
+def test_each_module_of_the_ring_imports_first_in_a_fresh_interpreter(module: str) -> None:
+    """
+    New Task imports the link form, which imports ``session_menu``, which reads
+    ``session_details`` as it loads. Were ``session_details`` to import
+    ``launcher`` again, whichever of them a process imported first would be
+    half made; only a fresh interpreter shows it, since in this one every
+    module is already loaded.
+    """
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", f"import {module}"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr[-2000:]
+
+
+# -- grants --------------------------------------------------------------------------
+
+_HOME = "/home/op"
+
+
+def _which(name: str) -> str | None:
+    return {"gh": "/usr/bin/gh", "aws": "/usr/local/bin/aws", "tool": "/tmp/bin/tool"}.get(name)
+
+
+def _same(path: str) -> str:
+    return path
+
+
+def _read(
+    text: str, writable: SessionWritable | None = None
+) -> tuple[grant.Grant, ...] | grant.Refused:
+    return launcher.read_grants(
+        text,
+        writable or SessionWritable("/work/api", ("/tmp",)),
+        home=_HOME,
+        which=_which,
+        realpath=_same,
+    )
+
+
+def test_the_writable_set_takes_the_main_git_dir_of_a_linked_worktree() -> None:
+    layout = launch_facts.LinkedWorktree(shared="/work/api/.git", root="/work/feat", at_root=True)
+    writable = launcher.session_writable("/work/feat", layout, home=_HOME, tmpdir="/tmp/claude-1")
+    assert writable.session_dir == "/work/feat"
+    assert writable.others == (
+        "/work/api/.git",
+        "/tmp/claude-1",
+        "/tmp",
+        "/home/op/.npm",
+        "/home/op/.claude",
+    )
+
+
+def test_the_writable_set_of_a_plain_directory_names_no_git_dir() -> None:
+    writable = launcher.session_writable("/work/api", None, home=_HOME, tmpdir=None)
+    assert writable.others == ("/tmp", "/home/op/.npm", "/home/op/.claude")
+
+
+def test_a_grant_is_shown_as_its_resolved_program_its_vector_and_each_holes_pattern() -> None:
+    """
+    R3: the program as it resolved, the argument vector with each hole by name,
+    and the pattern each hole holds a value to.
+    """
+    read = _read("gh pr view {number} --repo acme/api --json state\n")
+    assert isinstance(read, tuple)
+    (shown,) = read
+    lines = launcher.grant_lines(shown)
+    assert lines[0] == "runs /usr/bin/gh"
+    assert lines[1] == "argv: /usr/bin/gh pr view {number} --repo acme/api --json state"
+    assert lines[2] == "{number}: one argument matching " + grant.DEFAULT_PATTERN
+    assert launcher.PROFILE_LINE not in lines
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "aws ec2 describe-instances --profile ro-infra --instance-ids {id}",
+        "AWS_PROFILE=ro-infra aws ec2 describe-instances --instance-ids {id}",
+        "aws ec2 describe-instances --profile=ro-infra --instance-ids {id}",
+    ],
+)
+def test_a_profile_says_pptmstr_does_not_check_that_it_cannot_write(line: str) -> None:
+    """
+    R6: whether a profile is read-only is the operator's credential's property,
+    and nothing on screen may read as pptmstr having checked it.
+    """
+    read = _read(line)
+    assert isinstance(read, tuple)
+    said = [n.line for n in launcher.grants_notices(line, read)]
+    assert any(launcher.PROFILE_LINE in s for s in said)
+    assert not any("read-only" in s or "read only" in s for s in said)
+    assert [
+        n.tone for n in launcher.grants_notices(line, read) if launcher.PROFILE_LINE in n.line
+    ] == [widgets.Tone.WARN]
+
+
+def test_an_environment_entry_is_shown_as_typed() -> None:
+    read = _read("AWS_PROFILE=ro-infra aws ec2 describe-instances")
+    assert isinstance(read, tuple)
+    assert "env: AWS_PROFILE=ro-infra" in launcher.grant_lines(read[0])
+
+
+def test_a_program_under_a_writable_directory_is_refused_naming_line_and_directory() -> None:
+    read = _read("gh pr view {n} --repo a/b\n\ntool run {x}\n")
+    assert isinstance(read, grant.Refused)
+    assert read.reason.startswith("line 3: ")
+    assert "inside /tmp" in read.reason
+
+
+def test_a_line_that_does_not_parse_refuses_every_grant() -> None:
+    read = _read("gh pr view {n}\ngh --repo x pr view\n")
+    assert isinstance(read, grant.Refused)
+    assert read.reason.startswith("line 2: ")
+
+
+def test_grants_typed_for_a_launch_that_is_not_contained_are_said_to_arm_nothing() -> None:
+    said = launcher.grants_notices("gh pr view {n}", None)
+    assert [n.line for n in said] == [launcher.GRANTS_NOT_CONTAINED]
+    assert launcher.grants_notices("  \n", None) == ()
+
+
+def _grants_state(tmp_path: Path, **kw: object) -> LauncherState:
+    return LauncherState(
+        task=A_PREMISE,
+        cwd=str(tmp_path),
+        policy=Policy.AUTONOMOUS,
+        grants="/usr/bin/echo hello {name}\n",
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_a_contained_launch_carries_the_grants_it_drew(tmp_path: Path) -> None:
+    state = _grants_state(tmp_path)
+    shown = state.shown_grants()
+    assert isinstance(shown, tuple) and len(shown) == 1
+    assert shown[0].program == os.path.realpath("/usr/bin/echo")
+    pressed = state.press()
+    assert pressed is not None and pressed.containment is not None
+    assert pressed.grants == shown
+
+
+def test_a_press_with_grants_nothing_drew_starts_nothing(tmp_path: Path) -> None:
+    """
+    No grant is armed that the operator did not see resolved: a press whose
+    grants were never drawn has nothing on screen to agree with.
+    """
+    assert _grants_state(tmp_path).press() is None
+
+
+def test_a_press_whose_grants_resolve_otherwise_than_drawn_starts_nothing(tmp_path: Path) -> None:
+    state = _grants_state(tmp_path)
+    shown = state.shown_grants()
+    assert isinstance(shown, tuple)
+    state._grants_drawn = (replace(shown[0], program="/somewhere/else"),)
+    assert state.press() is None
+
+
+def test_a_refused_grant_holds_the_launch(tmp_path: Path) -> None:
+    state = _grants_state(tmp_path)
+    state.grants = "echo {x}"
+    hold = state.grants_hold()
+    assert hold is not None and hold.startswith("line 1: ")
+    with pytest.raises(ValueError, match="a grant is refused"):
+        state.spec()
+
+
+def test_grants_are_not_offered_below_the_contained_rung(tmp_path: Path) -> None:
+    state = _grants_state(tmp_path)
+    state.policy = Policy.STRICT
+    assert state.shown_grants() is None
+    assert state.grants_hold() is None
+    assert state.spec().grants == ()
+
+
+def test_grants_are_not_offered_in_a_directory_the_mode_is_refused_for() -> None:
+    state = LauncherState(
+        task=A_PREMISE,
+        cwd=INSIDE_THE_CHECKOUT,
+        policy=Policy.AUTONOMOUS,
+        grants="/usr/bin/echo hello {name}",
+    )
+    assert state.shown_grants() is None
+    assert state.spec().grants == ()
+
+
+def test_grants_go_with_the_draft_and_a_launch_clears_them(tmp_path: Path) -> None:
+    state = _grants_state(tmp_path)
+    draft = state.draft()
+    assert draft.grants == state.grants
+    assert launcher.left_by_launch(draft).grants == ""
+    state.launched()
+    assert state.grants == ""
+    state._load(draft)
+    assert state.grants == draft.grants
+
+
+def test_the_grants_box_is_drawn_with_each_grant_resolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lines, _ = _drawn(monkeypatch, _grants_state(tmp_path))
+    assert launcher.GRANTS_CAPTION in lines
+    assert any(line.startswith("1. runs ") for line in lines)
+    assert any("{name}: one argument matching" in line for line in lines)
+
+
+def test_a_drawn_frame_then_a_press_launches_the_grants_it_drew(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, launched = _drawn(monkeypatch, _grants_state(tmp_path), click_launch=True)
+    assert [len(spec.grants) for spec in launched] == [1]
+
+
+# -- built-in presets ------------------------------------------------------------------
+
+# Present on every Linux, so a test can resolve it for real; the preset's own
+# interpreter is the machine's, which a test should not depend on.
+_STAND_IN = "/usr/bin/env"
+_CHECK = grantpresets.INTERPRETER_KEY
+
+
+def _read_launch(
+    text: str = "",
+    picked: frozenset[str] = frozenset(),
+    repo: str = "",
+    *,
+    which: Callable[[str], str | None] = _which,
+    interpreter: str | grant.Refused = "/usr/bin/python3",
+) -> tuple[tuple[grant.Grant, ...] | grant.Refused, tuple[launcher.PresetRow, ...]]:
+    return launcher.read_launch_grants(
+        text,
+        picked,
+        repo,
+        SessionWritable("/work/api", ("/tmp",)),
+        home=_HOME,
+        which=which,
+        realpath=_same,
+        interpreter=interpreter,
+    )
+
+
+@pytest.fixture
+def stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dependency check run by ``_STAND_IN`` for every reading in the test."""
+    monkeypatch.setattr(
+        grantpresets, "system_interpreter", lambda **kw: _STAND_IN  # type: ignore[misc]
+    )
+
+
+def _presets_state(tmp_path: Path, **kw: object) -> LauncherState:
+    return LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS, **kw)  # type: ignore[arg-type]
+
+
+def test_no_preset_is_armed_that_was_not_ticked(tmp_path: Path, stand_in: None) -> None:
+    """Every preset is offered and none is granted by default."""
+    state = _presets_state(tmp_path)
+    assert state.shown_grants() == ()
+    rows = state.preset_rows()
+    assert [row.preset for row in rows] == list(grantpresets.PRESETS)
+    assert not any(row.picked for row in rows)
+    pressed = state.press()
+    assert pressed is not None and pressed.containment is not None
+    assert pressed.grants == ()
+
+
+def test_a_ticked_preset_is_armed_as_drawn(tmp_path: Path, stand_in: None) -> None:
+    state = _presets_state(tmp_path)
+    state.toggle_preset(_CHECK)
+    shown = state.shown_grants()
+    assert isinstance(shown, tuple) and len(shown) == 1
+    assert shown[0].program == os.path.realpath(_STAND_IN)
+    assert grantpresets.is_builtin(shown[0].template)
+    pressed = state.press()
+    assert pressed is not None and pressed.grants == shown
+    state.toggle_preset(_CHECK)
+    assert state.shown_grants() == ()
+
+
+def test_a_preset_ticked_since_the_frame_was_drawn_starts_nothing(
+    tmp_path: Path, stand_in: None
+) -> None:
+    state = _presets_state(tmp_path)
+    assert state.shown_grants() == ()
+    state.presets = frozenset({_CHECK})
+    assert state.press() is None
+
+
+def test_a_ticked_preset_is_shown_resolved_and_says_it_is_built_in() -> None:
+    read, _ = _read_launch(picked=frozenset({_CHECK}))
+    assert isinstance(read, tuple)
+    said = launcher.grants_notices("", read)
+    lines = [n.line for n in said]
+    assert lines[0] == "1. runs /usr/bin/python3"
+    assert lines[1].startswith("    argv: /usr/bin/python3 -I -c '")
+    assert lines[1].endswith("' {modules}")
+    assert [n.tone for n in said if launcher.BUILTIN_LINE in n.line] == [widgets.Tone.WARN]
+    assert any("{modules}: one argument matching" in line for line in lines)
+
+
+def test_a_gh_preset_is_shown_as_a_typed_line_is() -> None:
+    picked = frozenset({"gh-pr-view"})
+    read, _ = _read_launch(picked=picked, repo="acme/api")
+    typed = _read(
+        "gh pr view {number:[0-9]{1,10}} --repo acme/api --json state,headRefOid,mergedAt"
+    )
+    assert isinstance(read, tuple) and isinstance(typed, tuple)
+    assert read == typed
+    assert launcher.BUILTIN_LINE not in launcher.grant_lines(read[0])
+
+
+def test_a_ticked_gh_preset_with_no_repository_holds_the_launch() -> None:
+    read, _ = _read_launch(picked=frozenset({"gh-pr-diff"}))
+    assert isinstance(read, grant.Refused)
+    assert read.reason.startswith("preset ") and "OWNER/REPO" in read.reason
+
+
+def test_a_preset_whose_program_is_refused_is_shown_refused_and_not_hidden() -> None:
+    """
+    ``gh`` not on PATH and an interpreter under a writable directory: each row
+    is still offered, with the reason under it.
+    """
+    _, rows = _read_launch(which=lambda name: None, interpreter="/tmp/py/python3")
+    assert len(rows) == len(grantpresets.PRESETS)
+    for row in rows:
+        assert isinstance(row.read, grant.Refused), row.preset.key
+        said = [n.line for n in launcher.preset_notices(row)]
+        assert said[0] == row.preset.description
+        assert said[1].startswith("refused here: ")
+
+
+def test_a_ticked_preset_that_is_refused_holds_every_grant() -> None:
+    read, _ = _read_launch(
+        "gh pr view {n} --repo a/b", frozenset({_CHECK}), interpreter=grant.Refused("none here")
+    )
+    assert isinstance(read, grant.Refused) and "none here" in read.reason
+
+
+def test_typed_grants_come_first_and_presets_follow_in_their_order() -> None:
+    read, _ = _read_launch(
+        "gh pr checks {n} --repo a/b", frozenset({_CHECK, "gh-pr-view"}), "acme/api"
+    )
+    assert isinstance(read, tuple)
+    assert [g.template.line.split()[:3] for g in read][:2] == [
+        ["gh", "pr", "checks"],
+        ["gh", "pr", "view"],
+    ]
+    assert grantpresets.is_builtin(read[2].template)
+
+
+def test_presets_count_toward_the_bound_on_grants() -> None:
+    typed = "\n".join(f"gh pr view {{n}} --repo a/b{i}" for i in range(grant.MAX_TEMPLATES))
+    assert isinstance(_read(typed), tuple)
+    read, _ = _read_launch(typed, frozenset({_CHECK}))
+    assert isinstance(read, grant.Refused) and str(grant.MAX_TEMPLATES) in read.reason
+
+
+def test_the_presets_vector_typed_in_the_box_is_refused() -> None:
+    read = _read("/usr/bin/python3 -I -c x {modules}")
+    assert isinstance(read, grant.Refused) and "option ahead" in read.reason
+
+
+def test_the_launch_re_resolves_a_preset_to_the_program_shown(tmp_path: Path) -> None:
+    """``app._launch`` re-resolves through ``regrant_refusal``; a preset passes it."""
+    built = grantpresets.template(grantpresets.BY_KEY[_CHECK], repo="", interpreter=_STAND_IN)
+    assert isinstance(built, grant.Template)
+    writable = SessionWritable(str(tmp_path), ())
+    shown = grant.resolve(
+        built,
+        session_dir=writable.session_dir,
+        writable=writable.others,
+        home=str(Path.home()),
+        which=lambda name: None,
+        realpath=os.path.realpath,
+    )
+    assert isinstance(shown, grant.Grant)
+    assert launcher.regrant_refusal((shown,), writable) is None
+
+
+def test_presets_go_with_the_draft_and_a_launch_clears_them(tmp_path: Path) -> None:
+    state = _presets_state(tmp_path, presets=frozenset({_CHECK}), preset_repo="acme/api")
+    draft = state.draft()
+    assert draft.presets == frozenset({_CHECK}) and draft.preset_repo == "acme/api"
+    assert launcher.left_by_launch(draft).presets == frozenset()
+    assert launcher.left_by_launch(draft).preset_repo == ""
+    state.launched()
+    assert state.presets == frozenset() and state.preset_repo == ""
+    state._load(draft)
+    assert state.presets == draft.presets and state.preset_repo == draft.preset_repo
+
+
+def test_presets_are_not_offered_below_the_contained_rung(tmp_path: Path, stand_in: None) -> None:
+    state = _presets_state(tmp_path, presets=frozenset({_CHECK}))
+    state.policy = Policy.STRICT
+    assert state.preset_rows() == ()
+    assert state.spec().grants == ()
+
+
+def test_the_presets_are_drawn_unticked_with_what_each_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stand_in: None
+) -> None:
+    lines, launched = _drawn(monkeypatch, _presets_state(tmp_path), click_launch=True)
+    assert launcher.PRESETS_CAPTION in lines
+    for preset in grantpresets.PRESETS:
+        assert f"{preset.label}##preset-{preset.key}" in lines
+        assert preset.description in lines
+    assert launcher.PRESET_REPO_CAPTION not in lines
+    assert [spec.grants for spec in launched] == [()]
+
+
+def test_a_tick_in_the_dialog_arms_the_preset_it_shows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stand_in: None
+) -> None:
+    preset = grantpresets.BY_KEY[_CHECK]
+    state = _presets_state(tmp_path)
+    fake, launched = _run_draw(
+        monkeypatch, state, click_launch=True, tick=f"{preset.label}##preset-{preset.key}"
+    )
+    lines = _lines(fake)
+    assert any(launcher.BUILTIN_LINE in line for line in lines)
+    assert [len(spec.grants) for spec in launched] == [1]
+    assert grantpresets.is_builtin(launched[0].grants[0].template)
+
+
+def test_a_ticked_gh_preset_asks_for_its_repository(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stand_in: None
+) -> None:
+    state = _presets_state(tmp_path, presets=frozenset({"gh-run-view"}))
+    lines, launched = _drawn(monkeypatch, state, click_launch=True)
+    assert launcher.PRESET_REPO_CAPTION in lines
+    assert launched == []

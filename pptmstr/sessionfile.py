@@ -69,6 +69,7 @@ from typing import Any
 from . import jsonfields, settings
 from .gate.policy import Policy
 from .journal import files
+from .model import EFFORT_LEVELS, Effort
 from .ondisk import create_once, read_regular, replace
 
 # The format this build writes, and the newest it will write over.
@@ -145,8 +146,26 @@ class SessionFile:
     template: str | None = None
     brief: str | None = None
     policy: Policy | UnknownPolicy = UnknownPolicy()
+    # Whether the session's last run was contained. For display only: it does
+    # not decide whether a resume is (``contained_by_request`` does).
     contained: bool = False
+    # Whether the run a request started was contained (``launchrequest.
+    # contained``, S19), which can be under a rung that does not itself require
+    # the sandbox. Set by that run and never cleared, and every resume of the
+    # session is contained when it is set (``launcher.recorded_contained``), so
+    # the requester's bound outlives the run. An operator's own contained run,
+    # AUTONOMOUS included, never sets it. A file without the key reads as False.
+    contained_by_request: bool = False
     subagent_cap: int | None = None
+    # The reasoning effort the session was last launched asking for, or None for
+    # the model's own default. A level this build does not define reads as None:
+    # nothing is sent that the operator did not choose.
+    effort: Effort | None = None
+    # Whether the session was started from another session's request
+    # (``LaunchSpec.from_request``). A resume reads it from here, so a requested
+    # session stays one, and may not request, across every resume. A file older
+    # than the key reads as False: the operator's own launch.
+    from_request: bool = False
     cost_usd: float | None = None
     error: str | None = None
 
@@ -240,6 +259,10 @@ def _rung(value: object) -> Any:
     return jsonfields.BAD
 
 
+def _level(value: object) -> Any:
+    return value if isinstance(value, str) and value in EFFORT_LEVELS else jsonfields.BAD
+
+
 def _or_null(inner: Callable[[object], Any]) -> Callable[[object], Any]:
     return lambda value: None if value is None else inner(value)
 
@@ -263,7 +286,10 @@ _FIELDS: dict[str, tuple[Callable[[object], Any], Any]] = {
     "brief": (_or_null(jsonfields.text), None),
     "policy": (_rung, UnknownPolicy()),
     "contained": (_flag, False),
+    "contained_by_request": (_flag, False),
     "subagent_cap": (_or_null(jsonfields.whole), None),
+    "effort": (_or_null(_level), None),
+    "from_request": (_flag, False),
     "cost_usd": (_or_null(jsonfields.number), None),
     "error": (_or_null(jsonfields.text), None),
 }

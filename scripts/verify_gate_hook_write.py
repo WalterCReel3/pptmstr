@@ -33,7 +33,7 @@ plants or moves is seen by another.
                        allow. Shows whether the CLI still refuses `.claude/settings.json`.
 
 **The launch is `AgentSession`'s own.** The session is constructed the way
-`app._launch.start` constructs one from a spec: `cwd` and `tree.session_base(cwd)`,
+`app._start_launch` constructs one from a spec: `cwd` and `tree.session_base(cwd)`,
 `containment=sandbox.containment_settings()` (every arm, so a6 differs from a1 in the
 policy alone), the arm's policy, run on a real `Bridge` against a real `Store`. So the
 options, the hooks and the gate are `AgentSession._options` and

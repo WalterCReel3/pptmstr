@@ -40,8 +40,9 @@ from pptmstr.model import (
 )
 from pptmstr.settings import Settings
 from pptmstr.store import Store
-from pptmstr.ui import board_pane, launcher, session_details, widgets
+from pptmstr.ui import board_pane, launch_facts, launcher, session_details, widgets
 from pptmstr.ui.session_details import NOT_KNOWN, Held, Looked, Row, View
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -144,6 +145,7 @@ def test_a_live_session_says_what_it_is_where_it_runs_and_what_it_has_cost() -> 
         "state",
         "team template",
         "model",
+        "effort",
         "sub-agents",
         "directory",
         "git layout",
@@ -166,7 +168,7 @@ def test_a_live_session_says_what_it_is_where_it_runs_and_what_it_has_cost() -> 
     assert _row(shown, "session id") == Row("session id", "s1", copy="s1")
     assert _row(shown, "state").value == "thinking - reading keys.py"
     assert _row(shown, "team template").value == "team"
-    assert _row(shown, "model").value == "claude-opus-5"
+    assert _row(shown, "model").value == "claude-opus-5 (not reported yet)"
     assert _row(shown, "sub-agents").value == "1, 0 ended"
     assert _row(shown, "directory") == Row("directory", "/x/keys", copy="/x/keys")
     assert _row(shown, "writes measured from").copy == "/x/keys"
@@ -321,6 +323,7 @@ def test_every_value_the_window_does_not_hold_is_not_known_with_a_reason_and_no_
         "contained",
         "context",
         "directory",
+        "effort",
         "git layout",
         "last active",
         "session directory",
@@ -483,11 +486,33 @@ def test_the_look_names_a_linked_worktree_and_details_says_whose(tmp_path: Path)
     assert row.copy == str(main)
     assert row.note == "copies the main checkout"
 
+    # 2026-10-07 D6: the card says the worktree may need setting up, and names no
+    # command for it.
+    labels = _labels(_see(store, looked=looked))
+    assert labels.index("setting up") == labels.index("git layout") + 1
+    setup = _row(_see(store, looked=looked), "setting up")
+    assert setup.value == launcher.WORKTREE_UNSET
+    assert setup.copy is None
+
 
 def test_an_ordinary_directory_is_said_to_be_one() -> None:
     row = _row(_see(_store(), looked=Looked(git_read=True, git=None)), "git layout")
     assert row.known and row.value.startswith("ordinary")
     assert row.copy is None
+
+
+@pytest.mark.parametrize(
+    "looked",
+    [
+        None,
+        Looked(git_read=False),
+        Looked(git_read=True, git=None),
+        Looked(git_read=True, git=launcher.OutsideGit("/elsewhere/.git")),
+        Looked(git_read=True, git=launcher.UnreadGit("/x/keys/.git")),
+    ],
+)
+def test_only_a_linked_worktree_is_said_to_need_setting_up(looked: Looked | None) -> None:
+    assert _see(_store(), looked=looked).row("setting up") is None
 
 
 def test_a_git_entry_that_could_not_be_read_is_not_known_and_names_the_entry() -> None:
@@ -528,6 +553,7 @@ def test_a_sub_agent_says_who_it_is_and_which_session_it_belongs_to() -> None:
         "type",
         "state",
         "model",
+        "effort",
         "session id",
         "session task",
         "directory",
@@ -542,7 +568,9 @@ def test_a_sub_agent_says_who_it_is_and_which_session_it_belongs_to() -> None:
     assert _row(shown, "agent id") == Row("agent id", "agent-b", copy="agent-b")
     assert _row(shown, "type").value == "Builder"
     assert _row(shown, "state").value == "running - running pytest"
-    assert _row(shown, "model").value == "claude-haiku-5", "its own, not its session's"
+    assert (
+        _row(shown, "model").value == "claude-haiku-5 (not reported yet)"
+    ), "its own, not its session's"
     assert _row(shown, "session id").copy == "s1"
     assert _row(shown, "session task").copy == "rotate the\nsigning key"
     assert _row(shown, "directory").copy == "/x/keys", "inherited from its session"
@@ -688,6 +716,10 @@ def _app_state(store: Store) -> object:
     return state
 
 
+# Settings that enable and require a sandbox (`gate.sandbox.is_contained`).
+SANDBOX = '{"sandbox": {"enabled": true, "failIfUnavailable": true}}'
+
+
 def _session(policy: Policy, containment: str | None, transcript: str | None) -> MagicMock:
     session = MagicMock()
     session.policy = policy
@@ -701,7 +733,7 @@ def test_the_pools_session_is_read_live_and_is_running() -> None:
 
     state = _app_state(_store())
     state.pool = MagicMock()  # type: ignore[attr-defined]
-    state.pool.session_for.return_value = _session(Policy.PERMISSIVE, "{}", "/t/s1.jsonl")  # type: ignore[attr-defined]
+    state.pool.session_for.return_value = _session(Policy.PERMISSIVE, SANDBOX, "/t/s1.jsonl")  # type: ignore[attr-defined]
     state.ran["s1"] = _session(Policy.STRICT, None, None)  # type: ignore[attr-defined]
 
     assert app._held(state, BUILDER) == Held(  # type: ignore[arg-type]
@@ -716,7 +748,7 @@ def test_a_session_the_pool_let_go_of_is_still_read_and_is_not_running() -> None
     state = _app_state(_store())
     state.pool = MagicMock()  # type: ignore[attr-defined]
     state.pool.session_for.return_value = None  # type: ignore[attr-defined]
-    state.ran["s1"] = _session(Policy.AUTONOMOUS, "{}", "/t/s1.jsonl")  # type: ignore[attr-defined]
+    state.ran["s1"] = _session(Policy.AUTONOMOUS, SANDBOX, "/t/s1.jsonl")  # type: ignore[attr-defined]
 
     assert app._held(state, ROOT) == Held(  # type: ignore[arg-type]
         policy=Policy.AUTONOMOUS, contained=True, transcript="/t/s1.jsonl", running=False
@@ -804,7 +836,7 @@ class _Modal:
             at[labels[-1]] = middle()
             return pressed
 
-        self._monkeypatch.setattr(session_details, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(widgets, "small_button", small_button)
         return self
 
@@ -874,6 +906,9 @@ def test_copy_on_the_directory_puts_exactly_the_path_on_the_clipboard(
 def test_copy_on_each_path_puts_that_path_and_nothing_around_it(
     modal: _Modal, tmp_path: Path
 ) -> None:
+    # Tall enough that the body shows every row unscrolled, the board log's last.
+    modal.io.display_size = imgui.ImVec2(1280.0, 1100.0)
+    modal.frame(4)
     for label in ("transcript", "brief", "board log", "session id"):
         modal.click(label)
 
@@ -957,7 +992,7 @@ def test_a_modal_left_off_the_display_is_moved_back_by_the_launchers_rule(
     modal: _Modal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    The rule is ``launcher.modal_origin`` and is not written again here. What is
+    The rule is ``launch_facts.modal_origin`` and is not written again here. What is
     pinned is that the draw asks it, with this window and the viewport's work
     area, and puts the window where it says.
     """
@@ -967,7 +1002,7 @@ def test_a_modal_left_off_the_display_is_moved_back_by_the_launchers_rule(
         asked.append(args)
         return (40.0, 30.0)
 
-    monkeypatch.setattr(launcher, "modal_origin", origin)
+    monkeypatch.setattr(launch_facts, "modal_origin", origin)
     before = modal.window
     modal.frame(2)
 
@@ -1519,3 +1554,118 @@ def test_a_closed_session_does_not_say_its_board_was_never_restored() -> None:
     row = _row(_see(_closed()), "board restore")
     assert (row.value, row.known) == (NOT_KNOWN, False)
     assert "resumed" in row.note
+
+
+# -- the effort beside the model -------------------------------------------------------
+
+
+def _effort_store(node: NodeId, *, asked: str | None, applied: str | None) -> Store:
+    """``_store``, with ``node`` asked to run at ``asked`` and its calls reporting ``applied``."""
+    from pptmstr.intents import EffortApplied
+
+    store = Store()
+    store.apply(
+        AgentSpawned(
+            node_id=ROOT,
+            parent=None,
+            task="rotate the signing key",
+            model="claude-opus-5",
+            started_at=100.0,
+            cwd="/x/keys",
+            effort=asked if node == ROOT else None,  # type: ignore[arg-type]
+        ),
+        now=100.0,
+    )
+    store.apply(
+        AgentSpawned(
+            node_id=BUILDER,
+            parent=ROOT,
+            task="builder",
+            model="claude-haiku-5",
+            started_at=120.0,
+            agent_type="Builder",
+            effort=asked if node == BUILDER else None,  # type: ignore[arg-type]
+        ),
+        now=120.0,
+    )
+    if applied is not None:
+        store.apply(EffortApplied(node, applied), now=130.0)
+    return store
+
+
+@pytest.mark.parametrize("node", [ROOT, BUILDER], ids=["session", "sub-agent"])
+@pytest.mark.parametrize(
+    "asked, applied, value",
+    [
+        (None, "medium", "effort: medium"),
+        ("high", "high", "effort: high"),
+        ("xhigh", "high", "effort: high · asked: xhigh"),
+        ("high", None, "effort asked: high · no call has reported a level"),
+    ],
+    ids=["applied", "applied-as-asked", "asked-and-different", "asked-only"],
+)
+def test_the_effort_beside_the_model_is_what_the_calls_reported_with_the_ask_where_it_differs(
+    node: NodeId, asked: str | None, applied: str | None, value: str
+) -> None:
+    """
+    DETAIL's line (``effort_text.effort_line``): the level shown as run at is the
+    one the hooks reported, and what was asked is said beside it only where the
+    two differ -- or alone, as asked, before any call reports.
+    """
+    shown = _see(_effort_store(node, asked=asked, applied=applied), node)
+
+    labels = _labels(shown)
+    assert labels[labels.index("model") + 1] == "effort"
+    row = _row(shown, "effort")
+    assert row.known and row.value == value and row.copy is None
+
+
+def test_a_node_with_no_effort_asked_or_reported_says_it_is_not_known() -> None:
+    shown = _see(_effort_store(ROOT, asked=None, applied=None))
+
+    row = _row(shown, "effort")
+    assert not row.known and row.value == session_details.NOT_KNOWN
+    assert row.note == session_details.EFFORT_UNKNOWN
+
+
+# -- the model the CLI reported (eff-6b) -----------------------------------------------
+
+
+def _reporting(node: NodeId, reported: str | None) -> Store:
+    """``_effort_store``, with ``node``'s messages reported under ``reported``."""
+    from pptmstr.intents import ModelReported
+
+    store = _effort_store(node, asked=None, applied=None)
+    if reported is not None:
+        store.apply(ModelReported(node, reported), now=130.0)
+    return store
+
+
+@pytest.mark.parametrize(
+    "node, asked", [(ROOT, "claude-opus-5"), (BUILDER, "claude-haiku-5")], ids=["session", "sub"]
+)
+def test_the_model_shown_is_the_one_reported_after_the_one_asked(node: NodeId, asked: str) -> None:
+    shown = _see(_reporting(node, "claude-opus-5-5"), node)
+
+    row = _row(shown, "model")
+    assert row.known and row.value == f"{asked} → claude-opus-5-5"
+    assert row.copy == "claude-opus-5-5"
+
+
+def test_a_model_reported_as_asked_is_said_once() -> None:
+    row = _row(_see(_reporting(ROOT, "claude-opus-5")), "model")
+
+    assert (row.value, row.copy) == ("claude-opus-5", "claude-opus-5")
+
+
+def test_before_a_report_the_model_asked_is_never_shown_as_what_runs() -> None:
+    row = _row(_see(_reporting(ROOT, None)), "model")
+
+    assert row.value == "claude-opus-5 (not reported yet)"
+    assert row.copy == "claude-opus-5"
+
+
+def test_a_recalled_card_says_no_model_was_reported_this_run() -> None:
+    row = _row(_see(_closed()), "model")
+
+    assert row.value == "claude-opus-5 (not reported this run)"

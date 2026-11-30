@@ -24,6 +24,13 @@ resume is held or granted by one rule whichever surface pressed it. **A rung the
 directory is refused for holds the resume instead of downgrading it**, which is
 where a resume differs from a new session; ``resume_gate_hold`` says why.
 
+**Containment is the record's or the rung's** (``ResumeForm.contained``), the pair
+``resume_spec`` contains a spec by: a session whose file says a request started
+it contained -- under a rung that does not itself require it (S19) -- is contained
+under every rung, and the hold, the line under the dial, the version read and the
+grants all say so before the press (``launcher.resume_gate_hold``'s
+``contained``, which New Task's picked session is held by too).
+
 What this module owns is the form: the facts drawn as facts, and one hold New Task
 does not have. A session that recorded no directory is not resumed from here,
 because this form has no field to say where; New Task falls back to its own.
@@ -43,21 +50,41 @@ window retires the live run, and that is ``SessionPool.submit``'s act, taken whe
 accepts the successor and after every refusal ahead of it has passed. The form says
 so before the press and does nothing about it.
 
+**The grants a session was launched with are re-reviewed here and armed by nothing
+else.** The operator's ruling O1, "They need a re-review"
+(planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R3): each
+grant kept in ``grantfile`` is shown parsed (a built-in preset rebuilt from
+``grantpresets`` by key, ``rebuilt_preset``) and resolved afresh against the
+directory the session resumes in, in New Task's words (``launcher.grant_lines``),
+and a grant that is now refused is shown refused and is not armable. None is armed
+until the operator ticks one confirmation in this window, and the operator may drop
+any first. The confirmation is of what was on screen when it was ticked
+(``ResumeForm.confirm_grants``): a press that resolves the grants differently holds
+rather than arming what was not shown, and every open, every press that starts and
+every rung that is not contained takes the confirmation away. A session resumed from
+New Task's session list is offered no grants (``launcher.LauncherState.shown_grants``
+offers them only to a new launch), so it resumes with none armed.
+
 ``ResumeForms``, ``ResumeForm`` and ``press`` draw nothing and are tested without a
 window; imgui is imported for ``draw``.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import assert_never
 
 from imgui_bundle import imgui
 
-from .. import cli_version, templates
+from .. import cli_version, drawable, grant, grantfile, grantpresets, templates
+from ..commandrun import SessionWritable
 from ..gate.policy import Policy, requires_containment
-from ..model import LaunchSpec
+from ..model import Effort, LaunchSpec
 from ..model_catalog import DEFAULT_MODEL, FALLBACK_MODELS
 from ..sessionfile import UnknownPolicy
 from ..sessions import SessionRow
@@ -79,17 +106,25 @@ __all__ = [
     "Facts",
     "Failed",
     "Hold",
+    "KeptGrant",
     "Launch",
     "Reading",
+    "Review",
     "ResumeForm",
     "ResumeForms",
     "UnknownTeam",
+    "armable",
     "directory_line",
     "directory_notice",
     "draw",
     "failure_notice",
     "gate_notice",
+    "kept_grant_notices",
+    "kept_notice",
     "press",
+    "rebuilt_preset",
+    "review",
+    "review_now",
     "task_fact",
 ]
 
@@ -121,11 +156,21 @@ HOLD_MOVED = (
     "read it again before resuming"
 )
 HOLD_UNREAD = "the directory has not been read yet"
+HOLD_GRANTS_MOVED = (
+    "the kept grants resolve differently now than when they were confirmed -- "
+    "read them again and confirm them again"
+)
 # The three ``launcher.resume_gate_hold`` chooses between, under the names this
 # form's callers know them by. ``HOLD_REFUSED`` has a ``{rung}`` slot.
 HOLD_CHECKING = launcher.RESUME_HOLD_CHECKING
 HOLD_CLI = launcher.RESUME_HOLD_CLI
 HOLD_REFUSED = launcher.RESUME_HOLD_REFUSED
+# The launcher's for a session whose file says a request started it contained,
+# and for a press that found that record changed (``launcher.resume_gate_hold``,
+# ``press``).
+HOLD_RECORD_REFUSED = launcher.RESUME_HOLD_RECORDED_REFUSED
+HOLD_RECORD_CLI = launcher.RESUME_HOLD_RECORDED_CLI
+HOLD_CONTAINMENT_MOVED = launcher.RESUME_HOLD_CONTAINMENT_MOVED
 
 # The line beside a held button for each of this form's own reasons; the
 # launcher's are ``launcher.HOLD_LINES``. See ``launcher.hold_notice``.
@@ -135,16 +180,155 @@ HOLD_LINES: dict[str, str] = {
     HOLD_UNRECORDED: "held: no directory was recorded",
     HOLD_MOVED: "held: the directory changed",
     HOLD_UNREAD: "held: the directory is not read yet",
+    HOLD_GRANTS_MOVED: "held: grants changed since confirmed",
 }
+
+# The kept grants' section (``_grants_section``).
+GRANTS_KEPT_CAPTION = (
+    "grants kept from this session's launch: armed for this resume only if confirmed here"
+)
+GRANTS_CONFIRM = "arm the grants above for this resume"
+GRANTS_DROP = "drop"
+GRANTS_NOT_CONTAINED = (
+    "not armed: this resume is not contained, and only a contained one has grants"
+)
+GRANTS_UNREADABLE = "no kept grant is armed: the grants file could not be read ({reason})"
+GRANTS_NONE_ARMABLE = "no kept grant can be armed: each is refused for this directory now"
+
+
+@dataclass(frozen=True, slots=True)
+class KeptGrant:
+    """
+    One kept grant as this resume reads it: the entry as kept at launch, named
+    as one line (``grantfile.shown``), and either the grant it resolves to now
+    or why it is refused now.
+    """
+
+    line: str
+    read: grant.Grant | grant.Refused
+
+
+# A review: every kept entry, read afresh, in the order armed.
+Review = tuple[KeptGrant, ...]
+
+
+def rebuilt_preset(
+    entry: grantfile.PresetEntry, interpreter: str | grant.Refused
+) -> grant.Template | grant.Refused:
+    """
+    The built-in preset ``entry`` names, rebuilt from ``grantpresets`` as a
+    launch builds it now, or why it is not. ``interpreter`` is
+    ``grantpresets.system_interpreter``'s answer now: the kept program is
+    armable only while it is still the one a launch would pick, so the
+    interpreter checks a launch makes are made again and not taken from the file.
+    """
+    if entry.key != grantpresets.INTERPRETER_KEY:
+        return grant.Refused(f"this build keeps no built-in preset {entry.key!r} by key")
+    if isinstance(interpreter, grant.Refused):
+        return interpreter
+    if interpreter != entry.program:
+        return grant.Refused(
+            f"the system interpreter is now {interpreter}, not the {entry.program} kept"
+        )
+    built = grantpresets.template(
+        grantpresets.BY_KEY[entry.key], repo="", interpreter=entry.program
+    )
+    if isinstance(built, grant.Template) and not grantpresets.is_builtin(built):
+        return grant.Refused(f"preset {entry.key!r} is not this build's built-in vector")
+    return built
+
+
+def review(
+    entries: tuple[grantfile.Entry, ...],
+    writable: SessionWritable,
+    *,
+    home: str,
+    which: Callable[[str], str | None],
+    realpath: Callable[[str], str],
+    interpreter: str | grant.Refused,
+) -> Review:
+    """
+    Each kept entry rebuilt and resolved for a session that writes
+    ``writable``, one by one: a line is parsed again, a built-in preset is
+    rebuilt by key (``rebuilt_preset``). One refused now is refused alone, and
+    the others stay armable, since each was confirmed at launch as a grant of
+    its own.
+    """
+    out: list[KeptGrant] = []
+    for entry in entries:
+        line = grantfile.shown(entry)
+        parsed = (
+            rebuilt_preset(entry, interpreter)
+            if isinstance(entry, grantfile.PresetEntry)
+            else grant.parse(entry)
+        )
+        if isinstance(parsed, grant.Refused):
+            out.append(KeptGrant(line, parsed))
+            continue
+        found = grant.resolve(
+            parsed,
+            session_dir=writable.session_dir,
+            writable=writable.others,
+            home=home,
+            which=which,
+            realpath=realpath,
+        )
+        out.append(KeptGrant(line, found))
+    return tuple(out)
+
+
+def review_now(entries: tuple[grantfile.Entry, ...], writable: SessionWritable) -> Review:
+    """``review`` against this process's ``PATH`` and the disk as it stands."""
+    return review(
+        entries,
+        writable,
+        home=str(Path.home()),
+        which=shutil.which,
+        realpath=os.path.realpath,
+        interpreter=grantpresets.system_interpreter(
+            which=lambda name, path: shutil.which(name, path=path),
+            realpath=os.path.realpath,
+            exists=os.path.exists,
+        ),
+    )
+
+
+def armable(kept: Review, dropped: frozenset[int]) -> tuple[grant.Grant, ...]:
+    """The grants in ``kept`` that resolve now and were not dropped, in order."""
+    return tuple(
+        each.read
+        for index, each in enumerate(kept)
+        if index not in dropped and isinstance(each.read, grant.Grant)
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class UnknownTeam:
     """
-    Nothing records which team this session ran as: it has no session file, which
-    is every session older than the build that writes one. Its own type, because
-    ``None`` already means solo on a ``LaunchSpec`` and "solo" is a claim.
+    This run cannot resume the session as the team it ran as. Its own type,
+    because ``None`` already means solo on a ``LaunchSpec`` and "solo" is a claim.
+
+    ``recorded`` None: nothing records the team -- no session file, which is every
+    session older than the build that writes one. A name: the session ran as a
+    template this run does not have, an operator's file since removed or refused
+    (the templates record's R10). Either way the form offers the combo and never
+    resumes as another team without the operator seeing which.
     """
+
+    recorded: str | None = None
+
+    @property
+    def reason(self) -> str:
+        if self.recorded is None:
+            return _TEAM_UNKNOWN
+        return f"this session ran as {self.recorded!r}, which this run does not have"
+
+
+# Under the effort combo when the resume asks for a level the session did not last
+# run at (planning/2026-11-20-effort-is-chosen-per-session-and-role.md, R3).
+EFFORT_CACHE_NOTE = (
+    "a different effort than the session last ran at: its first turn may miss the " "prompt cache"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +358,9 @@ class Facts:
     brief: str | None
     last_message: str | None
     task_is_label: bool = False
+    # The effort the session last asked for, as the caller read it: None is the
+    # model's own default, and also a session older than the field.
+    effort: Effort | None = None
 
     @property
     def title(self) -> str:
@@ -203,6 +390,7 @@ class Draft:
     model: str
     subagent_cap: int | None
     template_index: int
+    effort: Effort | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,11 +467,16 @@ def _launches(directory: LaunchDirectory) -> bool:
             assert_never(directory)
 
 
-def read(facts: Facts, *, checkout: str = launcher.OWN_CHECKOUT) -> Reading:
+def read(
+    facts: Facts, *, checkout: str = launcher.OWN_CHECKOUT, contained: bool | None = False
+) -> Reading:
     """
     Look at the disk now: where the session runs, and whether the own-checkout
     question refuses it. Both from one resolution, as ``LauncherState.spec`` takes
     them, so the refusal is about the directory the spec is started in.
+
+    ``contained`` is the session file's record (``launcher.recorded_contained``);
+    it changes only what the refusal says becomes of the resume.
     """
     directory = launcher.launch_directory(_row(facts), "")
     if not _launches(directory):
@@ -296,7 +489,7 @@ def read(facts: Facts, *, checkout: str = launcher.OWN_CHECKOUT) -> Reading:
             named="this session's directory",
             # A resume the rung is refused for is held and never seated one rung
             # down (``launcher.resume_gate_hold``), and the refusal says so.
-            consequence=launcher.REFUSAL_HOLDS,
+            consequence=launcher.refusal_consequence(contained),
         ),
     )
 
@@ -330,6 +523,9 @@ class ResumeForm:
     policy: Policy
     model: str
     subagent_cap: int | None
+    # The effort the resume asks for: the session's own until the operator picks
+    # another (``launcher.effort_combo``).
+    effort: Effort | None = None
     # Index into ``templates.names()``. Read only while the team is not known.
     template_index: int = 0
     brief: str | None = None
@@ -346,6 +542,35 @@ class ResumeForm:
     _git_layout: launcher.GitLayout = None
     # Set when the message is written from outside the widget; see ``draw``.
     _reload: bool = False
+    # The grants the session was launched with, read at each open
+    # (``grantfile.read``), and which of them, by index, the operator dropped.
+    kept: grantfile.Found = field(default_factory=grantfile.Absent)
+    dropped: frozenset[int] = frozenset()
+    # What ``shown_grants`` last read, and the entries and directories it read
+    # it for, so the resolution is not redone every frame under an unchanged key.
+    _grants_for: tuple[tuple[grantfile.Entry, ...], SessionWritable] | None = None
+    _grants_read: Review = ()
+    # The review on screen when the operator confirmed it, or None while
+    # nothing is confirmed. A press arms only from a review equal to this one.
+    _confirmed: Review | None = None
+    # Whether the session file said a request started it contained, read at
+    # each open (``launcher.recorded_contained``) and again at the press, which
+    # holds if the two differ. Not ``facts.contained``: that is what the caller
+    # showed of the last run, and ``resume_spec`` is given this. None for a file
+    # that cannot be read, which contains the resume under every rung as a
+    # record does (``launcher.recorded_contained``).
+    recorded_contained: bool | None = False
+
+    @property
+    def contained(self) -> bool:
+        """
+        Whether this resume will be contained: the pair ``launcher.resume_spec``
+        decides it by, the record -- a file that cannot be read counting as one
+        -- or the rung. Every surface of the form -- the hold, the line under
+        the dial, the version read and the grants -- asks this, so what is shown
+        is what the press launches.
+        """
+        return self.recorded_contained is not False or requires_containment(self.policy)
 
     @property
     def facts(self) -> Facts:
@@ -366,6 +591,12 @@ class ResumeForm:
         return not isinstance(self._facts.template, UnknownTeam)
 
     @property
+    def unknown_team(self) -> UnknownTeam | None:
+        """Why the team is the form's to choose, or None when it is recorded and here."""
+        recorded = self._facts.template
+        return recorded if isinstance(recorded, UnknownTeam) else None
+
+    @property
     def template(self) -> str | None:
         """
         The team the resume runs as: the recorded one, or the operator's choice
@@ -383,7 +614,19 @@ class ResumeForm:
             model=self.model,
             subagent_cap=self.subagent_cap,
             template_index=self.template_index,
+            effort=self.effort,
         )
+
+    @property
+    def cache_note(self) -> Notice | None:
+        """
+        The line under the effort combo when the resume asks for a level other
+        than the one the session last ran at: changing it can invalidate the
+        prompt cache, so the first turn may cost what an uncached one does.
+        """
+        if self.effort == self._facts.effort:
+            return None
+        return Notice(EFFORT_CACHE_NOTE)
 
     def refresh(self, *, checkout: str = launcher.OWN_CHECKOUT) -> Reading:
         """
@@ -395,7 +638,7 @@ class ResumeForm:
         """
         directory = launcher.launch_directory(_row(self._facts), "")
         if self.shown is None or self.shown.directory != directory:
-            self.shown = read(self._facts, checkout=checkout)
+            self.shown = read(self._facts, checkout=checkout, contained=self.recorded_contained)
         return self.shown
 
     def git_layout(self, directory: LaunchDirectory) -> launcher.GitLayout:
@@ -408,9 +651,10 @@ class ResumeForm:
     def hold(self, reading: Reading, gate: VersionGate) -> str | None:
         """
         Why a resume under ``reading`` is held, or None. The directory first,
-        under every rung, and then whether the rung may run contained, which is
-        ``launcher.resume_gate_hold``'s answer here as it is for a session picked
-        in New Task.
+        under every rung, and then whether the resume may run contained, which is
+        ``launcher.resume_gate_hold``'s answer here as it is for a session
+        picked in New Task, given the session file's record that a request
+        started it contained.
 
         The launcher's thin-premise hold is not here. It asks whether the task box
         is a whole brief, and a resumed session's premises are its conversation.
@@ -424,7 +668,60 @@ class ResumeForm:
                 pass
             case _:
                 assert_never(reading.directory)
-        return launcher.resume_gate_hold(self.policy, reading.refusal, gate)
+        return launcher.resume_gate_hold(
+            self.policy, reading.refusal, gate, contained=self.recorded_contained
+        )
+
+    @property
+    def kept_entries(self) -> tuple[grantfile.Entry, ...]:
+        """The grants kept from the launch, or none where nothing readable was kept."""
+        return self.kept.entries if isinstance(self.kept, grantfile.Kept) else ()
+
+    def shown_grants(self, reading: Reading) -> Review | None:
+        """
+        The kept grants as the screen shows them, each resolved for the
+        directory in ``reading``; or None where none are offered: nothing
+        readable was kept, the resume is not contained (``contained``: by its
+        record or its rung -- grants are offered by containment, never by rung,
+        as ``bus.offered_tools`` serves ``run_granted``), or the resume does not
+        start anywhere. Where none are offered nothing stays confirmed.
+        """
+        entries = self.kept_entries
+        if not entries or not self.contained or not _launches(reading.directory):
+            self._confirmed = None
+            return None
+        writable = launcher.session_writable(
+            launcher.resolved_directory(reading.directory),
+            self.git_layout(reading.directory),
+            home=str(Path.home()),
+            tmpdir=os.environ.get("TMPDIR"),
+        )
+        key = (entries, writable)
+        if key != self._grants_for:
+            self._grants_read = review_now(entries, writable)
+            self._grants_for = key
+        return self._grants_read
+
+    @property
+    def grants_confirmed(self) -> bool:
+        return self._confirmed is not None
+
+    def confirm_grants(self, shown: Review | None) -> None:
+        """
+        The operator confirms the review ``shown`` -- the one on screen -- or,
+        with None, takes the confirmation back.
+        """
+        self._confirmed = shown
+
+    def drop(self, index: int, dropped: bool) -> None:
+        """
+        Drop the kept grant at ``index`` from this resume, or keep it. Either
+        takes the confirmation back: what was confirmed was a different set.
+        """
+        changed = self.dropped | {index} if dropped else self.dropped - {index}
+        if changed != self.dropped:
+            self.dropped = changed
+            self._confirmed = None
 
     @property
     def failure_loaded(self) -> bool:
@@ -443,6 +740,9 @@ class ResumeForm:
         self._prefill = ""
         self.policy = Policy.STRICT
         self._reload = True
+        # A confirmation is of one resume: the next is confirmed in its own window.
+        self._confirmed = None
+        self.dropped = frozenset()
 
     def _load(self, draft: Draft) -> None:
         self.message = draft.message
@@ -450,6 +750,7 @@ class ResumeForm:
         self.model = draft.model
         self.subagent_cap = draft.subagent_cap
         self.template_index = draft.template_index
+        self.effort = draft.effort
         self._reload = True
 
     def _set_aside(self, incoming: Draft) -> None:
@@ -536,6 +837,7 @@ class ResumeForms:
         last_message: str | None,
         as_policy: Policy | None = None,
         task_is_label: bool = False,
+        effort: Effort | None = None,
     ) -> ResumeForm:
         """
         Show the form for a session, with the facts as the caller reads them now.
@@ -547,8 +849,9 @@ class ResumeForms:
 
         **The message box is filled with ``last_message``** when there is one. On a
         reopen for the same session, text the operator typed is kept, and a box
-        they never changed takes the new ``last_message``. Model, cap and a chosen
-        team are kept as they were left.
+        they never changed takes the new ``last_message``. Model, cap, effort and
+        a chosen team are kept as they were left; a new form's effort is the
+        session's own, ``effort``.
 
         The brief is the caller's when it names one, and otherwise the session's
         canonical directory if that exists; see ``_recovered_brief``.
@@ -565,6 +868,7 @@ class ResumeForms:
             brief=brief,
             last_message=last_message,
             task_is_label=task_is_label,
+            effort=effort,
         )
         # The message is held as it was sent, and a box is a text call: what it
         # cannot take is written out, and what is sent is what the box shows.
@@ -577,6 +881,7 @@ class ResumeForms:
                 policy=Policy.STRICT,
                 model=model or DEFAULT_MODEL,
                 subagent_cap=subagent_cap,
+                effort=effort,
             )
             self.forms[session_id] = form
         else:
@@ -587,9 +892,18 @@ class ResumeForms:
         form._prefill = prefill
         form.policy = Policy.STRICT if as_policy is None else as_policy
         form.brief = brief if brief is not None else _recovered_brief(facts)
-        # Each open reads the disk again, for the reason the launcher's does.
+        # Each open reads the disk again, for the reason the launcher's does --
+        # the containment the session file records with it.
+        form.recorded_contained = launcher.recorded_contained(session_id)
         form.shown = None
         form._git_layout_for = None
+        # And the kept grants with it: each open is a window of its own, and a
+        # grant is armed only by a confirmation given in the window it starts
+        # from.
+        form.kept = grantfile.read(session_id)
+        form.dropped = frozenset()
+        form._grants_for = None
+        form._confirmed = None
         self.showing = session_id
         self._open_requested = True
         return form
@@ -662,7 +976,13 @@ def press(
     to read from disk.
     """
     shown = form.shown
-    fresh = read(form.facts, checkout=checkout)
+    # The containment the session file records, read at this press as the
+    # directory is, and the one ``resume_spec`` is given below. A record that
+    # differs from what the form was drawn from holds, as a moved directory does.
+    recorded = launcher.recorded_contained(form.facts.session_id)
+    containment_moved = recorded != form.recorded_contained
+    form.recorded_contained = recorded
+    fresh = read(form.facts, checkout=checkout, contained=recorded)
     form.shown = fresh
     message = form.message.strip()
     if not message:
@@ -670,6 +990,8 @@ def press(
     held = form.hold(fresh, gate)
     if held is not None:
         return Hold(held)
+    if containment_moved:
+        return Hold(HOLD_CONTAINMENT_MOVED)
     if shown is None:
         return Hold(HOLD_UNREAD)
     if fresh != shown:
@@ -693,9 +1015,34 @@ def press(
         template=form.template,
         brief=form.brief,
         subagent_cap=form.subagent_cap,
+        # Read at this press, as the directory is: a requested session stays
+        # one, and may not request, however many times it is resumed.
+        from_request=launcher.recorded_from_request(facts.session_id),
+        # Read at this press, above, and not taken from ``facts.contained``,
+        # which was read when the form opened: no resume runs with less
+        # containment than the file says its request gave it.
+        contained=recorded,
+        effort=form.effort,
     )
     if isinstance(spec, launcher.ResumeHeld):
         return Hold(spec.reason)
+    # The kept grants, armed only from a confirmation, and only as this press
+    # resolves them: a confirmed review that now reads differently was a
+    # confirmation of something else. ``app._launch`` resolves them once more
+    # when the session starts.
+    confirmed = form._confirmed
+    entries = form.kept_entries
+    if confirmed is not None and entries and spec.containment is not None:
+        writable = launcher.launch_writable(spec.cwd)
+        now = review_now(entries, writable)
+        if now != confirmed:
+            # The next frame draws what this press found, unconfirmed.
+            form._grants_read, form._grants_for = now, (entries, writable)
+            form._confirmed = None
+            return Hold(HOLD_GRANTS_MOVED)
+        armed = armable(now, form.dropped)
+        if armed:
+            spec = dataclasses.replace(spec, grants=armed)
     return Launch(spec, message, form.draft())
 
 
@@ -809,9 +1156,11 @@ def gate_notice(
     """
     The one line under the dial and what is behind its question mark:
     ``launcher.gate_notice``, as a resume. A rung the directory is refused for
-    holds the resume, and the line and the reason both say held.
+    holds the resume, and the line and the reason both say held, and a resume
+    of a session its file says a request started contained is described as
+    contained under every rung (``launcher.gate_notice``'s ``contained``).
     """
-    needs = requires_containment(form.policy)
+    needs = form.contained
     launches = _launches(reading.directory)
     return launcher.gate_notice(
         form.policy,
@@ -821,9 +1170,83 @@ def gate_notice(
         gate=gate,
         layout=lambda: form.git_layout(reading.directory),
         subagent_cap=subagent_cap,
+        contained=form.recorded_contained,
         launches=launches,
         also=(_BRIEFING, *((_NO_THIN_HOLD,) if needs and launches else ())),
     )
+
+
+def kept_grant_notices(number: int, kept: KeptGrant) -> tuple[Notice, ...]:
+    """
+    One kept grant as the form shows it: New Task's resolved lines
+    (``launcher.grant_lines``) for one that resolves now, and for one refused
+    now the entry as kept and why. The entry and the reason, which can quote
+    it, are held as read from the file and are made drawable here.
+    """
+    if isinstance(kept.read, grant.Refused):
+        reason = drawable.text(kept.read.reason)
+        return (
+            Notice(f"{number}. {drawable.text(kept.line)}", Tone.QUIET),
+            Notice(f"    refused now, and not armable: {reason}", Tone.DANGER),
+        )
+    out: list[Notice] = []
+    loud = (launcher.PROFILE_LINE, launcher.BUILTIN_LINE)
+    for at, line in enumerate(launcher.grant_lines(kept.read)):
+        said = f"{number}. {line}" if at == 0 else f"    {line}"
+        out.append(Notice(said, Tone.WARN if line in loud else Tone.QUIET))
+    return tuple(out)
+
+
+def kept_notice(kept: grantfile.Found, shown: Review | None) -> Notice | None:
+    """
+    The one line the section says about the kept grants as a whole, or None
+    when each is listed and at least one can be armed, or nothing was kept.
+    """
+    match kept:
+        case grantfile.Absent():
+            return None
+        case grantfile.Unreadable(reason=reason):
+            return Notice(GRANTS_UNREADABLE.format(reason=drawable.text(reason)), Tone.DANGER)
+        case grantfile.Kept(entries=entries):
+            if not entries:
+                return None
+            if shown is None:
+                return Notice(f"{len(entries)} kept: {GRANTS_NOT_CONTAINED}", Tone.WARN)
+            if not armable(shown, frozenset()):
+                return Notice(GRANTS_NONE_ARMABLE, Tone.DANGER)
+            return None
+        case _:
+            assert_never(kept)
+
+
+def _grants_section(form: ResumeForm, reading: Reading) -> None:
+    """
+    The kept grants, under the gate that decides whether they are offered: each
+    resolved now, a drop box beside each one that can be armed, and the one
+    confirmation that arms what is left for this resume.
+    """
+    shown = form.shown_grants(reading)
+    said = kept_notice(form.kept, shown)
+    if shown is None and said is None:
+        return
+    widgets.dialog_caption()
+    imgui.text_disabled(GRANTS_KEPT_CAPTION)
+    if said is not None:
+        widgets.notice(said)
+    if shown is None:
+        return
+    for index, kept in enumerate(shown):
+        for line in kept_grant_notices(index + 1, kept):
+            widgets.notice(line)
+        if isinstance(kept.read, grant.Grant):
+            changed, dropped = imgui.checkbox(f"{GRANTS_DROP}##grant{index}", index in form.dropped)
+            if changed:
+                form.drop(index, dropped)
+    if not armable(shown, frozenset()):
+        return
+    changed, confirmed = imgui.checkbox(GRANTS_CONFIRM, form.grants_confirmed)
+    if changed:
+        form.confirm_grants(shown if confirmed else None)
 
 
 def _fact(label: str, value: str, explained: Help | None = None) -> None:
@@ -876,7 +1299,11 @@ def _facts_block(form: ResumeForm, reading: Reading, live: frozenset[str]) -> No
         imgui.same_line(_LABEL_COLUMN)
         imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)
         _, form.template_index = imgui.combo("##team", form.template_index, list(templates.names()))
-        widgets.help_mark("team", "this session's team", (_TEAM_UNKNOWN,))
+        recorded = form.unknown_team
+        reason = _TEAM_UNKNOWN if recorded is None else recorded.reason
+        widgets.help_mark("team", "this session's team", (reason,))
+        if recorded is not None and recorded.recorded is not None:
+            widgets.notice(widgets.Notice(drawable.text(reason), widgets.Tone.WARN))
     _fact("brief", form.brief or "none")
     _fact("last gate", _last_gate(facts))
     live_line = launcher.live_notice(_row(facts), live)
@@ -926,10 +1353,10 @@ def _gate_rows(
     changed, picked = imgui.combo("gate", rungs.index(form.policy), [p.value for p in rungs])
     if changed:
         form.policy = rungs[picked]
-    needs = requires_containment(form.policy)
-    if needs and _launches(reading.directory) and reading.refusal is None:
-        # Started from the draw and only under a rung that needs it, as on the
-        # launcher, so a resume under the ordinary gate spawns no subprocess.
+    if form.contained and _launches(reading.directory) and reading.refusal is None:
+        # Started from the draw and only for a resume that will be contained --
+        # by its rung or by its record -- so an uncontained resume spawns no
+        # subprocess, and a contained one's hold resolves.
         gate.poll()
         gate.request(prober=prober)
     widgets.dialog_caption()
@@ -1074,6 +1501,8 @@ def _modal(
     effective = subagent_cap if form.subagent_cap is None else form.subagent_cap
     widgets.dialog_group()
     _gate_rows(form, reading, gate, prober=prober, subagent_cap=effective)
+    # Under the gate it depends on: only a contained resume is offered grants.
+    _grants_section(form, reading)
 
     widgets.dialog_group()
     imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)
@@ -1083,6 +1512,11 @@ def _modal(
     changed, chosen = imgui.combo("model", options.index(form.model), options)
     if changed:
         form.model = options[chosen]
+    form.effort = launcher.effort_combo(form.effort, os.environ)
+    cache = form.cache_note
+    if cache is not None:
+        widgets.dialog_caption()
+        widgets.notice(cache)
 
     if effective is not None:
         imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)

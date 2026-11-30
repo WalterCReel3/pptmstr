@@ -25,9 +25,11 @@ from ..model import (
     ConcernId,
     NodeId,
     Provenance,
+    Task,
     TaskId,
     TaskRefusal,
     TaskState,
+    all_writers_scope,
     closing_result,
     is_closing_notice,
     is_withdrawal_notice,
@@ -1597,6 +1599,53 @@ def _held_live_text(holder: str | None) -> str:
     )
 
 
+# How many writers, and how many of each one's files, the outside-scope sentence
+# names before it says how many more there are.
+_OUTSIDE_LISTED = 10
+_OUTSIDE_TOUCHES_LISTED = 3
+
+
+def _outside_scope_text(prefixes: Sequence[str], outside: Sequence[Task]) -> str:
+    """
+    The unfinished writers a scoped gate does not wait on
+    (``board.graph.outside_scope``), with the files each names, or "" when there
+    are none or the gate is not scoped.
+
+    Said on every scoped declaration and its dry run because the gate compares
+    spellings: a writer that names the gate's tree relative to a worktree, or
+    through a path that is not under the launch directory, is not waited on, and
+    this list is where the declarer can see that it was left out.
+    """
+    if not prefixes or not outside:
+        return ""
+    shown = []
+    for task in outside[:_OUTSIDE_LISTED]:
+        files = ", ".join(_named(p) for p in task.touches[:_OUTSIDE_TOUCHES_LISTED])
+        extra = len(task.touches) - _OUTSIDE_TOUCHES_LISTED
+        if extra > 0:
+            files += f", and {extra} more"
+        shown.append(f"{_named(task.id)} ({files})")
+    more = len(outside) - _OUTSIDE_LISTED
+    listed = "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
+    return (
+        f"It does not wait on these unfinished writers, which have no touches under "
+        f"{' or '.join(_named(p) for p in prefixes)}: {listed}. If one of them writes "
+        f"in that tree under another spelling, the gate will not wait on it unless a "
+        f"declaration names it in depends_on or adds its spelling as another "
+        f"'{ALL_WRITERS}:<path prefix>'."
+    )
+
+
+def _gate_words(prefixes: Sequence[str]) -> str:
+    """
+    The writers a declaration's gate word names, as a refusal says them: every
+    one on the board, or every one under its prefixes (``model.all_writers_scope``).
+    """
+    if not prefixes:
+        return f"every writer on this board ({ALL_WRITERS!r})"
+    return f"every writer on this board under {' or '.join(prefixes)}"
+
+
 def _declare_refusal_text(
     refusal: TaskRefusal,
     held_off_fleet: str | None,
@@ -1630,6 +1679,7 @@ def _declare_refusal_text(
             return _duplicate_id_text(False, held_off_fleet)
         return _duplicate_id_text(on_my_board)
     why = _refusal_text(refusal)
+    _, prefixes = all_writers_scope(named)
     if len(cycle) > 1:
         first = _named(cycle[1])
         if cycle[1] in named:
@@ -1639,11 +1689,17 @@ def _declare_refusal_text(
             )
         else:
             why += (
-                f" It would wait on every writer on this board ({ALL_WRITERS!r}), and "
+                f" It would wait on {_gate_words(prefixes)}, and "
                 f"{first} is a writer that already waits on it, directly or through "
                 f"other tasks."
             )
-        if gated:
+        if gated and prefixes:
+            why += (
+                f" A task declared with '{ALL_WRITERS}:<path prefix>' waits on every "
+                f"unfinished task on its board with touches under that prefix, so such "
+                f"a task cannot wait on it, directly or through others."
+            )
+        elif gated:
             why += (
                 f" A task declared with {ALL_WRITERS!r} waits on every unfinished task "
                 f"with touches on its board, so a task with touches cannot wait on it, "

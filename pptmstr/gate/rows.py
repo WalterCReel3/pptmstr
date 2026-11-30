@@ -17,7 +17,9 @@ from typing import Any, assert_never
 
 from ..board.words import basis_label, incident_marker, property_label
 from ..channels.records import Charter
+from ..checkin import CheckInRefusal, check_in_read, check_in_said
 from ..commandtext import visible
+from ..effects import between_quotes
 from ..model import (
     Basis,
     Provenance,
@@ -30,8 +32,12 @@ from ..model import (
 from .tools import (
     _BUS_AMEND,
     _BUS_DECLARE,
+    _BUS_FORWARD_CONTRACT,
+    _BUS_PAUSE,
     _BUS_PEER,
     _BUS_POST,
+    _BUS_PUBLISH_CONTRACT,
+    _BUS_READ_CONTRACT,
     _BUS_WITHDRAW,
     _BUS_WITHDRAW_PEER,
     _reviewed_by_arguments,
@@ -96,6 +102,7 @@ def compose(
     mark: str = "",
     reaches: str | Sequence[str] | None = None,
     across: str | None = None,
+    sizes: Mapping[str, int | None] | None = None,
 ) -> Summary:
     """
     One line naming what the call would do. This is the queue row.
@@ -153,6 +160,14 @@ def compose(
     description taken stands on the row, with its spaces run together as the
     row runs them, whole, since the row is cut only past the head; None when
     ``reaches`` is a sentence saying why nobody is reached.
+
+    **A contract publish names its files, and says the size of each one
+    ``sizes`` holds**: the path as the call gives it, to its size in bytes, or
+    None where it could not be read. The sizes need the disk, so they can only
+    be measured where the call parks (``gate.park.contract_sizes``), and the
+    driver holds them on the call (``PendingApproval.measured``) so that the
+    store, composing this row again, gives the same ones and the driver's row
+    and the store's say the same thing. DETAIL lists every argument.
     """
 
     def standing(raw: object) -> str:
@@ -250,6 +265,45 @@ def compose(
         return reaching(
             f"{what}{on}", ", " + ("saying: " if reason else ""), reason or "giving no reason"
         )
+    if tool_name == _BUS_PUBLISH_CONTRACT:
+        # Bytes copied out of this tree to another team's lead: what leaves and
+        # how much of it is the subject, so it outlasts whom it reaches.
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        return reaching(
+            f"publish {_contract_name(tool_input)} to the lead on #{channel}",
+            ": ",
+            _files_said(tool_input.get("files"), sizes),
+        )
+    if tool_name == _BUS_FORWARD_CONTRACT:
+        # Where the version comes from leads; where it goes is whom it reaches.
+        source = str(tool_input.get("from_link") or "?").strip() or "?"
+        target = str(tool_input.get("to_link") or "?").strip() or "?"
+        version = " ".join(str(tool_input.get("version") or "?").split())
+        return reaching(
+            f"forward {_contract_name(tool_input)} v{version.lstrip('vV')} from #{source} "
+            f"to the lead on #{target}",
+            "",
+            "",
+        )
+    if tool_name == _BUS_PAUSE:
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        # The handler's own reading of a lift (``bus.pause_link``).
+        if tool_input.get("lift") in (True, "true"):
+            return reaching(f"lift the pause on the link with the lead on #{channel}", "", "")
+        return reaching(
+            f"pause the link with the lead on #{channel}",
+            f": {_pause_terms(tool_input)}; until ",
+            _pause_words(tool_input),
+        )
+    if tool_name == _BUS_READ_CONTRACT and _reviewed_by_arguments(tool_name, tool_input):
+        # Parked only for the files it writes, so where they land is the subject.
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        named = " ".join(str(tool_input.get("name") or "").split())
+        if not named:
+            return clip(f"list the contracts on #{channel}; into is ignored, nothing is copied")
+        raw_version = tool_input.get("version")
+        version = "latest" if raw_version is None else f"v{str(raw_version).strip().lstrip('vV')}"
+        return clip(f"copy {named} {version} from #{channel} into {tool_input.get('into')}")
     if _reviewed_by_arguments(tool_name, tool_input):
         # A decision the other link's lead reads. It parks only for that
         # reader, so the row leads with the channel and whom it reaches, then
@@ -344,6 +398,78 @@ def compose(
         return clip(tool_name)
     key = next(iter(tool_input))
     return clip(f"{tool_name} {key}={tool_input[key]!r}")
+
+
+def _contract_name(tool_input: Mapping[str, Any]) -> str:
+    """A contract call's ``name`` as its row says it, flattened, or "?"."""
+    return " ".join(str(tool_input.get("name") or "").split()) or "?"
+
+
+def _size_said(size: int) -> str:
+    """A byte count as a row says it: bytes below a KiB, else to a tenth."""
+    if size < 1024:
+        return f"{size} B"
+    scaled, unit = size / 1024, "KB"
+    for larger in ("MB", "GB"):
+        if scaled < 1024:
+            break
+        scaled, unit = scaled / 1024, larger
+    return f"{scaled:.1f} {unit}"
+
+
+def _files_said(files: object, sizes: Mapping[str, int | None] | None) -> str:
+    """
+    The files a publish names, each between quotes as the agent wrote it,
+    followed by its size where ``sizes`` holds one. A ``files`` the handler
+    refuses (not a list, or empty) is said to be refused.
+    """
+    if not isinstance(files, list) or not files:
+        return "names no list of files, which the bus refuses"
+    said = []
+    for given in files:
+        text = between_quotes(str(given))
+        if sizes is not None and isinstance(given, str) and given in sizes:
+            size = sizes[given]
+            text += " cannot be read" if size is None else f" {_size_said(size)}"
+        said.append(text)
+    return f"{len(files)} file(s) " + ", ".join(said)
+
+
+# What a pause's two parties are on its row, by the words the handler takes.
+_PAUSED = {"me": "this session waits", "peer": "the other lead's session waits"}
+_OWNER = {"me": "this lead", "peer": "the other lead", "operator": "the operator"}
+
+
+def _check_in_said(raw: object) -> str:
+    """
+    A pause's ``check_in`` read by the handler's rule (``checkin.check_in_read``)
+    and said as every surface says one. Whether it is in the future is the
+    handler's to say; this reads no clock, so a past one is still shown.
+    """
+    text = str(raw or "").strip()
+    read = check_in_read(text)
+    if read is CheckInRefusal.MISSING:
+        return "no check-in, which the bus refuses"
+    if isinstance(read, CheckInRefusal):
+        return f"check-in {between_quotes(text)}, which the bus refuses"
+    return f"check-in {check_in_said(read)}"
+
+
+def _pause_terms(tool_input: Mapping[str, Any]) -> str:
+    """Who waits, who says it is over, and when somebody looks again."""
+    paused = str(tool_input.get("paused") or "").strip().lower()
+    owner = str(tool_input.get("owner") or "").strip().lower()
+    waits = _PAUSED.get(paused, f"paused {between_quotes(paused)}, which the bus refuses")
+    owns = _OWNER.get(owner, f"owner {between_quotes(owner)}, which the bus refuses")
+    return f"{waits}, {owns} says when, {_check_in_said(tool_input.get('check_in'))}"
+
+
+def _pause_words(tool_input: Mapping[str, Any]) -> str:
+    """A pause's trigger and what it leaves behind, quoted as the agent's."""
+    trigger = str(tool_input.get("trigger") or "")
+    left = str(tool_input.get("left_behind") or "")
+    said = between_quotes(trigger) if trigger.strip() else "no trigger, which the bus refuses"
+    return said + (f", left behind {between_quotes(left)}" if left.strip() else "")
 
 
 def _row_provenance(tool_input: Mapping[str, Any]) -> str:

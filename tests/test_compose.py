@@ -16,6 +16,7 @@ import pytest
 
 from pptmstr.model import AgentState, NodeId
 from pptmstr.ui.compose import ComposeState, wants_send
+from tests.conftest import draw_through
 
 
 def test_ctrl_enter_sends() -> None:
@@ -220,7 +221,20 @@ def _composer_frames(
     def draw_conversation(*args: Any, **kwargs: Any) -> None:
         seen["handed"] = kwargs.get("log")
         seen["pane"] = (im.get_cursor_screen_pos().x, im.get_content_region_avail().x)
-        real_compose(*args, **kwargs)
+        composing.append(True)
+        try:
+            real_compose(*args, **kwargs)
+        finally:
+            composing.pop()
+
+    # Set while the composer draws: the Spy is every module's imgui, and the log's
+    # own lines are not the composer's.
+    composing: list[bool] = []
+
+    def note(text: str) -> None:
+        if composing:
+            seen.setdefault("lines", {})[text] = im.get_item_rect_max().x
+            seen.setdefault("starts", {})[text] = im.get_item_rect_min().x
 
     class Spy:
         def __getattr__(self, name: str) -> Any:
@@ -228,17 +242,15 @@ def _composer_frames(
 
         def text_disabled(self, text: str) -> None:
             im.text_disabled(text)
-            seen.setdefault("lines", {})[text] = im.get_item_rect_max().x
-            seen.setdefault("starts", {})[text] = im.get_item_rect_min().x
+            note(text)
 
         def text_colored(self, colour: Any, text: str) -> None:
             im.text_colored(colour, text)
-            seen.setdefault("lines", {})[text] = im.get_item_rect_max().x
-            seen.setdefault("starts", {})[text] = im.get_item_rect_min().x
+            note(text)
 
     monkeypatch.setattr(transcript_pane, "_handle_scroll", handle_scroll)
     monkeypatch.setattr(compose.widgets, "multiline_input", box)
-    monkeypatch.setattr(compose, "imgui", Spy())
+    draw_through(monkeypatch, Spy())
     monkeypatch.setattr(compose, "draw_conversation", draw_conversation)
     pane = app._panels(state)["SESSION"]
     name = f"SESSION##composer-{width}-{lines_drawn}-{typeset_on}-{closed}"
@@ -359,7 +371,7 @@ def test_each_button_still_does_its_one_thing(monkeypatch, pressed: str) -> None
     fake.get_cursor_screen_pos.return_value.x = 18.0
     fake.get_content_region_avail.return_value.x = 600.0
     fake.button.side_effect = lambda label: label == pressed
-    monkeypatch.setattr(compose, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "multiline_input", lambda label, text, *a, **k: (False, text))
     acts = {name: MagicMock() for name in ("send", "interrupt", "close")}
     state = ComposeState(replies={RAN_ROOT: "  go on  "})

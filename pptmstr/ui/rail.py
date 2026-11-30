@@ -38,6 +38,7 @@ file recorded and none of what the record's own fields default to: see ``_closed
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import assert_never
@@ -58,8 +59,18 @@ from ..model import (
     Snapshot,
     TranscriptPresence,
 )
+from ..pending import contracts_newer, forwards_behind
+from ..pendingtext import CHANGED_AFTER_CONFIRMATION
 from ..theme import DISCLOSURE_GLYPH, OBLIGATION_GLYPH, STATE_GLYPH, STATE_LABEL, P
-from . import decision_view, fleet_view, launcher, projects, session_menu, widgets
+from . import (
+    decision_view,
+    fleet_find,
+    fleet_view,
+    launcher,
+    projects,
+    session_menu,
+    widgets,
+)
 from .focus import FocusState, Scope, covers
 from .main_menu import chord_label
 from .widgets import (
@@ -70,6 +81,7 @@ from .widgets import (
     format_elapsed,
     one_line,
     phase_seed,
+    running_model,
     short_model,
 )
 
@@ -125,6 +137,8 @@ class RailState:
     # fit on screen; a card taller than the pane cannot be read past the fold.
     scroll_to_focus: bool = True
     expanded: set[str] = field(default_factory=set)
+    # The find row over the cards (``fleet_find``).
+    find: fleet_find.FleetFind = field(default_factory=fleet_find.FleetFind)
     _scrolled_to: NodeId | None = None
 
     def toggle(self, session: str) -> None:
@@ -235,7 +249,7 @@ def _stopped_on(owed: Sequence[Obligation]) -> list[Obligation]:
 # The kinds that are not a state their node is in: a record an agent filed, a
 # wake pptmstr held back from a lead that may be busy with anything else, or
 # what the operator is told about two teams -- a question left unanswered past
-# its age, mail held on a link that is not live.
+# its age, mail held on a link that is not live, a pause's check-in due.
 _ASKER_CARRIES_ON = frozenset(
     {
         ObligationKind.DECISION,
@@ -243,6 +257,7 @@ _ASKER_CARRIES_ON = frozenset(
         ObligationKind.WAKE_CHAIN,
         ObligationKind.PEER_QUESTION,
         ObligationKind.PEER_HELD,
+        ObligationKind.CHECK_IN,
     }
 )
 
@@ -277,14 +292,16 @@ def _density(rec: AgentRecord, owed: list[Obligation], *, unread: int = 0) -> st
 
 
 def channel_lines(
-    snap: Snapshot, rec: AgentRecord, index: PeerIndex | None = None
+    snap: Snapshot, rec: AgentRecord, index: PeerIndex | None = None, *, unrecorded: bool = False
 ) -> tuple[str, ...]:
     """
     One line per live link a root's session is in, by name: ``#name ↔ peer``,
-    how many peer messages on it wait for this lead, when any do, and whose
-    move it is on the link (``session_menu.whose_move_text``). Nothing for a sub-agent, and
-    nothing for a link that is closed: a closed link is one the operator took
-    out of view.
+    how many peer messages on it wait for this lead, when any do, its
+    contracts this lead has a version of to read or to forward
+    (``contract_marks``), and whose move it is on the link
+    (``session_menu.whose_move_text``). Nothing for a sub-agent, and nothing
+    for a link that is closed: a closed link is one the operator took out of
+    view.
 
     The name is the operator's and passed the plain-name rule, and it is still
     drawn through ``drawable.text``, as every text that reaches a draw call
@@ -293,12 +310,19 @@ def channel_lines(
 
     ``index`` is the frame's ``Snapshot.peer_index``, built here when none is
     given: a rail drawing every card builds it once and passes it to each.
+
+    ``unrecorded`` is whether this window writes no channel log: each line then
+    says, straight after the link's name and ahead of its peer, that the link
+    and its conversation last this run only (``session_menu.LINK_UNRECORDED``'s
+    words). The rail clips a line at its right end, and a peer's title is a
+    session's first prompt, of any length, so only a mark ahead of the peer is
+    one an ellipsis never takes before the peer, the counts and whose move.
     """
-    return tuple(line for _, line in channel_rows(snap, rec, index))
+    return tuple(line for _, line in channel_rows(snap, rec, index, unrecorded=unrecorded))
 
 
 def channel_rows(
-    snap: Snapshot, rec: AgentRecord, index: PeerIndex | None = None
+    snap: Snapshot, rec: AgentRecord, index: PeerIndex | None = None, *, unrecorded: bool = False
 ) -> tuple[tuple[Channel, str], ...]:
     """
     ``channel_lines``, each with the link it is the line of: what a click on
@@ -311,12 +335,49 @@ def channel_rows(
     out: list[tuple[Channel, str]] = []
     for link in session_menu.live_links(snap, me):
         peers = ", ".join(session_menu.peer_label(snap, p) for p in sorted(link.members - {me}))
-        line = f"#{drawable.text(link.name)} ↔ {peers}"
+        line = f"#{drawable.text(link.name)}"
+        if unrecorded:
+            line += f" · {session_menu.LINK_UNRECORDED.words}"
+        line += f" ↔ {peers}"
         waiting = peers_of.waiting.get((rec.node_id, link.id), 0)
         if waiting:
             line += f" · {waiting} unread"
+        line += "".join(f" · {said}" for said in contract_marks(snap, me, link.id))
         move = snap.whose_move(link, peers_of)
         out.append((link, f"{line} · {session_menu.whose_move_text(snap, move, me)}"))
+    return tuple(out)
+
+
+def contract_marks(snap: Snapshot, session_id: str, link_id: str) -> tuple[str, ...]:
+    """
+    What a card's line for one link says of its contracts
+    (``pending.contracts_newer``, ``pending.forwards_behind``): each contract
+    whose latest version this lead has not read, as ``name@vN new``, or with
+    ``pendingtext.CHANGED_AFTER_CONFIRMATION`` in place of "new" when it was
+    published after a confirmed one, which outranks everything else said of it;
+    and each forward of this lead's onto the link whose source has a later
+    version. Short, as the line is: DETAIL's thread says the rest.
+    """
+    out: list[str] = []
+    for newer in contracts_newer(snap, session_id, link_id):
+        note = newer.note
+        if note.changed_after_confirmation:
+            what = CHANGED_AFTER_CONFIRMATION
+        elif note.confirms:
+            where = " at origin" if note.first is not None else ""
+            what = f"confirmed{where}, same bytes as v{note.same_bytes_as}"
+        else:
+            what = "new"
+        out.append(f"{drawable.text(note.name)}@v{note.number} {what}")
+    for behind in forwards_behind(snap, session_id, link_id):
+        if behind.target != link_id:
+            continue
+        source = snap.channels.get(behind.source)
+        out.append(
+            f"{drawable.text(behind.name)} forwarded v{behind.forwarded} of "
+            f"#{drawable.text(source.name if source is not None else behind.source)}, "
+            f"which is at v{behind.latest}"
+        )
     return tuple(out)
 
 
@@ -408,7 +469,8 @@ def _health(rec: AgentRecord) -> None:
 # a parked call, then a dead session, then a turn that ended, then a decision its
 # asker may be working past, then a command, which stops nothing either and is
 # said again in words under the title (``commands_mark``), then a held wake,
-# then the two that tell the operator about two teams.
+# then the two that tell the operator about two teams, then a link's due
+# check-in.
 _BADGE_ORDER = (
     ObligationKind.APPROVAL,
     ObligationKind.FAILURE,
@@ -418,6 +480,7 @@ _BADGE_ORDER = (
     ObligationKind.WAKE_CHAIN,
     ObligationKind.PEER_QUESTION,
     ObligationKind.PEER_HELD,
+    ObligationKind.CHECK_IN,
 )
 
 
@@ -437,6 +500,8 @@ def _badges(owed: Sequence[Obligation]) -> tuple[tuple[ObligationKind, int], ...
 # Between two badges on one card, and between the last badge and the title.
 _BADGE_GAP = 3.0
 _BADGE_PAD = 5.0
+# A badge's kind and its box: x0, y0, x1, y1 in screen pixels.
+_BadgeSpan = tuple[ObligationKind, float, float, float, float]
 
 
 def _badge_row(
@@ -455,18 +520,30 @@ def _draw_badges(
     x: float,
     y: float,
     line_h: float,
-) -> None:
-    """``badges`` left to right from ``x`` on the card line at ``y``."""
+) -> tuple[_BadgeSpan, ...]:
+    """
+    ``badges`` left to right from ``x`` on the card line at ``y``. Returns where
+    each landed, which is where a click on it is taken (``_badge_at``).
+    """
+    spans: list[_BadgeSpan] = []
     for (kind, text), badge_w in zip(badges, widths, strict=True):
-        draw.add_rect_filled(
-            imgui.ImVec2(x, y - 1.0),
-            imgui.ImVec2(x + badge_w, y + line_h - 3.0),
-            P.obligation(kind).u32,
-            2.0,
-        )
+        lo, hi = imgui.ImVec2(x, y - 1.0), imgui.ImVec2(x + badge_w, y + line_h - 3.0)
+        draw.add_rect_filled(lo, hi, P.obligation(kind).u32, 2.0)
+        spans.append((kind, lo.x, lo.y, hi.x, hi.y))
         imgui.set_cursor_screen_pos(imgui.ImVec2(x + _BADGE_PAD, y))
         imgui.text_colored(P.bg.vec4, text)
         x += badge_w + _BADGE_GAP
+    return tuple(spans)
+
+
+def _badge_at(spans: Sequence[_BadgeSpan], x: float, y: float) -> ObligationKind | None:
+    """
+    The kind of the badge at ``(x, y)``, and None between badges and off them.
+
+    Unpadded, unlike the disclosure (``_HIT_PAD``): badges sit ``_BADGE_GAP``
+    apart, and a pad would make the gap between two kinds answer for both.
+    """
+    return next((kind for kind, x0, y0, x1, y1 in spans if x0 <= x <= x1 and y0 <= y <= y1), None)
 
 
 def _badge_text(kind: ObligationKind, count: int) -> str:
@@ -663,6 +740,9 @@ class _Box:
     # The card's channel lines with their links (``channel_rows``), drawn
     # last, at its foot.
     links: tuple[tuple[Channel, str], ...] = ()
+    # Why an ended sub-agent is drawn (``fleet_view.Folded.kept_line``), on the
+    # line above the channel lines.
+    kept: str | None = None
 
 
 def draw(
@@ -676,6 +756,9 @@ def draw(
     now_wall: float | None = None,
     new_task: Callable[[], None] | None = None,
     link_opened: Callable[[], None] | None = None,
+    obligation_opened: Callable[[], None] | None = None,
+    task_opened: Callable[[str, str], None] | None = None,
+    links_unrecorded: bool = False,
 ) -> None:
     """
     Build the rail from one snapshot. Never reads the store.
@@ -698,6 +781,20 @@ def draw(
     ``link_opened`` is called after a click on a card's channel line has pointed
     the cursor at that link, so the shell can bring the pane that draws its
     thread in front. None does nothing more than the pointing.
+
+    ``obligation_opened`` is called after a click on a card's badge has pointed
+    the cursor at the oldest obligation of that badge's kind (``_tail``), so the
+    shell can bring DETAIL in front. None does nothing more than the pointing.
+
+    Over the cards, the find row (``fleet_find``), which ``/`` opens. Choosing
+    one of its hits points the cursor as a click on that hit's card does;
+    ``task_opened`` is then called with the session and task id of a task hit,
+    so the shell can open that board row. None does nothing more than the
+    pointing.
+
+    ``links_unrecorded`` is whether this window writes no channel log, so every
+    link on a card is this run's alone; each channel line says so
+    (``channel_rows``).
     """
     # Before the empty-rail return, not after: an empty snapshot is the one case
     # where every id in the set is stale.
@@ -714,6 +811,18 @@ def draw(
             imgui.spacing()
             new_task_line(new_task)
         return
+
+    fleet_find.handle_key(state.find, imgui)
+    fleet_find.draw(
+        snap,
+        focus,
+        state.find,
+        now,
+        now_wall if now_wall is not None else time.time(),
+        state.expanded,
+        task_opened,
+        imgui,
+    )
 
     owed_by_session = _by_session(snap)
     # Every card's channel lines read this one, built for this frame alone.
@@ -736,7 +845,9 @@ def draw(
                 hide_ended=hide_ended,
                 now_wall=now_wall,
                 link_opened=link_opened,
+                obligation_opened=obligation_opened,
                 peers=peers,
+                links_unrecorded=links_unrecorded,
             )
     if new_task is not None:
         imgui.spacing()
@@ -820,7 +931,9 @@ def _group(
     hide_ended: bool = False,
     now_wall: float | None = None,
     link_opened: Callable[[], None] | None = None,
+    obligation_opened: Callable[[], None] | None = None,
     peers: PeerIndex | None = None,
+    links_unrecorded: bool = False,
 ) -> None:
     """
     One session: the root's card, and -- when open -- a card per sub-agent under it.
@@ -857,7 +970,8 @@ def _group(
     (``_lit``), as it does for every member while the group is collapsed. Nothing
     here moves the cursor.
     """
-    shown = set(fleet_view.fold(snap, rec.node_id, cursor, hide_ended).drawn)
+    folded = fleet_view.fold(snap, rec.node_id, cursor, hide_ended)
+    shown = set(folded.drawn)
     subs = [sub for sub in snap.subagents_of(rec.node_id) if sub.node_id in shown]
     # A session with nothing to draw in it cannot be open, whatever the set says.
     # The set is left alone: a session whose members were all hidden opens again
@@ -899,7 +1013,9 @@ def _group(
         menu=menu,
         now_wall=now_wall,
         link_opened=link_opened,
+        obligation_opened=obligation_opened,
         peers=peers,
+        links_unrecorded=links_unrecorded,
     )
     if not expanded:
         return
@@ -921,7 +1037,9 @@ def _group(
             indent=_GROUP_INDENT,
             menu=menu,
             link_opened=link_opened,
+            obligation_opened=obligation_opened,
             peers=peers,
+            kept=folded.kept_line(sub.node_id),
         )
     _bracket(left, root_bottom, bottom)
 
@@ -975,10 +1093,18 @@ def _card(
     menu: session_menu.Wiring | None = None,
     now_wall: float | None = None,
     link_opened: Callable[[], None] | None = None,
+    obligation_opened: Callable[[], None] | None = None,
     peers: PeerIndex | None = None,
+    links_unrecorded: bool = False,
+    kept: str | None = None,
 ) -> float:
     """
     One agent, root or sub-agent, drawn the same way. Returns its bottom edge.
+
+    ``kept`` is why an ended sub-agent is drawn with "hide ended" on
+    (``fleet_view.Folded.kept_line``), drawn as one more line at its foot above
+    any channel lines: the setting hides ended sub-agents, so one it does not
+    hide says what holds it.
 
     A closed card -- a root recalled from its session file -- is the one-line
     height with ``_closed``'s line where the state and the spend would be.
@@ -1002,11 +1128,11 @@ def _card(
     density = _density(rec, owed, unread=unread)
     # Under the density's own lines, one each: a card's height is still fixed by
     # what it holds, and a link is something it holds.
-    links = channel_rows(snap, rec, peers)
+    links = channel_rows(snap, rec, peers, unrecorded=links_unrecorded)
 
     draw = imgui.get_window_draw_list()
     line_h = imgui.get_text_line_height_with_spacing()
-    height = line_h * (_LINES[density] + len(links)) + _PAD * 2
+    height = line_h * (_LINES[density] + len(links) + (kept is not None)) + _PAD * 2
 
     outer = imgui.get_cursor_screen_pos()
     width = max(imgui.get_content_region_avail().x - indent, 40.0)
@@ -1025,10 +1151,11 @@ def _card(
     # this card is hoverable again and the second menu opens in one gesture.
     asked = hovered and imgui.is_mouse_released(imgui.MouseButton_.right)
     marker: tuple[float, float, float, float] | None = None
+    spans: tuple[_BadgeSpan, ...] = ()
 
     lo = imgui.ImVec2(origin.x, origin.y)
     hi = imgui.ImVec2(origin.x + width, origin.y + height)
-    box = _Box(origin=origin, outer_x=outer.x, right=hi.x, height=height, links=links)
+    box = _Box(origin=origin, outer_x=outer.x, right=hi.x, height=height, links=links, kept=kept)
 
     # Focus is an outline and an edge bar, never a fill.
     #
@@ -1100,7 +1227,7 @@ def _card(
             imgui.set_cursor_screen_pos(imgui.ImVec2(hi.x - _PAD - owes_w - fact_w, y + 2.0))
             imgui.text_colored((P.warn if warns else P.text_dim).vec4, fact)
             _normal()
-            _draw_badges(draw, badges, widths, hi.x - _PAD - badges_w, y, line_h)
+            spans = _draw_badges(draw, badges, widths, hi.x - _PAD - badges_w, y, line_h)
         else:
             # One line, and no model on it: the two slots an ended card has left are
             # what it became and what it cost. A model that no longer runs anything is
@@ -1134,6 +1261,7 @@ def _card(
             rec,
             box,
             marker,
+            spans,
             scope=scope,
             hovered=hovered,
             clicked=clicked,
@@ -1141,6 +1269,7 @@ def _card(
             asked=asked,
             focused=focused,
             link_opened=link_opened,
+            obligation_opened=obligation_opened,
         )
 
     badges, widths, badges_w = _badge_row(owed)
@@ -1151,7 +1280,7 @@ def _card(
     imgui.text_colored(P.text_strong.vec4, ellipsis(session_menu.card_title(rec), title_room))
 
     if badges:
-        _draw_badges(draw, badges, widths, hi.x - _PAD - badges_w, y, line_h)
+        spans = _draw_badges(draw, badges, widths, hi.x - _PAD - badges_w, y, line_h)
     else:
         elapsed = format_elapsed(
             (rec.ended_at if rec.ended_at is not None else now) - rec.started_at
@@ -1167,8 +1296,9 @@ def _card(
     spend = card_spend(rec)
     # Every card's own model, not its session's. A role can override it and
     # ``Role.model`` rides on ``AgentSpawned``, so on a sub-agent this is the slot
-    # that says which -- and the record used to lie about it.
-    model = short_model(rec.model).replace("claude-", "")
+    # that says which. It is the id the CLI reported once there is one, as the
+    # health pane shows it (``widgets.running_model``).
+    model = short_model(running_model(rec)).replace("claude-", "")
 
     if density == "active":
         # One line for everything it is doing: health, state, topic, spend -- and, on
@@ -1182,6 +1312,11 @@ def _card(
         marker = _draw_subs(signal)
         _draw_commands(commands_waiting(owed))
         _draw_unread(unread)
+        # A connector down is the session's and not its state (connectors R5).
+        down = fleet_view.connector_marker(rec)
+        if down is not None:
+            imgui.same_line()
+            imgui.text_colored(P.warn.vec4, down)
         imgui.same_line()
         spend_w = imgui.calc_text_size(spend).x
         model_w = imgui.calc_text_size(model).x + 6.0 if is_sub else 0.0
@@ -1202,6 +1337,7 @@ def _card(
             rec,
             box,
             marker,
+            spans,
             scope=scope,
             hovered=hovered,
             clicked=clicked,
@@ -1209,6 +1345,7 @@ def _card(
             asked=asked,
             focused=focused,
             link_opened=link_opened,
+            obligation_opened=obligation_opened,
         )
 
     y += line_h
@@ -1218,6 +1355,11 @@ def _card(
     marker = _draw_subs(signal)
     _draw_commands(commands_waiting(owed))
     _draw_unread(unread)
+    # A connector down is the session's and not its state (connectors R5).
+    down = fleet_view.connector_marker(rec)
+    if down is not None:
+        imgui.same_line()
+        imgui.text_colored(P.warn.vec4, down)
     imgui.same_line()
     avail = width - (_PAD * 2 + 8.0) - (imgui.get_cursor_screen_pos().x - inner_x)
     imgui.text_colored(topic_colour.vec4, ellipsis(rec.topic, avail))
@@ -1242,6 +1384,7 @@ def _card(
         rec,
         box,
         marker,
+        spans,
         scope=scope,
         hovered=hovered,
         clicked=clicked,
@@ -1249,6 +1392,7 @@ def _card(
         asked=asked,
         focused=focused,
         link_opened=link_opened,
+        obligation_opened=obligation_opened,
     )
 
 
@@ -1259,6 +1403,7 @@ def _tail(
     rec: AgentRecord,
     box: _Box,
     marker: tuple[float, float, float, float] | None,
+    badges: Sequence[_BadgeSpan] = (),
     *,
     scope: Scope,
     hovered: bool,
@@ -1267,31 +1412,48 @@ def _tail(
     asked: bool = False,
     focused: bool = False,
     link_opened: Callable[[], None] | None = None,
+    obligation_opened: Callable[[], None] | None = None,
 ) -> float:
     """
     What every density class does once it has drawn its own reading: resolve the
     frame's click, draw the card's menu if it is open, close the card out, and
     report where it ended.
 
-    Three targets share this card's one ``invisible_button`` -- the disclosure,
-    each channel line, and everything else -- so the click is resolved in one
-    place and they are mutually exclusive. A disclosure that also selected is one
-    gesture doing two things, and the one it does second is the one nobody asked
-    for.
+    Four targets share this card's one ``invisible_button`` -- the disclosure,
+    each badge, each channel line, and everything else -- so the click is
+    resolved in one place and they are mutually exclusive. A disclosure that also
+    selected is one gesture doing two things, and the one it does second is the
+    one nobody asked for.
 
-    Only the disclosure and the channel lines need this. A sub-agent's card is a
+    **A badge selects what it announces**: the oldest obligation of its kind
+    under the card's scope (``FocusState.to_kind``), which is what its count
+    counts. The card body selects the oldest of any kind, and a badge that did
+    the same would put a parked call under the cursor of an operator who clicked
+    the decision badge beside it. ``obligation_opened`` is then called so the
+    shell can bring DETAIL in front, where FOCUS acts on it.
+
+    Only the disclosure, the badges and the channel lines need this. A sub-agent's card is a
     sibling in the group with a button of its own, so ImGui routes its clicks and
     nothing here has to know it exists.
     """
+    _draw_kept(box)
     _draw_links(box)
     on_marker = hovered and _on_marker(marker)
-    on_link = _link_at(box, imgui.get_mouse_pos().y) if hovered and not on_marker else None
-    if on_marker or on_link is not None:
+    mouse = imgui.get_mouse_pos()
+    on_badge = _badge_at(badges, mouse.x, mouse.y) if hovered and not on_marker else None
+    on_link = _link_at(box, mouse.y) if hovered and not on_marker and on_badge is None else None
+    if on_marker or on_badge is not None or on_link is not None:
         imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
 
     if clicked:
         if on_marker:
             state.toggle(rec.node_id[0])
+        elif on_badge is not None:
+            # A badge drawn from this frame's snapshot always finds its kind;
+            # should it not, the cursor stays and nothing is brought forward.
+            if focus.to_kind(snap, rec.node_id, on_badge, scope=scope):
+                if obligation_opened is not None:
+                    obligation_opened()
         elif on_link is not None:
             # A channel line is the link's and not the card's: its thread, in
             # DETAIL, read from this card.
@@ -1321,6 +1483,23 @@ def _tail(
     _end(box.outer_x, box.origin.y, box.height)
     imgui.pop_id()
     return box.origin.y + box.height
+
+
+def _draw_kept(box: _Box) -> None:
+    """
+    The card's kept line, in the small face and dim as a channel line is: it is
+    a standing fact about the card, and what it names is acted on elsewhere.
+    """
+    if box.kept is None:
+        return
+    line_h = imgui.get_text_line_height_with_spacing()
+    x = box.origin.x + _PAD + 4.0
+    _small()
+    imgui.set_cursor_screen_pos(imgui.ImVec2(x, _links_top(box, line_h) - line_h + 2.0))
+    imgui.text_colored(
+        P.text_dim.vec4, ellipsis(drawable.text(box.kept), max(box.right - _PAD - x, 20.0))
+    )
+    _normal()
 
 
 def _draw_links(box: _Box) -> None:

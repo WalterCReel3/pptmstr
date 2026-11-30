@@ -10,14 +10,18 @@ anything; ``tests/conftest.py`` takes whatever was installed away before each te
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
+import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pptmstr import links
 from pptmstr.log import LOG
+from pptmstr.model import LaunchSpec, NewWorktree, RequestedWorktree
 from pptmstr.ui import typeset
 from pptmstr.ui.typeset import Kind, Part, gate, themes, views
 from tests.test_typeset_views import _inks
@@ -343,3 +347,310 @@ def test_no_tooltip_where_nothing_is_refused_or_the_policy_is_not_the_apps(
     _hover_the_link(seam, draw, lambda: _only_view(cache, "k"))
     assert _only_view(cache, "k").hovered_link is not None
     assert tooltips == []
+
+
+# -- New Task's links reach the store at the new session's announce -------------------
+#
+# planning/2026-11-20-a-session-can-start-linked.md, R4 and R5. These are links in
+# the channel sense, between two leads, and not the markdown links above; they share
+# the file because the task that built them was given it.
+
+
+_PEER_TASKS = ("the api lead", "the web lead")
+
+
+def _says_once_started() -> Callable[[Any], list[object]]:
+    """
+    The run of each session the test launches: nothing for a peer (by its
+    task), and for any other a task declared on its first line, which stands
+    for the first tool call the session makes.
+    """
+
+    def says(session: Any) -> list[object]:
+        from pptmstr.intents import TaskDeclared
+        from pptmstr.model import Task
+
+        if session.task in _PEER_TASKS:
+            return []
+        task = Task(id="t-first", title="first act", declared_at=time.monotonic())
+        return [TaskDeclared(task, session.node_id)]
+
+    return says
+
+
+def _launch(process: Any, *links: Any, task: str = "coordinate the leads") -> object:
+    """``app._launch`` of a new session with ``links``, run to its outcome."""
+    from tests.test_app import _nothing
+
+    before = len(process.state.launches)
+    spec = LaunchSpec(task=task, model="claude-sonnet-5", cwd="/tmp", links=links)
+    process.app._launch(process.state, spec)
+    outcome = process.state.launches[before].future.result(timeout=5.0)
+    process.bridge.submit(_nothing()).result(timeout=5.0)
+    return outcome
+
+
+def _a_running_peer(process: Any, peers: set[str]) -> str:
+    _launch(process, task="the api lead")
+    process.frame()
+    [peer] = [node[0] for node in process.sessions]
+    peers.add(peer)
+    return peer
+
+
+def _positions(applied: list[object], session_id: str) -> tuple[int, list[int], int]:
+    from pptmstr.intents import AgentSpawned, ChannelLinked, TaskDeclared
+
+    spawned = next(
+        n
+        for n, i in enumerate(applied)
+        if isinstance(i, AgentSpawned) and i.node_id == (session_id, None)
+    )
+    linked = [
+        n for n, i in enumerate(applied) if isinstance(i, ChannelLinked) and session_id in i.members
+    ]
+    first = next(n for n, i in enumerate(applied) if isinstance(i, TaskDeclared))
+    return spawned, linked, first
+
+
+def test_a_launchs_links_are_queued_after_its_announce_and_before_its_run_acts(
+    tmp_path: Path,
+) -> None:
+    """
+    The property's second half: the ``ChannelLinked`` of each row is on the
+    bridge queue behind the session's ``AgentSpawned`` and ahead of anything its
+    run emits, though the run emits on its first line -- so the link is in the
+    store before any tool call of the session's reaches it. Applied, both links
+    are live with the new session as a member, in row order.
+    """
+    from pptmstr.app import LaunchStarted
+    from pptmstr.model import LinkAsked
+    from tests.test_app import _Process
+
+    peers: set[str] = set()
+    with _Process(tmp_path, _says_once_started()) as process:
+        peer = _a_running_peer(process, peers)
+        outcome = _launch(
+            process, LinkAsked(peer, "api", "the api contract"), LinkAsked(peer, "api-2", "")
+        )
+        process.frame()
+        [started] = [node[0] for node in process.sessions if node[0] != peer]
+        applied = list(process.applied)
+        snap = process.state.store.snapshot()
+
+    assert isinstance(outcome, LaunchStarted)
+    spawned, linked, first = _positions(applied, started)
+    assert len(linked) == 2 and spawned < linked[0] < linked[1] < first
+    assert [applied[n].name for n in linked] == ["api", "api-2"]  # type: ignore[attr-defined]
+    live = {c.name: c for c in snap.channels_of(started) if c.live}
+    assert set(live) == {"api", "api-2"}
+    assert live["api"].members == frozenset({started, peer})
+    assert live["api"].charter == "the api contract"
+    assert process.state.launch_links == {}
+    assert process.state.not_done == []
+
+
+def test_a_launch_held_behind_a_run_still_ending_links_at_its_late_announce(
+    tmp_path: Path,
+) -> None:
+    """
+    A session the pool holds is announced later, from ``on_announced``; its
+    links ride there too, behind its ``AgentSpawned`` and ahead of its run.
+    """
+    import asyncio
+
+    from pptmstr.model import LinkAsked
+    from tests.test_app import _nothing, _Process
+
+    peers: set[str] = set()
+    with _Process(tmp_path, _says_once_started()) as process:
+        peer = _a_running_peer(process, peers)
+        held: list[Any] = []
+        taking = process.state.pool.submit
+
+        def hold(session: Any) -> bool:
+            held.append(session)
+            return True
+
+        process.state.pool.submit = hold  # type: ignore[method-assign]
+        _launch(process, LinkAsked(peer, "api", ""))
+        process.frame()
+        [session] = held
+        assert not any(
+            getattr(i, "channel_id", None) and session.session_id in i.members  # type: ignore[attr-defined]
+            for i in process.applied
+        ), "a link was queued before its session was announced"
+
+        async def admit() -> None:
+            process.state.pool.submit = taking  # type: ignore[method-assign]
+            taking(session)
+            await asyncio.sleep(0)
+
+        process.bridge.submit(admit()).result(timeout=5.0)
+        process.bridge.submit(_nothing()).result(timeout=5.0)
+        process.frame()
+        applied = list(process.applied)
+        snap = process.state.store.snapshot()
+
+    spawned, linked, first = _positions(applied, session.session_id)
+    assert len(linked) == 1 and spawned < linked[0] < first
+    assert [c.name for c in snap.channels_of(session.session_id) if c.live] == ["api"]
+
+
+def test_a_link_whose_peer_ended_before_the_announce_is_said_and_the_session_runs_unlinked(
+    tmp_path: Path,
+) -> None:
+    """
+    R5: the peer ends between the press and the announce. The store refuses
+    that row, the session runs, and the refusal names both sessions -- the
+    operator pressed New Task, not Link leads. Another row still links.
+    """
+    from pptmstr.intents import AgentFinished
+    from pptmstr.model import AgentState, LinkAsked
+    from pptmstr.ui import session_menu
+    from tests.test_app import _Process
+
+    peers: set[str] = set()
+    with _Process(tmp_path, _says_once_started()) as process:
+        gone = _a_running_peer(process, peers)
+        _launch(process, task="the web lead")
+        process.frame()
+        [stays] = [node[0] for node in process.sessions if node[0] not in peers]
+        peers.add(stays)
+        process.bridge.emit(AgentFinished((gone, None), AgentState.DONE, time.monotonic()))
+        process.frame()
+
+        _launch(process, LinkAsked(gone, "api", ""), LinkAsked(stays, "web", ""))
+        process.frame()
+        [started] = [node[0] for node in process.sessions if node[0] not in peers]
+        snap = process.state.store.snapshot()
+        said = list(process.state.not_done)
+
+    rec = snap.get((started, None))
+    assert rec is not None and not rec.state.is_final
+    assert [c.name for c in snap.channels_of(started) if c.live] == ["web"]
+    assert said == [
+        f"#api: {session_menu.peer_label(snap, started)} was started but not linked to"
+        f" {session_menu.peer_label(snap, gone)}: a member is not a running session"
+    ]
+    assert "coordinate the leads" in said[0] and "the api lead" in said[0]
+
+
+def test_a_launch_the_shell_refuses_a_link_for_starts_nothing(tmp_path: Path) -> None:
+    """
+    New Task checks the shell's refusals before the press; one that holds at
+    the launch all the same returns before the pool has the session, so nothing
+    runs unlinked that the operator was not told of, and the draft goes back.
+    """
+    from pptmstr.app import LaunchRefused
+    from pptmstr.model import LinkAsked
+    from tests.test_app import _Process
+
+    peers: set[str] = set()
+    with _Process(tmp_path, _says_once_started()) as process:
+        peer = _a_running_peer(process, peers)
+        process.state.channels_unlisted = "permission denied"
+        outcome = _launch(process, LinkAsked(peer, "api", ""))
+        process.frame()
+        sessions = set(process.sessions)
+
+    assert isinstance(outcome, LaunchRefused)
+    assert "could not be listed" in outcome.reason and "#api" in outcome.reason
+    assert sessions == {(peer, None)}
+
+
+def test_a_launch_with_no_links_queues_none(tmp_path: Path) -> None:
+    from pptmstr.intents import ChannelLinked
+    from tests.test_app import _Process
+
+    with _Process(tmp_path, _says_once_started()) as process:
+        _launch(process)
+        process.frame()
+        applied = list(process.applied)
+
+    assert not any(isinstance(i, ChannelLinked) for i in applied)
+
+
+def test_a_requested_session_is_linked_to_its_author_at_its_announce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``request_session``'s default link (S13), through the window: the author's
+    own ``measure_request`` -- wired by ``_start_launch`` with the author's id
+    -- checks it at park against the window's store, the release resolves it
+    again, and the session the request starts is announced linked to its author
+    under the name pptmstr gave, as New Task's links are.
+    """
+    from pptmstr import launchrequest, worktree
+    from pptmstr.gate.policy import Policy
+    from pptmstr.model import RequestHeld
+    from pptmstr.ui import launcher
+    from tests.test_app import _nothing, _Process
+    from tests.test_launch_requests import ASKED_ARGS, PLAN
+
+    monkeypatch.setattr(
+        launcher,
+        "read_checkout",
+        lambda directory: launcher.CheckoutRead(directory, worktree.NotARepository()),
+    )
+    monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
+    monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
+    monkeypatch.setattr(launcher, "make_worktree", lambda plan: None)
+    peers: set[str] = set()
+    with _Process(tmp_path, _says_once_started()) as process:
+        author = _a_running_peer(process, peers)
+        measure = process.sessions[(author, None)].measure_request
+        assert measure is not None
+        state: Any = process.state
+        request_id = f"{author[:8]}-toolu_01"
+        node = (author, None)
+        parked = process.bridge.submit(measure(request_id, "/repo", ASKED_ARGS, node)).result(
+            timeout=5.0
+        )
+        unknown = process.bridge.submit(
+            measure(f"{request_id}x", "/repo", {**ASKED_ARGS, "links": ["nope"]}, node)
+        ).result(timeout=5.0)
+        links = launchrequest.resolve_links(
+            None,
+            snap=state.store.snapshot(),
+            requester=author,
+            request_id=request_id,
+            branch="feat-x",
+            written=(),
+        )
+        assert isinstance(links, tuple)
+        request = launchrequest.Request(
+            id=request_id,
+            requester=launchrequest.Requester((author, None), Policy.STRICT, False, "/repo"),
+            asked=launchrequest.Asked(branch="feat-x", task="Build X.\nMore.", reason="r"),
+            approval=launchrequest.ByOperator(seen_at=1.0, edited=False),
+            asked_args=dict(ASKED_ARGS),
+            at=2.0,
+            links=links,
+        )
+        # The handler's order: the shell's plan, recorded on the request, then
+        # the launch that makes it.
+        plan = process.sessions[(author, None)].plan_requested
+        assert plan is not None
+        planned = plan(request_id, "/repo", "feat-x")
+        assert isinstance(planned, launchrequest.Planned)
+        request = dataclasses.replace(request, planned=planned)
+        outcome = process.bridge.submit(process.app._launch_from_request(state, request)).result(
+            timeout=5.0
+        )
+        process.bridge.submit(_nothing()).result(timeout=5.0)
+        process.frame()
+        snap = state.store.snapshot()
+
+    # The worktree placed, carrying the rung measured against the live author.
+    assert isinstance(parked, RequestedWorktree)
+    assert (
+        NewWorktree(**{f.name: getattr(parked, f.name) for f in dataclasses.fields(PLAN)}) == PLAN
+    )
+    # Only a measure wired with the author's id can tell its links apart.
+    assert isinstance(unknown, RequestHeld) and "no live link named #nope" in unknown.reason
+    assert isinstance(outcome, launchrequest.Launched)
+    live = [c for c in snap.channels_of(outcome.session_id) if c.live]
+    assert [c.name for c in live] == [launchrequest.link_name("feat-x", request_id, 0)]
+    assert live[0].members == frozenset({outcome.session_id, author})
+    assert live[0].charter == ""

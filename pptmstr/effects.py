@@ -38,12 +38,19 @@ from __future__ import annotations
 import enum
 import re
 from dataclasses import dataclass
-from pathlib import PurePath
 
 from . import drawable
 from .board.digest import Digest
 from .board.rows import BoardConcern, BoardTask
-from .channels.records import Channel, CitedQuestion, PeerIdentity, PeerRefusal, PeerWithdrawRefusal
+from .channels.records import (
+    Channel,
+    ChannelId,
+    CitedQuestion,
+    Pause,
+    PeerIdentity,
+    PeerRefusal,
+    PeerWithdrawRefusal,
+)
 from .command import Command, CommandId, RequestRefusal
 from .model import (
     ClaimRefusal,
@@ -53,11 +60,14 @@ from .model import (
     Decision,
     DecisionRefusal,
     DetachRefusal,
+    LeftOn,
     NodeId,
     Snapshot,
     Task,
     TaskId,
     TaskRefusal,
+    project_name,
+    stated_title,
 )
 
 
@@ -101,10 +111,10 @@ def peer_identity(snap: Snapshot, session_id: str) -> PeerIdentity:
     """
     ``session_id``'s lead as ``snap`` describes it (``PeerIdentity``).
 
-    The title rule mirrors ``ui.session_menu.card_title``'s for a root, so the
-    two are kept in step; it is copied here because the core does not import
-    the UI. It is the task, or nothing where ``card_title`` falls back to the
-    session id: the description says the id already.
+    The title is ``model.stated_title``: the card's title (``model.card_title``)
+    with nothing where the card falls back to the session id, because the
+    description says the id already. The project is ``model.project_name``, as
+    fleet search reads it.
 
     The title and the project are made drawable here, from the verbatim
     record, once: every reader of a ``PeerIdentity`` is handed text that any
@@ -113,11 +123,10 @@ def peer_identity(snap: Snapshot, session_id: str) -> PeerIdentity:
     rec = snap.get((session_id, None))
     if rec is None:
         return PeerIdentity(session=session_id)
-    base = rec.session_base or rec.cwd or ""
     return PeerIdentity(
         session=session_id,
-        title=drawable.text(rec.task),
-        project=drawable.text(PurePath(base).name),
+        title=drawable.text(stated_title(rec)),
+        project=drawable.text(project_name(rec)),
         held=True,
     )
 
@@ -275,8 +284,7 @@ class PeerInboxDelivered:
     ``held`` are messages waiting for the reader whose own link does not hand
     them over: the link they were sent over is not live in this run -- closed,
     or not restored at this start (``model.Snapshot.peer_deliverable``). They
-    are held, waiting in the store and kept in their sender's log if that
-    session was recording its board when they were sent, and are carried here
+    are held, waiting in the store and kept in that link's own log, and are carried here
     so the reply can say they exist; their text is not the reader's while
     their link is not live.
 
@@ -299,6 +307,19 @@ class PeerInboxDelivered:
     ``model.MAX_WITHDRAWALS_LISTED``. Each is listed by the one read in a run
     that carries it: the read marks it told. ``withdrawn_more`` counts those
     past the bound, left for the next read.
+
+    ``closed`` is each link closed with mail left on it that the reader's lead
+    had not been told of (``model.PeerWakes.closed_untold``), with what it left
+    each way (``model.Snapshot.closed_left``): marked ``swept`` where a relink's
+    sweep closed it, and ``unknown``, with no count, where the sweep could not
+    read its conversation. Any read carries every one, whatever channel it
+    names, and the read marks the reader told.
+
+    ``pauses`` is the pause in force on each of ``links`` that has one
+    (``model.Snapshot.pause_on``), by link id. ``lifted`` is each lifted pause
+    the reader's lead had not been told of (``model.Snapshot.lifts_untold_to``),
+    by link id: any read carries every one, whatever channel it names, and the
+    read marks the reader told, as for ``closed``.
     """
 
     request_id: str
@@ -309,6 +330,9 @@ class PeerInboxDelivered:
     owed: tuple[Concern, ...] = ()
     withdrawn: tuple[Concern, ...] = ()
     withdrawn_more: int = 0
+    closed: tuple[LeftOn, ...] = ()
+    pauses: tuple[tuple[ChannelId, Pause], ...] = ()
+    lifted: tuple[tuple[ChannelId, Pause], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,18 +419,27 @@ class BoardDelivered:
     rather than a store method the handler calls, because the handler is on the
     asyncio thread.
 
-    ``snapshot`` is the world the rows were projected from, for the bus's graph
-    queries (``board.graph``: why a task is blocked, what is ready, what a
-    declaration would do), which walk ``Task`` records the rows do not carry.
-    Handed over and not read, and the handler never reaches the store. What
-    makes that safe is narrower than "a frozen value": the snapshot's maps are
-    built fresh by every apply and nothing writes them afterwards, and the
-    queries read only ``tasks`` and ``nodes`` -- ``Task`` records, frozen and
-    made of tuples, strings, numbers and other frozen records, and of an
-    ``AgentRecord`` its state and its session's standing. An ``AgentRecord``
-    also reaches what is not frozen, its ``Transcript`` (append-only and
-    synchronised on its own) and ``PendingApproval.raw_args`` (a plain dict
-    nothing writes once parked), and no query reads either. None on an answer
+    ``snapshot`` is the world the rows were projected from, for the bus's
+    queries that need more than the rows carry: ``board.graph`` (why a task is
+    blocked, what is ready, what a declaration would do) walking ``Task``
+    records; a link's route and refusal, its history, the ``links`` and
+    ``pending`` readings, and a concern looked up or superseded, which between
+    them read ``nodes``, ``concerns``, ``channels``, ``decisions``,
+    ``commands``, ``contracts`` and the per-link maps beside them; and the
+    request count (``bus._over_count``) reading ``nodes`` and ``approvals``.
+    Handed over and not read here, and the handler never reaches the store.
+    What makes that safe is narrower than "a frozen value": the snapshot's
+    maps are built fresh by every apply and nothing writes them afterwards,
+    and what the queries read in them are frozen records made of tuples,
+    strings, numbers and other frozen records. Three things they reach are not
+    frozen. An ``AgentRecord``'s ``Transcript`` (append-only and synchronised
+    on its own) no query reads. A contract's ``read`` map is a dict its fold
+    builds and nothing writes once the fold returns. ``PendingApproval.raw_args``
+    is read, with ``get`` alone, by ``Snapshot.parked_link`` through
+    ``peer_index`` for the ``pending`` reading; it is a plain dict the gate
+    copies from the call when it parks (``dict(tool_input)``) and nothing
+    writes afterwards. The request count reads a ``PendingApproval``'s ``id``,
+    ``node`` and ``tool_name`` and never its ``raw_args``. None on an answer
     the store did not make.
     """
 
@@ -580,6 +613,10 @@ class WakeReason(enum.Enum):
     # A linked lead's message is waiting on a link (Decided 10). The subject is
     # the link's id, and the wake carries no message text.
     PEER_MESSAGE = "peer message"
+    # A link's pause reached its check-in and this lead owns it (R10 of
+    # planning/2026-11-20-a-lead-reads-what-is-pending.md). The subject is the
+    # link's id. Ordered once per pause and check-in (``model.CheckInTold``).
+    CHECK_IN = "check-in due"
 
 
 @dataclass(frozen=True, slots=True)

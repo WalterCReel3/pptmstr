@@ -31,8 +31,12 @@ _INTENTS = frozenset(member.__name__ for member in typing.get_args(Intent))
 PEER_WAKING_HANDLED = frozenset(
     {
         "BoardRestored",
+        "ChannelClosed",
+        "ChannelsRestored",
         "DecisionRaised",
         "DecisionWakeSent",
+        "LinkCheckInDue",
+        "LinkSwept",
         "PeerInboxRead",
         "PeerSent",
         "PeerWakeSent",
@@ -40,7 +44,10 @@ PEER_WAKING_HANDLED = frozenset(
     }
 )
 
-# Wakes come only from mail, a decision, a settle or a restore, and end only at a send or a read.
+# Wakes come only from mail, a decision, a settle, a restore, a link closed with mail
+# left on it or a pause's check-in coming due, and end only at a send or a read. A
+# pause or its lift orders and ends none: wakes are ordered as on an unpaused link (R8
+# of planning/2026-11-20-a-lead-reads-what-is-pending.md).
 PEER_WAKING_IGNORED = frozenset(
     {
         "AgentFinished",
@@ -50,13 +57,13 @@ PEER_WAKING_IGNORED = frozenset(
         "ApprovalRequested",
         "ApprovalResolved",
         "BoardRead",
-        "ChannelClosed",
         "ChannelLinked",
-        "ChannelsRestored",
         "CommandApproved",
         "CommandEnded",
+        "CommandGrantedRun",
         "CommandRefused",
         "CommandRequested",
+        "CommandReviewed",
         "CommandStopAsked",
         "CommandWithdrawn",
         "CommandsRead",
@@ -65,16 +72,25 @@ PEER_WAKING_IGNORED = frozenset(
         "ConcernEdited",
         "ConcernPosted",
         "ConcernWithdrawn",
+        "ConnectorCallEnded",
+        "ConnectorsPolled",
         "ContextPolled",
+        "ContractsRead",
         "DecisionAnswered",
         "DecisionDismissed",
         "DecisionWithdrawn",
         "DecisionsRead",
         "DigestRead",
+        "EffortApplied",
         "FailedSessionClosed",
         "FailureAcknowledged",
+        "GrantsArmed",
         "HeldMailDismissed",
         "InboxRead",
+        "LinkCharterEdited",
+        "LinkPauseLifted",
+        "LinkPaused",
+        "ModelReported",
         "PeerQuestionAged",
         "PeerQuestionDismissed",
         "SessionDetached",
@@ -103,11 +119,18 @@ MOVED_HANDLED = frozenset(
         "ConcernWithdrawn",
         "DecisionAnswered",
         "DecisionDismissed",
+        "LinkCharterEdited",
+        "LinkPauseLifted",
+        "LinkPaused",
         "WakeChainReleased",
     }
 )
 
 # "Only the operator acting on that link moves it"; "Nothing an agent does moves it".
+# A pause, renewal or lift from the link's menu is the operator acting on the link
+# (``_moved`` checks for no node); a lead's is not, and nor is anything but the
+# operator's charter edit. A check-in coming due is the shell's word about the
+# clock, and no act of anybody's.
 MOVED_IGNORED = frozenset(
     {
         "AgentFinished",
@@ -122,24 +145,34 @@ MOVED_IGNORED = frozenset(
         "ChannelsRestored",
         "CommandApproved",
         "CommandEnded",
+        "CommandGrantedRun",
         "CommandRefused",
         "CommandRequested",
+        "CommandReviewed",
         "CommandStopAsked",
         "CommandWithdrawn",
         "CommandsRead",
         "CommandsRestored",
         "CompactionObserved",
         "ConcernPosted",
+        "ConnectorCallEnded",
+        "ConnectorsPolled",
         "ContextPolled",
+        "ContractsRead",
         "DecisionRaised",
         "DecisionWakeSent",
         "DecisionWithdrawn",
         "DecisionsRead",
         "DigestRead",
+        "EffortApplied",
         "FailedSessionClosed",
         "FailureAcknowledged",
+        "GrantsArmed",
         "HeldMailDismissed",
         "InboxRead",
+        "LinkCheckInDue",
+        "LinkSwept",
+        "ModelReported",
         "PeerInboxRead",
         "PeerQuestionAged",
         "PeerQuestionDismissed",

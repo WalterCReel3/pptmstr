@@ -113,8 +113,10 @@ from .intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -123,7 +125,10 @@ from .intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -131,11 +136,19 @@ from .intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -272,6 +285,10 @@ def changes(
             | TopicChanged()
             | UsageAccrued()
             | ContextPolled()
+            | ConnectorsPolled()
+            | ConnectorCallEnded()
+            | EffortApplied()
+            | ModelReported()
             | CompactionObserved()
             | SubagentDelivered()
             | AgentRemoved()
@@ -301,13 +318,22 @@ def changes(
             | CommandApproved()
             | CommandRefused()
             | CommandWithdrawn()
+            | GrantsArmed()
+            | CommandGrantedRun()
+            | CommandReviewed()
             | CommandStopAsked()
             | CommandEnded()
             | CommandsRead()
             | CommandsRestored()
             | ChannelLinked()
             | ChannelClosed()
+            | LinkCharterEdited()
+            | LinkPaused()
+            | LinkPauseLifted()
+            | LinkCheckInDue()
             | ChannelsRestored()
+            | LinkSwept()
+            | ContractsRead()
             | SessionSettled()
             | WakeChainReleased()
             | PeerWakeSent()
@@ -479,8 +505,9 @@ def launched(
     What a run that reached the CLI adds to the session's file: the things the
     store is not told, and the ones that are facts about a run and not about
     asking for one -- the message it was opened with, its gate, whether it is
-    contained, its model. The directory, team and brief are derived from the
-    root's announce (``changes``), from the record the store built.
+    contained, its model and the effort it asked for. The directory, team and
+    brief are derived from the root's announce (``changes``), from the record
+    the store built.
 
     **For a run that started, and submitted when it has** (``AgentSession.
     on_started``). A launch the pool took and then discarded, or that was
@@ -513,12 +540,29 @@ def launched(
         "last_active": now_wall,
         "last_message": _message(spec.task if spec.message is None else spec.message),
         "model": spec.model,
+        # Written null as well as set, so a launch at the model's own default
+        # leaves no level an earlier run asked for standing in the file.
+        "effort": spec.effort,
         "policy": policy_granted,
         "contained": contained,
         "subagent_cap": spec.subagent_cap if subagent_cap is None else subagent_cap,
     }
     if spec.resume is None:
         keys["task"] = spec.task
+    # Written true and never false, as ``from_request`` is, and only by the run a
+    # request started: every resume of such a session is contained
+    # (``launcher.recorded_contained``), so no later run can erase the bound its
+    # requester set. A resume is the operator's, never a request's, so an
+    # operator's contained run -- an AUTONOMOUS one, or an AUTONOMOUS resume of a
+    # requested session -- never sets it, and a lower rung later resumes as the
+    # rung decides.
+    if contained and spec.from_request and spec.resume is None:
+        keys["contained_by_request"] = True
+    # Written true and never false, so a session once started from a request
+    # stays one in its file whatever surface resumes it later: no launch can
+    # clear the mark that bounds requests to one deep.
+    if spec.from_request:
+        keys["from_request"] = True
     return Change(session_id, keys, once={"created_at": now_wall})
 
 
@@ -1091,6 +1135,7 @@ def recall(
                 session_base=held.session_base,
                 template=held.template,
                 brief=held.brief,
+                effort=held.effort,
             )
         )
     return Fleet(

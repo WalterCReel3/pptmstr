@@ -19,13 +19,21 @@ from typing import Any, assert_never
 from ..plugins import SKILLS as _SHIPPED_SKILLS
 from ..shellscan import is_read_only
 from .policy import Disposition, Policy
-from .reach import records_read, records_written
+from .reach import (
+    channels_read,
+    channels_written,
+    grants_written,
+    records_read,
+    records_written,
+    settings_written,
+)
 from .tools import (
     AUTO,
     AUTONOMOUS_AUTO,
     BUS_AUTO,
     FILE_READS,
     REVIEW,
+    SESSION_REQUEST_TOOL,
     TREE_READS,
     _dry_run,
     _reviewed_by_arguments,
@@ -60,14 +68,12 @@ def _shipped_skill(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
 # tool outright takes a visible branch here rather than a name appended to a
 # frozenset.
 #
-# `Task`/`Agent` are absent deliberately, and what used to be a wait is now a live
-# distinction between the rungs. Inheriting a relaxed gate through a spawn would let
-# one approval relax an unbounded number of downstream calls (2026-08-11 §4).
-# 2026-09-03 §8 reverses that, on the premise that a sub-agent shares the parent's
-# sandbox and so has the same bounded reach. That premise is built now -- but it is
-# containment, and this rung deliberately has none, so the reversal does not reach it
-# (2026-09-17 §4). ``inherits_to_subagents`` draws the same boundary once, for the
-# driver.
+# `Task`/`Agent` are absent deliberately: under this rung every spawn still parks,
+# so each sub-agent costs its own approval. A sub-agent's calls are classified under
+# this rung too (``inherits_to_subagents``, applied by the driver's ``_policy_for``),
+# and that is safe because the widening is decided per command: ``is_read_only`` is
+# re-run against every call a sub-agent makes, and its verdict does not weaken with
+# fan-out (2026-09-24).
 def _permissive_admits(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """
     Whether ``PERMISSIVE`` admits a call that ``STRICT`` would park.
@@ -142,8 +148,14 @@ def classify(
     ``REVIEW`` check and may not touch the final ``REQUIRE_APPROVAL``, which is
     reached at every policy: the tool this build has never heard of is the one that
     must not run unreviewed, whatever the operator asked for (2026-09-03 §6.1).
-    Under ``AUTONOMOUS`` that final arm, a read of another session's records and
-    a write into any session's are the only ways to reach ``REQUIRE_APPROVAL``.
+    Under ``AUTONOMOUS`` that final arm, a read of another session's records,
+    a write into any session's and a request for a new session
+    (``SESSION_REQUEST_TOOL``) are the only ways to reach ``REQUIRE_APPROVAL``,
+    and a read or write of a link's conversation by path (the ``channels_read``
+    and ``channels_written`` arms below), a write to the operator's settings,
+    session list or team templates (``settings_written``) and a write to a
+    session's grants file (``grants_written``) are the only ways to reach
+    ``DENY``; every other call auto-approves.
 
     **No rung admits a read of another session's records.** ``records_read`` is
     asked of the reading tools ahead of the allowlist, and of a ``Bash`` command
@@ -154,19 +166,49 @@ def classify(
     what they mean there; left out, no directory under the records is the
     caller's own.
 
-    ``Bash`` under ``AUTONOMOUS`` is not asked, because that rung does not read
-    the command: what bounds it there is the sandbox, which denies the records
-    directory whole (``gate.sandbox.denied_records``).
+    ``records_read`` is not asked of ``Bash`` under ``AUTONOMOUS``, because that
+    rung does not admit a command on what it says: what bounds it there is the
+    sandbox, which denies the records directory whole
+    (``gate.sandbox.denied_records``). ``channels_read``, below, is asked of
+    ``Bash`` on every rung, ``AUTONOMOUS`` included.
+
+    **No rung and no operator opens a link's conversation by path.** A reading
+    tool, or a ``Bash`` command ``shellscan`` vouches for, that ``channels_read``
+    names is ``DENY`` on every rung, ahead of the records rule: a lead reads its
+    links through the peer tools, which check membership (2026-11-20 link record
+    R9). A write tool whose target ``channels_written`` names is ``DENY`` the same
+    way, ahead of everything else, because pptmstr reads a link's log back as what
+    was said on it. A write tool whose target is the operator's settings file,
+    session list or a team template (``settings_written``) is ``DENY`` beside it,
+    because pptmstr reads each as what the operator chose. A write tool whose
+    target is any session's grants file (``grants_written``) is ``DENY`` beside
+    those, because that file says what a session may run without asking, and a
+    session that wrote it would be granting itself. These are the four arms that
+    answer ``DENY``, and the three write arms come before ``records_written``'s
+    park, which would otherwise take the grants file as one more record.
 
     **No rung admits a write into any session's records, the caller's own
     included.** ``records_written`` is asked of the four write tools ahead of
-    everything else, and ``cwd`` is what a relative target is measured from. The
-    driver's write bound cannot stand in for it: a session whose directory
-    contains the configuration directory has the records inside its region.
+    everything but the three ``DENY`` write arms, and ``cwd`` is
+    what a relative target is measured from. The driver's write bound cannot stand
+    in for it: a session whose directory contains the configuration directory has
+    the records inside its region.
     """
+    if channels_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if settings_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if grants_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
     if records_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.REQUIRE_APPROVAL
+    # Ahead of every table and every rung: a session is started only by the
+    # operator's own approve, so no policy may admit this call (``SESSION_REQUEST_TOOL``).
+    if tool_name == SESSION_REQUEST_TOOL:
+        return Disposition.REQUIRE_APPROVAL
     reads = tool_name in FILE_READS or tool_name in TREE_READS
+    if (reads or tool_name == "Bash") and channels_read(tool_name, tool_input, cwd=cwd):
+        return Disposition.DENY
     if reads or (tool_name == "Bash" and policy is Policy.PERMISSIVE):
         if records_read(tool_name, tool_input, session_id=session_id, cwd=cwd) is not None:
             return Disposition.REQUIRE_APPROVAL

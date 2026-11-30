@@ -317,7 +317,8 @@ def test_a_fresh_solo_session_carries_the_text(text: str) -> None:
 def test_a_team_session_carries_the_briefing_then_the_text(text: str) -> None:
     session = AgentSession(Bridge(), task="t", template=FEATURE)
     append, snapshot = _append(session)
-    assert append == f"{lead_briefing(FEATURE, session.policy)}\n\n{text}"
+    briefing = lead_briefing(FEATURE, session.policy, subagent_cap=session.subagent_cap)
+    assert append == f"{briefing}\n\n{text}"
     assert snapshot == "omitted"
 
 

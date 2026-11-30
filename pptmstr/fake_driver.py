@@ -1312,7 +1312,10 @@ class FakeDriver:
             node=node,
             tool_name=name,
             tool_use_id=f"tu-{next(_ids)}",
-            raw_args=args,
+            # A copy taken at park, as the real driver takes one: the fixtures are
+            # module-level dicts shared by every park of the same call, and the draw
+            # thread reads raw_args on the strength of nothing else holding it.
+            raw_args=dict(args),
             summary=summarize(name, args),
             # Monotonic, like the real driver's park and like every other instant an
             # age is measured from -- see PendingApproval.requested_at. A fixture

@@ -21,7 +21,12 @@ from typing import Any
 import pytest
 
 from pptmstr.brief import default_root, legacy_root
-from pptmstr.gate.sandbox import ALLOWED_DOMAIN, containment_settings, denied_records
+from pptmstr.gate.sandbox import (
+    ALLOWED_DOMAIN,
+    DENIED_CREDENTIAL_FILES,
+    containment_settings,
+    denied_records,
+)
 
 
 def _sandbox() -> dict[str, Any]:
@@ -132,15 +137,44 @@ def test_every_credential_entry_is_a_denial() -> None:
     for denials while granting one.
     """
     files = _sandbox()["credentials"]["files"]
-    assert len(files) == 5
+    assert len(files) == 17
     assert all(entry["mode"] == "deny" for entry in files)
     assert {entry["path"] for entry in files} == {
         "~/.ssh",
         "~/.aws",
         "~/.claude/.credentials.json",
         "~/.claude.json",
+        "~/.netrc",
+        "~/.git-credentials",
+        "~/.gnupg",
+        "~/.config/gh",
+        "~/.docker/config.json",
+        "~/.kube/config",
+        "~/.npmrc",
+        "~/.pypirc",
+        "~/.cargo/credentials.toml",
+        "~/.config/gcloud",
+        "~/.azure",
         "~/.config/pptmstr/sessions",
+        "~/.config/pptmstr/channels",
     }
+
+
+def test_no_credential_denial_covers_what_an_ordinary_build_reads() -> None:
+    """
+    A read denial is the whole path and everything under it, so an entry that named
+    a parent -- the home directory, ``~/.config``, ``~/.docker`` -- would take git's
+    configuration, the tool caches and the build's own settings with it. Each entry
+    is a credential store or the records, and none is above what git reads on every
+    call.
+    """
+    denied = [entry["path"] for entry in _sandbox()["credentials"]["files"]]
+    assert "~/.ssh" == DENIED_CREDENTIAL_FILES[0]
+    kept = ("~/.gitconfig", "~/.config/git/config", "~/.cache/pip", "~/.docker/buildx")
+    for path in denied:
+        assert path not in ("~", "~/.config", "~/.docker", "~/.kube", "~/.cargo")
+        for needed in kept:
+            assert needed != path and not needed.startswith(path + "/"), (path, needed)
 
 
 @pytest.mark.real_config_dir
@@ -242,12 +276,15 @@ def test_it_reads_nothing_from_the_environment(monkeypatch: Any) -> None:
 
 
 @pytest.mark.real_config_dir
-def test_no_sandboxed_command_writes_either_records_root(monkeypatch: Any, tmp_path: Path) -> None:
+def test_no_sandboxed_command_writes_any_records_root(monkeypatch: Any, tmp_path: Path) -> None:
     """
     The write region is the session's directory, and one started in the home
-    directory has the records inside it. ``credentials.files`` denies reads only.
+    directory has the records inside it. ``credentials.files`` denies reads only,
+    so the links' logs, which it denies to reads, are denied to writes here too.
+    So are the operator's settings, session list and team templates, which pptmstr
+    reads as what the operator chose.
     """
-    from pptmstr import sessionfile, settings
+    from pptmstr import sessionfile, sessions, settings, template_files
 
     for xdg in (None, str(tmp_path / "xdg")):
         if xdg is None:
@@ -259,4 +296,36 @@ def test_no_sandboxed_command_writes_either_records_root(monkeypatch: Any, tmp_p
             str(settings.config_dir() / sessionfile._SESSIONS),
             str(settings.config_dir() / "boards"),
             str(settings.config_dir() / "briefs"),
+            # What ``channels.log.root()`` names where no test has moved it.
+            str(settings.config_dir() / "channels"),
+            # What ``settings.save`` writes where no test has moved it.
+            str(settings.settings_path()),
+            # What ``sessions.save_overlay`` writes.
+            str(sessions.overlay_path()),
+            # What ``template_files.load_user_templates`` reads the next team from.
+            str(template_files.templates_dir()),
         ]
+
+
+@pytest.mark.real_config_dir
+def test_every_sessions_grants_file_is_under_a_write_denial(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """
+    A grants file says what a session may run without asking, so a contained
+    command that wrote one would be granting its session a command. It needs no
+    entry of its own: the sessions root it is under is denied whole.
+    """
+    from pptmstr import grantfile, sessionfile, settings
+
+    for xdg in (None, str(tmp_path / "xdg")):
+        if xdg is None:
+            monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        else:
+            monkeypatch.setenv("XDG_CONFIG_HOME", xdg)
+        denied = [Path(posixpath.expanduser(p)) for p in _sandbox()["filesystem"]["denyWrite"]]
+        # The sessions root where no test has moved it, as the test above names it.
+        root = settings.config_dir() / sessionfile._SESSIONS
+        grants = grantfile.path("11111111-aaaa-4bbb-8ccc-000000000001", root)
+        assert grants is not None
+        assert any(d in grants.parents for d in denied), grants

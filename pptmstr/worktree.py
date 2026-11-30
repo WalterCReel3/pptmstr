@@ -59,7 +59,10 @@ operator, in the directory they are given, and git runs other programs.
   write the real admin directory's ``gitdir`` or ``commondir``.
 
 So running any of this in a directory an autonomous session has written is running
-the operator's git on that session's terms.
+the operator's git on that session's terms. A requested session's checkout is such a
+directory and nobody typed it, so its git runs inside ``untrusted``, which takes the
+hooks, the fsmonitor and the filters away. New Task's does not: the operator typed
+the directory, which is the record's ground (R1) for running what it configures.
 
 **Blocking, and split the way ``tree.py`` and ``cli_version.py`` split.** The
 subprocess sits behind six names -- ``detect``, ``list_worktrees``, ``uncommitted``,
@@ -140,6 +143,9 @@ import re
 import stat
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 __all__ = [
@@ -174,6 +180,7 @@ __all__ = [
     "collision",
     "create",
     "detect",
+    "foreign_includes",
     "head_commit",
     "list_worktrees",
     "parse_worktree_list",
@@ -183,6 +190,7 @@ __all__ = [
     "sanitised",
     "slug_for",
     "uncommitted",
+    "untrusted",
 ]
 
 
@@ -268,9 +276,260 @@ class _Ran:
     timed_out: bool = False
 
 
+# Whether the git this thread runs is for a checkout nobody typed (``untrusted``).
+_UNTRUSTED: ContextVar[bool] = ContextVar("pptmstr_worktree_untrusted", default=False)
+
+
+@dataclass(slots=True)
+class Untrusted:
+    """
+    What the git run inside one ``untrusted`` block met, for the caller to word its
+    answer by. ``needed_filter`` is whether a child failed in git's own words for a
+    filter this module had emptied -- ``smudge filter <name> failed`` or ``clean
+    filter '<name>' failed``, measured on git 2.39.5 under ``LC_ALL=C`` -- so the
+    checkout needs a program ``untrusted`` will not run. It is a reading of what
+    failed, never a reason to run the call again without the emptying.
+    """
+
+    needed_filter: bool = False
+
+
+# The record of the ``untrusted`` block this thread is in, or None outside one.
+_RECORD: ContextVar[Untrusted | None] = ContextVar("pptmstr_worktree_record", default=None)
+
+# What every untrusted child is run with, whatever its repository configures: no hook
+# from any directory, and no fsmonitor program.
+_NO_PROGRAMS = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"))
+
+# The configuration names that say a filter driver exists, as `git config --name-only`
+# prints them: the section and variable lowercased, the driver's name as written.
+_FILTER_KEYS = r"^filter\."
+
+# The configuration names that bring another file in: `include.path` and every
+# `includeIf.<condition>.path`, as git lowercases their sections.
+_INCLUDE_KEYS = r"^include(if)?\."
+
+# The scopes `git config --show-scope` gives the operator's own files, and every file
+# they include, however deep: the only configuration an include may come from.
+_OPERATOR_SCOPES = frozenset({"global", "system"})
+
+
+@contextmanager
+def untrusted() -> Iterator[Untrusted]:
+    """
+    Within it, every git child this module starts on this thread runs no program the
+    repository's configuration names. For a checkout an agent's request named rather
+    than one the operator typed: ``app`` enters it on the worker that reads or makes
+    a requested session's worktree, and New Task never does.
+
+    **Why it is needed.** The git calls a request makes run in the requester's
+    checkout, unsandboxed, as the operator (the module docstring), and a contained
+    session can write that checkout. Measured on git 2.39.5 against the request path
+    (``tests/test_launch_requests_hooks.py`` pins each): with ``core.hooksPath`` set to
+    a relative directory, ``reference-transaction`` and ``post-checkout`` there run
+    from files the session wrote and never committed; a filter whose command is a
+    relative path runs a program the session committed, with the new worktree as its
+    directory; and through a rewritten ``.git`` file, a decoy repository's hooks and
+    ``core.fsmonitor`` run. ``rev-parse`` and ``worktree list``, which are all a park
+    runs, were not seen to run anything; they are covered all the same.
+
+    **What it does.** Each child is given, as ``GIT_CONFIG_COUNT`` entries, which
+    git ranks with ``-c`` above every file: ``core.hooksPath`` at ``/dev/null`` and
+    ``core.fsmonitor`` off, and for every filter driver the configuration git reads in
+    that directory defines, empty ``smudge``, ``clean`` and ``process`` commands and
+    ``required`` on. So a hook, an fsmonitor or a filter never runs, and a checkout
+    or ``status`` that needed a filter fails rather than writing the unfiltered
+    bytes as if they were the file: a request into a git-lfs checkout is refused,
+    not launched. The drivers are listed by a ``git config`` child before each call,
+    in the same directory; one that cannot be listed is the call's failure, in git's
+    words, and the call is not run. Environment entries rather than ``-c`` because
+    a driver's name may hold ``=``, which ``-c`` would split on.
+
+    **An include from the repository's own configuration refuses the call.** The
+    drivers are listed in the requester's checkout, and an ``includeIf`` can bring
+    one in only for the new worktree -- ``onbranch:`` its branch, ``gitdir:`` its
+    path -- so it is not in the listing and is not emptied. Measured on git 2.39.5
+    through the request path (``tests/test_launch_requests_includeif.py`` pins
+    each): a decoy repository's ``config`` with ``onbranch:<requested branch>``, and
+    the main repository's with ``gitdir:**/worktrees/<branch>``, each ran a smudge
+    on approve. So before anything else, every ``include.*`` and ``includeIf.*``
+    entry is listed with its scope, and one whose scope is not ``global`` or
+    ``system`` -- the operator's own files and what they include -- fails the call
+    unrun, naming it. Only then is every file in play one the listing read. An
+    include the operator keeps in a repository's ``config`` costs that checkout its
+    requests; New Task is unaffected.
+
+    **What it does not cover.** A driver an include in the operator's own
+    configuration brings in conditionally is theirs, and is not emptied when its
+    condition holds only for the new worktree. Nothing else in a configuration names
+    a program these calls run: they do not fetch, sign, diff or open an editor or a
+    pager, and every child has no transport and no terminal (``_child_env``).
+
+    A context variable and not a parameter, so that ``ui/launcher``'s reads and
+    ``make_worktree``, which New Task shares, run the same code under it. It is set
+    per thread: ``asyncio.to_thread`` hands the worker a copy, so one entered on a
+    worker ends with it and reaches nothing the caller starts later.
+
+    It yields an ``Untrusted`` that the block's git fills in, so that a refusal
+    which a filter caused can be worded as one (``app._make_requested``).
+    """
+    record = Untrusted()
+    token = _UNTRUSTED.set(True)
+    held = _RECORD.set(record)
+    try:
+        yield record
+    finally:
+        _RECORD.reset(held)
+        _UNTRUSTED.reset(token)
+
+
+def _config_entries(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """``pairs`` as the ``GIT_CONFIG_COUNT`` variables that give them to a child."""
+    entries = {"GIT_CONFIG_COUNT": str(len(pairs))}
+    for i, (key, value) in enumerate(pairs):
+        entries[f"GIT_CONFIG_KEY_{i}"] = key
+        entries[f"GIT_CONFIG_VALUE_{i}"] = value
+    return entries
+
+
+def _filter_drivers(listed: str) -> tuple[str, ...]:
+    """
+    The driver names in ``git config --name-only -z --get-regexp ^filter\\.`` output,
+    each once, in the order listed. A key with no driver name (``filter.x``) names
+    none. Pure.
+    """
+    names: list[str] = []
+    for key in listed.split("\0"):
+        rest = key[len("filter.") :] if key.startswith("filter.") else ""
+        name, dot, _ = rest.rpartition(".")
+        if dot and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def foreign_includes(listed: str) -> tuple[str, ...] | None:
+    """
+    Each include in ``git config --show-scope --show-origin -z --get-regexp`` output
+    that a scope outside ``_OPERATOR_SCOPES`` holds, as ``<key> = '<path>' in
+    <origin>``, or None for output not in that shape. Pure.
+
+    An entry is three NUL-ended fields, scope, origin and ``<key>\\n<value>``, measured
+    on git 2.39.5; a scope git adds later is not the operator's, so it is foreign.
+    """
+    if not listed:
+        return ()
+    fields = listed.split("\0")
+    if fields[-1] != "" or (len(fields) - 1) % 3:
+        return None
+    found: list[str] = []
+    for i in range(0, len(fields) - 1, 3):
+        scope, origin, entry = fields[i : i + 3]
+        if scope not in _OPERATOR_SCOPES:
+            key, _, value = entry.partition("\n")
+            found.append(f"{key} = {value!r} in {origin.removeprefix('file:')}")
+    return tuple(found)
+
+
+def _refused_includes(found: tuple[str, ...]) -> _Ran:
+    """The child ``_without_programs`` answers with in place of a call it refuses."""
+    return _Ran(
+        None,
+        "",
+        "your checkout's git configuration includes a file from the repository's own "
+        f"configuration ({'; '.join(found)}); an include there can bring in a filter "
+        "for the new worktree alone, which a request cannot list and empty beforehand, "
+        "so nothing was launched; the operator can start this session from New Task",
+    )
+
+
+def _without_programs(
+    directory: str, env: dict[str, str]
+) -> tuple[dict[str, str], tuple[str, ...]] | _Ran:
+    """
+    ``env`` with ``untrusted``'s entries for a child in ``directory``, and the filter
+    drivers they empty, or the child to answer the call with: a listing that failed,
+    or ``_refused_includes`` for an include the operator's own files did not make.
+    **Blocking**: two ``git config``, which read configuration and run nothing.
+    """
+    base = dict(env, **_config_entries(list(_NO_PROGRAMS)))
+    includes = _run(
+        [
+            "git",
+            "-C",
+            directory,
+            "config",
+            "--show-scope",
+            "--show-origin",
+            "-z",
+            "--get-regexp",
+            _INCLUDE_KEYS,
+        ],
+        base,
+        _QUERY_TIMEOUT,
+    )
+    # 1 is "no such key", which is no include.
+    if includes.returncode not in (0, 1):
+        return includes
+    found = foreign_includes(includes.stdout if includes.returncode == 0 else "")
+    if found is None:
+        return _Ran(None, "", "git's listing of its configuration's includes could not be read")
+    if found:
+        return _refused_includes(found)
+    listed = _run(
+        ["git", "-C", directory, "config", "--name-only", "-z", "--get-regexp", _FILTER_KEYS],
+        base,
+        _QUERY_TIMEOUT,
+    )
+    # 1 is "no such key", which is no driver.
+    if listed.returncode not in (0, 1):
+        return listed
+    pairs = list(_NO_PROGRAMS)
+    drivers = _filter_drivers(listed.stdout if listed.returncode == 0 else "")
+    for name in drivers:
+        pairs += [
+            (f"filter.{name}.smudge", ""),
+            (f"filter.{name}.clean", ""),
+            (f"filter.{name}.process", ""),
+            (f"filter.{name}.required", "true"),
+        ]
+    return dict(env, **_config_entries(pairs)), drivers
+
+
+def failed_on_filter(stderr: str, drivers: tuple[str, ...]) -> bool:
+    """
+    Whether ``stderr`` is git failing on one of ``drivers``: ``<path>: smudge filter
+    <name> failed`` or ``<path>: clean filter '<name>' failed``, git's ``convert.c``
+    wording under ``LC_ALL=C``. Pure.
+    """
+    return any(
+        f"smudge filter {name} failed" in stderr or f"clean filter '{name}' failed" in stderr
+        for name in drivers
+    )
+
+
 def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT) -> _Ran:
     """
-    Run ``git -C directory args``. **Blocking.** Never raises.
+    Run ``git -C directory args``, under ``untrusted``'s overrides when this thread is
+    in it. **Blocking.** Never raises. A child that fails on a filter it was run
+    without is noted on the block's ``Untrusted`` and answered as it failed.
+    """
+    env = _child_env()
+    drivers: tuple[str, ...] = ()
+    if _UNTRUSTED.get():
+        guarded = _without_programs(directory, env)
+        if isinstance(guarded, _Ran):
+            return guarded
+        env, drivers = guarded
+    ran = _run(["git", "-C", directory, *args], env, timeout)
+    record = _RECORD.get()
+    if record is not None and ran.returncode != 0 and failed_on_filter(ran.stderr, drivers):
+        record.needed_filter = True
+    return ran
+
+
+def _run(argv: list[str], env: dict[str, str], timeout: float) -> _Ran:
+    """
+    Run one git child. **Blocking.** Never raises.
 
     ``-C`` rather than the child's cwd, so a directory that does not exist is git's
     exit 128 with a sentence, and the only ``OSError`` left is git itself being
@@ -292,11 +551,11 @@ def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT) -> _Ran:
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
             subprocess.Popen(
-                ["git", "-C", directory, *args],
+                argv,
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
-                env=_child_env(),
+                env=env,
             ) as proc,
         ):
             try:
@@ -853,6 +1112,94 @@ def _resolve_commit(
     if not _OBJECT_ID.fullmatch(commit):
         return BaseNotACommit(base)
     return commit
+
+
+@dataclass(frozen=True, slots=True)
+class TreeEntry:
+    """
+    One entry of a commit's tree as ``git ls-tree -l`` lists it: ``mode`` as git
+    spells it (``100644``, ``120000`` for a symbolic link, ``160000`` for a
+    submodule), ``kind`` (``blob``, ``tree``, ``commit``), the object id, the size
+    in bytes of a blob or None for anything else, and the path from the tree's root.
+    """
+
+    mode: str
+    kind: str
+    oid: str
+    size: int | None
+    path: str
+
+
+def parse_tree_listing(text: str) -> tuple[TreeEntry, ...] | None:
+    """
+    The entries of ``git ls-tree -l -z`` output, or None when any record is not
+    in its shape. Pure.
+    """
+    entries: list[TreeEntry] = []
+    for record in text.split("\0"):
+        if not record:
+            continue
+        meta, tab, path = record.partition("\t")
+        fields = meta.split()
+        if not tab or not path or len(fields) != 4:
+            return None
+        mode, kind, oid, size = fields
+        if not _OBJECT_ID.fullmatch(oid):
+            return None
+        if size == "-":
+            entries.append(TreeEntry(mode, kind, oid, None, path))
+        elif size.isdigit():
+            entries.append(TreeEntry(mode, kind, oid, int(size), path))
+        else:
+            return None
+    return tuple(entries)
+
+
+def tree_entries(
+    run_in: str, commit: str, paths: tuple[str, ...], *, timeout: float = _QUERY_TIMEOUT
+) -> tuple[TreeEntry, ...] | GitFailed:
+    """
+    Every entry of ``commit``'s tree at or under each of ``paths``, directories
+    included (``-r -t``), read from the object database and never from a working
+    tree. **Blocking**: one ``git ls-tree``, which writes nothing and runs no hook
+    or filter.
+
+    For a request's base (``app._measure_request``): what ``create`` would check
+    out there, read before anything is checked out.
+    """
+    ran = _git(
+        run_in,
+        "ls-tree",
+        "-r",
+        "-t",
+        "-l",
+        "-z",
+        "--full-tree",
+        commit,
+        "--",
+        *(f":(literal){path}" for path in paths),
+        timeout=timeout,
+    )
+    if ran.returncode != 0:
+        return GitFailed("ls-tree", ran.returncode, _words(ran))
+    entries = parse_tree_listing(ran.stdout)
+    if entries is None:
+        return GitFailed("ls-tree", ran.returncode, "its listing could not be read")
+    return entries
+
+
+def blob_bytes(run_in: str, oid: str, *, timeout: float = _QUERY_TIMEOUT) -> bytes | GitFailed:
+    """
+    The content of the blob ``oid``, exactly as stored. **Blocking**: one ``git
+    cat-file blob``, which applies no filter and no ``textconv`` (neither is
+    asked for).
+    """
+    if not _OBJECT_ID.fullmatch(oid):
+        return GitFailed("cat-file", None, f"{oid!r} is not an object id")
+    ran = _git(run_in, "cat-file", "blob", oid, timeout=timeout)
+    if ran.returncode != 0:
+        return GitFailed("cat-file", ran.returncode, _words(ran))
+    return os.fsencode(ran.stdout)
 
 
 # ---------------------------------------------------------------------------

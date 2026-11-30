@@ -20,11 +20,15 @@ from unittest.mock import MagicMock
 import pytest
 from imgui_bundle import hello_imgui, imgui
 
+from pptmstr.bridge import Decision as GateDecision
+from pptmstr.gate.tools import connector
 from pptmstr.intents import (
     AgentFinished,
     AgentSpawned,
     ApprovalRequested,
     ApprovalResolved,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -34,6 +38,8 @@ from pptmstr.intents import (
 from pptmstr.model import (
     AgentState,
     ApprovalNeeded,
+    ConnectorCall,
+    ConnectorReading,
     Decision,
     NodeId,
     PendingApproval,
@@ -44,6 +50,7 @@ from pptmstr.store import Store
 from pptmstr.ui import decision_view, inbox, review
 from pptmstr.ui.compose import ComposeState
 from pptmstr.ui.focus import FocusState, OnObligation
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -250,7 +257,7 @@ class _Frames:
                 said.append(text)
                 imgui.text_disabled(text)
 
-        self._monkeypatch.setattr(inbox, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(inbox, "multiline_input", noting(inbox.multiline_input))
         self._monkeypatch.setattr(
             decision_view, "multiline_input", noting(decision_view.multiline_input)
@@ -741,3 +748,480 @@ def test_head_lines_counts_lines_by_newline_alone(
     for every case here, and for ``"a\\n"`` would report nothing held back.
     """
     assert review.head_lines(text, limit) == expected
+
+
+# -- batch approval and connector calls ----------------------------------------------
+
+
+class _Sink:
+    """
+    The one bridge method the approve paths reach, recording what it was asked.
+    """
+
+    def __init__(self) -> None:
+        self.approved: list[str] = []
+
+    def resolve(self, pending_id: str, decision: object) -> None:
+        self.approved.append(pending_id)
+
+
+def _call(pid: str, node: NodeId, tool: str, at: float) -> ApprovalRequested:
+    return ApprovalRequested(
+        node,
+        PendingApproval(
+            id=pid,
+            node=node,
+            tool_name=tool,
+            tool_use_id=f"tu-{pid}",
+            raw_args={"text": "the release slips a week"},
+            summary=f"{tool} {pid}",
+            requested_at=at,
+        ),
+    )
+
+
+def _mixed_queue() -> Store:
+    """
+    ROOT has a Write, a Slack post and a bus call parked; OTHER has a connector
+    read. No pane has drawn any of them.
+    """
+    store = _team()
+    store.apply(_call("w1", ROOT, "Write", 2.0), now=2.0)
+    store.apply(_call("slack", ROOT, "mcp__slack__post_message", 3.0), now=3.0)
+    store.apply(_call("bus", ROOT, "mcp__pptmstr__send_to_peer", 4.0), now=4.0)
+    store.apply(_call("jira", OTHER, "mcp__jira__search", 5.0), now=5.0)
+    return store
+
+
+def test_the_batch_forms_never_send_a_connector_call_no_pane_has_drawn() -> None:
+    """
+    The reproduction: a Slack post nobody opened was approved by Shift+A and by
+    approve everything, because the batch forms do not ask that a body was drawn.
+    """
+    snap = _mixed_queue().snapshot()
+
+    sink, state = _Sink(), review.ReviewState()
+    assert review.approve_all_for_node(sink, snap, state, ROOT) == 2  # type: ignore[arg-type]
+    assert sink.approved == ["w1", "bus"]
+
+    sink, state = _Sink(), review.ReviewState(confirming_global=True)
+    assert review.approve_everything(sink, snap, state) == 2  # type: ignore[arg-type]
+    assert sink.approved == ["w1", "bus"]
+    assert not state.confirming_global
+
+
+def test_a_batch_says_how_many_connector_calls_it_left_and_why_on_their_rows() -> None:
+    snap = _mixed_queue().snapshot()
+    sink, state = _Sink(), review.ReviewState()
+
+    review.approve_everything(sink, snap, state)  # type: ignore[arg-type]
+
+    said = review.refusal_for(state, "slack")
+    assert said is not None and said == review.refusal_for(state, "jira")
+    assert said.startswith("2 sent; 2 connector calls left parked")
+    assert review.refusal_for(state, "w1") is None
+
+
+def test_a_batch_of_connector_calls_alone_sends_nothing_and_says_so() -> None:
+    snap = _mixed_queue().snapshot()
+    sink, state = _Sink(), review.ReviewState()
+
+    assert review.approve_all_for_node(sink, snap, state, OTHER) == 0  # type: ignore[arg-type]
+    assert sink.approved == []
+    said = review.refusal_for(state, "jira")
+    assert said is not None and said.startswith("0 sent; 1 connector call left parked")
+
+
+def test_a_connector_call_read_whole_is_still_left_by_the_batch_and_sent_from_its_row() -> None:
+    """
+    Having been read does not make a connector call batchable: the property is
+    that the operator acted on that call's own row. That single approve is
+    unchanged, and still asks that the body was whole on screen.
+    """
+    snap = _mixed_queue().snapshot()
+    sink, state = _Sink(), review.ReviewState()
+    state.body_shown(review.INBOX, "slack", 0, frame=1)
+
+    review.approve_all_for_node(sink, snap, state, ROOT)  # type: ignore[arg-type]
+    assert "slack" not in sink.approved
+
+    slack = next(p for p in snap.approvals if p.id == "slack")
+    jira = next(p for p in snap.approvals if p.id == "jira")
+    assert review.resolve(sink, state, slack, approved=True)  # type: ignore[arg-type]
+    assert not review.resolve(sink, state, jira, approved=True)  # type: ignore[arg-type]
+    assert review.refusal_for(state, "jira") == review.NOT_DRAWN
+
+
+def test_a_short_body_still_holds_the_whole_batch_with_connectors_left_aside() -> None:
+    snap = _mixed_queue().snapshot()
+    sink, state = _Sink(), review.ReviewState()
+    state.body_shown(review.INBOX, "w1", 12, frame=1)
+
+    assert review.approve_all_for_node(sink, snap, state, ROOT) == 0  # type: ignore[arg-type]
+    assert sink.approved == []
+    said = review.refusal_for(state, "w1")
+    assert said is not None and said.startswith("none sent - 1 of these 2 calls")
+    assert "1 connector call" in said
+
+
+def test_the_batch_count_leaves_out_connector_calls() -> None:
+    snap = _mixed_queue().snapshot()
+    assert review.batch_split(snap.approvals) == (
+        [p for p in snap.approvals if p.id in {"w1", "bus"}],
+        [p for p in snap.approvals if p.id in {"slack", "jira"}],
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [
+        ("mcp__slack__post_message", True),
+        ("mcp__jira__search", True),
+        ("mcp__pptmstrx__post", True),
+        ("mcp__pptmstr__send_to_peer", False),
+        ("mcp__pptmstr__post_concern", False),
+        ("Bash", False),
+        ("Write", False),
+        ("mcp_slack_post", False),
+    ],
+)
+def test_a_connector_is_any_mcp_server_but_pptmstrs_own_bus(tool: str, expected: bool) -> None:
+    """
+    Matched on the whole server segment: a server whose name starts with
+    ``pptmstr`` is still somebody else's.
+    """
+    assert connector(tool) is expected
+
+
+# -- the seen stamp -------------------------------------------------------------------
+
+
+class _Decisions:
+    """The bridge's resolve, keeping each decision whole."""
+
+    def __init__(self) -> None:
+        self.sent: dict[str, GateDecision] = {}
+
+    def resolve(self, pending_id: str, decision: GateDecision) -> None:
+        self.sent[pending_id] = decision
+
+
+def test_only_an_approve_on_its_own_row_with_the_body_whole_carries_the_seen_stamp() -> None:
+    """
+    The one input a seen record is made from. A single approve after every pane
+    had the whole body on screen carries the wall clock at the press; a batch
+    (which asks with ``unread``), a refusal, and an approve that was not sent
+    carry nothing.
+    """
+    snap = _mixed_queue().snapshot()
+    sink, state = _Decisions(), review.ReviewState()
+    calls = {p.id: p for p in snap.approvals}
+    state.body_shown(review.INBOX, "slack", 0, frame=1)
+    state.body_shown(review.INBOX, "w1", 0, frame=1)
+
+    assert review.resolve(sink, state, calls["slack"], approved=True, wall=lambda: 1234.5)  # type: ignore[arg-type]
+    assert sink.sent["slack"].seen_at == 1234.5
+
+    review.approve_all_for_node(sink, snap, state, ROOT)  # type: ignore[arg-type]
+    assert sink.sent["w1"].approved and sink.sent["w1"].seen_at is None
+    assert sink.sent["bus"].approved and sink.sent["bus"].seen_at is None
+
+    assert review.resolve(sink, state, calls["jira"], approved=False, wall=lambda: 9.0)  # type: ignore[arg-type]
+    assert sink.sent["jira"].seen_at is None
+
+    # Never drawn: not sent, so there is no decision to carry anything.
+    fresh = _Decisions()
+    assert not review.resolve(fresh, review.ReviewState(), calls["slack"], approved=True)  # type: ignore[arg-type]
+    assert fresh.sent == {}
+
+
+# -- the parked connector call's reading (connectors-report-their-health R5) ----------
+
+
+def _connector_call(pid: str, node: NodeId, tool: str) -> PendingApproval:
+    return PendingApproval(
+        id=pid,
+        node=node,
+        tool_name=tool,
+        tool_use_id=f"tu-{pid}",
+        raw_args={"text": "ship it"},
+        summary=f"{tool}  ship it",
+        requested_at=50.0,
+    )
+
+
+def _polled(store: Store, *readings: ConnectorReading, at: float) -> None:
+    store.apply(ConnectorsPolled(ROOT, readings, at), now=at)
+
+
+def test_a_call_that_is_not_a_connectors_or_a_session_without_connectors_says_nothing() -> None:
+    store = _team()
+    snap = store.snapshot()
+    bash = PendingApproval(
+        id="p-1",
+        node=ROOT,
+        tool_name="Bash",
+        tool_use_id="tu-1",
+        raw_args={"command": "ls"},
+        summary="Bash  ls",
+        requested_at=50.0,
+    )
+    assert review.parked_connector_line(snap, bash, 100.0) is None
+    # The property: no admitted connector, no line, whatever the tool is called.
+    slack = _connector_call("p-2", ROOT, "mcp__slack__post")
+    assert review.parked_connector_line(snap, slack, 100.0) is None
+    # The bus is not a connector.
+    _polled(store, ConnectorReading("slack", "failed", "x", 60.0), at=60.0)
+    bus = _connector_call("p-3", ROOT, "mcp__pptmstr__read_board")
+    assert review.parked_connector_line(store.snapshot(), bus, 100.0) is None
+
+
+def test_a_parked_connector_call_shows_both_signals_of_its_connector() -> None:
+    store = _team()
+    _polled(
+        store,
+        ConnectorReading("slack", "connected", None, 10.0),
+        ConnectorReading("jira", "connected", None, 10.0),
+        at=10.0,
+    )
+    _polled(
+        store,
+        ConnectorReading("slack", "failed", "proxy error\ntrace", 40.0),
+        ConnectorReading("jira", "connected", None, 40.0),
+        at=40.0,
+    )
+    store.apply(
+        ConnectorCallEnded(ROOT, ConnectorCall("slack", False, "timed out", 70.0)), now=70.0
+    )
+    snap = store.snapshot()
+
+    # A sub-agent's call reads its session's connection: it uses the lead's.
+    call = _connector_call("p-1", BUILDER, "mcp__slack__post")
+    assert review.call_connector(snap, call) == "slack"
+    assert review.parked_connector_line(snap, call, 100.0) == review.ParkedConnector(
+        "slack: failed, no connected reading for 1m00s: proxy error; "
+        "last call failed, 30s ago: timed out",
+        down=True,
+    )
+    jira = _connector_call("p-2", ROOT, "mcp__jira__comment")
+    assert review.parked_connector_line(snap, jira, 100.0) == review.ParkedConnector(
+        "jira: connected", down=False
+    )
+    # Another session's health is not this call's.
+    elsewhere = _connector_call("p-3", OTHER, "mcp__slack__post")
+    assert review.parked_connector_line(snap, elsewhere, 100.0) is None
+
+
+def test_a_connector_the_session_holds_no_reading_of_is_said_to_have_none() -> None:
+    store = _team()
+    _polled(store, ConnectorReading("slack", "connected", None, 10.0), at=10.0)
+    call = _connector_call("p-1", ROOT, "mcp__linear__create")
+    assert review.call_connector(store.snapshot(), call) is None
+    assert review.parked_connector_line(store.snapshot(), call, 100.0) == review.ParkedConnector(
+        "its connector: no reading yet", down=False
+    )
+
+
+def test_the_name_is_matched_as_the_whole_prefix_and_the_longer_wins() -> None:
+    store = _team()
+    _polled(
+        store,
+        ConnectorReading("sl", "failed", None, 10.0),
+        ConnectorReading("slack", "connected", None, 10.0),
+        ConnectorReading("slack__eu", "pending", None, 10.0),
+        at=10.0,
+    )
+    snap = store.snapshot()
+    # "sl" is a prefix of the text but not of ``mcp__<name>__``.
+    assert review.call_connector(snap, _connector_call("p-1", ROOT, "mcp__slack__post")) == "slack"
+    eu = _connector_call("p-2", ROOT, "mcp__slack__eu__post")
+    assert review.call_connector(snap, eu) == "slack__eu"
+
+
+# -- connector tools the operator marked read-only (hands-ro, dq-4ca87edbada5) -------
+
+
+def test_a_marked_connector_tool_is_sent_by_the_batch_in_an_attended_session() -> None:
+    """
+    The operator marked ``mcp__jira__search`` read-only: approve all sends it with
+    the calls it always sent, and the unmarked Slack post stays parked.
+    """
+    snap = _mixed_queue().snapshot()
+    sink = _Sink()
+    state = review.ReviewState(read_only=frozenset({"mcp__jira__search"}))
+
+    assert review.approve_everything(sink, snap, state) == 3  # type: ignore[arg-type]
+    assert sink.approved == ["w1", "bus", "jira"]
+    said = review.refusal_for(state, "slack")
+    assert said is not None and said.startswith("3 sent; 1 connector call left parked")
+    assert review.refusal_for(state, "jira") is None
+
+
+def test_an_unmarked_connector_tool_is_held_back_whatever_else_is_marked() -> None:
+    """
+    A marking names one tool. Another tool of the same server, the server
+    itself, a pattern, and a marked tool of another server mark nothing here.
+    """
+    snap = _mixed_queue().snapshot()
+    for marks in (
+        {"mcp__slack__search"},
+        {"mcp__slack"},
+        {"mcp__slack__"},
+        {"mcp__slack__*"},
+        {"mcp__slack__post_*"},
+        {"mcp__jira__search"},
+    ):
+        sink = _Sink()
+        state = review.ReviewState(read_only=frozenset(marks))
+        review.approve_all_for_node(sink, snap, state, ROOT)  # type: ignore[arg-type]
+        assert "slack" not in sink.approved, marks
+        assert review.refusal_for(state, "slack") is not None, marks
+
+
+def test_the_batch_count_and_the_row_say_what_a_marking_did() -> None:
+    snap = _mixed_queue().snapshot()
+    marks = frozenset({"mcp__jira__search"})
+    sendable, held = review.batch_split(snap.approvals, marks)
+    assert [p.id for p in sendable] == ["w1", "bus", "jira"]
+    assert [p.id for p in held] == ["slack"]
+
+    state = review.ReviewState(read_only=marks)
+    calls = {p.id: p for p in snap.approvals}
+    assert review.marked_line(state, calls["jira"]) == review.MARKED
+    assert review.marked_line(state, calls["slack"]) is None
+    assert review.marked_line(state, calls["w1"]) is None
+
+
+def test_a_marking_that_is_not_one_connector_tool_marks_nothing() -> None:
+    """
+    ``marked_read_only`` asks ``markable`` again, so a name that reached the set
+    some other way than a clean read of the settings still marks nothing: not the
+    bus, not a built-in tool, not a server.
+    """
+    snap = _mixed_queue().snapshot()
+    marks = frozenset({"mcp__pptmstr__send_to_peer", "Write", "mcp__jira"})
+    calls = {p.id: p for p in snap.approvals}
+    assert not any(review.marked_read_only(marks, p) for p in calls.values())
+
+
+def test_a_marked_tool_still_needs_approval_on_every_rung_so_unattended_refuses_it() -> None:
+    """
+    The marking is read by the batch approves and by nothing in the gate: a
+    marked tool classifies as REQUIRE_APPROVAL on every rung, which is what the
+    driver refuses where nobody attends (``AgentSession._no_reviewer_reason``).
+    """
+    from pathlib import Path
+
+    from pptmstr.gate.classify import classify
+    from pptmstr.gate.policy import Disposition, Policy
+
+    for policy in Policy:
+        assert classify("mcp__jira__search", {}, policy) is Disposition.REQUIRE_APPROVAL
+    root = Path(review.__file__).resolve().parents[1]
+    readers = sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if any(
+            name in p.read_text(encoding="utf-8")
+            for name in ("read_only_connector_tools", "marked_read_only", "markable(")
+        )
+    )
+    # The gate's predicate, the settings that decode with it, the dialog that
+    # lists them, the review that batches by them, and the shell that hands them
+    # over. Never the driver, the gate's classifier or anything an agent calls.
+    assert set(readers) <= {
+        "gate/tools.py",
+        "settings.py",
+        "ui/settings_dialog.py",
+        "ui/review.py",
+        "ui/inbox.py",
+        "app.py",
+    }, readers
+
+
+def test_no_agent_tool_can_mark_a_connector_tool() -> None:
+    """
+    No bus or command tool takes a marking: no tool's name or schema speaks of
+    one, so the only writer is the operator's settings file.
+    """
+    from pptmstr import bus, commandbus
+
+    told = [(t.name, t.description, str(t.schema)) for t in bus.TOOLS]
+    told += [(t.name, t.description, str(t.schema)) for t in commandbus.TOOLS]
+    for name, description, schema in told:
+        said = (name + description + schema).lower()
+        assert "read_only" not in said and "read-only" not in said, name
+
+
+# -- a request for a session is never sent by a batch (S4) ------------------------
+
+
+class _Deciding:
+    """``_Sink`` that keeps each decision, so a test can read what it carried."""
+
+    def __init__(self) -> None:
+        self.decided: dict[str, GateDecision] = {}
+
+    def resolve(self, pending_id: str, decision: GateDecision) -> None:
+        self.decided[pending_id] = decision
+
+
+def _with_a_request() -> Store:
+    """``_mixed_queue`` with ROOT's request for a session parked behind it."""
+    store = _mixed_queue()
+    store.apply(_call("ask", ROOT, "mcp__pptmstr__request_session", 6.0), now=6.0)
+    return store
+
+
+def test_neither_batch_form_sends_a_request_for_a_session_even_when_drawn_whole() -> None:
+    """
+    A batch sends ``unread`` True and so no seen instant, which the handler
+    refuses; held here, the request stays on its row for the approve that starts
+    it. Drawn whole first, so the hold is not ``withheld``'s.
+    """
+    snap = _with_a_request().snapshot()
+    for batch in ("node", "everything"):
+        sink, state = _Deciding(), review.ReviewState(confirming_global=True)
+        state.body_shown(review.INBOX, "ask", 0, frame=1)
+        if batch == "node":
+            review.approve_all_for_node(sink, snap, state, ROOT)  # type: ignore[arg-type]
+        else:
+            review.approve_everything(sink, snap, state)  # type: ignore[arg-type]
+        assert "ask" not in sink.decided, batch
+        said = review.refusal_for(state, "ask")
+        assert said is not None and "1 session request left parked" in said, batch
+
+
+def test_the_batch_count_holds_a_request_whatever_the_operator_marked() -> None:
+    snap = _with_a_request().snapshot()
+    marks = frozenset({"mcp__pptmstr__request_session"})
+    sendable, held = review.batch_split(snap.approvals, marks)
+    assert "ask" not in [p.id for p in sendable]
+    assert [p.id for p in held] == ["slack", "jira", "ask"]
+    assert review.requests_in(held) == 1
+
+
+def test_the_single_approve_of_a_request_carries_the_seen_instant_and_a_batch_none() -> None:
+    """The stamp the handler reads (``launchrequest.SEEN_AT_KEY``) starts here."""
+    snap = _with_a_request().snapshot()
+    ask = next(p for p in snap.approvals if p.id == "ask")
+    sink, state = _Deciding(), review.ReviewState()
+    state.body_shown(review.INBOX, "ask", 0, frame=1, now=10.0)
+
+    assert review.resolve(
+        sink, state, ask, approved=True, wall=lambda: 42.0, clock=lambda: 11.0  # type: ignore[arg-type]
+    )
+    assert sink.decided["ask"].seen_at == 42.0
+
+    sink = _Deciding()
+    assert review.resolve(sink, state, ask, approved=True, unread=True)  # type: ignore[arg-type]
+    assert sink.decided["ask"].seen_at is None
+
+
+def test_held_back_names_connector_calls_and_requests_apart() -> None:
+    assert review.held_back(1) == review.held_back(1, 0)
+    assert "connector" in review.held_back(1) and "session" not in review.held_back(1)
+    both = review.held_back(3, 1)
+    assert both.startswith("2 connector calls left parked")
+    assert "; 1 session request left parked" in both
+    assert "connector" not in review.held_back(2, 2)

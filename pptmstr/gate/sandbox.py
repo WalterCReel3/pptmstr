@@ -38,8 +38,11 @@ __all__ = [
     "ALLOWED_DOMAIN",
     "DENIED_CREDENTIAL_FILES",
     "containment_settings",
+    "denied_channels",
     "denied_record_writes",
     "denied_records",
+    "denied_settings",
+    "is_contained",
 ]
 
 # One entry, and the reason is not thrift. §8b.4: the sandbox proxy allows on the
@@ -48,14 +51,36 @@ __all__ = [
 # channel rather than a convenience.
 ALLOWED_DOMAIN = "api.anthropic.com"
 
-# §8 names these four and stops there. ``~`` is left unexpanded on purpose: the CLI
-# expands it in its own process, and expanding it here would put ``Path.home()`` -- an
-# environment read -- inside a function whose whole contract is that it is pure.
+# §8's four first, then the credential stores a developer's home commonly holds: a
+# token or key a contained command could read and print into the transcript. Each is
+# a store a build reads only to authenticate, and the sandbox's network reaches no
+# registry, so denying it costs a contained build nothing it could have used. A denied
+# file reads as empty (the CLI binds ``/dev/null`` over it) and a denied directory as
+# an empty one, so a tool that reads ``~/.npmrc`` on every call finds no settings
+# rather than an error. ``~/.gnupg`` costs a signed ``git commit``, which is the
+# operator's signature and not a session's to make. Left out on purpose:
+# ``~/.gitconfig`` and ``~/.config/git`` (configuration, not credentials, and git
+# reads them on every call), and the ``XDG_CONFIG_HOME`` spellings of ``gh`` and
+# ``gcloud`` (only the default ``~/.config`` is named, for the purity reason below).
+# ``~`` is left unexpanded on purpose: the CLI expands it in its own process, and
+# expanding it here would put ``Path.home()`` -- an environment read -- inside a
+# function whose whole contract is that it is pure.
 DENIED_CREDENTIAL_FILES = (
     "~/.ssh",
     "~/.aws",
     "~/.claude/.credentials.json",
     "~/.claude.json",
+    "~/.netrc",
+    "~/.git-credentials",
+    "~/.gnupg",
+    "~/.config/gh",
+    "~/.docker/config.json",
+    "~/.kube/config",
+    "~/.npmrc",
+    "~/.pypirc",
+    "~/.cargo/credentials.toml",
+    "~/.config/gcloud",
+    "~/.azure",
 )
 
 
@@ -76,24 +101,77 @@ def denied_records() -> str:
     return posixpath.join(base, "pptmstr", "sessions")
 
 
-def denied_record_writes() -> tuple[str, str, str]:
+def denied_channels() -> str:
     """
-    The directories only pptmstr writes, as sandbox paths: the sessions root, the
-    legacy ``boards`` directory ``boardsync.migrate`` moves logs out of at startup,
-    and ``briefs`` (``brief.default_root``).
+    The directory every link's conversation is in (``channels.log.root``), as a
+    sandbox path, beside ``denied_records`` and by its rule. Denied whole: no
+    session reads a link by path, its own links included, because the peer tools
+    are what check membership (2026-11-20 link record R9).
+    """
+    return posixpath.join(posixpath.dirname(denied_records()), "channels")
+
+
+def denied_settings() -> tuple[str, str, str]:
+    """
+    The operator's own files under the configuration directory, as sandbox paths
+    beside ``denied_records`` and by its rule: the settings file
+    (``settings.settings_path``), the session list (``sessions.overlay_path``) and
+    the team templates directory (``template_files.templates_dir``). pptmstr reads
+    each as the operator's choice -- what is admitted and marked, the bookmarks and
+    titles, what the next team is told -- so only the operator changes them.
+    Denied to writes and not to reads: nothing in them is secret.
+
+    These three and not the configuration directory. The directory holds the other
+    denied entries, and how the CLI orders a write denial of a directory against
+    the read denials of directories inside it is not something this build has
+    measured.
+
+    Each may be absent when a session starts: settings are saved on the operator's
+    first change, and neither of the others is made until it is used. The CLI
+    holds a ``denyWrite`` entry that is not there by binding ``/dev/null``
+    read-only at the path, so a contained command can create neither the file nor
+    the directory (planning/2026-11-20-a-lead-that-writes-outward.md, "Settings are
+    the operator's to write").
+    """
+    config = posixpath.dirname(denied_records())
+    return (
+        posixpath.join(config, "settings.json"),
+        posixpath.join(config, "sessions.json"),
+        posixpath.join(config, "templates"),
+    )
+
+
+def denied_record_writes() -> tuple[str, ...]:
+    """
+    What only pptmstr or the operator writes, as sandbox paths: the sessions root,
+    the legacy ``boards`` directory ``boardsync.migrate`` moves logs out of at
+    startup, ``briefs`` (``brief.default_root``), the links' conversations
+    (``denied_channels``), which pptmstr reads back as what was said on a link,
+    and the operator's settings, session list and team templates
+    (``denied_settings``).
 
     For ``filesystem.denyWrite``, because ``credentials.files`` is a read
     restriction -- upstream documents a ``deny`` entry there as "the same
     restriction that ``filesystem.denyRead`` applies" -- and the sandbox's write
     region is the session's directory. A session started in the home directory has
-    all three inside that region. pptmstr reads the first two back as what happened
-    in a session, and the third is the premises a session acts on, which a session
-    reads and must not rewrite -- so briefs are denied here and not in
-    ``denied_records``.
+    all of them inside that region. pptmstr reads the first two back as what
+    happened in a session, and the third is the premises a session acts on, which
+    a session reads and must not rewrite -- so briefs are denied here and not in
+    ``denied_records``. The fourth is denied to reads as well, and is here because
+    that read denial says nothing about writes: a contained command could otherwise
+    put words into a link's log that pptmstr would read back as said. The rest
+    would let a command admit a connector for itself, or write the team the next
+    launch is told to be.
     """
     sessions = denied_records()
     config = posixpath.dirname(sessions)
-    return sessions, posixpath.join(config, "boards"), posixpath.join(config, "briefs")
+    return (
+        sessions,
+        posixpath.join(config, "boards"),
+        posixpath.join(config, "briefs"),
+        denied_channels(),
+        *denied_settings(),
+    )
 
 
 def containment_settings() -> str:
@@ -147,7 +225,7 @@ def containment_settings() -> str:
     Briefs written before ``brief.default_root()`` moved to the configuration
     directory are still under ``~/.claude/projects/<slug>/`` and still handed to a
     resumed session (``brief.existing_dir``), so denying the directory blinds that
-    session to its own premises. The four narrow files
+    session to its own premises. The two narrow files under it
     are the targets. What this buys is bounded and worth stating: the CLI process runs
     outside the sandbox and is already authenticated, so denying the credential file
     stops a ``Bash`` command reading the token -- it does not make the session
@@ -159,8 +237,12 @@ def containment_settings() -> str:
     contained session is given by any tool; and a command's output can hold what lets
     a process be taken for that command's (``commandrun``, on the tag). It is one more
     entry of ``credentials.files`` and not a ``filesystem.denyRead``: upstream documents
-    the two as the same restriction, and this is the key whose four entries are seen
-    to be applied (a contained session's own sandbox lists exactly them as denied).
+    the two as the same restriction, and this is the key whose entries are seen to be
+    applied (a contained session's own sandbox lists §8's four as denied, a file as a
+    read-only ``/dev/null`` and a directory as an empty ``tmpfs``).
+
+    **The links' conversations are denied whole beside it** (``denied_channels``),
+    by the same key and for a stronger reason: no session reads one by path at all.
 
     A session's own directory is not re-opened inside it. ``filesystem.allowRead`` can
     express that -- upstream documents the narrower path as winning -- but its
@@ -199,9 +281,47 @@ def containment_settings() -> str:
             "credentials": {
                 "files": [
                     {"path": path, "mode": "deny"}
-                    for path in (*DENIED_CREDENTIAL_FILES, denied_records())
+                    for path in (*DENIED_CREDENTIAL_FILES, denied_records(), denied_channels())
                 ]
             },
         }
     }
     return json.dumps(settings)
+
+
+def is_contained(settings: str | None) -> bool:
+    """
+    Whether a CLI process started with this ``--settings`` string was started with
+    a sandbox it cannot run without. The JSON must parse to an object whose
+    ``sandbox`` is an object with both ``enabled`` and ``failIfUnavailable`` set to
+    ``True``, the keys ``containment_settings`` writes. ``enabled`` alone is not
+    enough: without ``failIfUnavailable`` a host missing ``bubblewrap`` or ``socat``
+    gets a stderr warning and an unsandboxed process (§8a.2), so the settings would
+    claim a sandbox that may not be there. Anything else reads as not contained:
+    None, a blank or unparseable string, a JSON value that is not an object, or
+    settings with no such sandbox in them.
+
+    The same settings string can carry other keys as well, such as
+    ``disableAllHooks`` or ``autoMemoryDirectory``. Settings made only of those are
+    not a sandbox, so being present is not enough.
+
+    ``driver.AgentSession.contained`` and ``ui.session_details.is_contained`` both
+    ask this, so the guard that refuses a rung and every surface that reports
+    containment give one answer. This does not establish that the sandbox works:
+    whether the CLI honours the keys is ``app._start_launch``'s version floor and
+    §8a.2.
+    """
+    if not settings:
+        return False
+    try:
+        parsed = json.loads(settings)
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    block = parsed.get("sandbox")
+    return (
+        isinstance(block, dict)
+        and block.get("enabled") is True
+        and block.get("failIfUnavailable") is True
+    )

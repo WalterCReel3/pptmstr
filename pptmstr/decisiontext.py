@@ -3,7 +3,7 @@ What the bus says about a decision: one read whole, a list, the headline a
 raise is answered with, and the refusals the three decision tools can meet.
 
 Cut from ``bus`` unchanged (``planning/2026-11-07-the-bus-is-a-table-of-tools.md``,
-B7). ``_REVERSIBLE_SAID`` and ``_BLOCKS_ARE`` are here and not beside the
+B7). ``_REVERSIBLE_SAID``, ``reversible_said`` and ``_BLOCKS_ARE`` are here and not beside the
 argument readers in ``bus`` that also read them: here, ``bus`` imports them;
 there, this would import ``bus``. Pure: no SDK, no clock, no IO.
 """
@@ -70,16 +70,31 @@ _MAX_QUESTION_LINE_CHARS = 300
 # length and two quote marks. So, at their largest:
 #
 #   4 texts    4 x (3 x 1,000 + 2)   = 12,008
+#   undo            3 x 300 + 2      =    902
 #   answer          3 x 4,000 + 2    = 12,002
 #   8 ids      8 x (2 x 200 + 4)     =  3,232
-#   this                             =  2,000
-#                                      29,242  <=  30,000
+#   this                             =  1,850
+#                                      29,994  <=  30,000
 #
 # tests/test_bus.py computes the sum from the constants and builds that reply.
-_DECISION_FRAME_CHARS = 2_000
+_DECISION_FRAME_CHARS = 1_850
 
 
 _REVERSIBLE_SAID: dict[bool | None, str] = {True: "yes", False: "no", None: "unstated"}
+
+# What a decision filed reversible with no undo is said to be, everywhere it is said
+# (planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R8).
+REVERSIBLE_CLAIMED = "claimed, with no undo given"
+
+
+def reversible_said(reversible: bool | None, undo: str | None = None) -> str:
+    """
+    What a reply says after "reversible: ": yes, no or unstated, as the asker
+    stated it -- and for a yes with no undo given, ``REVERSIBLE_CLAIMED``.
+    """
+    if reversible is True and not (undo and undo.strip()):
+        return REVERSIBLE_CLAIMED
+    return _REVERSIBLE_SAID[reversible]
 
 
 def _standing_said(standing: Standing, whose: str) -> str:
@@ -297,7 +312,7 @@ def _headline(decision: Decision, asker: str | None) -> str:
     line = (
         f"Decision {_named(decision.id)} [{_state_word(decision)}] "
         f"{_standing_said(decision.standing, whose)}; "
-        f"reversible: {_REVERSIBLE_SAID[decision.reversible]}"
+        f"reversible: {reversible_said(decision.reversible, decision.undo)}"
     )
     if asker is None:
         return line
@@ -392,6 +407,8 @@ def _decision_whole(decision: Decision, now: float, asker: str | None) -> list[s
 
     lines.append(f"It {_blocks_said(decision.blocks)}, as {by} stated it.")
     lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
+    if decision.undo is not None:
+        lines += _own_block(f"How to undo it, as {by} stated it", decision.undo)
     lines += ["", *_own_block(f"Evidence, as {by} gave it", decision.evidence)]
     lines += ["", *_own_block(f"Recommendation, as {by} gave it", decision.recommendation)]
     return lines

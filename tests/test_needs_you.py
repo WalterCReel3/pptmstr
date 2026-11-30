@@ -513,14 +513,23 @@ def test_more_blocked_tasks_than_the_row_shows_are_counted() -> None:
 
 
 @pytest.mark.parametrize(
-    ("reversible", "said"), [(True, "yes"), (False, "no"), (None, "not stated")]
+    ("reversible", "undo", "said"),
+    [
+        (True, "revert it", "yes"),
+        (True, None, "claimed, with no undo given"),
+        (False, None, "no"),
+        (None, None, "not stated"),
+    ],
 )
 def test_reversibility_is_three_things_and_unstated_is_said(
-    reversible: bool | None, said: str
+    reversible: bool | None, undo: str | None, said: str
 ) -> None:
-    """A decision that blocks no task says so in words, and never by saying nothing."""
+    """
+    A decision that blocks no task says so in words, and never by saying nothing.
+    A "yes" with no undo is said as the row says it: claimed.
+    """
     store = team()
-    store.apply(DecisionRaised(ROOT, decision(reversible=reversible)), now=5.0)
+    store.apply(DecisionRaised(ROOT, decision(reversible=reversible, undo=undo)), now=5.0)
 
     (owed,) = owed_decisions(store.snapshot())
     assert owed.summary == (

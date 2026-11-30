@@ -14,9 +14,11 @@ from typing import assert_never
 
 from .addresses import role_name
 from .channels.records import PeerIdentity
-from .channels.text import peer_said
-from .effects import SessionWoken, WakeReason, peer_identity
+from .channels.text import PAUSE_TEXT_CLIPPED, lift_words, pause_words, peer_said
+from .effects import SessionWoken, WakeReason, peer_identity, peer_text
 from .model import NodeId, Snapshot
+from .pending import contracts_newer, forwards_behind
+from .pendingtext import behind_words, newer_words
 from .replies import _one_line
 
 
@@ -43,7 +45,13 @@ def _titled(peers: Iterable[PeerIdentity]) -> str:
     return f" (the quoted {' and '.join(quoted)} {verb} that session's own text, not pptmstr's)"
 
 
-WAKE_HEADING = "This message is from pptmstr, not from the operator. Waiting for you:"
+# The sentence every message pptmstr writes to a session opens with, wake or
+# notice: in the CLI's transcript an operator's prompt and pptmstr's message are
+# both user entries told apart only by their text, and this is the text
+# (planning/2026-11-20-what-a-coordinated-run-measures.md counts by it).
+PPTMSTR_SAYS = "This message is from pptmstr, not from the operator."
+# A wake's heading: the sentence, then what the lines under it are.
+WAKE_HEADING = f"{PPTMSTR_SAYS} Waiting for you:"
 
 
 # How many decisions raised on a channel by the lead across it one wake names
@@ -160,6 +168,8 @@ def wake_line(snap: Snapshot, wake: SessionWoken) -> str:
             return f"{who} sent you a concern. read_inbox() returns it."
         case WakeReason.PEER_MESSAGE:
             return peer_wake_line(snap, wake)
+        case WakeReason.CHECK_IN:
+            return check_in_wake_line(snap, wake)
         case _:
             assert_never(wake.reason)
 
@@ -167,12 +177,16 @@ def wake_line(snap: Snapshot, wake: SessionWoken) -> str:
 def peer_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
     """
     A peer message's wake (Decided 10): how many messages wait for the lead on
-    the link, counted when the wake is sent and not when it was ordered, so a
+    the link -- and of them how many ask for an answer and how many were sent
+    quiet, so a lead can tell a question from an acknowledgement before it
+    reads -- counted when the wake is sent and not when it was ordered, so a
     burst coalesced into one wake is counted whole, and which lead is at the
     link's other end (``channels.text.peer_said``), its card's title and project quoted as
     typed and said to be that session's own text (``_titled``). Never a
     message's text, nor its sender's words in any form: what a linked lead
-    wrote is read with ``read_peer_messages``, quoted as theirs.
+    wrote is read with ``read_peer_messages``, quoted as theirs. The link's
+    pause, and a lift not yet told, are said after the contracts
+    (``pause_wake_clauses``), their texts quoted and cut.
 
     The decisions raised on the link that the lead is owed a wake for
     (``Snapshot.peer_untold``) are named after the count, by id and never by
@@ -194,13 +208,22 @@ def peer_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
     link = snap.channels.get(wake.subject_id)
     if link is None:
         return "a linked lead sent you a message. read_peer_messages() returns it."
+    if not link.live:
+        return closed_wake_line(snap, wake.session_id, link.id)
     name = _one_line(link.name)
-    count = len(snap.peer_unread(wake.session_id, link))
+    # A message a later one supersedes is handed over as one line pointing at
+    # its replacement (R5 of planning/2026-11-20-a-message-says-what-it-supersedes.md),
+    # and is not counted: the correction is what waits.
+    superseded = snap.superseded()
+    unread = [c for c in snap.peer_unread(wake.session_id, link) if c.id not in superseded]
+    count = len(unread)
     untold = [_one_line(did) for did in snap.peer_untold(wake.session_id, link)]
     owing = [_one_line(cid) for cid in snap.peer_owing(wake.session_id, link)]
+    asking = sum(1 for c in unread if c.needs_answer)
+    quiet = sum(1 for c in unread if c.quiet)
     said = [
-        f'{count} unread on #{name}; call read_peer_messages(channel="{name}"), '
-        "which returns it."
+        f"{count} unread on #{name} ({asking} need(s) an answer, {quiet} quiet); "
+        f'call read_peer_messages(channel="{name}"), which returns it.'
     ]
     if (untold or owing) and not count:
         said = []
@@ -208,6 +231,8 @@ def peer_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
     peers = [peer_identity(snap, m) for m in others]
     who = " and ".join(f"the lead of {peer_said(peer)}" for peer in peers)
     said.append(f"#{name} links you to {who}{_titled(peers)}.")
+    said += contract_wake_clauses(snap, wake.session_id, link.id)
+    said += pause_wake_clauses(snap, wake.session_id, link.id)
     if owing:
         named = ", ".join(owing[:WAKE_QUESTIONS_NAMED])
         more = len(owing) - WAKE_QUESTIONS_NAMED
@@ -231,6 +256,84 @@ def peer_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
     return " ".join(said)
 
 
+def check_in_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
+    """
+    A pause's check-in wake (R10 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md): the check-in of the
+    pause on the link has passed and the woken lead owns it, so it is that
+    lead's to say whether the wait is over. The pause is said as every wake
+    says it (``pause_wake_clauses``), its texts quoted and cut, with the call
+    that renews or lifts it. A pause renewed or lifted between the order and
+    the send has nothing left to say; the shell drops that wake
+    (``app._still_to_read``), and this line says so if it is ever asked.
+    """
+    link = snap.channels.get(wake.subject_id)
+    if link is None or snap.pause_on(link.id) is None:
+        return "a pause you own was renewed or lifted before this wake; nothing is due."
+    name = _one_line(link.name)
+    return " ".join(
+        [
+            f"the pause on #{name} has reached its check-in, and you are its owner: it is "
+            "yours to say whether what it waits for has happened.",
+            *pause_wake_clauses(snap, wake.session_id, link.id),
+            f'pause_link(channel="{name}") renews it with a new check-in, and '
+            f'pause_link(channel="{name}", lift=true) lifts it. This is said once per '
+            "check-in.",
+        ]
+    )
+
+
+def pause_wake_clauses(snap: Snapshot, session_id: str, link_id: str) -> list[str]:
+    """
+    What a peer wake on one link says of its pause (R9, R11 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md): the pause in force,
+    and a lift the lead is still to be told of. The trigger and left-behind are
+    quoted and cut (``channels.text.pause_words``) and said to be a party's own
+    words. A wake marks no lift told: the lead's next ``read_peer_messages``
+    does, as for a closed link, since the shell reports a wake it dropped as it
+    does one it sent.
+    """
+
+    def session(sid: str) -> str:
+        return peer_text(peer_identity(snap, sid), title_chars=0, project=False)
+
+    quoted = "Quoted below are the words of whoever set the link's pause, not pptmstr's."
+    said: list[str] = []
+    pause = snap.pause_on(link_id)
+    if pause is not None:
+        said += [quoted, pause_words(pause, session_id, session, PAUSE_TEXT_CLIPPED)]
+    for lid, lifted in snap.lifts_untold_to(session_id):
+        if lid == link_id:
+            if pause is None:
+                said.append(quoted)
+            said.append(
+                lift_words(lifted, session_id, session, PAUSE_TEXT_CLIPPED)
+                + " read_peer_messages() marks you told."
+            )
+    return said
+
+
+def contract_wake_clauses(snap: Snapshot, session_id: str, link_id: str) -> list[str]:
+    """
+    What a peer wake on one link says of its contracts (R8, R10 of
+    planning/2026-11-20-a-provider-publishes-its-contract.md), apart from the
+    message count, since an announcement is counted there as any message is:
+    each contract on the link whose latest version the lead has not read, with
+    what that version is (``pendingtext.version_words``: a change after
+    confirmation is said in its own words), and each forward of the lead's,
+    to or from the link, whose source has moved on. The words are
+    ``read_pending``'s, so the two cannot tell it differently.
+    """
+
+    def session(sid: str) -> str:
+        return peer_text(peer_identity(snap, sid), title_chars=0, project=False)
+
+    return [
+        *(newer_words(snap, n, session) for n in contracts_newer(snap, session_id, link_id)),
+        *(behind_words(snap, f) for f in forwards_behind(snap, session_id, link_id)),
+    ]
+
+
 def _role(snap: Snapshot, node: NodeId) -> str:
     return role_name(snap, node, node[0])
 
@@ -244,3 +347,49 @@ def _relayed(snap: Snapshot, asker: NodeId | None) -> str:
         return ""
     role = _one_line(_role(snap, asker))
     return f", which {role} asked (it is not woken; pass it on)"
+
+
+def closed_wake_line(snap: Snapshot, session_id: str, link_id: str) -> str:
+    """
+    The wake a link closed with mail left on it orders for each of its leads
+    (``model.PeerWakes.closed_untold``): how it closed, whom it linked, and
+    what it left each way, counted -- the ids are in the next
+    ``read_peer_messages``, which is what marks the lead told. Never a
+    message's text.
+
+    A link a relink's sweep closed is said to be an earlier link under its
+    name, closed when the operator relinked it, since the lead may hold a
+    live link under the same name now. One whose conversation the sweep
+    could not read is said to leave unanswered mail unknown, and no count is
+    said for it (``Snapshot.closed_left``).
+    """
+    link = snap.channels[link_id]
+    name = _one_line(link.name)
+    left = snap.closed_left(link_id, session_id)
+    peer = peer_identity(snap, sorted(link.members - {session_id} or link.members)[0])
+    whom = f"which linked you to the lead of {peer_said(peer)}{_titled([peer])}"
+    wakes = snap.peer_wakes.get(link_id)
+    if wakes is not None and wakes.closed_swept:
+        said = [
+            f"#{name}: an earlier link under this name, {whom}, was closed when the "
+            "operator relinked it."
+        ]
+    else:
+        said = [f"#{name}, {whom}, was closed by the operator."]
+    if left is not None and left.unknown:
+        said.append(
+            "Its conversation could not be read, so unanswered mail on it is unknown; "
+            "none of it can be handed over or answered on it now."
+        )
+        said.append("read_peer_messages() says so and marks you told.")
+        return " ".join(said)
+    if left is not None:
+        said.append(
+            f"It left {len(left.unread_by_you)} message(s) you had not read, "
+            f"{len(left.unread_by_peer)} of yours that lead had not read, "
+            f"{len(left.you_owe)} question(s) you owe an answer to and "
+            f"{len(left.owed_you)} of yours it had not answered; none of them can "
+            "be handed over or answered on it now."
+        )
+    said.append("read_peer_messages() lists them by id and marks you told.")
+    return " ".join(said)

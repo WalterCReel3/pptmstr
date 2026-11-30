@@ -24,6 +24,7 @@ import pytest
 import pptmstr
 from pptmstr import sessions as sessions_mod
 from pptmstr import settings as settings_mod
+from pptmstr.model import Channel
 from pptmstr.settings import (
     LEGACY_FACES,
     BoardLogUnread,
@@ -613,6 +614,16 @@ def test_the_walk_passes_a_call_made_when_it_is_needed() -> None:
 # gives when no caller chose one. ``_derivers`` fails on one that is not here.
 _ASKED_WITH: dict[str, tuple[object, ...]] = {
     "pptmstr.sessionfile._under": (None,),
+    # A link whose name and id are each one directory entry, so a path is given.
+    "pptmstr.bus._link_dir": (
+        Channel(
+            id="k1",
+            name="brand",
+            members=frozenset({"lead-a", "lead-b"}),
+            charter="",
+            created_at=0.0,
+        ),
+    ),
 }
 
 
@@ -1122,3 +1133,80 @@ def test_the_refusal_tells_the_operator_which_file_and_what_is_wrong_with_it(
         assert str(path) in told
         assert why.value in told
         assert "left as it is" in told
+
+
+# -- connector tools marked read-only (hands-ro) ---------------------------------------
+
+
+def test_a_read_only_marking_is_read_back_as_whole_tool_names_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """
+    A marking names one connector tool. A server, a pattern, pptmstr's own bus, a
+    built-in tool and a value that is not a string are dropped; the rest are kept
+    once each, in order of name.
+    """
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "read_only_connector_tools": [
+                    "mcp__slack__search",
+                    "mcp__jira__get_issue",
+                    "mcp__slack__search",
+                    "mcp__slack",
+                    "mcp__slack__",
+                    "mcp__slack__*",
+                    "mcp__slack__post message",
+                    "mcp__pptmstr__read_board",
+                    "Read",
+                    7,
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert settings_mod.load(path).read_only_connector_tools == (
+        "mcp__jira__get_issue",
+        "mcp__slack__search",
+    )
+
+
+def test_a_read_only_marking_that_is_not_a_list_is_the_default(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"read_only_connector_tools": "mcp__slack__search"}))
+    assert settings_mod.load(path).read_only_connector_tools == ()
+
+
+def test_a_read_only_marking_survives_a_save(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    marked = Settings(read_only_connector_tools=("mcp__slack__search",))
+    assert settings_mod.save(marked, path, unread=None) is None
+    assert json.loads(path.read_text())["read_only_connector_tools"] == ["mcp__slack__search"]
+    assert settings_mod.load(path).read_only_connector_tools == ("mcp__slack__search",)
+
+
+def test_the_dialog_lists_the_markings_and_edits_none() -> None:
+    """
+    Shown on the read-only page with where to edit them; no control of the
+    dialog, and no ``defaults``, changes them.
+    """
+    from pptmstr.ui import settings_dialog as dialog
+
+    marked = Settings(read_only_connector_tools=("mcp__slack__search",))
+    assert "read_only_connector_tools" in dialog.READ_ONLY
+    assert all("read_only_connector_tools" not in owned for owned in dialog.SECTIONS.values())
+    model = dialog.build(marked, dialog.Facts(path="/cfg/settings.json"))
+    (page,) = [p for p in model.pages if p.key == dialog.READ_ONLY_PAGE]
+    said = [row.text for row in page.rows if isinstance(row, dialog.Line)]
+    assert "mcp__slack__search" in said
+    assert any("edit read_only_connector_tools in /cfg/settings.json" in each for each in said)
+    assert dialog.changed(marked, dialog.FieldSet("read_only_connector_tools", ())) == marked
+    for section in dialog.SECTIONS:
+        assert dialog.changed(marked, dialog.Restored(section)) == marked
+    unmarked = dialog.build(Settings(), dialog.Facts())
+    (page,) = [p for p in unmarked.pages if p.key == dialog.READ_ONLY_PAGE]
+    assert any(
+        isinstance(row, dialog.Line) and row.text.startswith("no connector tool marked")
+        for row in page.rows
+    )

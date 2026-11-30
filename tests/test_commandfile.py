@@ -24,7 +24,10 @@ from typing import Any
 import pytest
 
 from pptmstr import commandfile as cf
+from pptmstr import jsonfields
 from pptmstr.command import (
+    BY_OPERATOR,
+    NOTHING,
     Cancelled,
     CancelledBy,
     Command,
@@ -36,10 +39,13 @@ from pptmstr.command import (
     Outcome,
     Refused,
     Released,
+    Review,
     Run,
     Started,
     TimedOut,
     Withdrawn,
+    Writes,
+    WriteTarget,
     precludes_run,
     ran,
 )
@@ -168,10 +174,145 @@ def test_a_lead_asker_round_trips(tmp_path: Path) -> None:
     assert _command(cf.read_command(SID, CID, tmp_path)).asker == (SID, None)
 
 
-def test_first_delivered_at_is_not_on_disk(tmp_path: Path) -> None:
+def test_first_delivered_at_is_not_written_by_the_end(tmp_path: Path) -> None:
     command = dataclasses.replace(ENDED[0], first_delivered_at=1030.0)
     _record_all(command, tmp_path)
     assert _command(cf.read_command(SID, CID, tmp_path)).first_delivered_at is None
+    assert not (_dir(tmp_path) / cf.DELIVERED_NAME).exists()
+
+
+@pytest.mark.parametrize(
+    "command", ENDED, ids=lambda c: f"{type(c.end.outcome).__name__}-{c.run is not None}"
+)
+def test_a_delivery_stamp_is_read_back_and_restored_with_every_outcome(
+    tmp_path: Path, command: Command
+) -> None:
+    """
+    The restart a read must survive: whatever the outcome, the stamp written
+    beside the files comes back on the command ``restore`` yields.
+    """
+    _record_all(command, tmp_path)
+    assert cf.write_delivered(SID, CID, 1030.5, tmp_path) == Written(
+        _dir(tmp_path) / cf.DELIVERED_NAME
+    )
+    read = dataclasses.replace(command, first_delivered_at=1030.5)
+    assert cf.read_command(SID, CID, tmp_path) == read
+    assert cf.restore(SID, tmp_path).commands == (read,)
+
+
+def test_a_delivery_stamp_is_written_once_and_the_first_stands(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    _written(cf.write_delivered(SID, CID, 1030.0, tmp_path))
+    before = (_dir(tmp_path) / cf.DELIVERED_NAME).read_bytes()
+    assert cf.write_delivered(SID, CID, 2000.0, tmp_path) == Unwritten(cf.ALREADY_RECORDED)
+    assert (_dir(tmp_path) / cf.DELIVERED_NAME).read_bytes() == before
+    assert _command(cf.read_command(SID, CID, tmp_path)).first_delivered_at == 1030.0
+
+
+def test_a_delivery_stamp_needs_the_request_and_not_the_end(tmp_path: Path) -> None:
+    """
+    An end no process came before is queued by another writer, so the stamp
+    may land first; a request it follows is all it needs.
+    """
+    refused = cf.write_delivered(SID, CID, 1030.0, tmp_path)
+    assert isinstance(refused, Unwritten) and refused.reason != cf.ALREADY_RECORDED
+    assert not _dir(tmp_path).exists()
+    _written(cf.write_request(ASKED, tmp_path))
+    _written(cf.write_delivered(SID, CID, 1030.0, tmp_path))
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert isinstance(read.end and read.end.outcome, Lapsed)
+    assert read.first_delivered_at == 1030.0
+
+
+@pytest.mark.parametrize(
+    "spoiled",
+    [
+        b"not json",
+        b"[]",
+        json.dumps({"format": 1, "id": CID}).encode(),
+        json.dumps({"format": 1, "id": CID, "at": "soon"}).encode(),
+        json.dumps({"format": 1, "id": "cmd-other", "at": 1.0}).encode(),
+    ],
+)
+def test_a_delivery_stamp_that_cannot_be_read_reads_as_no_record_and_spoils_nothing(
+    tmp_path: Path, spoiled: bytes
+) -> None:
+    """
+    A file under the name is a record that somebody read it, undated. It is
+    not "unread", and nothing else about the command changes.
+    """
+    _record_all(ENDED[0], tmp_path)
+    (_dir(tmp_path) / cf.DELIVERED_NAME).write_bytes(spoiled)
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read == dataclasses.replace(ENDED[0], delivery_kept=False)
+    assert read.unread is None
+
+
+# -- whether a missing stamp means unread -----------------------------------------
+
+
+def _without_marker(root: Path) -> None:
+    """Rewrite ``request.json`` as a build before reads were recorded wrote it."""
+    path = _dir(root) / cf.REQUEST_NAME
+    obj = json.loads(path.read_text())
+    del obj[cf.READS_RECORDED_KEY]
+    path.unlink()
+    path.write_text(json.dumps(obj))
+
+
+def test_every_request_this_build_writes_says_its_reads_are_recorded(tmp_path: Path) -> None:
+    _written(cf.write_request(ASKED, tmp_path))
+    obj = json.loads((_dir(tmp_path) / cf.REQUEST_NAME).read_text())
+    assert obj[cf.READS_RECORDED_KEY] is True
+    # No new format: a build that does not know the key ignores it.
+    assert obj["format"] == cf.FORMAT == 1
+
+
+def test_a_command_recorded_by_this_build_and_never_read_reads_as_unread(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.delivery_kept is True and read.first_delivered_at is None
+    assert read.unread is True
+    (restored,) = cf.restore(SID, tmp_path).commands
+    assert restored.unread is True
+
+
+def test_a_command_recorded_by_this_build_and_read_reads_as_read(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    _written(cf.write_delivered(SID, CID, 1030.0, tmp_path))
+    (restored,) = cf.restore(SID, tmp_path).commands
+    assert restored.delivery_kept is True and restored.first_delivered_at == 1030.0
+    assert restored.unread is False
+
+
+def test_a_command_recorded_before_reads_were_kept_reads_as_no_record(tmp_path: Path) -> None:
+    """
+    The upgrade window: its end may have been read by the build that wrote it,
+    which kept that in memory only. Nothing says it was not read.
+    """
+    _record_all(ENDED[0], tmp_path)
+    _without_marker(tmp_path)
+    (restored,) = cf.restore(SID, tmp_path).commands
+    assert restored == dataclasses.replace(ENDED[0], delivery_kept=False)
+    assert restored.unread is None
+    # Read under this build, the stamp is written and is then what is known.
+    _written(cf.write_delivered(SID, CID, 1030.0, tmp_path))
+    (again,) = cf.restore(SID, tmp_path).commands
+    assert again.first_delivered_at == 1030.0 and again.unread is False
+
+
+@pytest.mark.parametrize("marker", [False, 1, "true", None, [True]])
+def test_a_marker_that_is_not_true_promises_nothing_and_spoils_nothing(
+    tmp_path: Path, marker: object
+) -> None:
+    _record_all(ENDED[0], tmp_path)
+    path = _dir(tmp_path) / cf.REQUEST_NAME
+    obj = json.loads(path.read_text())
+    obj[cf.READS_RECORDED_KEY] = marker
+    path.unlink()
+    path.write_text(json.dumps(obj))
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read == dataclasses.replace(ENDED[0], delivery_kept=False)
 
 
 # -- the property: written once ---------------------------------------------------
@@ -590,7 +731,9 @@ def _spoilers(tmp_path: Path) -> dict[str, Any]:
         "format-text": lambda p, o: _put(p, {**o, "format": "1"}),
         "other-id": lambda p, o: _put(p, {**o, "id": "cmd-20261013T101500Z-ffffffffffff"}),
         "id-missing": lambda p, o: _put(p, {k: v for k, v in o.items() if k != "id"}),
-        "newer-and-broken": lambda p, o: _put(p, {"format": 2, "id": o["id"]}),
+        "newer-and-broken": lambda p, o: _put(
+            p, {"format": cf.newest_format(p.name) + 1, "id": o["id"]}
+        ),
     }
 
 
@@ -640,7 +783,7 @@ def test_no_directory_however_it_got_there_reads_as_an_open_command(
                 if state == "newer":
                     _put(
                         directory / name,
-                        {**obj, "format": cf.FORMAT + 1, "later": [1, {"k": None}]},
+                        {**obj, "format": cf.newest_format(name) + 1, "later": [1, {"k": None}]},
                     )
                 elif state == "good" or state.startswith("good-"):
                     _put(directory / name, {**obj, "unknown_key": {"ignored": True}})
@@ -798,6 +941,192 @@ def test_a_newer_file_that_cannot_be_read_is_still_named_as_newer(tmp_path: Path
     assert cid == CID and "run.json" in reason and "format 7" in reason
 
 
+# -- a granted run ----------------------------------------------------------------
+
+
+def _granted_command(**values: str) -> Command:
+    from pptmstr import grant
+    from pptmstr.command import Granted
+
+    template = grant.parse("gh pr view {number} --repo acme/api --json state")
+    assert isinstance(template, grant.Template)
+    granted = Granted(
+        grant=grant.Grant(template=template, program="/usr/bin/gh"),
+        values=tuple((values or {"number": "15109"}).items()),
+    )
+    run = Run(
+        text=granted.text,
+        shell="",
+        cwd="/records/empty",
+        timeout_s=60.0,
+        started_at=1010.0,
+        approval=granted,
+    )
+    return dataclasses.replace(ASKED, asked=granted.text, run=run, end=_RAN_ENDS[0])
+
+
+def test_a_granted_run_is_written_as_the_granted_format_with_no_text_or_shell(
+    tmp_path: Path,
+) -> None:
+    command = _granted_command()
+    _record_all(command, tmp_path)
+    on_disk = json.loads((_dir(tmp_path) / cf.RUN_NAME).read_text())
+    assert on_disk["format"] == cf.GRANTED_FORMAT == 2
+    assert "text" not in on_disk and "shell" not in on_disk
+    assert on_disk[cf.APPROVAL_KEY] == {
+        "kind": "granted",
+        "template": "gh pr view {number} --repo acme/api --json state",
+        "program": "/usr/bin/gh",
+        "values": {"number": "15109"},
+        "argv": ["/usr/bin/gh", "pr", "view", "15109", "--repo", "acme/api", "--json", "state"],
+    }
+    # Only run.json: the request and the end of a granted run are as any other's.
+    for name in (cf.REQUEST_NAME, cf.END_NAME):
+        assert json.loads((_dir(tmp_path) / name).read_text())["format"] == cf.FORMAT
+
+
+def test_a_granted_run_reads_back_whole_and_is_not_newer_to_this_build(tmp_path: Path) -> None:
+    command = _granted_command()
+    _record_all(command, tmp_path)
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read == command and read.edited is False
+    restored = cf.restore(SID, tmp_path)
+    assert restored.commands == (command,) and restored.newer == () and not restored.unreadable
+
+
+def test_a_granted_run_writes_its_own_request_before_its_run(tmp_path: Path) -> None:
+    """
+    Nobody asks for a granted run, so nothing else writes its request, and a
+    run with no request is refused. ``write_run`` writes both; an operator's
+    run still needs a request written before it.
+    """
+    command = _granted_command()
+    _written(cf.write_run(command, tmp_path))
+    _written(cf.write_end(command, tmp_path))
+    assert sorted(os.listdir(_dir(tmp_path))) == ["end.json", "request.json", "run.json"]
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read == command and read.run is not None and read.run.approval == command.run.approval
+
+    elsewhere = tmp_path / "operator"
+    refused = cf.write_run(ENDED[0], elsewhere)
+    assert isinstance(refused, Unwritten) and "no request.json" in refused.reason
+
+
+def test_a_granted_run_beside_another_request_is_not_recorded(tmp_path: Path) -> None:
+    command = _granted_command()
+    _written(cf.write_request(dataclasses.replace(command, reason="someone else's"), tmp_path))
+    before = _bytes_of(_dir(tmp_path))
+    refused = cf.write_run(command, tmp_path)
+    assert isinstance(refused, Unwritten) and "is not this granted run's" in refused.reason
+    assert _bytes_of(_dir(tmp_path)) == before
+
+
+def test_the_operators_run_stays_at_format_one_with_no_approval(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    on_disk = json.loads((_dir(tmp_path) / cf.RUN_NAME).read_text())
+    assert on_disk["format"] == cf.FORMAT == 1 and cf.APPROVAL_KEY not in on_disk
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.run is not None and read.run.approval is BY_OPERATOR
+
+
+def _run_before_grants(doc: Any, command_id: str) -> Run:
+    """
+    ``commandfile._run`` as a build before grants has it, word for word but
+    for the name.
+    """
+    cf._own_id(doc, command_id)
+    return Run(
+        text=cf._asked(doc.obj, "text"),
+        shell=cf._need(doc.obj, "shell", jsonfields.text),
+        cwd=cf._need(doc.obj, "cwd", jsonfields.text),
+        timeout_s=cf._need(doc.obj, "timeout_s", jsonfields.number),
+        started_at=cf._need(doc.obj, "started_at", jsonfields.number),
+    )
+
+
+def test_a_build_before_grants_never_shows_a_granted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    That build reads a newer file from the keys it knows, so a newer format
+    alone would have it show the run as the operator's. With no ``text`` to
+    read it cannot make a ``Run``: the command is named unreadable and newer,
+    and no row of it is shown. Its files are left as they are.
+    """
+    _record_all(_granted_command(), tmp_path)
+    before = _bytes_of(_dir(tmp_path))
+    monkeypatch.setattr(cf, "newest_format", lambda name: cf.FORMAT)
+    monkeypatch.setattr(cf, "_run", _run_before_grants)
+    restored = cf.restore(SID, tmp_path)
+    assert restored.commands == () and restored.newer == (CID,)
+    ((cid, reason),) = restored.unreadable
+    assert cid == CID and reason.startswith("run.json: no 'text'") and "format 2" in reason
+    assert _bytes_of(_dir(tmp_path)) == before
+
+
+def _rewrite_run(tmp_path: Path, change: Any) -> Command | Unreadable:
+    path = _dir(tmp_path) / cf.RUN_NAME
+    obj = json.loads(path.read_text())
+    path.unlink()
+    _put(path, change(obj))
+    return cf.read_command(SID, CID, tmp_path)
+
+
+def _approval(obj: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    return {**obj, cf.APPROVAL_KEY: {**obj[cf.APPROVAL_KEY], **fields}}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda o: {**o, "format": 1}, id="granted-at-format-1"),
+        pytest.param(
+            lambda o: {k: v for k, v in o.items() if k != cf.APPROVAL_KEY}, id="no-approval"
+        ),
+        pytest.param(lambda o: {**o, cf.APPROVAL_KEY: "granted"}, id="approval-not-an-object"),
+        pytest.param(lambda o: _approval(o, kind="operator"), id="another-kind"),
+        pytest.param(lambda o: _approval(o, kind=None), id="no-kind"),
+        pytest.param(
+            lambda o: _approval(o, argv=[*o[cf.APPROVAL_KEY]["argv"][:-1], "body"]),
+            id="argv-is-not-the-template-filled",
+        ),
+        pytest.param(lambda o: _approval(o, values={"number": "15110"}), id="values-disagree"),
+        pytest.param(lambda o: _approval(o, values={"number": "-1"}), id="value-refused"),
+        pytest.param(lambda o: _approval(o, values={"number": 7}), id="value-not-text"),
+        pytest.param(lambda o: _approval(o, values={}), id="value-missing"),
+        pytest.param(lambda o: _approval(o, template="-x {number}"), id="template-refused"),
+        pytest.param(lambda o: _approval(o, template="gh\u0000 {number}"), id="template-nul"),
+        pytest.param(lambda o: _approval(o, program=None), id="program-missing"),
+        pytest.param(lambda o: _approval(o, argv=[]), id="argv-empty"),
+    ],
+)
+def test_a_granted_run_that_disagrees_with_itself_is_unreadable(
+    tmp_path: Path, change: Any
+) -> None:
+    _record_all(_granted_command(), tmp_path)
+    found = _rewrite_run(tmp_path, change)
+    assert isinstance(found, Unreadable) and found.reason.startswith("run.json"), found
+
+
+def test_an_operators_run_that_claims_an_approval_is_unreadable(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    granted = json.loads(
+        json.dumps(cf._approval_obj(_granted_command().run.approval))  # type: ignore[union-attr, arg-type]
+    )
+    found = _rewrite_run(tmp_path, lambda o: {**o, cf.APPROVAL_KEY: granted})
+    assert isinstance(found, Unreadable) and "approval" in found.reason
+
+
+def test_a_later_run_with_no_approval_is_read_as_the_operators_from_its_known_keys(
+    tmp_path: Path,
+) -> None:
+    _record_all(ENDED[0], tmp_path)
+    found = _rewrite_run(tmp_path, lambda o: {**o, "format": cf.GRANTED_FORMAT + 1})
+    read = _command(found)
+    assert read.run is not None and read.run.approval is BY_OPERATOR
+    assert cf.restore(SID, tmp_path).newer == (CID,)
+
+
 _REQUIRED = {
     cf.REQUEST_NAME: ("id", "asker", "asked", "reason", "expects", "asked_at"),
     cf.RUN_NAME: ("id", "text", "shell", "cwd", "timeout_s", "started_at"),
@@ -812,7 +1141,15 @@ def test_a_required_key_missing_or_mistyped_makes_that_file_unreadable(tmp_path:
     serial = itertools.count(1)
     checked = 0
     for name, keys in _REQUIRED.items():
-        optional = {"format", "stop_asked_at", "leftover", "unconfirmed", "escaped", "unreadable"}
+        optional = {
+            "format",
+            "stop_asked_at",
+            "leftover",
+            "unconfirmed",
+            "escaped",
+            "unreadable",
+            cf.READS_RECORDED_KEY,
+        }
         assert set(originals[name]) - optional == set(keys), "the table is the file's keys"
         for key in keys:
             good_type = type(originals[name][key])
@@ -1406,3 +1743,241 @@ def test_records_written_before_there_was_a_tag_read_as_having_none(tmp_path: Pa
         path.unlink()
         _put(path, {**obj, "escaped": wrong})
         assert isinstance(cf.read_command(SID, CID, root), Unreadable), wrong
+
+
+# -- what the command writes, and how to undo it ----------------------------------
+
+
+def _rewritten_request(root: Path, **keys: Any) -> None:
+    """Set keys of ``request.json`` as something other than this build might have."""
+    path = _dir(root) / cf.REQUEST_NAME
+    obj = json.loads(path.read_text())
+    obj.update(keys)
+    path.unlink()
+    path.write_text(json.dumps(obj))
+
+
+@pytest.mark.parametrize(
+    ("writes", "undo"),
+    [
+        (NOTHING, None),
+        ((WriteTarget("staging", "users table, grants column"),), "restore from /b/x.sql"),
+        (
+            (WriteTarget("prod", "dns"), WriteTarget("github", "acme/api main")),
+            "none: the push is public",
+        ),
+    ],
+)
+def test_writes_and_undo_are_read_back_as_written(
+    tmp_path: Path, writes: Writes, undo: str | None
+) -> None:
+    command = dataclasses.replace(ENDED[0], writes=writes, undo=undo)
+    _record_all(command, tmp_path)
+    obj = json.loads((_dir(tmp_path) / cf.REQUEST_NAME).read_text())
+    # Additive keys: the format a build before them reads is unchanged.
+    assert obj["format"] == cf.FORMAT == 1
+    assert obj[cf.WRITES_KEY] == (
+        "nothing"
+        if writes is NOTHING
+        else [{"environment": w.environment, "target": w.target} for w in writes]
+    )
+    assert (cf.UNDO_KEY in obj) is (undo is not None)
+    assert cf.read_command(SID, CID, tmp_path) == command
+
+
+def test_a_request_from_before_writes_reads_as_not_stated_and_never_as_nothing(
+    tmp_path: Path,
+) -> None:
+    """
+    The property of the field: a request whose file has no ``writes`` -- every
+    one filed before it existed -- reads as None, which is "not stated", and
+    a command this build holds with no statement writes no key at all.
+    """
+    _record_all(ENDED[0], tmp_path)
+    obj = json.loads((_dir(tmp_path) / cf.REQUEST_NAME).read_text())
+    assert cf.WRITES_KEY not in obj and cf.UNDO_KEY not in obj
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.writes is None and read.writes is not NOTHING and read.undo is None
+    # A null is the same as absent.
+    _rewritten_request(tmp_path, writes=None, undo=None)
+    assert _command(cf.read_command(SID, CID, tmp_path)).writes is None
+
+
+@pytest.mark.parametrize(
+    "spoiled",
+    [
+        {"writes": "Nothing"},
+        {"writes": "none"},
+        {"writes": []},
+        {"writes": {"environment": "a", "target": "b"}},
+        {"writes": [{"environment": "a"}]},
+        {"writes": [{"environment": "a", "target": 3}]},
+        {"writes": ["a"]},
+        {"writes": [{"environment": "a\u0000", "target": "b"}]},
+        {"undo": 3},
+        {"undo": "a\u0000"},
+    ],
+)
+def test_a_writes_or_undo_nothing_of_pptmstrs_wrote_marks_the_key_and_not_the_command(
+    tmp_path: Path, spoiled: dict[str, Any]
+) -> None:
+    """
+    The command is still read -- it may have run -- and the key reads as None
+    beside a mark with the reason, which no reader takes for "not stated" or for
+    ``NOTHING``. The other optional key is read as written.
+    """
+    command = dataclasses.replace(
+        ENDED[0], writes=(WriteTarget("staging", "users"),), undo="restore /b/x.sql"
+    )
+    _record_all(command, tmp_path)
+    _rewritten_request(tmp_path, **spoiled)
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    [key] = spoiled
+    other = "undo" if key == "writes" else "writes"
+    assert getattr(read, key) is None
+    why = read.unreadable_reason(key)
+    assert why is not None and why.startswith(cf.REQUEST_NAME + ": "), why
+    assert repr(key) in why
+    assert getattr(read, other) == getattr(command, other)
+    assert read.unreadable_reason(other) is None
+    # Nothing else about the command changed.
+    assert dataclasses.replace(read, unreadable=(), **{key: getattr(command, key)}) == command
+
+
+def test_both_optional_keys_unreadable_are_both_marked(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    _rewritten_request(tmp_path, writes=7, undo=["x"])
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert [key for key, _ in read.unreadable] == ["writes", "undo"]
+    assert read.writes is None and read.undo is None
+
+
+@pytest.mark.parametrize("key", ["asked", "reason", "expects", "asked_at"])
+def test_a_required_key_of_the_wrong_type_still_makes_the_request_unreadable(
+    tmp_path: Path, key: str
+) -> None:
+    _record_all(ENDED[0], tmp_path)
+    _rewritten_request(tmp_path, **{key: ["not", "this"]})
+    read = cf.read_command(SID, CID, tmp_path)
+    assert isinstance(read, Unreadable), read
+    assert cf.REQUEST_NAME in read.reason
+
+
+# -- reviews ------------------------------------------------------------------------
+
+
+def _review(role: str = "reviewer", at: float = 1030.0, agent: str = "agent-9") -> Review:
+    return Review(reviewer=(SID, agent), role=role, finding="it runs the Makefile", at=at)
+
+
+def test_a_review_is_written_once_beside_the_request_and_read_back_with_the_command(
+    tmp_path: Path,
+) -> None:
+    command = ENDED[0]
+    _record_all(command, tmp_path)
+    first = _review()
+    assert cf.write_review(SID, CID, first, tmp_path) == Written(
+        _dir(tmp_path) / "review-reviewer.json"
+    )
+    # Written once: a second under the name is refused and the first stands.
+    assert isinstance(cf.write_review(SID, CID, _review(at=2000.0), tmp_path), Unwritten)
+    lead = _review(role="lead", at=1020.0, agent=None)  # type: ignore[arg-type]
+    _written(cf.write_review(SID, CID, lead, tmp_path))
+
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.reviews == (lead, first)
+    assert read == dataclasses.replace(command, reviews=(lead, first))
+
+
+def test_another_agent_under_the_same_role_in_a_later_run_is_kept_beside_the_first(
+    tmp_path: Path,
+) -> None:
+    """
+    A role name is handed out again in a later run, so another agent can review
+    the same command under it: its review takes the next numbered name and is
+    read back after a restart beside the first, each naming its own reviewer.
+    The first reviewer writing again is still refused.
+    """
+    _record_all(ENDED[0], tmp_path)
+    first = _review(role="builder-2", agent="agent-1")
+    later = _review(role="builder-2", at=5000.0, agent="agent-7")
+    third = _review(role="builder-2", at=6000.0, agent="agent-8")
+    assert _written(cf.write_review(SID, CID, first, tmp_path)).path.name == (
+        "review-builder-2.json"
+    )
+    # A restart: nothing but the disk carries the first.
+    assert _command(cf.read_command(SID, CID, tmp_path)).reviews == (first,)
+    assert _written(cf.write_review(SID, CID, later, tmp_path)).path.name == (
+        "review-builder-2.2.json"
+    )
+    assert _written(cf.write_review(SID, CID, third, tmp_path)).path.name == (
+        "review-builder-2.3.json"
+    )
+    again = cf.write_review(SID, CID, dataclasses.replace(later, at=7000.0), tmp_path)
+    assert again == Unwritten(cf.ALREADY_RECORDED)
+
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.reviews == (first, later, third)
+    for name, agent in (
+        ("review-builder-2.json", "agent-1"),
+        ("review-builder-2.2.json", "agent-7"),
+        ("review-builder-2.3.json", "agent-8"),
+    ):
+        assert json.loads((_dir(tmp_path) / name).read_text())["reviewer"] == [SID, agent]
+
+
+def test_a_review_name_taken_by_a_file_that_names_no_reviewer_is_passed_over(
+    tmp_path: Path,
+) -> None:
+    """No review the store accepted is lost to a name a spoiled file holds."""
+    _record_all(ENDED[0], tmp_path)
+    (_dir(tmp_path) / "review-reviewer.json").write_text("not json")
+    review = _review()
+    assert _written(cf.write_review(SID, CID, review, tmp_path)).path.name == (
+        "review-reviewer.2.json"
+    )
+    assert _command(cf.read_command(SID, CID, tmp_path)).reviews == (review,)
+
+
+def test_every_numbered_review_name_taken_is_said(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    for n in range(1, cf._REVIEW_NAMES + 1):
+        name = "review-reviewer.json" if n == 1 else f"review-reviewer.{n}.json"
+        (_dir(tmp_path) / name).write_text("{}")
+    refused = cf.write_review(SID, CID, _review(), tmp_path)
+    assert isinstance(refused, Unwritten) and "is taken" in refused.reason
+
+
+def test_a_review_with_no_request_is_refused(tmp_path: Path) -> None:
+    assert isinstance(cf.write_review(SID, CID, _review(), tmp_path), Unwritten)
+
+
+def test_a_role_that_is_not_a_plain_name_is_not_a_path(tmp_path: Path) -> None:
+    _record_all(ENDED[0], tmp_path)
+    odd = _review(role="../../escape")
+    written = _written(cf.write_review(SID, CID, odd, tmp_path))
+    assert written.path.parent == _dir(tmp_path)
+    assert written.path.name.startswith("review-agent-")
+    assert _command(cf.read_command(SID, CID, tmp_path)).reviews == (odd,)
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda obj: obj.update(reviewer=["another-session", "a"]),
+        lambda obj: obj.update(finding="a\u0000"),
+        lambda obj: obj.pop("at"),
+        lambda obj: obj.update(id="cmd-20261013T101500Z-ffffffffffff"),
+    ],
+)
+def test_a_review_that_cannot_be_read_is_left_out_and_the_command_still_reads(
+    tmp_path: Path, spoil: Any
+) -> None:
+    _record_all(ENDED[0], tmp_path)
+    written = _written(cf.write_review(SID, CID, _review(), tmp_path))
+    obj = json.loads(written.path.read_text())
+    spoil(obj)
+    written.path.unlink()
+    written.path.write_text(json.dumps(obj))
+    read = _command(cf.read_command(SID, CID, tmp_path))
+    assert read.reviews == () and read == ENDED[0]

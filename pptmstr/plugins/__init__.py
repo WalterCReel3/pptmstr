@@ -33,7 +33,9 @@ The manifest's ``name``, which the CLI prefixes each of its skills with.
 
 FIGURES = "pptmstr-figures"
 
-SKILLS = frozenset({f"{NAME}:{FIGURES}"})
+WORKTREES = "pptmstr-worktrees"
+
+SKILLS = frozenset({f"{NAME}:{FIGURES}", f"{NAME}:{WORKTREES}"})
 """
 Every skill the shipped plugin holds, as a ``Skill`` call names it
 (``tool_input["skill"]``). ``gate.classify.classify`` admits exactly these, by

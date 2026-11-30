@@ -605,6 +605,8 @@ def _owed_name(owed: Waiting) -> str:
             return "unanswered peer question(s)"
         case ObligationKind.PEER_HELD:
             return "row(s) of held peer mail"
+        case ObligationKind.CHECK_IN:
+            return "pause check-in(s) due"
         case _:  # pragma: no cover - mypy's exhaustiveness check, not a runtime path
             assert_never(owed.kind)
 

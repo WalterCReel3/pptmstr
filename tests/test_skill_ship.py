@@ -1,8 +1,8 @@
 """
 The plugin pptmstr ships inside its package (``pptmstr.plugins``): it holds skills
-and nothing that starts a process, its one skill is the text ``figures.fences``
-builds from the table, the gate's list of shipped names is what the directory
-holds, and every launch passes it by an absolute path without changing which of
+and nothing that starts a process, its figures skill is the text
+``figures.fences`` builds from the table, the gate's list of shipped names is what
+the directory holds, and every launch passes it by an absolute path without changing which of
 the user's and the project's settings load.
 """
 
@@ -68,6 +68,7 @@ def test_the_plugin_ships_skills_and_nothing_that_starts_a_process() -> None:
     assert _files(root) == {
         ".claude-plugin/plugin.json",
         f"skills/{plugins.FIGURES}/SKILL.md",
+        f"skills/{plugins.WORKTREES}/SKILL.md",
     }
     assert not {entry.name for entry in root.iterdir()} & SPAWNING_ENTRIES
     manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text())
@@ -79,7 +80,7 @@ def test_the_gate_admits_exactly_the_skills_the_directory_holds() -> None:
     skills = plugins.root() / "skills"
     held = {f"{plugins.NAME}:{path.name}" for path in skills.iterdir() if path.is_dir()}
     assert plugins.SKILLS == held
-    assert plugins.SKILLS == {fences.SKILL}, "the floor names the skill the gate admits"
+    assert fences.SKILL in plugins.SKILLS, "the floor names a skill the gate admits"
     for path in skills.iterdir():
         head = (path / "SKILL.md").read_text().split("\n---\n", 1)[0]
         assert f"\nname: {path.name}\n" in head, "the frontmatter name is the directory's"

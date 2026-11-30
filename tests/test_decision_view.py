@@ -55,6 +55,7 @@ from pptmstr.store import Store
 from pptmstr.theme import P
 from pptmstr.ui import board_pane, decision_view, widgets
 from pptmstr.ui.decision_view import Act, DecisionState, Line
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -137,7 +138,7 @@ def test_every_standing_has_a_line() -> None:
 @pytest.mark.parametrize(
     ("reversible", "line"),
     [
-        (True, Line("its asker says this can be undone")),
+        (True, Line("its asker says this can be undone, and how: below")),
         (False, Line("its asker says this cannot be undone", warn=True)),
         (None, Line("its asker did not say whether this can be undone", dim=True)),
     ],
@@ -146,7 +147,43 @@ def test_reversibility_is_three_statements_and_unstated_is_not_the_reassuring_on
     reversible: bool | None, line: Line
 ) -> None:
     """Only "cannot" is a warning; "did not say" is drawn apart from "can"."""
-    assert decision_view.reversible_line(reversible) == line
+    assert decision_view.reversible_line(reversible, "git revert it") == line
+
+
+@pytest.mark.parametrize("undo", [None, "", "  \n"])
+def test_reversible_with_no_undo_given_is_shown_as_claimed(undo: str | None) -> None:
+    """
+    Filed, not refused: refusing would teach agents to write filler. The value
+    is not changed either -- ``reversible`` is still True on the record.
+    """
+    claimed = decision(reversible=True, undo=undo)
+    assert claimed.reversible is True and claimed.reversible_claimed
+    line = decision_view.reversible_line(claimed.reversible, claimed.undo)
+    assert line == Line(decision_view.REVERSIBLE_CLAIMED, warn=True)
+    assert line.text == "reversible: claimed, with no undo given"
+    assert line in decision_view.standing_facts(claimed, "builder")
+    # Only a "yes" is claimed; "no" and "did not say" read as they did.
+    for reversible in (False, None):
+        assert decision_view.reversible_line(reversible, undo) == (
+            decision_view.reversible_line(reversible, "x")
+        )
+
+
+def test_an_undo_is_its_own_section_with_the_access_question_before_the_evidence() -> None:
+    undo = "UNDO-TEXT revert the grant; needs the admin role"
+    parts = decision_view.sections(decision(reversible=True, undo=undo), "builder")
+
+    assert [part.text for part in parts] == [*ASKER_TEXTS[:3], undo, *ASKER_TEXTS[3:]]
+    heading = parts[3].heading
+    assert decision_view.UNDO_QUESTION in heading
+    assert heading.endswith("Does this change remove the access its undo needs?")
+    assert "UNDO-TEXT" not in heading
+    assert "recommends" in parts[-1].heading
+    # A decision with no undo has no such section and no question.
+    assert not any(
+        decision_view.UNDO_QUESTION in part.heading
+        for part in decision_view.sections(decision(reversible=True), "builder")
+    )
 
 
 def test_only_an_asker_that_is_running_gets_no_line_about_who_will_read_the_answer() -> None:
@@ -547,9 +584,9 @@ class Screen:
         fake.is_key_pressed.return_value = False
         fake.set_clipboard_text.side_effect = self.clipboard.append
         self.imgui = fake
-        monkeypatch.setattr(decision_view, "imgui", fake)
+        # Every module that draws, the author bar's ``widgets`` included.
+        draw_through(monkeypatch, fake)
         monkeypatch.setattr(widgets, "small_button", fake.small_button)
-        monkeypatch.setattr(board_pane, "imgui", fake)
         monkeypatch.setattr(board_pane, "author", author)
         monkeypatch.setattr(decision_view, "multiline_input", box)
 
@@ -1335,7 +1372,7 @@ class _Frames:
             note(label)
             return result
 
-        self._monkeypatch.setattr(decision_view, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(decision_view, "multiline_input", box)
         return self
 
@@ -1519,7 +1556,7 @@ def linked_leads() -> Store:
         )
         store.apply(StateChanged(node, AgentState.THINKING), now=1.0)
     store.apply(
-        ChannelLinked("k1", "brand", frozenset({"s1", "s2"}), "", 1.0, frozenset({"s1", "s2"})),
+        ChannelLinked("k1", "brand", frozenset({"s1", "s2"}), "", 1.0),
         now=1.0,
     )
     store.apply(DecisionRaised(ROOT, decision(asker=ROOT, blocks=()), channel="brand"), now=5.0)

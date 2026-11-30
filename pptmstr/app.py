@@ -22,11 +22,11 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import assert_never
+from typing import Any, NamedTuple, TypeVar, assert_never
 
 from imgui_bundle import hello_imgui, imgui, immapp
 
@@ -34,29 +34,39 @@ from . import (
     boardfacts,
     boardlog,
     boardsync,
+    bus,
     cli_version,
     commandfile,
     commandrun,
+    configfiles,
     drawable,
     effects,
     fleetsync,
+    grantfile,
     ids,
+    launchrequest,
+    launchrequestfile,
     layout_ini,
     links,
     model_catalog,
     naming,
     sessionfile,
+    template_files,
     templates,
     theme,
     tree,
     waketext,
+    worktree,
 )
 from . import brief as brief_mod
 from . import settings as settings_mod
 from . import version as version_mod
 from .bridge import Bridge
+from .channels import contracts as channel_contracts
 from .channels import facts as channel_facts
 from .channels import log as channel_log
+from .channels import text as channel_text
+from .channels.records import ChannelId, LinkRefusal, Pause, is_channel_name
 from .command import (
     COMMAND_TAG,
     Command,
@@ -73,11 +83,13 @@ from .command import (
     owed_records,
 )
 from .command import Withdrawn as CommandWithdrawnEnd
-from .driver import AgentSession, UncontainedAutonomy
+from .driver import AgentSession, LastRan, UncontainedAutonomy
 from .fake_driver import FakeDriver
 from .figures import render as figure_render
+from .gate import sandbox
 from .gate.policy import Policy, requires_containment
 from .intents import (
+    ApprovalResolved,
     BoardRestored,
     ChannelClosed,
     ChannelLinked,
@@ -90,7 +102,12 @@ from .intents import (
     DecisionWakeSent,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPauseLifted,
+    LinkSwept,
     PeerQuestionAged,
     PeerWakeSent,
     SessionDetached,
@@ -100,13 +117,21 @@ from .journal import codec
 from .journal import files as journal_files
 from .log import LOG
 from .model import (
+    EFFORT_LEVELS,
     MAX_COMMAND_REFUSAL_CHARS,
     AgentRecord,
     AgentState,
+    Concern,
     ConcernId,
     DetachRefusal,
     LaunchSpec,
+    NewWorktree,
     NodeId,
+    PendingApproval,
+    RequestedWorktree,
+    RequestHeld,
+    RequestResolution,
+    RequestRung,
     Snapshot,
     TranscriptPresence,
 )
@@ -118,6 +143,7 @@ from .transcript import SegmentKind, Transcript
 from .ui import (
     board_pane,
     brief_pane,
+    charter_form,
     command_view,
     compose,
     decision_view,
@@ -129,6 +155,7 @@ from .ui import (
     link_form,
     main_menu,
     panes,
+    pause_form,
     rail,
     resume_form,
     review,
@@ -141,6 +168,7 @@ from .ui import (
     widgets,
 )
 from .ui import focus as focus_mod
+from .ui.launcher import CheckoutRead
 from .ui.typeset import figure_host
 from .ui.widgets import flat_line, format_elapsed
 
@@ -158,8 +186,11 @@ LAYOUT_KEYS: dict[str, int] = {TRIAGE: int(imgui.Key.tab), FOCUS: int(imgui.Key.
 @dataclass(frozen=True, slots=True)
 class LaunchStarted:
     """
-    The session was handed to the pool.
+    The session was handed to the pool, under ``session_id``. Not that it runs:
+    the pool may hold it at its cap, and its announce comes when it is taken.
     """
+
+    session_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +433,20 @@ OVERDUE = (
 )
 
 
+def _new_command_runner(state: AppState) -> commandrun.Runner:
+    """
+    The runner of this process's commands, on the fleet writer's root, which is
+    where a session's other files are. A granted run's directories are looked up
+    in ``state.session_writable``, which only ``_launch`` fills, so a session
+    launched without grants has its granted runs refused.
+    """
+    return commandrun.Runner(
+        _command_ended(state),
+        root=state.fleet_writer.root,
+        writable=state.session_writable.get,
+    )
+
+
 def _command_ended(state: AppState) -> Callable[[commandrun.Ended], None]:
     """
     The runner's callback: a command's end, put on the queue as the intent that
@@ -548,6 +593,38 @@ def _check_for_overdue_commands(state: AppState, now: float | None = None) -> No
             LOG.error("command", f"{command_id}: {OVERDUE}; it is shown as ended, end unknown")
             killed = _abandon_command(state, command_id)
             _not_done(state, f"{command_id}: {OVERDUE}. {killed}")
+
+
+def _check_for_due_check_ins(state: AppState, now: float | None = None) -> None:
+    """
+    Say to the store that a pause's check-in has passed
+    (``intents.LinkCheckInDue``, R10 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md), once for each pause
+    in force whose check-in is at or before ``now`` and that the store has not
+    marked told (``model.PeerWakes.check_in``). The store decides whom it is
+    told to, and tells it once whatever this says; ``check_ins_said`` only
+    keeps this from saying it on every frame before the apply.
+
+    On the wall clock, unlike ``_check_for_overdue_commands``' monotonic one:
+    a check-in is a wall-clock instant the operator or a lead named as a date,
+    so a suspend that passes it has passed it.
+    """
+    snap = state.frame_snap
+    if snap is None:
+        return
+    now = state.frame_wall if now is None else now
+    due: set[tuple[str, float, float]] = set()
+    for link_id in snap.pauses:
+        pause = snap.pause_on(link_id)
+        if pause is None or now < pause.check_in:
+            continue
+        told = snap.peer_wakes.get(link_id)
+        if told is not None and told.check_in is not None and told.check_in.pause == pause:
+            continue
+        due.add((link_id, pause.set_at, pause.check_in))
+    for key in sorted(due - state.check_ins_said):
+        state.bridge.emit(LinkCheckInDue(*key))
+    state.check_ins_said = due
 
 
 ABANDONED = (
@@ -866,6 +943,12 @@ class AppState:
     # the fake driver's run. With none, an order to run is ended at once
     # (``_run_command``).
     command_runner: commandrun.Runner | None = None
+    # Every directory each session launched with grants can write, by session
+    # id (``launcher.session_writable``): what the runner bounds a granted run's
+    # search paths by. Written by ``_launch`` on the asyncio thread and read by
+    # the runner's worker with one ``get`` of a frozen value, with no lock. A
+    # session with no entry has its granted runs refused.
+    session_writable: dict[str, commandrun.SessionWritable] = field(default_factory=dict)
     # The writer of the command records the runner does not write, or None
     # under the fake driver, which records nothing.
     command_files: CommandFiles | None = None
@@ -881,6 +964,11 @@ class AppState:
     # When each command handed to the runner is overdue, on the monotonic
     # clock. See ``_check_for_overdue_commands``.
     command_handed: dict[CommandId, float] = field(default_factory=dict)
+    # Each pause whose check-in has been said passed (``intents.LinkCheckInDue``)
+    # and that the store has not yet marked told, as (link, set_at, check_in),
+    # so a frame before the apply does not say it again. See
+    # ``_check_for_due_check_ins``.
+    check_ins_said: set[tuple[str, float, float]] = field(default_factory=set)
     # The approvals sent since the queue was last applied, to be looked for in
     # the next snapshot. See ``_check_for_unstarted_runs``.
     command_approving: set[CommandId] = field(default_factory=set)
@@ -903,6 +991,10 @@ class AppState:
     resume: resume_form.ResumeForms = field(default_factory=resume_form.ResumeForms)
     # The link form a card's "Link leads…" opens (``ui/link_form``).
     link: link_form.LinkForms = field(default_factory=link_form.LinkForms)
+    # The pause form a card's "Pause #name…" opens (``ui/pause_form``).
+    pause: pause_form.PauseForms = field(default_factory=pause_form.PauseForms)
+    # The charter form a card's "Edit charter of #name…" opens (``ui/charter_form``).
+    charter: charter_form.CharterForms = field(default_factory=charter_form.CharterForms)
     # Which models the launcher offers. Probed once on a worker at startup and the list
     # in code until that answers, so it is readable from the first frame and there is no
     # "not yet known" state for a caller to draw.
@@ -935,6 +1027,8 @@ class AppState:
     # ago" is measured against: its times are a file's, and the monotonic clock
     # above means nothing to the process that wrote them.
     frame_wall: float = 0.0
+    # The health card's reconnect presses, each drawn until a reading answers it.
+    reconnect_asks: health.ReconnectAsks = field(default_factory=health.ReconnectAsks)
     # When the parked-future count first exceeded what the queue is showing.
     # None while they agree. See _check_for_lost_approvals.
     lost_since: float | None = None
@@ -966,14 +1060,57 @@ class AppState:
     # is the whole of the switch -- with no writer nothing is loaded, submitted
     # or created. See ``_record_board``.
     board_writer: boardsync.BoardWriter | None = None
-    # The one appender of channel logs, or None where no board is recorded: a
-    # link between leads is only made between sessions being recorded, so with
-    # no board writer there is nothing it could record. See ``_record_channels``.
+    # The one appender of channel logs, or None where nothing is recorded --
+    # ``Settings.board_log`` off, or the fake driver -- in which case a link and
+    # its mail are this run's alone. See ``_record_channels``.
     channel_writer: channel_log.ChannelWriter | None = None
+    # Link mail read at startup and not yet handed to the store: what each
+    # link's conversation holds, until a session it is from or to is launched
+    # (``LinkMail``, ``_launch``).
+    link_mail: LinkMail = field(default_factory=lambda: LinkMail())
     # Why startup could not look at the channel logs, or None when it could.
     # Every link is refused while it is set: a link there may be live under the
     # name asked for, and "could not look" is not "none" (``link_leads``).
     channels_unlisted: str | None = None
+    # The links New Task asked for with a launch, by channel id, each with the
+    # session the launch started and the peer: put here on the asyncio thread
+    # before its ``ChannelLinked`` is emitted, and taken off on the draw thread
+    # when the store applies it, so a refusal is said as a launch's
+    # (``_record_channels``). The queue between them orders the two.
+    launch_links: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # The requester's checkout as each parked ``request_session`` read it, by
+    # the park's id (which is the request's id): written when the call parks
+    # (``_measure_request``), planned from at release (``_plan_requested``)
+    # and taken by the launch (``_launch_from_request``), on the asyncio thread
+    # each time. The plan is made from this and no second read, so the base is
+    # the commit the row showed. Only a request ``_measure_request`` did not hold keeps one.
+    # An operator's edit of ``repo`` replaces it with a reading of the edited
+    # checkout before the approve (``_reread``), or drops it for a held one.
+    # It is never taken, and stays for the life of the window -- one small
+    # read each -- when the request is denied, abandoned (timed out, or its
+    # session ended while it was parked), refused by the handler at release
+    # before the shell is asked (the seen stamp, the arguments, the ceiling,
+    # the links, the count), or cancelled after the read.
+    request_reads: dict[str, CheckoutRead] = field(default_factory=dict)
+    # The requester as ``_measure_request`` judged each parked request against,
+    # by the same id and kept and taken beside ``request_reads``: what its row's
+    # "runs:" line was computed from (``RequestRung``). The launch refuses a
+    # request whose containment the requester's live rung now answers
+    # differently (``_launch_from_request``).
+    request_rungs: dict[str, launchrequest.Requester] = field(default_factory=dict)
+    # The worktree each released request's launch makes, by its id: planned once
+    # from ``request_reads`` before the handler records it (``_plan_requested``)
+    # and taken by its launch (``_launch_from_request``), on the asyncio thread
+    # both times, so ``request.json`` and the launch name one plan. It stays,
+    # one small plan each, for a release the handler refuses after planning --
+    # the count, or a record it cannot write or that a release of the same id
+    # wrote first.
+    request_plans: dict[str, NewWorktree] = field(default_factory=dict)
+    # The links of a held launch the pool discarded before announcing it
+    # (``AgentSession.on_discarded``): put here on the asyncio thread, and said
+    # and taken out of ``launch_links`` on the draw thread
+    # (``_say_discarded_links``), since no ``ChannelLinked`` of theirs will come.
+    links_discarded: queue.SimpleQueue[ChannelLinked] = field(default_factory=queue.SimpleQueue)
     # Why ``settings.board_log`` is off when that is not what the file says: what
     # ``settings.read`` could not read at startup. None for a clean read. It is
     # the reason the pane gives for an unrecorded board, and what ``_save`` hands
@@ -983,6 +1120,10 @@ class AppState:
     # of it once (``_save``) and the status bar goes on saying it. None while
     # every save has been taken.
     unsaved: settings_mod.Unsaved | None = None
+    # The operator's template files that did not load at startup, each with its
+    # reason (``template_files.TemplateRefused``): logged once there, and kept
+    # for the surfaces that choose a template to say.
+    templates_refused: tuple[template_files.TemplateRefused, ...] = ()
     # What is known of each session's log, by session id. The asyncio thread adds
     # a session when its launch is taken by the pool and never touches the entry
     # again; the draw thread replaces entries that exist and adds none. So no key
@@ -1060,6 +1201,13 @@ class AppState:
     # directory refused. Shown until dismissed (``_draw_not_done``). Appended
     # and cleared on the draw thread only.
     not_done: list[str] = field(default_factory=list)
+    # Each link whose log the operator has been told is behind, with when they
+    # were last told (``time.monotonic``), until the writer holds nothing for
+    # it (``_watch_links_behind``).
+    links_behind: dict[channel_facts.LinkKey, float] = field(default_factory=dict)
+    # The watched links a fact of which was given up on while they were behind:
+    # when one clears it is not said to have every fact written.
+    links_lost: set[channel_facts.LinkKey] = field(default_factory=set)
     # How many frames the notice for ``not_done`` has been drawn for; its keys
     # are read from the second, as a card's confirmation reads its own.
     not_done_frames: int = 0
@@ -1101,6 +1249,8 @@ def apply_intents(state: AppState) -> None:
     settled = state.store.apply_all(
         state.bridge.drain(), now=state.frame_now, observe=_observer(state, writer)
     )
+    if not state.links_discarded.empty():
+        _say_discarded_links(state, state.store.snapshot())
     # Answered here, in the same breath as the apply that produced them. Every
     # effect corresponds to an intent this batch applied, so nothing is replied to
     # speculatively and nothing survives the frame -- which is what keeps a bus
@@ -1132,6 +1282,7 @@ def apply_intents(state: AppState) -> None:
         _read_board_reports(state, writer.drain())
     if state.channel_writer is not None:
         _read_channel_reports(state.channel_writer.drain(), state)
+        _watch_links_behind(state, state.channel_writer, time.monotonic())
     _read_fleet_reports(state.fleet_writer.drain())
     _read_command_reports(state)
 
@@ -1301,15 +1452,26 @@ def _say_decisions_named(
 def _still_to_read(snap: Snapshot, wake: effects.SessionWoken) -> bool:
     """
     Whether ``wake`` still names something to wake for: every wake does but a
+    pause's check-in, whose pause may have been renewed or lifted since, and a
     peer message's, whose link may have been read, or closed, since it was
     ordered, whose messages that are not quiet may have been withdrawn,
     whose decisions may have ended, and whose questions owed an answer
     (``Snapshot.peer_owing``) may have been answered. Quiet mail alone wakes nobody, here as in
     the store (``store.waking._still_owed``).
     """
+    if wake.reason is effects.WakeReason.CHECK_IN:
+        # Owed while the pause it told of is still the one in force: renewed or
+        # lifted since, there is no check-in left to say.
+        owed = snap.peer_wakes.get(wake.subject_id)
+        told = None if owed is None else owed.check_in
+        return told is not None and told.pause == snap.pause_on(wake.subject_id)
     if wake.reason is not effects.WakeReason.PEER_MESSAGE:
         return True
     link = snap.channels.get(wake.subject_id)
+    if link is not None and not link.live:
+        # The wake a close with mail left on it ordered: still owed while the
+        # lead has not been told (``model.PeerWakes.closed_untold``).
+        return link.id in snap.closed_untold_to(wake.session_id)
     return link is not None and bool(
         any(not c.quiet for c in snap.peer_unread(wake.session_id, link))
         or snap.peer_untold(wake.session_id, link)
@@ -1361,6 +1523,50 @@ def _age_questions(state: AppState) -> None:
             state.question_due[cid] = math.inf
 
 
+def charter_notice(name: str, charter: str) -> str:
+    """
+    What a member lead is sent when the operator edits its link's charter: a
+    message of pptmstr's (``waketext.WAKE_HEADING``) over the edit as
+    ``channels.text.charter_edited_words`` says it. Pure. The heading is put on
+    here because ``waketext`` imports ``channels.text``.
+    """
+    return f"{waketext.WAKE_HEADING}\n{channel_text.charter_edited_words(name, charter)}"
+
+
+def _tell_charter(state: AppState, before: Snapshot, intent: Intent, after: Snapshot) -> None:
+    """
+    Send each member lead running now the charter the operator just edited
+    (``charter_notice``), through the pool as a wake is sent. Read off the two
+    snapshots with ``channels.facts.charter_facts``, the derivation its record
+    is written by, so an edit the store refused tells nobody.
+
+    **Only a lead that is there to read it** (``_sendable``), and not one still
+    starting, whose client may not be connected. A lead not running at the edit
+    is not told later: it reads the charter in force in ``read_links``. That is
+    the accepted cost of sending from the shell rather than keeping an untold
+    mark in the store. With no pool nobody is told, and a submit the bridge
+    refuses is logged.
+    """
+    if not isinstance(intent, LinkCharterEdited):
+        return
+    if not channel_facts.charter_facts(before, intent, after):
+        return
+    link = after.channels[intent.channel_id]
+    text = charter_notice(link.name, link.charter)
+    pool = state.pool
+    for member in sorted(link.members):
+        record = after.get((member, None))
+        if record is None or record.state is AgentState.SPAWNING or not _sendable(after, member):
+            continue
+        if pool is None:
+            LOG.info("channel", f"#{link.name}: no pool to tell {member} of the charter edit")
+            continue
+        try:
+            state.bridge.submit(_wake(pool, root=(member, None), text=text))
+        except RuntimeError as exc:
+            LOG.warn("channel", f"#{link.name}: {member} was not told of the charter edit: {exc}")
+
+
 async def _wake(pool: SessionPool, *, root: NodeId, text: str) -> None:
     if not await pool.wake(root, text):
         LOG.info("agent", f"{root[0]} had no client to wake; nothing was sent")
@@ -1396,7 +1602,8 @@ def _not_done(state: AppState, what: str) -> None:
 def _observer(state: AppState, writer: boardsync.BoardWriter | None) -> Observer:
     """
     The observer one batch is applied under: the board log's half, when a board
-    is recorded, then the session files', then the commands'.
+    is recorded, then the session files', then the commands', then the session
+    requests'.
 
     **Halves that cannot fail each other.** Each catches everything it
     raises, for the reason ``_record_board`` gives, and each in its own handler:
@@ -1408,6 +1615,7 @@ def _observer(state: AppState, writer: boardsync.BoardWriter | None) -> Observer
     linked = _record_channels(state)
     fleet = _record_fleet(state)
     commands = _record_commands(state)
+    requests = _record_requests(state)
 
     def observe(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> None:
         if board is not None:
@@ -1415,15 +1623,77 @@ def _observer(state: AppState, writer: boardsync.BoardWriter | None) -> Observer
         linked(before, intent, after, now)
         fleet(before, intent, after, now)
         commands(before, intent, after, now)
+        requests(before, intent, after, now)
 
     return observe
+
+
+def _record_requests(state: AppState) -> Observer:
+    """
+    The session requests' half of the observer: a request for a session the
+    operator refused on its row, written as its ``denied.json``
+    (``launchrequestfile.write_denied``) on a worker, from the row the
+    refusal took off the queue.
+
+    Only the operator's refusal. A park nobody answered -- aborted at the
+    CLI's hook timeout, or cancelled because the session or the window closed
+    (``from_operator`` False) -- writes nothing, as a quit under any parked
+    call leaves nothing; an approved request is recorded by its handler.
+    Nothing under ``--fake``, which writes no files.
+
+    **It does not raise**, for ``_record_board``'s reason: a refusal that could
+    not be recorded is logged, and the queue goes on.
+    """
+
+    def observe(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> None:
+        if state.fake or not isinstance(intent, ApprovalResolved):
+            return
+        if intent.approved or not intent.from_operator:
+            return
+        try:
+            pending = next((p for p in before.approvals if p.id == intent.pending_id), None)
+            if pending is None or pending.tool_name != launchrequest.QUALIFIED:
+                return
+            write = functools.partial(
+                launchrequestfile.write_denied,
+                pending.node[0],
+                pending.id,
+                pending.node,
+                dict(pending.raw_args),
+                intent.reason,
+                time.time(),
+            )
+            state.bridge.submit(_denied(write, pending.id))
+        except Exception as exc:  # noqa: BLE001 - the queue is worth more than this record
+            LOG.error(
+                "app",
+                f"a refused session request was not recorded: {type(exc).__name__}: {exc}",
+            )
+
+    return observe
+
+
+async def _denied(
+    write: Callable[[], launchrequestfile.Written | launchrequestfile.Unwritten], request_id: str
+) -> None:
+    """Run ``write`` on a worker and log a refusal it could not record."""
+    written = await asyncio.to_thread(write)
+    if isinstance(written, launchrequestfile.Unwritten):
+        LOG.warn(
+            "app", f"the refusal of session request {request_id} was not recorded: {written.reason}"
+        )
 
 
 def _record_channels(state: AppState) -> Observer:
     """
     The channel logs' half of the observer: each applied link or close, as the
-    fact ``channels.facts.outcomes`` reads off the store, queued for the channel
+    fact ``channels.facts.outcomes`` reads off the store, and each change to a
+    peer message, as ``channels.facts.said`` reads it, queued for the channel
     writer; and a link the store refused, said with the reason.
+
+    A message fact carries the store's monotonic stamp and is queued on the wall
+    clock, converted by one reading per batch taken on the first, as the board
+    half converts its facts (``boardfacts.Fact.on_the_wall``).
 
     The refusal is worked out from the snapshot the act met
     (``Snapshot.link_refusal``), the same derivation the reducer refused it by,
@@ -1433,23 +1703,52 @@ def _record_channels(state: AppState) -> Observer:
     is a fact missing from a channel log, and is said.
     """
 
+    reading: list[boardlog.Clock] = []
+
     def observe(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> None:
         try:
+            _tell_charter(state, before, intent, after)
+            launched = None
+            if isinstance(intent, ChannelLinked):
+                launched = state.launch_links.pop(intent.channel_id, None)
             if isinstance(intent, ChannelLinked) and intent.channel_id not in after.channels:
-                refusal = before.link_refusal(
-                    intent.channel_id, intent.name, intent.members, intent.recording
-                )
+                refusal = before.link_refusal(intent.channel_id, intent.name, intent.members)
                 if refusal is not None:
                     LOG.warn("channel", f"the leads were not linked: {refusal.value}")
-                    # The form asked the same question of the frame it was
-                    # submitted on, so this is a link that was good then and
-                    # not when it was applied; the form has closed.
-                    _not_done(state, f"#{intent.name}: the leads were not linked: {refusal.value}")
+                    # The form, or New Task, asked the same question of the
+                    # frame it was pressed on, so this is a link that was good
+                    # then and not when it was applied; the dialog has closed.
+                    _not_done(
+                        state,
+                        (
+                            _launch_link_refused(after, intent.name, launched, refusal)
+                            if launched is not None
+                            else f"#{intent.name}: the leads were not linked: {refusal.value}"
+                        ),
+                    )
             writer = state.channel_writer
             if writer is None:
+                # Nothing in this window writes a channel log, so a link made
+                # here and its mail are gone at the next start: said, not
+                # refused (planning/2026-11-20-a-link-owns-its-conversation.md).
+                if isinstance(intent, ChannelLinked) and intent.channel_id in after.channels:
+                    _not_done(state, f"#{intent.name}: {session_menu.LINK_UNRECORDED}")
                 return
             for link, fact in channel_facts.outcomes(before, intent, after):
                 writer.submit(link, fact)
+            for link, message in channel_facts.said(before, intent, after, now):
+                if not reading:
+                    reading.append(boardlog.Clock(wall=time.time(), monotonic=time.monotonic()))
+                writer.submit(link, dataclasses.replace(message, at=reading[0].wall_at(message.at)))
+            # A pause's times are wall clock already (``channels.facts.paused_facts``),
+            # as a charter edit's is.
+            for link, pause_fact in channel_facts.paused_facts(before, intent, after):
+                writer.submit(link, pause_fact)
+            for link, edit in channel_facts.charter_facts(before, intent, after):
+                writer.submit(link, edit)
+            # Who of a closed link's leads is still to be told, for the next start.
+            for link, tell in channel_facts.told_facts(before, intent, after, time.time()):
+                writer.submit(link, tell)
         except Exception as exc:  # noqa: BLE001 - see the docstring: this must not raise
             LOG.error(
                 "channel",
@@ -1465,14 +1764,14 @@ def _read_channel_reports(
     reports: tuple[channel_log.Report, ...], state: AppState | None = None
 ) -> None:
     """
-    Say each link fact that did not reach its log, and what each relink's
-    sweep did, on the draw thread. The next start reads a link as its log was
-    left: not live, where the stop marker landed.
+    Say each link fact that is not in its log yet or never will be, and what
+    each relink's sweep did, on the draw thread. The next start reads a link as
+    its log was left.
 
     **Put in front of the operator as well**, with ``state``
-    (``_not_done``): a link or a close the operator made that holds for this
-    run only is an act of theirs that did not take, and a line in LOG is in a
-    pane that is not resident. So is a sweep that left an earlier link it
+    (``_not_done``): a link whose log falls behind, and a link or a close the
+    operator made that holds for this run only, is about an act of theirs, and
+    a line in LOG is in a pane that is not resident. So is a sweep that left an earlier link it
     could not close, or could not list the name's links: an earlier link may
     then read live at the next start. Not at shutdown, which passes no state:
     there is no frame left to show it in. What each notice says is
@@ -1489,29 +1788,105 @@ def _read_channel_reports(
 
 
 def _read_outcome(report: channel_log.Outcome, state: AppState | None) -> None:
-    """Say a submitted fact that did not reach its log; one that did is not said."""
-    if not isinstance(report.result, channel_log.NotAppended):
-        return
-    if state is not None:
-        _not_done(state, _not_written(report.link, type(report.fact), report.result.reason))
-    LOG.error(
-        "channel",
-        f"{report.link}: a {type(report.fact).__name__} did not reach the link's"
-        f" log: {report.result.reason}{_stopped(report.marker)}",
+    """
+    Say a submitted fact that is not in its log yet, or never will be; one that
+    landed is not said.
+
+    **Deferred** -- held by the writer and tried again -- is said once per link
+    when it first falls behind (``_watch_links_behind`` says the rest). **Not
+    appended** is a fact given up on: the writer closed first, or no try can
+    land it. It is said as what it costs. A link already watched as behind
+    stays watched, since the writer goes on past the lost fact and may still
+    hold later ones; it is marked as having lost one, so that when it clears
+    it is never said to have every fact written.
+    """
+    match report.result:
+        case channel_log.Appended():
+            return
+        case channel_log.Deferred(reason=reason):
+            LOG.warn(
+                "channel",
+                f"{report.link}: a {type(report.fact).__name__} did not reach the link's"
+                f" log yet and is being tried again: {reason}",
+            )
+            if state is not None and report.link not in state.links_behind:
+                state.links_behind[report.link] = time.monotonic()
+                _not_done(state, _behind_notice(report.link, None, reason))
+            return
+        case channel_log.NotAppended(reason=reason):
+            # ``state`` is None only from ``_close_channel_log``, at shutdown,
+            # and sessions are still running then, so a message ``send_to_peer``
+            # replied ``bus.HANDED`` to can land here. There is no frame left to
+            # show a notice in and LOG is held in memory only: the operator is
+            # not told of that loss, whatever the reply promised.
+            if state is not None:
+                if report.link in state.links_behind:
+                    state.links_lost.add(report.link)
+                _not_done(state, _not_written(report.link, type(report.fact), reason))
+            LOG.error(
+                "channel",
+                f"{report.link}: a {type(report.fact).__name__} did not reach the link's"
+                f" log: {reason}",
+            )
+        case _:
+            assert_never(report.result)
+
+
+# How long a link's log may stay behind before the operator is told again, with
+# the last failure's words: long enough for a passing failure (a full disk being
+# cleared, a mount coming back) to clear under the writer's retries
+# (``channels.log.RETRY_SECONDS``), short enough that a failure that never
+# clears -- a file where the link's ``messages`` directory should be -- is said
+# again within the minute. Said again each time this much more has passed.
+BEHIND_RETOLD_S = 60.0
+
+
+def _behind_notice(
+    link: channel_facts.LinkKey, held: channel_log.Behind | None, reason: str
+) -> str:
+    """What the operator is told of a link whose log is behind what was submitted."""
+    waiting = "" if held is None else f"{held.waiting} fact(s) "
+    return (
+        f"#{link.name}: its log is behind -- {waiting}not yet written"
+        f" ({drawable.text(reason)}); pptmstr keeps trying, and until they land a restart"
+        " reads the link as its log stands"
     )
 
 
-def _stopped(marker: channel_log.Appended | channel_log.NotAppended | None) -> str:
-    """What a failed fact's report adds for the stop marker tried after it."""
-    match marker:
-        case None:
-            return ""
-        case channel_log.Appended():
-            return "; its log says recording stopped"
-        case channel_log.NotAppended():
-            return f"; nor could its log be marked as stopped ({marker.reason})"
-        case _:
-            assert_never(marker)
+def _watch_links_behind(state: AppState, writer: channel_log.ChannelWriter, now: float) -> None:
+    """
+    Once a frame, after the writer's reports: each link the operator was told
+    is behind either caught up -- said, and no longer watched -- or is still
+    behind, and is said again, with how much and the last failure, every
+    ``BEHIND_RETOLD_S``. A link is said to have every fact written only when
+    the writer holds nothing for it and no fact of it was given up on since it
+    fell behind; one that lost a fact (``AppState.links_lost``) is said to
+    have nothing left held, and the lost fact's own notice stands.
+    """
+    for link, told_at in list(state.links_behind.items()):
+        held = writer.behind(link)
+        if held is None:
+            del state.links_behind[link]
+            if link in state.links_lost:
+                state.links_lost.discard(link)
+                _not_done(
+                    state,
+                    f"#{link.name}: nothing is held for its log any more; every fact for it is"
+                    " written except what was said not to be",
+                )
+                LOG.info("channel", f"{link}: its log has caught up, short of a fact given up on")
+                continue
+            _not_done(state, f"#{link.name}: its log has caught up; every fact for it is written")
+            LOG.info("channel", f"{link}: its log has caught up")
+            continue
+        if now - told_at >= BEHIND_RETOLD_S:
+            state.links_behind[link] = now
+            _not_done(state, _behind_notice(link, held, held.reason))
+            LOG.warn(
+                "channel",
+                f"{link}: its log is still behind: {held.waiting} fact(s) held since"
+                f" {time.strftime('%H:%M:%S', time.localtime(held.since))}: {held.reason}",
+            )
 
 
 def _read_sweep(report: channel_log.Swept, state: AppState | None) -> None:
@@ -1520,11 +1895,36 @@ def _read_sweep(report: channel_log.Swept, state: AppState | None) -> None:
     LOG, and each it could not close, or that it could list none, in LOG and in
     front of the operator. Every line names the earlier link or says none was
     tried; none says ``made``'s own close failed, since nothing closed it.
+
+    Each earlier link it closed with mail left on it, or whose conversation it
+    could not read, is handed to the store (``LinkSwept``, with ``unknown``
+    for the second), so its leads are told in this run, not only after the next
+    start. Not at shutdown, which passes no state: the link's told log holds who
+    is to be told, and the next start reads it.
     """
     made, name = report.made, report.made.name
     if state is not None:
         for notice in _sweep_notices(report):
             _not_done(state, notice)
+        if not isinstance(report.closes, channel_log.Unlisted):
+            for close in report.closes:
+                if close.channel is not None and (close.left or close.unknown):
+                    state.bridge.emit(
+                        LinkSwept(
+                            channel=close.channel,
+                            untold=close.channel.members,
+                            unknown=close.unknown,
+                        )
+                    )
+            # A close the sweep owed that is held to be tried again leaves that
+            # earlier link's log behind, watched as any link's is.
+            for close in report.closes:
+                if (
+                    isinstance(close.result, channel_log.Deferred)
+                    and close.link not in state.links_behind
+                ):
+                    state.links_behind[close.link] = time.monotonic()
+                    _not_done(state, _behind_notice(close.link, None, close.result.reason))
     closes = report.closes
     if isinstance(closes, channel_log.Unlisted):
         LOG.error(
@@ -1541,11 +1941,11 @@ def _read_sweep(report: channel_log.Swept, state: AppState | None) -> None:
             f" under #{name} that could read live again: {', '.join(closed)}",
         )
     for close in closes:
-        if isinstance(close.result, channel_log.NotAppended):
+        if isinstance(close.result, channel_log.NotAppended | channel_log.Deferred):
             LOG.error(
                 "channel",
                 f"{close.link}: the close owed it when {made} was linked did not reach its"
-                f" log: {close.result.reason}{_stopped(close.marker)}",
+                f" log: {close.result.reason}",
             )
 
 
@@ -1573,10 +1973,11 @@ def _sweep_notices(report: channel_log.Swept) -> list[str]:
       left live may read live at the next start. Several live links under a
       name are all withheld, so that is said as conditional on the new link
       still reading live then, which it does not once closed or never written.
-    - An earlier link's close that did not land: the notice names the link by
-      when it was made and says it is not the one just linked, since the two
-      share a name. When its stop marker did not land either, it may read
-      live at the next start, on the same terms.
+    - An earlier link's close given up on: the notice names the link by when
+      it was made and says it is not the one just linked, since the two share
+      a name, and that it may read live at the next start, on the same terms.
+      One held to be tried again is not this: its link is watched as behind
+      (``_read_sweep``, ``_watch_links_behind``).
     """
     name = report.made.name
     closes = report.closes
@@ -1588,24 +1989,70 @@ def _sweep_notices(report: channel_log.Swept) -> list[str]:
         ]
     said: list[str] = []
     for close in closes:
-        if not isinstance(close.result, channel_log.NotAppended):
-            continue
         made = (
             "its creation unreadable"
             if close.created_at is None
             else f"made {time.strftime('%Y-%m-%d %H:%M', time.localtime(close.created_at))}"
         )
-        notice = (
+        if close.left or close.unknown:
+            said.append(_swept_with_mail(name, made, close))
+        if not isinstance(close.result, channel_log.NotAppended):
+            continue
+        said.append(
             f"an earlier link under #{name} ({made}, not the one just linked) could not be"
-            f" closed: {drawable.text(close.result.reason)}"
+            f" closed: {drawable.text(close.result.reason)}; until #{name} is linked again,"
+            f" {_LEFT_LIVE.format(what='it', name=name)}"
         )
-        if not isinstance(close.marker, channel_log.Appended):
-            notice += (
-                f"; nor could it be marked as stopped, so until #{name} is linked again,"
-                f" {_LEFT_LIVE.format(what='it', name=name)}"
-            )
-        said.append(notice)
     return said
+
+
+def _swept_with_mail(name: str, made: str, close: channel_log.SweptClose) -> str:
+    """
+    What the operator is told of an earlier link a relink's sweep closed with
+    mail left on it, while they are there: how much each way, between which
+    sessions, and that its leads are told in this run (``LinkSwept``), and
+    whether a restart before they read still tells them (the link's told log,
+    ``channels.facts.LinkLeftUntold``) or leaves that to the operator.
+
+    One whose conversation could not be read (``SweptClose.unknown``) is said
+    to be that, with no count: what it left is unknown, and its leads are told
+    so all the same.
+    """
+    if close.unknown:
+        members = () if close.channel is None else close.channel.members
+        head = (
+            f"an earlier link under #{name} ({made}, not the one just linked) was closed by"
+            f" this relink, and its conversation could not be read, so whether it left"
+            f" messages unread or questions unanswered between the leads of sessions"
+            f" {' and '.join(sorted(members))} is unknown"
+        )
+    else:
+        unread = {cid for left in close.left for cid in left.unread_by_you}
+        owed = {cid for left in close.left for cid in left.you_owe}
+        # ``left_on`` counts both ways, so every member has an entry once
+        # anything is left, and the entries' peers are the members.
+        sessions = " and ".join(sorted({left.peer for left in close.left}))
+        head = (
+            f"an earlier link under #{name} ({made}, not the one just linked) was closed by"
+            f" this relink with {len(unread)} message(s) unread and {len(owed)} question(s)"
+            f" unanswered between the leads of sessions {sessions}"
+        )
+    match close.told:
+        case channel_log.NotAppended(reason=reason):
+            return (
+                f"{head}; each lead is told at its next settle or read in this run, but the"
+                f" record that they are to be told did not reach its log"
+                f" ({drawable.text(reason)}), so a lead not told before pptmstr next starts"
+                " is not told after it: tell them yourself"
+            )
+        case channel_log.Deferred(reason=reason):
+            return (
+                f"{head}; each lead is told at its next settle or read; the record that they"
+                f" are to be told is not written yet ({drawable.text(reason)}) and pptmstr"
+                " keeps trying, and until it lands a restart forgets who is still to be told"
+            )
+        case _:
+            return f"{head}; each lead is told at its next settle or read"
 
 
 def _not_written(link: channel_facts.LinkKey, kind: type, reason: str) -> str:
@@ -1628,6 +2075,21 @@ def _not_written(link: channel_facts.LinkKey, kind: type, reason: str) -> str:
     return f"#{link.name}: a {kind.__name__} did not reach the link's log ({what})"
 
 
+def _launch_link_refused(
+    snap: Snapshot, name: str, launched: tuple[str, str], refusal: LinkRefusal
+) -> str:
+    """
+    A link New Task asked for that the store refused at the new session's
+    announce, said naming both sessions: the operator pressed New Task and not
+    Link leads, and the session runs unlinked (the start-linked record's R5).
+    """
+    started, peer = launched
+    return (
+        f"#{name}: {session_menu.peer_label(snap, started)} was started but not linked to"
+        f" {session_menu.peer_label(snap, peer)}: {refusal.value}"
+    )
+
+
 def _link_pressed(state: AppState, name: str, members: frozenset[str], charter: str) -> str | None:
     """
     The link form's submit (``link_form.Link``): ``link_leads``, and why it
@@ -1637,11 +2099,6 @@ def _link_pressed(state: AppState, name: str, members: frozenset[str], charter: 
     return linked.reason if isinstance(linked, channel_log.Refused) else None
 
 
-def _recording(state: AppState) -> frozenset[str]:
-    """The sessions whose boards are being recorded, as ``link_leads`` reads them."""
-    return frozenset(sid for sid, entry in state.board_logs.items() if entry.recording)
-
-
 def link_leads(
     state: AppState, name: str, members: frozenset[str], charter: str
 ) -> ChannelLinked | channel_log.Refused:
@@ -1649,9 +2106,11 @@ def link_leads(
     Emit the operator's link of ``members`` as a channel called ``name``, and
     return it; or emit nothing, say why, and return the refusal.
 
-    What only the shell has goes in here: a fresh uuid, the wall-clock time,
-    and which of the members ``board_logs`` shows recording. The store refuses
-    what ``Snapshot.link_refusal`` refuses, and ``_record_channels`` says why.
+    What only the shell has goes in here: a fresh uuid and the wall-clock time.
+    The store refuses what ``Snapshot.link_refusal`` refuses, and
+    ``_record_channels`` says why. Neither member's board is asked about: a
+    link keeps its own log (planning/2026-11-20-a-link-owns-its-conversation.md,
+    R1).
 
     The link gets a log of its own under the fresh id, so a name whose earlier
     links were closed, or were lost to a log that could not be read, is linked
@@ -1664,64 +2123,48 @@ def link_leads(
       (``AppState.channels_unlisted``): a live link under ``name`` may be in
       what it could not see.
     """
-    refused: str | None = None
-    if len(charter) > channel_log.CHARTER_CHARS:
-        refused = (
-            f"the charter is {len(charter)} characters, over the"
-            f" {channel_log.CHARTER_CHARS} a link's charter may be"
-        )
-    elif state.channels_unlisted is not None:
-        refused = (
-            "the channel logs could not be listed at startup"
-            f" ({state.channels_unlisted}), so a live link under the name may be unseen"
-        )
+    linked = _link_intent(state, name, members, charter)
+    if isinstance(linked, ChannelLinked):
+        state.bridge.emit(linked)
+    return linked
+
+
+def _link_intent(
+    state: AppState, name: str, members: frozenset[str], charter: str
+) -> ChannelLinked | channel_log.Refused:
+    """
+    ``link_leads`` but for the emit: the intent with its minted id and time, or
+    the shell's refusal, said. Safe from the asyncio thread, which ``_launch``
+    builds a launch's links on: ``channels_unlisted`` is set once at startup.
+    A launch's link is stamped again at its session's announce
+    (``_emit_announced``).
+    """
+    refused = link_form.shell_refusal(charter, channel_log.CHARTER_CHARS, state.channels_unlisted)
     if refused is not None:
         LOG.warn("channel", f"#{name}: the leads were not linked: {refused}")
         return channel_log.Refused(refused)
-    linked = ChannelLinked(
+    return ChannelLinked(
         channel_id=ids.channel(),
         name=name,
         members=members,
         charter=charter,
         at=time.time(),
-        recording=members & _recording(state),
     )
-    state.bridge.emit(linked)
-    return linked
 
 
-def close_channel(state: AppState, channel_id: str) -> str | None:
+def close_channel(state: AppState, channel_id: str) -> None:
     """
-    Emit the operator's close of the channel ``channel_id``, now, and return
-    why the close cannot reach the channel's log, or None.
+    Emit the operator's close of the channel ``channel_id``, now.
 
-    The close is emitted either way: it only takes a link out of view. One
-    whose log stopped being recorded in this process cannot be written, so it
-    holds for this run alone, and that is said here -- in LOG and in front of
-    the operator (``_not_done``) -- and returned rather than left for the
-    writer's report to imply. A log whose stop marker landed restores the link
-    not live; one whose marker did not land as well reads as it was left.
-
-    **A close the writer fails to append later** is said by the frame that
-    drains its report (``_read_channel_reports``), in the same words. This
-    does not wait for the append: it is called on the draw thread, and the
-    append is a durable flush that a hung mount would hold the frame on.
+    Nothing refuses it here: the writer takes every fact and holds one that
+    does not land to try again (``channels.log.ChannelWriter``), so what
+    becomes of the close's append is said by the frame that drains its report
+    -- a link that falls behind (``_read_outcome``), and one whose close is
+    given up on, in the words ``_not_written`` has. This does not wait for the
+    append: it is called on the draw thread, and the append is a durable flush
+    that a hung mount would hold the frame on.
     """
-    held = state.store.snapshot().channels.get(channel_id)
-    writer = state.channel_writer
     state.bridge.emit(ChannelClosed(channel_id=channel_id, at=time.time()))
-    if held is None or not held.live or writer is None:
-        return None
-    link = channel_facts.LinkKey(held.name, held.id)
-    refused = writer.refusal(link)
-    if refused is not None:
-        LOG.warn(
-            "channel",
-            f"{link}: closed for this run only; the close cannot be written to its"
-            f" log ({refused}), and the next start reads the link as its log left it",
-        )
-        _not_done(state, _not_written(link, channel_facts.LinkClosed, refused))
-    return refused
 
 
 def _restore_channels() -> tuple[channel_log.Restored, ...] | channel_log.Unlisted:
@@ -1758,6 +2201,410 @@ def _restore_channels() -> tuple[channel_log.Restored, ...] | channel_log.Unlist
         if each.withheld is not None:
             LOG.warn("channel", f"{each.link}: restored as not live: {each.withheld}")
     return restored
+
+
+def _discard_links(state: AppState, links: tuple[ChannelLinked, ...]) -> None:
+    """
+    A held launch's ``on_discarded``: queue its links for the draw thread to say
+    (``_say_discarded_links``). On the asyncio thread.
+    """
+    for linked in links:
+        state.links_discarded.put(linked)
+
+
+def _say_discarded_links(state: AppState, snap: Snapshot) -> None:
+    """
+    Say each link of a held launch the pool discarded, and take it out of
+    ``launch_links``, where nothing else would: its ``ChannelLinked`` is never
+    emitted. On the draw thread, beside the refusals ``_record_channels`` says.
+    """
+    while True:
+        try:
+            linked = state.links_discarded.get_nowait()
+        except queue.Empty:
+            return
+        launched = state.launch_links.pop(linked.channel_id, None)
+        LOG.warn("channel", f"#{linked.name}: the leads were not linked: the launch was discarded")
+        _not_done(
+            state,
+            (
+                _launch_link_discarded(snap, linked.name, launched)
+                if launched is not None
+                else f"#{linked.name}: the leads were not linked: {_DROPPED}"
+            ),
+        )
+
+
+def _launch_link_discarded(snap: Snapshot, name: str, launched: tuple[str, str]) -> str:
+    """
+    A link New Task asked for with a resume the pool held behind its ending run
+    and then dropped, unannounced, said naming both sessions as a refusal at the
+    announce is (``_launch_link_refused``).
+    """
+    started, peer = launched
+    return (
+        f"#{name}: {session_menu.peer_label(snap, started)} was not linked to"
+        f" {session_menu.peer_label(snap, peer)}: {_DROPPED}"
+    )
+
+
+# Why a held launch's link was never made.
+_DROPPED = (
+    "its relaunch was dropped before it started, closed or resumed again while it"
+    " waited for the run before it to end"
+)
+
+
+def _emit_announced(bridge: Bridge, intents: tuple[Intent, ...]) -> None:
+    """
+    Emit what a launch queues behind its session's announce, in order, as one
+    callback (``AgentSession.on_announced``).
+
+    A ``ChannelLinked`` is stamped here, at the announce, and not when it was
+    built: a resume the pool holds behind its ending run is announced long after
+    the press, and a link time earlier than the session's start would be one
+    nothing was linked at. Both of its times are taken here: ``at`` for the log,
+    and ``in_force_from`` on the gate's clock, which every call of the session
+    is stamped after -- the run starts only once it is announced. Not at the
+    press: for a held resume that would date the link before the peer could
+    know of it, by as long as the hold lasts.
+    """
+    for each in intents:
+        if isinstance(each, ChannelLinked):
+            each = dataclasses.replace(each, at=time.time(), in_force_from=time.monotonic())
+        bridge.emit(each)
+
+
+def _emit_launch(
+    state: AppState, session_id: str, ahead: tuple[Intent, ...], behind: tuple[Intent, ...]
+) -> None:
+    """
+    A launch's ``on_announced``: ``ahead``, then the link mail ``session_id`` is
+    a party to, then ``behind`` (``_emit_announced``).
+
+    The mail -- read at startup from the links' own logs (``LinkMail``) -- goes
+    behind the root's announce, because the store places it only beside a card,
+    and ahead of the ``SessionSettled`` that ``behind`` opens with, so mail
+    waiting for a resumed lead wakes it as mail sent in this run would.
+
+    **It is taken here, at the announce, and not when the launch was pressed.** A
+    resume the pool holds behind its ending run and then discards -- its row
+    closed again, or resumed again -- is never announced, so its mail stays in
+    ``LinkMail`` for the launch of the session that is.
+    """
+    mail = state.link_mail.take(session_id)
+    restored: tuple[Intent, ...] = (ChannelsRestored(channels=(), messages=mail),) if mail else ()
+    _emit_announced(state.bridge, (*ahead, *restored, *behind))
+
+
+# What startup says of a link made before a link kept its conversation.
+_RELINK = (
+    "it was made before a link kept its conversation, so it delivers nothing:"
+    " link the leads again"
+)
+
+
+def _read_conversations(
+    restored: tuple[channel_log.Restored, ...],
+    log: channel_log.ChannelLog,
+    clock: boardlog.Clock,
+) -> tuple[tuple[channel_log.Restored, ...], tuple[Concern, ...]]:
+    """
+    Every restored link's conversation, read once at startup beside the links,
+    and the links again with each one made before a link kept its conversation
+    withheld from the store.
+
+    **A link made before that is never live** (planning/2026-11-20-a-link-owns-its-conversation.md,
+    D2, R8): it has no ``messages`` directory (``Conversation.kept``), its mail
+    was filed in board logs this build reads past, and a message sent over it
+    now would be the only half of a conversation anything keeps. So it is
+    withheld as a short or stopped log is, and said; relinking its name makes a
+    new link and the sweep closes the old one. Nothing is copied or deleted.
+
+    The mail of every other link that folds to a channel is returned, withheld
+    or not: a message a link will not hand over is held mail, shown as such
+    (``Snapshot.peer_held``). A conversation that could not be read whole, or
+    holds records no writer of this build appended, is said, and what was read
+    before the break is kept. A message whose sender or recipient is not one of
+    its link's members is one ``send_to_peer`` never sends, and is dropped and
+    said.
+    """
+    links: list[channel_log.Restored] = []
+    mail: list[Concern] = []
+    for each in restored:
+        channel = each.channel
+        if channel is None:
+            links.append(each)
+            continue
+        read = log.conversation(each.link)
+        if not read.kept:
+            if each.withheld is None:
+                LOG.warn("channel", f"{each.link}: restored as not live: {_RELINK}")
+                each = dataclasses.replace(each, withheld=_RELINK)
+            links.append(each)
+            continue
+        links.append(each)
+        folded = channel_facts.conversation(each.link, read.said, clock)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its conversation was read short: {read.broken}")
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its conversation were not applied",
+            )
+        between = [m for m in folded.messages if {m.sender[0], m.recipient[0]} <= channel.members]
+        if len(between) < len(folded.messages):
+            LOG.warn(
+                "channel",
+                f"{each.link}: {len(folded.messages) - len(between)} message(s) of its"
+                " conversation name a party that is not one of the link's members, and"
+                " were dropped",
+            )
+        mail.extend(between)
+    return tuple(links), tuple(mail)
+
+
+def _read_pauses(
+    restored: tuple[channel_log.Restored, ...], log: channel_log.ChannelLog
+) -> tuple[tuple[ChannelId, Pause], ...]:
+    """
+    The pause each restored link holds, read once at startup beside its
+    conversation and folded against its members (``channels.facts.paused``),
+    by link id: lifted ones included, since a lift is told to both members.
+    A link that folds to no channel has none. A pause log read short, or
+    holding records no writer of this build appended, is said, and what was
+    read before the break is kept.
+
+    Handed to the store with the links (``ChannelsRestored.pauses``), which
+    places one only on a link it holds: a withheld link's pause is never in
+    force.
+    """
+    found: list[tuple[ChannelId, Pause]] = []
+    for each in restored:
+        if each.channel is None:
+            continue
+        read = log.pauses(each.link)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its pauses were read short: {read.broken}")
+        folded = channel_facts.paused(each.link, read.said, each.channel.members)
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its pauses were not applied",
+            )
+        if folded.pause is not None:
+            found.append((each.channel.id, folded.pause))
+    return tuple(found)
+
+
+class _Told(NamedTuple):
+    """
+    ``_read_told``'s answer, as ``ChannelsRestored`` takes it: who is still to
+    be told on each closed link, and which of those links a relink's sweep
+    closed and which it could not read the conversation of.
+    """
+
+    untold: tuple[tuple[ChannelId, frozenset[str]], ...] = ()
+    swept: frozenset[ChannelId] = frozenset()
+    unknown: frozenset[ChannelId] = frozenset()
+
+
+def _read_told(restored: tuple[channel_log.Restored, ...], log: channel_log.ChannelLog) -> _Told:
+    """
+    Each restored closed link's leads still to be told it closed with mail on
+    it, and how it closed, read once at startup beside its pauses and folded
+    against its members (``channels.facts.untold``), by link id. A live link,
+    and one that folds to no channel, has none to tell. A told log read short,
+    or holding records no writer of this build appended, is said, and what was
+    read before the break is kept: a lead it names is told, and a tell lost to
+    the break is told again, which errs toward telling.
+
+    Handed to the store with the links (``ChannelsRestored.untold``,
+    ``untold_swept``, ``untold_unknown``).
+    """
+    found: list[tuple[ChannelId, frozenset[str]]] = []
+    swept: set[ChannelId] = set()
+    unknown: set[ChannelId] = set()
+    for each in restored:
+        if each.channel is None or each.channel.live:
+            continue
+        read = log.told(each.link)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its tells were read short: {read.broken}")
+        folded = channel_facts.untold(each.link, read.said, each.channel.members)
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its tells were not applied",
+            )
+        if folded.members:
+            found.append((each.channel.id, folded.members))
+            if folded.swept:
+                swept.add(each.channel.id)
+            if folded.unknown:
+                unknown.add(each.channel.id)
+    return _Told(tuple(found), frozenset(swept), frozenset(unknown))
+
+
+def _read_remembered(
+    restored: tuple[channel_log.Restored, ...], log: channel_log.ChannelLog
+) -> tuple[
+    tuple[tuple[ChannelId, float, frozenset[str]], ...],
+    tuple[tuple[ChannelId, float, float, bool], ...],
+]:
+    """
+    Each restored live link's leads still to be told of a lift, and its latest
+    check-in told, read once at startup from its told log and folded against
+    its members (``channels.facts.remembered``), by link id. A closed link has
+    no pause in force to tell of: its told log is ``_read_told``'s. A told log
+    read short, or holding records no writer of this build appended, is said,
+    and what was read before the break is kept: a tell lost to the break is
+    told again, which errs toward telling.
+
+    Handed to the store with the links (``ChannelsRestored.lifts``,
+    ``ChannelsRestored.checked_in``), which takes each only while the pause
+    the link restores with is the one it was told of.
+    """
+    lifts: list[tuple[ChannelId, float, frozenset[str]]] = []
+    checked_in: list[tuple[ChannelId, float, float, bool]] = []
+    for each in restored:
+        if each.channel is None or not each.channel.live:
+            continue
+        read = log.told(each.link)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its tells were read short: {read.broken}")
+        folded = channel_facts.remembered(each.link, read.said, each.channel.members)
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its tells were not applied",
+            )
+        if folded.lift is not None:
+            lifts.append((each.channel.id, *folded.lift))
+        if folded.check_in is not None:
+            checked_in.append((each.channel.id, *folded.check_in))
+    return tuple(lifts), tuple(checked_in)
+
+
+def _read_charters(
+    restored: tuple[channel_log.Restored, ...], log: channel_log.ChannelLog
+) -> tuple[channel_log.Restored, ...]:
+    """
+    ``restored`` with each link's charter replaced by the latest edit the
+    operator made after linking (``channels.facts.chartered``), read once at
+    startup, so the store is handed each link with the charter it has now. A
+    link never edited keeps the charter it was made with. A charter log read
+    short, or holding records no writer of this build appended, is said, and
+    the edits read before the break are applied.
+    """
+    found: list[channel_log.Restored] = []
+    for each in restored:
+        if each.channel is None:
+            found.append(each)
+            continue
+        read = log.charters(each.link)
+        if read.broken is not None:
+            LOG.warn("channel", f"{each.link}: its charter edits were read short: {read.broken}")
+        folded = channel_facts.chartered(each.link, read.said)
+        if folded.unplaced:
+            LOG.warn(
+                "channel",
+                f"{each.link}: {folded.unplaced} record(s) of its charter edits were not applied",
+            )
+        if folded.charter is None:
+            found.append(each)
+            continue
+        found.append(
+            dataclasses.replace(
+                each,
+                channel=dataclasses.replace(
+                    each.channel, charter=folded.charter, charter_edits=folded.edits
+                ),
+            )
+        )
+    return tuple(found)
+
+
+def _read_contracts(
+    restored: tuple[channel_log.Restored, ...], root: Path
+) -> tuple[tuple[ChannelId, tuple[channel_contracts.Contract, ...]], ...]:
+    """
+    Every contract of each restored link the store is handed, as its journal on
+    disk folds (``channels.contracts.read``), by link id: read once at startup
+    beside its conversation, so what each member has yet to read is derived
+    after a restart as it was before it (``Snapshot.contract_standing``). A
+    withheld link has none
+    here, since the store never holds it. ``root`` is where the links'
+    directories are (``channels.log.root``).
+
+    A journal read short, records that could not be applied, and version
+    directories with no record are said; what was read before the break is
+    handed over. A contract with no version placed is left out: it has nothing
+    to show.
+    """
+    found: list[tuple[ChannelId, tuple[channel_contracts.Contract, ...]]] = []
+    for each in restored:
+        if each.channel is None or each.withheld is not None:
+            continue
+        link = each.link
+        if not (is_channel_name(link.name) and is_channel_name(link.link_id)):
+            continue
+        link_dir = root / link.name / link.link_id
+        held: list[channel_contracts.Contract] = []
+        for name in channel_contracts.names(link_dir):
+            read = channel_contracts.read(link_dir, name)
+            if read.broken is not None:
+                LOG.warn(
+                    "channel", f"{link}: contract {name}'s journal was read short: {read.broken}"
+                )
+            if read.contract.unplaced:
+                LOG.warn(
+                    "channel",
+                    f"{link}: {read.contract.unplaced} record(s) of contract {name}'s journal"
+                    " were not applied",
+                )
+            if read.unrecorded:
+                LOG.warn(
+                    "channel",
+                    f"{link}: contract {name} has bytes without a record:"
+                    f" v{', v'.join(map(str, read.unrecorded))}",
+                )
+            if read.contract.versions:
+                held.append(read.contract)
+        if held:
+            found.append((each.channel.id, tuple(held)))
+    return tuple(found)
+
+
+class LinkMail:
+    """
+    Link mail the store has not been handed: every message read from the links'
+    conversations at startup, until a session it is from or to is launched.
+
+    **The store holds no message between two sessions without a card**
+    (planning/2026-11-20-a-link-owns-its-conversation.md, R5), so a message
+    waits here until one of its two sessions is launched in this window, and is
+    then taken once. A session that never comes back under its id leaves its
+    mail here for the run, and in its link's log.
+
+    Filled on the main thread before the bridge runs and taken from the asyncio
+    thread a launch runs on, so under a lock.
+    """
+
+    def __init__(self, messages: tuple[Concern, ...] = ()) -> None:
+        self._lock = threading.Lock()
+        self._held = list(messages)
+
+    def take(self, session_id: str) -> tuple[Concern, ...]:
+        """Every held message ``session_id`` sent or was sent, now no longer held."""
+        with self._lock:
+            mine = [m for m in self._held if session_id in (m.sender[0], m.recipient[0])]
+            self._held = [m for m in self._held if m not in mine]
+        return tuple(mine)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._held)
 
 
 def _record_fleet(state: AppState) -> Observer:
@@ -2056,14 +2903,30 @@ def begin_frame(state: AppState) -> None:
     state.cards.prune(state.frame_snap)
     state.transcripts.prune(state.frame)
     # Before anything draws, so no pane can render a cursor pointing at an
-    # obligation that was answered between frames.
-    state.focus.settle(state.frame_snap)
+    # obligation that was answered between frames. In FOCUS it never takes the
+    # operator to another session (``FocusState.settle``'s ``keep_session``);
+    # read after the layout switch above, so it is the layout this frame draws.
+    # With no runner there is no layout to name, and none is FOCUS.
+    in_focus = state.runner is not None and hello_imgui.current_layout_name() == FOCUS
+    state.focus.settle(state.frame_snap, keep_session=in_focus)
     _check_for_overdue_commands(state)
+    _check_for_due_check_ins(state)
     _check_for_unstarted_runs(state)
     _read_survivor_checks(state)
+    _feed_read_only(state)
     # Shortcuts are handled once per frame, before any panel draws, so they behave
     # the same whichever pane happens to have focus.
     _handle_keys(state)
+
+
+def _feed_read_only(state: AppState) -> None:
+    """
+    Hand the batch approves the connector tools the operator marked read-only,
+    once a frame before any key or pane can approve: ``Settings`` is the only
+    source, so a marking reaches a batch only from the operator's own settings,
+    and an edit to them counts from the next frame.
+    """
+    state.review.read_only = frozenset(state.settings.read_only_connector_tools)
 
 
 def _handle_keys(state: AppState) -> None:
@@ -2077,11 +2940,11 @@ def _handle_keys(state: AppState) -> None:
     the Enter, Tab or Escape of a sentence whose text box was removed is no more a
     layout key than its ``a`` is an approval, and its ``m`` opens no menu.
 
-    **An Escape the find row took is not theirs**, on the frame it closed the row
-    or on a repeat of that press while it is held (``FindBar.spent_escape``): it
-    was aimed at the row, and read here it would also cancel an argument edit,
-    dropping what was typed, or leave FOCUS. One answer, asked once, for every
-    reader below.
+    **An Escape a find row took is not theirs**, on the frame it closed the row
+    or on a repeat of that press while it is held (``FindBar.spent_escape``, and
+    the rail's ``FleetFind.spent_escape``): it was aimed at the row, and read here
+    it would also cancel an argument edit, dropping what was typed, or leave
+    FOCUS. One answer, asked once, for every reader below.
 
     **An open card menu takes all of them.** Keyboard navigation is off, so an
     open popup does not claim the keyboard and reads no key by itself: the menu
@@ -2094,11 +2957,13 @@ def _handle_keys(state: AppState) -> None:
     claim the keyboard, and the readers below defer to that as they do for the
     launcher.
     """
-    # Before anything returns: asking is what lets a press the find row took go
-    # once it is released (``FindBar.spent_escape``).
-    spent = state.transcripts.find.spent_escape(
-        imgui.get_frame_count(), imgui.is_key_down(imgui.Key.escape)
-    )
+    # Before anything returns, and both rows asked every frame: asking is what lets
+    # a press a find row took go once it is released (``FindBar.spent_escape``).
+    frame = imgui.get_frame_count()
+    down = imgui.is_key_down(imgui.Key.escape)
+    in_transcript = state.transcripts.find.spent_escape(frame, down)
+    in_rail = state.rail.find.spent_escape(frame, down)
+    spent = in_transcript or in_rail
     busy = state.cards.claim_keys()
     snap = state.frame_snap
     if snap is None or busy:
@@ -2315,8 +3180,16 @@ def guarded(name: str, draw: Callable[[], None]) -> Callable[[], None]:
     Safe only because ImGui error recovery is enabled in post_init. Catching
     mid-draw leaves the ImGui stack unbalanced (a begin_child with no end_child),
     and with recovery asserts on that aborts the process -- trading one crash for
-    another. With recovery on, ImGui unwinds the stack itself and logs what was
-    left open. Verified before relying on it.
+    another. With recovery on, the stack is unwound where the exception is caught,
+    back to what it was when the panel was entered, and ImGui logs what was left
+    open. So the failure is drawn in the panel's own window and not inside a child
+    the raise left open, where it is clipped and may be scrolled out of sight, and
+    the caller's ``end`` ends the window it began.
+
+    Between frames, as ``pre_new_frame`` is called, there is no current window:
+    nothing to unwind, and nowhere to draw -- ImGui's ``ErrorRecoveryStoreState``
+    reads the window unchecked, and a text call raises. There the log is the
+    whole of what the guard says.
 
     What was raised is drawn through ``drawable``: an exception can quote the very
     text a text call refused, and this is the one place a second raise has nothing
@@ -2327,6 +3200,11 @@ def guarded(name: str, draw: Callable[[], None]) -> Callable[[], None]:
     """
 
     def wrapper() -> None:
+        context = imgui.get_current_context()
+        entered: imgui.internal.ErrorRecoveryState | None = None
+        if context is not None and context.current_window is not None:
+            entered = imgui.internal.ErrorRecoveryState()
+            imgui.internal.error_recovery_store_state(entered)
         try:
             draw()
         except Exception as exc:
@@ -2335,6 +3213,9 @@ def guarded(name: str, draw: Callable[[], None]) -> Callable[[], None]:
                 _PANEL_ERRORS[name] = detail
                 LOG.error("ui", f"{name}: {detail}")
                 LOG.debug("ui", traceback.format_exc())
+            if entered is None:
+                return
+            imgui.internal.error_recovery_try_to_recover_state(entered)
             imgui.text_colored(P.danger.vec4, f"{name} failed to draw")
             imgui.text_wrapped(detail)
             imgui.text_disabled("the rest of the app, and every running agent, is unaffected")
@@ -2957,6 +3838,11 @@ def _board_log_unopened(state: AppState, session_id: str, exc: Exception) -> Non
     )
 
 
+# What a ``--task`` launch calls itself, and the one origin a template name no
+# template has is run as solo for (``_launch``).
+CLI_ORIGIN = "command-line task"
+
+
 def _launch(
     state: AppState,
     spec: LaunchSpec,
@@ -3009,219 +3895,1058 @@ def _launch(
         # more than the field, and the log says which model it was given.
         spec = dataclasses.replace(spec, model=model_catalog.DEFAULT_MODEL)
         LOG.info("app", f"that {origin} named no model; started with {spec.model}")
-    # An unknown name falls back to solo rather than refusing the launch: the task
-    # the operator typed is worth more than the team shape they mistyped, and the
-    # log line says which one ran.
-    shape = (templates.by_name(spec.template) if spec.template else None) or templates.SOLO
-
-    async def go() -> LaunchOutcome:
-        """
-        Every way this ends without a session is a ``LaunchRefused``, an unexpected
-        exception included: the caller reads a value, and an exception left on a
-        future nobody is obliged to inspect is a launch that vanished.
-        """
-        try:
-            return await start()
-        except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
-            reason = f"{type(exc).__name__}: {exc}"
-            LOG.error("app", f"a {origin} in {spec.cwd} failed before it started: {reason}")
-            # Beside the one line and not in it, as ``guarded`` does for a panel:
-            # the reason is what the launcher shows the operator, and a bug on this
-            # path is only locatable from the frames.
-            LOG.debug("app", traceback.format_exc())
-            return LaunchRefused(reason)
-
-    async def start() -> LaunchOutcome:
-        if spec.containment is not None:
-            # Read on a worker, awaited here. ``check_installed_cli`` spawns
-            # ``claude --version`` and waits up to ten seconds for it, so the two
-            # threads it must not run on are the frame loop -- I7, and the reason
-            # ``ui/launcher`` scans sessions on a worker -- and this asyncio loop,
-            # which hosts every live session, the gate's parked futures and the
-            # watchdogs that report on them. ``driver`` places ``tag_session`` the
-            # same way for the same reason.
-            #
-            # Only for a contained launch: an ordinary one neither pays for the
-            # subprocess nor can be refused by it.
-            #
-            # No path is passed because nothing on this path sets
-            # ``ClaudeAgentOptions.cli_path``, so the SDK resolves the binary by the
-            # rule ``cli_version.resolve_cli_path`` reproduces. Setting that option
-            # anywhere in this launch means passing the same path here, or the
-            # version read describes a binary the session will not spawn.
-            refusal = _containment_refusal(await asyncio.to_thread(cli_version.check_installed_cli))
-            if refusal is not None:
-                LOG.error("app", f"refused a contained launch in {spec.cwd}: {refusal}")
-                return LaunchRefused(refusal)
-            # Asked again here, of the string the session is about to be started
-            # with, and after the await above rather than before it. The launcher
-            # asked when the button was pressed, and the version read can take
-            # seconds. A path that leads into pptmstr's own checkout by now starts
-            # nothing: the launcher
-            # downgrades such a draft to the ordinary gate because the operator is
-            # looking at it, and nobody is looking at this.
-            #
-            # Not the last word, and not the guarantee. The pool may queue this
-            # session at its cap or hold it behind a run that is still ending, for
-            # as long as other sessions live, so ``AgentSession.run`` asks again
-            # immediately before it spawns and that is the check a start cannot get
-            # past (``driver.OwnCheckoutRefused``, which also says what remains
-            # across the process boundary). This one is kept for what it alone can
-            # do: refuse before a session exists, so the operator gets the draft
-            # back in the launcher and not a failed row with a brief seeded for it.
-            if launcher.refusal_for(spec.cwd) is not None:
-                LOG.error("app", f"refused a contained launch in {spec.cwd}: {_MOVED_INSIDE}")
-                return LaunchRefused(f"{spec.cwd} {_MOVED_INSIDE}")
-        # The worktree ``spec.cwd`` names, made before the session exists: the
-        # session, its brief and its announce all read the cwd before any process
-        # does. After the containment checks, so a launch they refuse makes nothing.
-        # On a worker for the reason the version read is: ``git worktree add`` checks
-        # out every file and runs the operator's hooks.
-        #
-        # A refusal holds the launch with git's reason and the draft goes back; the
-        # session is never started anywhere else instead.
-        if spec.worktree is not None:
-            if state.fake:
-                return LaunchRefused("--fake makes no worktrees; clear the branch to launch")
-            made = await asyncio.to_thread(launcher.make_worktree, spec.worktree)
-            match made:
-                case None:
-                    LOG.info("app", f"worktree at {spec.cwd} on {spec.worktree.branch} is ready")
-                case launcher.WorktreeRefused(reason=reason):
-                    LOG.error("app", f"refused a launch into a worktree at {spec.cwd}: {reason}")
-                    return LaunchRefused(reason)
-                case launcher.UncommittedFound(reason=reason):
-                    LOG.warn("app", f"held a launch into a worktree at {spec.cwd}: {reason}")
-                    return LaunchHeldOnChanges(reason)
-                case _:
-                    assert_never(made)
-        # Before the session exists, because it is constructed with what the log
-        # says: the addresses its earlier agents answered to. Read on a worker for
-        # the reason the version is.
-        #
-        # Only for a resume, and only for an id this process has no entry for --
-        # ``_open_board_log`` says why a known one is not read back. A session
-        # that is not resuming reads no log at all.
-        logged: _Logged | None = None
-        if spec.resume is not None:
-            writer = state.board_writer
-            if writer is not None and spec.resume not in state.board_logs:
-                logged = await asyncio.to_thread(_read_log, writer, spec.resume)
-                if isinstance(logged.board, boardlog.Board):
-                    state.restored_addresses[spec.resume] = _addresses_of(logged.board, spec.resume)
-            # Its commands too, and here for the same reason: before the pool
-            # has the session, so what its files hold is on the queue ahead of
-            # anything its run asks.
-            if state.command_files is not None:
-                await asyncio.to_thread(_restore_commands, state, spec.resume)
-        addresses = _carried_addresses(state, spec.resume)
-        titled = await _recorded_title(state, spec)
-        session = AgentSession(
-            state.bridge,
-            titled.task,
-            model=spec.model,
-            cwd=spec.cwd,
-            # Travels with cwd: the pair is what a write is placed against, and a
-            # launch that carried one without the other would measure the session
-            # in units nothing else agrees with.
-            session_base=spec.session_base,
-            containment=spec.containment,
-            brief=spec.brief,
-            template=shape,
-            # The launch's own number when it named one, the operator's setting
-            # otherwise. Tested against `is None` and never for truth: `0` is a
-            # session that may not spawn at all, and `or` would quietly replace that
-            # deliberate answer with the setting it was chosen instead of.
-            subagent_cap=(
-                state.settings.subagent_cap if spec.subagent_cap is None else spec.subagent_cap
-            ),
-            # From the operator's settings rather than the spec: which MCP servers
-            # exist is a property of the machine they are sitting at, not of the piece
-            # of work they just typed.
-            connectors=state.settings.admitted_connectors,
-            # Travels with containment, as it does on the spec: at the top rung the
-            # policy releases ``Bash`` from the gate and the containment is the only
-            # thing bounding what a released ``Bash`` reaches, so a session given one
-            # without the other is half an arrangement nobody chose.
-            #
-            # The last point the spec is read for the rung, too: from here the session
-            # owns its policy and the live value is the only one a display may use.
-            # Rendering the spec would keep showing the rung the operator asked for at
-            # launch after the session had left it.
-            policy=spec.policy,
-            resume=spec.resume,
-            restored_addresses=addresses,
-            message=spec.message,
-            task_is_label=titled.task_is_label,
+    # An unknown name falls back to solo on the command line alone, where the
+    # parser has already refused a name no template has (``_template_refusal``).
+    # From a dialog or a card -- a resume, a relaunch, a fork of a session whose
+    # template this run does not have -- it is refused with why, and the draft goes
+    # back: a session never runs as a different team than it was shown as (the
+    # templates record's R10).
+    named = templates.by_name(spec.template) if spec.template else None
+    if spec.template and named is None and origin != CLI_ORIGIN:
+        missing = (
+            f"this session ran as {spec.template!r}, which this run does not have; "
+            "choose its team before launching it"
         )
-        # Ahead of the pool's answer, so a launch the pool then refuses leaves the
-        # directory this wrote behind it, under a session id nothing ran as. The
-        # order is fixed from the other side: ``submit`` announces, and the announce
-        # carries the path. The refusal is not asked for first because ``submit`` is
-        # the only thing that says whether the pool takes a session, and a second
-        # question put ahead of it would be the same fact with two readers to keep
-        # in step. The window is a contained launch whose version read was still
-        # out when the application began to quit.
-        _seed_brief(session, shape, scratch=state.fake)
-        # Before the pool has it: ``submit`` announces, the announce is applied
-        # on the draw thread, and a change derived from it for a session the
-        # writer has not been told of is dropped. Admitting creates nothing, so
-        # a launch the pool then refuses leaves no file.
-        if not state.fake:
-            state.fleet_writer.admit(session.session_id)
-        # What the store is not told of a run -- the text it was opened with,
-        # its gate, whether it is contained, its cap -- is said when the run
-        # has reached the CLI and not here. The pool may discard this session
-        # before it starts, and ``AgentSession.run`` may refuse it; a file that
-        # already held this launch's message would have the resume form offer a
-        # message nobody was sent, under a gate nothing ran with.
-        session.on_started = lambda: _note_started(state, titled, session)
-        if not pool.submit(session):
-            # The version read above is awaited, so a launch pressed before the
-            # window closed can arrive here after the pool has begun shutting down.
-            LOG.warn("app", f"that {origin} in {spec.cwd} started nothing: the pool is shut")
-            return LaunchRefused("the application is shutting down, so no session was started")
-        state.ran[session.session_id] = session
-        # Nothing may be awaited between the pool's answer and this call.
+        LOG.warn("app", f"a {origin} in {spec.cwd} was refused: {missing}")
+        unrun: concurrent.futures.Future[LaunchOutcome] = concurrent.futures.Future()
+        unrun.set_result(LaunchRefused(missing))
+        state.launches.append(_InFlight(unrun, draft, origin, resumed))
+        return
+    shape = named or templates.SOLO
+
+    state.launches.append(
+        _InFlight(state.bridge.submit(_go(state, spec, shape, origin)), draft, origin, resumed)
+    )
+
+
+async def _go(
+    state: AppState, spec: LaunchSpec, shape: templates.WorkTemplate, origin: str
+) -> LaunchOutcome:
+    """
+    Every way this ends without a session is a ``LaunchRefused``, an unexpected
+    exception included: the caller reads a value, and an exception left on a
+    future nobody is obliged to inspect is a launch that vanished.
+    """
+    try:
+        return await _start_launch(state, spec, shape, origin)
+    except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
+        reason = f"{type(exc).__name__}: {exc}"
+        LOG.error("app", f"a {origin} in {spec.cwd} failed before it started: {reason}")
+        # Beside the one line and not in it, as ``guarded`` does for a panel:
+        # the reason is what the launcher shows the operator, and a bug on this
+        # path is only locatable from the frames.
+        LOG.debug("app", traceback.format_exc())
+        return LaunchRefused(reason)
+
+
+async def _start_launch(
+    state: AppState, spec: LaunchSpec, shape: templates.WorkTemplate, origin: str
+) -> LaunchOutcome:
+    pool = state.pool
+    if spec.containment is not None:
+        # Read on a worker, awaited here. ``check_installed_cli`` spawns
+        # ``claude --version`` and waits up to ten seconds for it, so the two
+        # threads it must not run on are the frame loop -- I7, and the reason
+        # ``ui/launcher`` scans sessions on a worker -- and this asyncio loop,
+        # which hosts every live session, the gate's parked futures and the
+        # watchdogs that report on them. ``driver`` places ``tag_session`` the
+        # same way for the same reason.
         #
-        # Caught here and not left to ``go``: the pool has taken the session, so
-        # an exception from this point is not a launch that started nothing, and
-        # ``go`` would hand the launcher a refusal for a session that is running.
-        try:
-            _open_board_log(state, session.session_id, logged)
-        except Exception as exc:  # noqa: BLE001 - the session runs; say its board is unrecorded
-            _board_log_unopened(state, session.session_id, exc)
-        # Straight behind the restore on the same queue, and so applied after it:
-        # peer mail already waiting wakes the session only once its board is in
-        # the store (``intents.SessionSettled``). Emitted whether or not a board
-        # was restored or is recorded, since mail waits in its sender's log if
-        # that session was recording its board when it was sent.
+        # Only for a contained launch: an ordinary one neither pays for the
+        # subprocess nor can be refused by it.
         #
-        # And behind the session's own announce. A session the pool holds
-        # behind a run still ending under its id is not announced yet, and the
-        # root in the store is that run's: settled now, it would be woken
-        # through the held session, which has no client, or found ended and
-        # owed nothing. So it is settled when the pool announces it, which is
-        # after that run's end and after the restore emitted above.
-        settled = SessionSettled(session.session_id)
-        if session.announced:
-            state.bridge.emit(settled)
-        else:
-            session.on_announced = functools.partial(state.bridge.emit, settled)
-        # Behind the pool's answer, so that the log says a launch happened only for
-        # one the pool took: a refusal by the version check, by the pool, or by an
-        # exception out of either has returned or raised above this line. Which of
-        # the two words it is is worth one: a resumed session runs under an id that
-        # already has a transcript, so "launched" alone would leave the log unable
-        # to explain why a node appeared with history behind it.
-        opening = "resumed" if spec.resume else "launched"
-        LOG.info("app", f"{opening} in {spec.cwd} as {shape.name}: {titled.task[:60]}")
-        return LaunchStarted()
+        # No path is passed because nothing on this path sets
+        # ``ClaudeAgentOptions.cli_path``, so the SDK resolves the binary by the
+        # rule ``cli_version.resolve_cli_path`` reproduces. Setting that option
+        # anywhere in this launch means passing the same path here, or the
+        # version read describes a binary the session will not spawn.
+        refusal = _containment_refusal(await asyncio.to_thread(cli_version.check_installed_cli))
+        if refusal is not None:
+            LOG.error("app", f"refused a contained launch in {spec.cwd}: {refusal}")
+            return LaunchRefused(refusal)
+        # Asked again here, of the string the session is about to be started
+        # with, and after the await above rather than before it. The launcher
+        # asked when the button was pressed, and the version read can take
+        # seconds. A path that leads into pptmstr's own checkout by now starts
+        # nothing: the launcher
+        # downgrades such a draft to the ordinary gate because the operator is
+        # looking at it, and nobody is looking at this.
+        #
+        # Not the last word, and not the guarantee. The pool may queue this
+        # session at its cap or hold it behind a run that is still ending, for
+        # as long as other sessions live, so ``AgentSession.run`` asks again
+        # immediately before it spawns and that is the check a start cannot get
+        # past (``driver.OwnCheckoutRefused``, which also says what remains
+        # across the process boundary). This one is kept for what it alone can
+        # do: refuse before a session exists, so the operator gets the draft
+        # back in the launcher and not a failed row with a brief seeded for it.
+        if launcher.refusal_for(spec.cwd) is not None:
+            LOG.error("app", f"refused a contained launch in {spec.cwd}: {_MOVED_INSIDE}")
+            return LaunchRefused(f"{spec.cwd} {_MOVED_INSIDE}")
+    # The worktree ``spec.cwd`` names, made before the session exists: the
+    # session, its brief and its announce all read the cwd before any process
+    # does. After the containment checks, so a launch they refuse makes nothing.
+    # On a worker for the reason the version read is: ``git worktree add`` checks
+    # out every file and runs the operator's hooks.
+    #
+    # A refusal holds the launch with git's reason and the draft goes back; the
+    # session is never started anywhere else instead.
+    #
+    # A request's worktree is made from a checkout nobody typed, so its git runs
+    # none of the programs that checkout configures (``_make_requested``).
+    # Chosen by the spec and never by ``origin``, which is a log label.
+    if spec.worktree is not None:
+        if state.fake:
+            return LaunchRefused("--fake makes no worktrees; clear the branch to launch")
+        make = _make_requested if spec.from_request else launcher.make_worktree
+        made = await asyncio.to_thread(make, spec.worktree)
+        match made:
+            case None:
+                LOG.info("app", f"worktree at {spec.cwd} on {spec.worktree.branch} is ready")
+            case launcher.WorktreeRefused(reason=reason):
+                LOG.error("app", f"refused a launch into a worktree at {spec.cwd}: {reason}")
+                return LaunchRefused(reason)
+            case launcher.UncommittedFound(reason=reason):
+                LOG.warn("app", f"held a launch into a worktree at {spec.cwd}: {reason}")
+                return LaunchHeldOnChanges(reason)
+            case _:
+                assert_never(made)
+    # The grants New Task showed, read again against the directory the
+    # session starts in now that it exists, worktree included: one that is
+    # now refused, or now runs another program than the one shown, starts
+    # nothing, and the draft goes back. Only a contained session is offered
+    # a granted run, so grants on any other launch are refused outright.
+    writable: commandrun.SessionWritable | None = None
+    if spec.grants:
+        if spec.containment is None:
+            return LaunchRefused("grants were given to a launch that is not contained")
+        writable = await asyncio.to_thread(launcher.launch_writable, spec.cwd)
+        regranted = await asyncio.to_thread(launcher.regrant_refusal, spec.grants, writable)
+        if regranted is not None:
+            LOG.error("app", f"refused a launch with grants in {spec.cwd}: {regranted}")
+            return LaunchRefused(regranted)
+    # Before the session exists, because it is constructed with what the log
+    # says: the addresses its earlier agents answered to. Read on a worker for
+    # the reason the version is.
+    #
+    # Only for a resume, and only for an id this process has no entry for --
+    # ``_open_board_log`` says why a known one is not read back. A session
+    # that is not resuming reads no log at all.
+    logged: _Logged | None = None
+    if spec.resume is not None:
+        writer = state.board_writer
+        if writer is not None and spec.resume not in state.board_logs:
+            logged = await asyncio.to_thread(_read_log, writer, spec.resume)
+            if isinstance(logged.board, boardlog.Board):
+                state.restored_addresses[spec.resume] = _addresses_of(logged.board, spec.resume)
+        # Its commands too, and here for the same reason: before the pool
+        # has the session, so what its files hold is on the queue ahead of
+        # anything its run asks.
+        if state.command_files is not None:
+            await asyncio.to_thread(_restore_commands, state, spec.resume)
+    addresses = _carried_addresses(state, spec.resume)
+    # Read before the session exists and so before this run's own record of
+    # itself (``_note_started``) replaces what the file says about the last.
+    recorded = await _recorded(state, spec)
+    titled = _recorded_title(spec, recorded)
+    last_ran = _last_ran(recorded)
+    session = AgentSession(
+        state.bridge,
+        titled.task,
+        model=spec.model,
+        cwd=spec.cwd,
+        # Travels with cwd: the pair is what a write is placed against, and a
+        # launch that carried one without the other would measure the session
+        # in units nothing else agrees with.
+        session_base=spec.session_base,
+        containment=spec.containment,
+        brief=spec.brief,
+        template=shape,
+        # The launch's own number when it named one, the operator's setting
+        # otherwise. Tested against `is None` and never for truth: `0` is a
+        # session that may not spawn at all, and `or` would quietly replace that
+        # deliberate answer with the setting it was chosen instead of.
+        subagent_cap=(
+            state.settings.subagent_cap if spec.subagent_cap is None else spec.subagent_cap
+        ),
+        # From the operator's settings rather than the spec: which MCP servers
+        # exist is a property of the machine they are sitting at, not of the piece
+        # of work they just typed.
+        connectors=state.settings.admitted_connectors,
+        # Travels with containment, as it does on the spec: at the top rung the
+        # policy releases ``Bash`` from the gate and the containment is the only
+        # thing bounding what a released ``Bash`` reaches, so a session given one
+        # without the other is half an arrangement nobody chose.
+        #
+        # The last point the spec is read for the rung, too: from here the session
+        # owns its policy and the live value is the only one a display may use.
+        # Rendering the spec would keep showing the rung the operator asked for at
+        # launch after the session had left it.
+        policy=spec.policy,
+        resume=spec.resume,
+        restored_addresses=addresses,
+        message=spec.message,
+        task_is_label=titled.task_is_label,
+        last_ran=last_ran,
+        # None sends no ``--effort``: the model's own default.
+        effort=spec.effort,
+        # The tuple ``GrantsArmed`` below puts in the store: the session's
+        # bus offers ``run_granted`` with these, and the store runs only these.
+        grants=spec.grants,
+        # What ``send_to_peer`` tells the agent of where a message is kept:
+        # the window's channel writer, or None where nothing records a link.
+        link_log=state.channel_writer,
+    )
+    # The links New Task asked for, built now that the session has its id
+    # and before anything is written for it: a shell refusal here -- New Task
+    # checked the same before the press -- starts nothing and the draft goes
+    # back with its rows, as every refusal above does.
+    linking: list[tuple[ChannelLinked, str]] = []
+    for asked in spec.links:
+        built = _link_intent(
+            state, asked.name, frozenset({session.session_id, asked.peer}), asked.charter
+        )
+        if isinstance(built, channel_log.Refused):
+            return LaunchRefused(f"#{asked.name} could not be linked: {built.reason}")
+        linking.append((built, asked.peer))
+    # The grants a new session is launched with, kept for its resumes to
+    # show again (``grantfile``; O1, "They need a re-review"): kept, never
+    # armed from. Only a new launch writes them, so every resume reviews
+    # what was typed at launch. Ahead of the pool's answer for
+    # ``_seed_brief``'s reason, and on a worker because it is IO; a file
+    # that cannot be written costs the resumes their review, and the
+    # session still runs with the grants it was shown. Each is kept as
+    # ``grantfile.entry_of`` keeps it: a built-in preset by its key, since
+    # its display line does not parse back, and anything else as its line.
+    if spec.grants and spec.resume is None and not state.fake:
+        entries = tuple(grantfile.entry_of(each.template) for each in spec.grants)
+        kept = await asyncio.to_thread(grantfile.write, session.session_id, entries)
+        if isinstance(kept, grantfile.Unwritten):
+            LOG.warn(
+                "app",
+                f"the grants of {session.session_id} were not kept for its resumes: "
+                f"{kept.reason}",
+            )
+    # Ahead of the pool's answer, so a launch the pool then refuses leaves the
+    # directory this wrote behind it, under a session id nothing ran as. The
+    # order is fixed from the other side: ``submit`` announces, and the announce
+    # carries the path. The refusal is not asked for first because ``submit`` is
+    # the only thing that says whether the pool takes a session, and a second
+    # question put ahead of it would be the same fact with two readers to keep
+    # in step. The window is a contained launch whose version read was still
+    # out when the application began to quit.
+    _seed_brief(session, shape, scratch=state.fake)
+    # Before the pool has it: ``submit`` announces, the announce is applied
+    # on the draw thread, and a change derived from it for a session the
+    # writer has not been told of is dropped. Admitting creates nothing, so
+    # a launch the pool then refuses leaves no file.
+    if not state.fake:
+        state.fleet_writer.admit(session.session_id)
+    # What the store is not told of a run -- the text it was opened with,
+    # its gate, whether it is contained, its cap -- is said when the run
+    # has reached the CLI and not here. The pool may discard this session
+    # before it starts, and ``AgentSession.run`` may refuse it; a file that
+    # already held this launch's message would have the resume form offer a
+    # message nobody was sent, under a gate nothing ran with.
+    session.on_started = lambda: _note_started(state, titled, session)
+    # How this session's own requests for a session are started
+    # (``bus.request_session``): through here, as every launch is -- except
+    # for a session a request started. Requests are one deep, so every
+    # requested session is one approve from a session the operator started:
+    # the gate refuses its requests before they park, in their own words, and
+    # it has no callback for one to reach.
+    if spec.from_request:
+        session.request_refusal = launchrequest.FROM_A_REQUESTED_SESSION
+    else:
+        session.launch_requested = functools.partial(_launch_from_request, state)
+        session.plan_requested = functools.partial(_plan_requested, state)
+        # What resolves such a request as it parks, for its row (S11).
+        session.measure_request = functools.partial(
+            _measure_request,
+            state,
+            requester=session.session_id,
+            live=functools.partial(_requester_now, session),
+        )
+    if pool is None or not pool.submit(session):
+        # The version read above is awaited, so a launch pressed before the
+        # window closed can arrive here after the pool has begun shutting down.
+        LOG.warn("app", f"that {origin} in {spec.cwd} started nothing: the pool is shut")
+        return LaunchRefused("the application is shutting down, so no session was started")
+    state.ran[session.session_id] = session
+    # A resume with no grants leaves no earlier run's directories behind.
+    if writable is None:
+        state.session_writable.pop(session.session_id, None)
+    else:
+        state.session_writable[session.session_id] = writable
+    # Nothing may be awaited between the pool's answer and this call.
+    #
+    # Caught here and not left to ``_go``: the pool has taken the session, so
+    # an exception from this point is not a launch that started nothing, and
+    # ``_go`` would hand the launcher a refusal for a session that is running.
+    try:
+        _open_board_log(state, session.session_id, logged)
+    except Exception as exc:  # noqa: BLE001 - the session runs; say its board is unrecorded
+        _board_log_unopened(state, session.session_id, exc)
+    # The grants, first behind the announce: the root's ``AgentSpawned``
+    # builds the record they are armed on, so armed any earlier they would
+    # arm nothing, and ahead of ``SessionSettled`` so a session woken by
+    # mail waiting for it already has them. Link mail goes between the two
+    # (``_emit_launch``).
+    ahead: tuple[Intent, ...] = (
+        (GrantsArmed(session.session_id, spec.grants, time.time()),) if spec.grants else ()
+    )
+    # ``SessionSettled``, straight behind the restore on the same queue, and
+    # so applied after it: peer mail already waiting wakes the session only
+    # once its board is in the store. Emitted whether or not a board was
+    # restored or is recorded: link mail is kept in the links' own logs,
+    # never in a board log.
+    #
+    # And behind the session's own announce. A session the pool holds
+    # behind a run still ending under its id is not announced yet, and the
+    # root in the store is that run's: settled now, it would be woken
+    # through the held session, which has no client, or found ended and
+    # owed nothing. So it is settled when the pool announces it, which is
+    # after that run's end and after the restore emitted above.
+    #
+    # The links New Task was pressed with, straight behind it and in
+    # row order: after the announce, so the new root is in the store when
+    # each is applied, and before the run's first line, which ``submit``
+    # left to a task that has not run yet -- so before any tool call of the
+    # session's reaches the store (the start-linked record's R4). Noted
+    # before they are queued, so a refusal is said as a launch's.
+    for linked, peer in linking:
+        state.launch_links[linked.channel_id] = (session.session_id, peer)
+    behind: tuple[Intent, ...] = (
+        SessionSettled(session.session_id),
+        *(linked for linked, _ in linking),
+    )
+    announced = functools.partial(_emit_launch, state, session.session_id, ahead, behind)
+    if session.announced:
+        announced()
+    else:
+        session.on_announced = announced
+        # A held session the pool drops -- its row closed again, or resumed
+        # again -- is never announced, and its links are said not made.
+        if linking:
+            session.on_discarded = functools.partial(
+                _discard_links, state, tuple(linked for linked, _ in linking)
+            )
+    # Behind the pool's answer, so that the log says a launch happened only for
+    # one the pool took: a refusal by the version check, by the pool, or by an
+    # exception out of either has returned or raised above this line. Which of
+    # the two words it is is worth one: a resumed session runs under an id that
+    # already has a transcript, so "launched" alone would leave the log unable
+    # to explain why a node appeared with history behind it.
+    opening = "resumed" if spec.resume else "launched"
+    LOG.info("app", f"{opening} in {spec.cwd} as {shape.name}: {titled.task[:60]}")
+    return LaunchStarted(session.session_id)
 
-    state.launches.append(_InFlight(state.bridge.submit(go()), draft, origin, resumed))
+
+# What a session started from a request calls itself in the log
+# (``_launch_from_request``). A label only: what tells ``_start_launch`` the
+# launch came from a request is ``LaunchSpec.from_request``.
+REQUEST_ORIGIN = "requested session"
 
 
-async def _recorded_title(state: AppState, spec: LaunchSpec) -> LaunchSpec:
+_A = TypeVar("_A")
+_T = TypeVar("_T")
+
+
+def _untrusted(work: Callable[[_A], _T], argument: _A) -> _T:
+    """
+    ``work(argument)`` with every git child it starts inside
+    ``worktree.untrusted``: no hook, fsmonitor or filter the checkout configures
+    runs. **Blocking**; for the worker ``asyncio.to_thread`` gives it, so the
+    setting ends with that worker's copy of the context.
+
+    For a request's git, at park and on approve: the checkout is the
+    requester's, which a contained session can write, and nobody typed it
+    (the ``worktree`` module docstring).
+    """
+    with worktree.untrusted():
+        return work(argument)
+
+
+# What a requester is told when its checkout needed a filter to be made from.
+REQUEST_NEEDS_FILTER = (
+    "your checkout needs a filter driver (git-lfs is one) to check out its files or to "
+    "read their status, and request_session runs no program a requester's checkout "
+    "configures, so nothing was launched; the operator can start this session from "
+    "New Task"
+)
+
+
+def _make_requested(
+    plan: NewWorktree,
+) -> launcher.WorktreeRefused | launcher.UncommittedFound | None:
+    """
+    ``launcher.make_worktree`` for a request, inside ``worktree.untrusted``, with
+    every refusal worded for the requester. **Blocking**, for ``_start_launch``'s
+    worker, as ``_untrusted`` is.
+
+    ``make_worktree``'s own reasons are New Task's: they speak of the modal, of
+    pressing launch again, and of setting the directory, none of which a
+    requester has. Each is chosen here by the fields ``make_worktree`` sets, not
+    by its sentences, so this is the one place the request path's words live:
+
+    - a filter was needed (``Untrusted.needed_filter``): refused, whatever the
+      outcome, since ``untrusted`` runs none and nothing is retried without it;
+    - ``HEAD`` moved since the park: refused, and the requester may ask again;
+    - uncommitted changes: held, as New Task is, but a request has no press that
+      accepts them, so the requester is told to commit or stash and ask again;
+    - ``status`` unreadable for any other reason: refused, with git's words;
+    - the path or the branch taken since the park: refused, naming only the
+      request's own branch and path;
+    - any other refusal: git's failure as ``make_worktree`` words it, which
+      offers nothing to press.
+    """
+    with worktree.untrusted() as met:
+        made = launcher.make_worktree(plan)
+    if made is None:
+        return None
+    if met.needed_filter:
+        return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
+    nothing = "so nothing was launched"
+    match made:
+        case launcher.WorktreeRefused(moved_to=moved_to, in_use=in_use):
+            if moved_to is not None:
+                return launcher.WorktreeRefused(
+                    f"your checkout's HEAD moved after the request parked: it is no longer "
+                    f"{plan.base[:12]}, the commit the operator approved (now: {moved_to}), "
+                    f"{nothing}; ask again if the session is still wanted"
+                )
+            if in_use:
+                return launcher.WorktreeRefused(
+                    f"the branch {plan.branch!r} or the path {plan.path} was taken after "
+                    f"the request parked, {nothing}; ask again with another branch"
+                )
+            return made
+        case launcher.UncommittedFound(unread=unread):
+            if unread is not None:
+                return launcher.WorktreeRefused(
+                    f"whether your checkout has uncommitted changes could not be read "
+                    f"({unread}), {nothing}; ask again once git can read it"
+                )
+            return launcher.UncommittedFound(
+                f"your checkout has uncommitted changes, and a request is never launched "
+                f"past them, {nothing}; commit or stash them and ask again"
+            )
+        case _:
+            assert_never(made)
+
+
+def _project_hold(plan: NewWorktree) -> str | None:
+    """
+    Why the worktree ``plan`` places must not be launched for the project
+    settings its base commit holds (``launchrequest.project_hold``), or None.
+    **Blocking**: one ``git ls-tree`` of the base, and one ``git cat-file`` for
+    each settings file it lists, in ``plan.run_in``. For a worker inside
+    ``worktree.untrusted``.
+    """
+    listed = worktree.tree_entries(plan.run_in, plan.base, launchrequest.PROJECT_PATHS)
+    if isinstance(listed, worktree.GitFailed):
+        return f"the project settings of your checkout could not be read: {listed.detail}"
+    by_path = {entry.path: entry for entry in listed}
+
+    def read(path: str) -> bytes | None:
+        content = worktree.blob_bytes(plan.run_in, by_path[path].oid)
+        return None if isinstance(content, worktree.GitFailed) else content
+
+    return launchrequest.project_hold(plan.base, [(e.path, e.mode, e.size) for e in listed], read)
+
+
+def _requester_now(session: AgentSession, node: NodeId) -> launchrequest.Requester:
+    """
+    The requester as ``bus.request_session`` builds it at release, read live
+    from ``session`` for the park's ``node``: what ``_measure_request`` holds
+    the handler's own refusals to.
+    """
+    return launchrequest.Requester(
+        node=node,
+        policy=session.policy,
+        contained=session.contained,
+        cwd=session.cwd,
+        subagent_cap=session.subagent_cap,
+    )
+
+
+async def _measure_request(
+    state: AppState,
+    request_id: str,
+    cwd: str | None,
+    args: Mapping[str, Any],
+    node: NodeId | None = None,
+    *,
+    requester: str | None = None,
+    live: Callable[[NodeId], launchrequest.Requester] | None = None,
+) -> RequestResolution:
+    """
+    What a parked ``request_session`` resolves to, for its row:
+    ``AgentSession.measure_request`` for every session ``_start_launch``
+    builds, awaited as the call parks (S11 of
+    planning/2026-11-24-a-lead-proposes-a-session.md).
+
+    **Every refusal the handler can make without the shell is asked first**,
+    and is a hold, so a request that will be refused at release is not
+    approvable and runs no git: the arguments (``launchrequest.stated``), the
+    task's length, and -- given the park's ``node`` and ``live``, which
+    ``_start_launch`` binds to the session -- ``launchrequest.ceiling_refusal``
+    of the requester as it stands now: a sub-agent, no directory and no ``repo``,
+    a requester running ``AUTONOMOUS``. Then ``--fake``, and the links.
+    Each is asked again at release; the count of open requests is asked only
+    there, since it reads the disk and changes while the call is parked.
+
+    **The links are checked before any git** (S13), against the store as it
+    stands (``launchrequest.resolve_links``; every link at park is the agent's
+    own), and with the shell's own refusal (``link_form.shell_refusal``) -- and
+    again at release by the handler, where an operator's edit is met.
+    ``requester`` is the session id ``_start_launch`` binds; a caller that
+    names none is asked nothing about links here, and the release still is.
+
+    **The checkout** is the request's ``repo`` when it names one, else ``cwd``,
+    the requester's directory (``launchrequest.checkout_of``). A named ``repo``
+    is held before any git when it resolves into pptmstr's own worktrees or
+    below ``cwd`` (``_below_requester``), and after the read unless git answers
+    for it as a checkout's top level that is in neither (``_unusable_repo``); a
+    ``cwd`` in no repository is held with words that name ``repo``
+    (``_no_repository``). A named repository is no more trusted than ``cwd``:
+    the requester chose it, so everything below runs in it exactly as it would
+    in ``cwd``. Whichever it is, a rung that writes unattended is held when its
+    main repository is pptmstr's own (``_own_repository_refusal``, asked again
+    at release of the rung as released).
+
+    **The git it runs**, on a worker and inside ``worktree.untrusted``
+    (``_untrusted``), in that checkout:
+
+    - ``launcher.read_checkout``: ``rev-parse`` (``worktree.detect``, run
+      again in ``main_root`` for a linked worktree), ``rev-parse`` of ``HEAD``
+      and ``worktree list``;
+    - ``_project_hold``, on the planned base: ``ls-tree`` of ``.claude`` and
+      ``.mcp.json``, and ``cat-file blob`` of each settings file listed;
+    - and before each of those, ``untrusted``'s own two: ``git config
+      --show-scope --show-origin -z --get-regexp ^include(if)?\\.``, which
+      refuses an include from the repository's configuration, then ``git
+      config --name-only -z --get-regexp ^filter\\.``, which lists the
+      drivers it empties.
+
+    No ``status``: whether the checkout has uncommitted changes is asked
+    after the press, inside ``make_worktree``, and comes back as ``Held``.
+
+    The answer is the worktree ``launcher.plan_worktree`` places, kept by the
+    park's id for ``_plan_requested`` to plan from at release, or a
+    ``RequestHeld`` that holds the approve: any refusal above, the launcher's
+    ``WorktreeHeld`` said once as no worktree from your checkout
+    (``_no_worktree``), or project settings the base commit holds
+    that a requested session may not load (``launchrequest.project_hold``).
+    A held request keeps no reading.
+
+    **Given the requester** (``node`` and ``live``), the worktree is a
+    ``RequestedWorktree``: it carries the rung asked for and whether the session
+    is sandboxed, by ``launchrequest.contained`` of the requester as judged
+    here, which the row draws (``ui.inbox.request_said``). That requester is
+    kept by the park's id (``AppState.request_rungs``), and the launch refuses
+    the request if the requester's live rung would now sandbox it otherwise
+    (``_rung_moved``).
+    """
+    asked = launchrequest.stated(args)
+    if isinstance(asked, str):
+        return RequestHeld(f"the request would be refused: {asked}")
+    too_long = launchrequest.length_refusal("task", asked.task, bus.MAX_TEXT_CHARS)
+    if too_long is not None:
+        return RequestHeld(f"the request would be refused: {too_long}")
+    now = live(node) if node is not None and live is not None else None
+    if now is not None:
+        beyond = launchrequest.ceiling_refusal(now, asked)
+        if beyond is not None:
+            return RequestHeld(f"the request would be refused: {beyond}")
+    source = asked.repo if asked.repo is not None else cwd
+    if source is None:
+        return RequestHeld(
+            f"the requesting session has no recorded directory; {launchrequest.NAME_A_REPO}"
+        )
+    if state.fake:
+        return RequestHeld("--fake makes no worktrees, so it starts no requested session")
+    if requester is not None:
+        links = launchrequest.resolve_links(
+            asked.links,
+            snap=state.store.snapshot(),
+            requester=requester,
+            request_id=request_id,
+            branch=asked.branch,
+            written=asked.links or (),
+        )
+        if isinstance(links, launchrequest.LinksRefused):
+            return RequestHeld(f"the request would be refused: {links.detail}")
+        # The agent writes no charter, so only the listing can refuse here.
+        unlinkable = link_form.shell_refusal("", 0, state.channels_unlisted) if links else None
+        if unlinkable is not None:
+            return RequestHeld(f"the request's links cannot be made: {unlinkable}")
+    if asked.repo is not None and await asyncio.to_thread(_inside_worktrees, asked.repo):
+        return RequestHeld(_in_worktrees(asked.repo))
+    if (
+        asked.repo is not None
+        and cwd is not None
+        and await asyncio.to_thread(_below_requester, asked.repo, cwd)
+    ):
+        return RequestHeld(_in_requester(asked.repo, cwd))
+    read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
+    if asked.repo is not None:
+        unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
+        if unusable is not None:
+            return RequestHeld(unusable)
+    plan = launcher.plan_worktree(read, asked.branch, launcher.UNFINISHED.snapshot())
+    if isinstance(plan, launcher.WorktreeHeld):
+        if isinstance(read.checkout, worktree.NotARepository):
+            return RequestHeld(_no_repository(read.directory, asked.repo is not None))
+        return RequestHeld(_no_worktree(plan))
+    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
+    if own is not None:
+        return RequestHeld(f"the request would be refused: {own}")
+    held = await asyncio.to_thread(_untrusted, _project_hold, plan)
+    if held is not None:
+        return RequestHeld(held)
+    state.request_reads[request_id] = read
+    if now is None:
+        return plan
+    state.request_rungs[request_id] = now
+    return RequestedWorktree(
+        **{f.name: getattr(plan, f.name) for f in fields(plan)},
+        rung=RequestRung(
+            asked=asked.policy,
+            contained=launchrequest.contained(now, asked),
+            requester=now.policy,
+            requester_contained=now.contained,
+        ),
+    )
+
+
+# How ``launcher.plan_worktree`` opens a hold for a checkout it cannot classify.
+# A request's hold says what cannot be made once, in the requester's terms.
+_THIS_DIRECTORY = "no worktree can be made from this directory: "
+_YOUR_CHECKOUT = "no worktree can be made from your checkout: "
+
+
+def _no_worktree(held: launcher.WorktreeHeld) -> str:
+    """``held`` as a requester is told it: no worktree from its checkout, once."""
+    return _YOUR_CHECKOUT + held.reason.removeprefix(_THIS_DIRECTORY)
+
+
+def _worktrees_root() -> str:
+    """Where ``worktree.placed_under`` puts every worktree pptmstr makes, resolved."""
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), ".pptmstr", "worktrees"))
+
+
+def _inside_worktrees(path: str) -> bool:
+    """
+    Whether ``path``, resolved, is ``_worktrees_root`` or below it. **Blocking**
+    (it resolves links on the disk), so for a worker.
+    """
+    try:
+        inner, outer = os.path.realpath(path), _worktrees_root()
+        return os.path.commonpath([inner, outer]) == outer
+    except (OSError, ValueError):
+        return True
+
+
+def _in_worktrees(repo: str) -> str:
+    """A request whose ``repo`` is one of pptmstr's own worktrees, as its hold says it."""
+    return (
+        f"repo {repo} is inside {_worktrees_root()}, where pptmstr keeps the worktrees "
+        "it makes for sessions, and a request is never made from one of those; name "
+        "the checkout they were made from"
+    )
+
+
+def _no_repository(directory: str, named: bool) -> str:
+    """
+    A request's hold when the checkout it read is in no repository: for the
+    requester's own directory, the way out is to name one with ``repo``, not New
+    Task's "clear the branch".
+    """
+    if named:
+        return f"repo {directory} is not a git checkout's top level: git finds no repository there"
+    return (
+        f"your session's directory ({directory}) is not in a git repository, so there "
+        f"is no checkout to make the new session's worktree from; {launchrequest.NAME_A_REPO}"
+    )
+
+
+def _below_requester(path: str, cwd: str) -> bool:
+    """
+    Whether ``path``, resolved, lies strictly below ``cwd``, the requester's
+    directory, resolved. **Blocking** (it resolves links on the disk), so for a
+    worker. A path that cannot be resolved answers yes.
+
+    Strictly: ``cwd`` itself is the requester's own checkout, whose
+    ``.git/config`` the sandbox protects (D2 of
+    planning/2026-10-07-a-session-can-run-in-its-own-worktree.md). A repository
+    below it is not: its requester can have built it and can rewrite its config
+    between ``worktree.untrusted``'s listings and the git call they were made
+    for.
+    """
+    try:
+        inner, outer = os.path.realpath(path), os.path.realpath(cwd)
+        return inner != outer and os.path.commonpath([inner, outer]) == outer
+    except (OSError, ValueError):
+        return True
+
+
+def _in_requester(repo: str, cwd: str) -> str:
+    """A request whose ``repo`` lies inside its requester's directory, as its hold says it."""
+    return (
+        f"repo {repo} lies inside your session's directory ({cwd}), whose files you "
+        "can rewrite while the worktree is being made, so no worktree is made from "
+        "it; omit repo to use your own directory's checkout, or name one outside it"
+    )
+
+
+# pptmstr's own trees by the checkout they were read for (``_own_repository``).
+# An unreadable answer is not kept, so it is asked again next time.
+_OWN_REPOSITORY: dict[str, tuple[str, ...]] = {}
+
+
+def _own_repository() -> tuple[str, ...] | None:
+    """
+    pptmstr's own trees: ``launcher.OWN_CHECKOUT`` and, when git reads it as a
+    checkout, its main repository's checkout; just the first for an installed
+    package, which git finds in no repository. None when git answers otherwise,
+    which ``_own_repository_refusal`` takes as unknown. **Blocking**, so for a
+    worker; under ``worktree.untrusted`` like every other git call on the
+    request path.
+
+    Read once per process and kept, so the release asks no git: by S11 nothing
+    runs git between the approve and ``make_worktree``.
+    """
+    checkout = launcher.OWN_CHECKOUT
+    kept = _OWN_REPOSITORY.get(checkout)
+    if kept is not None:
+        return kept
+    found = _untrusted(worktree.detect, checkout)
+    match found:
+        case worktree.MainCheckout(root=root):
+            own: tuple[str, ...] = (checkout, root)
+        case worktree.LinkedWorktree(main_root=main_root):
+            own = (checkout, main_root)
+        case worktree.NotARepository():
+            own = (checkout,)
+        case worktree.Unclassified():
+            return None
+        case _:
+            assert_never(found)
+    _OWN_REPOSITORY[checkout] = own
+    return own
+
+
+def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
+    """
+    Why a request at ``policy`` may not make its worktree from the repository
+    whose main checkout is ``main_root``, or None: the request path's form of
+    ``driver.OwnCheckoutRefused``. **Blocking** (``_own_repository``, and
+    ``tree.lies_inside_checkout`` resolves on the disk), so for a worker.
+
+    The worktree a request makes is placed under ``~/.pptmstr/worktrees``, so
+    ``launcher.refusal_for`` and ``AgentSession._own_checkout_refusal`` pass it
+    wherever it was made from. But a contained ``Bash`` in a linked worktree
+    writes its main repository's git directory (D2 of
+    planning/2026-10-07-a-session-can-run-in-its-own-worktree.md): refs,
+    ``HEAD``, index, objects, and every other worktree's admin directory, the
+    one pptmstr runs from among them. So a rung that writes unattended
+    (``requires_containment``) is refused when ``main_root`` lies in one of
+    pptmstr's own trees, or when those cannot be read; a lower rung is not,
+    because each of its writes is reviewed. ``main_root`` is git's common
+    directory's parent (``worktree.classify_checkout``), so it is the repository
+    the session would write, whichever checkout of it was named. Inside rather
+    than equal, as ``lies_inside_checkout`` asks, which also answers yes to a
+    path it cannot resolve.
+    """
+    if not requires_containment(policy):
+        return None
+    own = _own_repository()
+    if own is not None and not any(tree.lies_inside_checkout(main_root, each) for each in own):
+        return None
+    return (
+        f"the worktree would be made from {main_root}, which is pptmstr's own "
+        f"repository, or which cannot be resolved at all, and a session under the "
+        f"{policy.value} policy writes that repository's git directory without "
+        "asking, so it was not started; ask for a lower rung, whose writes are each "
+        "reviewed"
+    )
+
+
+def _unusable_repo(read: launcher.CheckoutRead, cwd: str | None = None) -> str | None:
+    """
+    Why the checkout a request named as ``repo`` is not one to make its worktree
+    from, or None, before ``launcher.plan_worktree`` is asked. **Blocking**
+    (``_inside_worktrees``), so for a worker.
+
+    It must be a checkout's top level, and git's answer for it must not lie in
+    pptmstr's worktrees, whatever the path said before git resolved it. Nor,
+    given ``cwd``, the requester's directory, may it or its main checkout lie
+    below that directory (``_below_requester``). The requester's own directory
+    is held to none of these: it may be anywhere in its checkout, as it always
+    could.
+    """
+    top = f"repo {read.directory} is not a git checkout's top level"
+    checkout = read.checkout
+    match checkout:
+        case worktree.NotARepository():
+            return _no_repository(read.directory, named=True)
+        case worktree.Unclassified(reason=reason):
+            return f"no worktree can be made from repo {read.directory}: {reason}"
+        case worktree.MainCheckout(root=root) | worktree.LinkedWorktree(root=root):
+            if read.below is not None:
+                return f"{top}: it lies inside the checkout at {root}; name that instead"
+            if _inside_worktrees(root):
+                return _in_worktrees(read.directory)
+            main = checkout.main_root if isinstance(checkout, worktree.LinkedWorktree) else root
+            if cwd is not None and (_below_requester(root, cwd) or _below_requester(main, cwd)):
+                return _in_requester(read.directory, cwd)
+            return None
+    assert_never(checkout)
+
+
+def _reread_request(
+    state: AppState, pending: PendingApproval, args: Mapping[str, Any]
+) -> concurrent.futures.Future[RequestResolution] | None:
+    """
+    Read again the checkout a parked request names once the operator has edited
+    its ``repo`` (``review.ReviewState.reread``, asked on the draw thread):
+    ``args`` are the arguments approve would send. Started on the asyncio
+    thread and answered by the future, which the row polls; None when the loop
+    is not running.
+    """
+    try:
+        return state.bridge.submit(_reread(state, pending.id, pending.node, args))
+    except RuntimeError:
+        return None
+
+
+async def _reread(
+    state: AppState, request_id: str, node: NodeId, args: Mapping[str, Any]
+) -> RequestResolution:
+    """
+    ``_reread_request`` on the asyncio thread: the requesting session's own
+    park measurement (``AgentSession.measure_request``, bound to
+    ``_measure_request``) of the edited arguments, from its directory, so every
+    hold the park asks is asked again of the edited checkout and the git runs
+    as it did there, on a worker inside ``worktree.untrusted``.
+
+    The park's reading and the requester it judged are dropped first, so a
+    reading that ends in a hold leaves none and the release refuses for want of
+    one; one that does not replaces them, and the release plans from it.
+    """
+    state.request_reads.pop(request_id, None)
+    state.request_rungs.pop(request_id, None)
+    session = state.ran.get(node[0])
+    measure = None if session is None else session.measure_request
+    if session is None or measure is None:
+        return RequestHeld(
+            "the edited repository could not be read: the session that asked is not " "running here"
+        )
+    try:
+        return await measure(request_id, session.cwd, dict(args), node)
+    except Exception as exc:  # noqa: BLE001 - a hold, as the park's own failure is
+        LOG.error("app", f"an edited session request could not be resolved: {exc!r}")
+        return RequestHeld(f"the edited request could not be resolved: {exc}")
+
+
+def _plan_requested(
+    state: AppState, request_id: str, cwd: str | None, branch: str
+) -> launchrequest.Planned | str:
+    """
+    The worktree a released request's launch makes, or why there is none:
+    ``AgentSession.plan_requested`` for every session ``_start_launch`` lets
+    request, called by ``bus.request_session`` on the asyncio thread before it
+    records the request, so ``request.json`` names this plan.
+
+    Planned from the checkout as ``_measure_request`` read it when the call
+    parked, and nothing read since: the base is the commit the row showed, and
+    no git runs here. ``branch`` is the one released, so a branch the operator
+    edited is placed as edited; the edit cannot move the base. The plan is kept
+    by the request's id for ``_launch_from_request`` to make, which plans
+    nothing itself. A request with no such read, or a read of another
+    directory, is refused.
+
+    ``cwd`` is the checkout as released (``launchrequest.checkout_of``): the
+    request's ``repo``, or the requester's directory. An operator's edit of
+    ``repo`` is followed by reading the edited checkout before the approve
+    (``_reread_request``), which replaces the reading here, so the plan is made
+    from the checkout the row showed and no git runs past the approve. A
+    released checkout that is not the one read -- an approve that reached the
+    handler without the row's reading of it -- is refused, not read here.
+    """
+    read = state.request_reads.get(request_id)
+    if read is None or cwd is None or read.directory != cwd:
+        if read is None or cwd is None:
+            return (
+                "there is no reading of your checkout to plan from -- none was taken, "
+                "or an edit of the request on the operator's row replaced it and its "
+                "reading has not landed -- so there is no worktree the operator was "
+                "shown to make, and no checkout is read after the approve; ask again "
+                "if the session is still wanted"
+            )
+        return (
+            f"the reading of your checkout is of {read.directory} and not of {cwd}, "
+            "the checkout released, so there is no worktree the operator was shown to "
+            "make from it, and no checkout is read after the approve; ask again if the "
+            "session is still wanted"
+        )
+    plan = launcher.plan_worktree(read, branch, launcher.UNFINISHED.snapshot())
+    if isinstance(plan, launcher.WorktreeHeld):
+        return _no_worktree(plan)
+    state.request_plans[request_id] = plan
+    return launchrequest.Planned.of(plan)
+
+
+def _sandboxed(contained: bool) -> str:
+    return "sandboxed" if contained else "not sandboxed"
+
+
+def _rung_moved(
+    shown: launchrequest.Requester | None,
+    requester: launchrequest.Requester,
+    asked: launchrequest.Asked,
+) -> str | None:
+    """
+    Why a released request may not launch because its requester's rung moved
+    after it parked so that the session would be sandboxed otherwise than its
+    row said, or None. ``shown`` is the requester ``_measure_request`` judged
+    the row's "runs:" line against, None when it judged none. ``asked`` is as
+    released, so an operator's edit of the policy is judged as the row
+    recomputed it (``ui.inbox.request_said``).
+    """
+    if shown is None:
+        return None
+    row = launchrequest.contained(shown, asked)
+    now = launchrequest.contained(requester, asked)
+    if row == now:
+        return None
+    return (
+        f"your session's rung moved from {shown.policy.value} to "
+        f"{requester.policy.value} after the request parked, so the new session "
+        f"would run {_sandboxed(now)} where the row the operator approved said "
+        f"{_sandboxed(row)}; nothing was launched. Ask again if the session is still wanted"
+    )
+
+
+async def _launch_from_request(
+    state: AppState, request: launchrequest.Request
+) -> launchrequest.Outcome:
+    """
+    Start the session ``request`` asks for, and answer once the pool has it or
+    something refused it. ``AgentSession.launch_requested`` for every session
+    ``_start_launch`` builds, so it runs on the asyncio thread, inside the
+    requester's own call.
+
+    Everything the bus handler can decide without the shell it decides first:
+    the operator's seen stamp, the arguments, the requester's node, rung and
+    directory (``bus.request_session``). What is left needs this window: the
+    model against its catalog, the template against what it has loaded, and
+    the worktree ``_plan_requested`` planned before the handler recorded the
+    request, which is the one ``request.json`` names (no git runs here). A
+    request with no such plan, or a plan that is not the recorded one, is
+    refused.
+
+    Then the launch every surface makes (``_go``): containment checks, the
+    worktree made, the brief seeded for a team, the pool. **The answer is the
+    pool's, not the announce's**: a pool at its cap holds a session for as long
+    as other sessions live, and the requester's turn is not held for that. No
+    launcher draft is involved, so nothing is handed to New Task either way.
+    """
+    asked, requester = request.asked, request.requester
+    # Taken before anything can refuse, so no refusal leaves them behind. The
+    # plan is the one the handler recorded, made once by ``_plan_requested`` and
+    # not again: a launch that made any other worktree than ``request.json``
+    # names would leave the count judging the wrong repository.
+    state.request_reads.pop(request.id, None)
+    plan = state.request_plans.pop(request.id, None)
+    shown = state.request_rungs.pop(request.id, None)
+    moved = _rung_moved(shown, requester, asked)
+    if moved is not None:
+        return launchrequest.Refused(moved)
+    if launchrequest.checkout_of(requester, asked) is None:
+        return launchrequest.Refused("the requesting session has no recorded directory")
+    if state.pool is None:
+        return launchrequest.Refused("there is no session pool to start it in")
+    if state.fake:
+        return launchrequest.Refused("--fake makes no worktrees, so it starts no requested session")
+    model = asked.model or model_catalog.DEFAULT_MODEL
+    if asked.model is not None and asked.model not in state.catalog.models:
+        offered = ", ".join(state.catalog.models)
+        return launchrequest.Refused(f"model {asked.model!r} is not one offered here: {offered}")
+    shape = templates.by_name(asked.template) if asked.template else templates.SOLO
+    if shape is None:
+        return launchrequest.Refused(f"template {asked.template!r} is not one this window has")
+    if plan is None or launchrequest.Planned.of(plan) != request.planned:
+        return launchrequest.Refused(
+            "the worktree this request records is not the one planned for its launch"
+        )
+    # Asked again of the rung as released, which an operator's edit may have
+    # raised since the park asked it.
+    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
+    if own is not None:
+        return launchrequest.Refused(own)
+    # The shell's own refusals of a link, asked here rather than left to
+    # ``_start_launch``, whose words name the link: one the operator added is
+    # said to the requester without its name, its peer or why.
+    for each in request.links:
+        unlinkable = link_form.shell_refusal(
+            each.link.charter, channel_log.CHARTER_CHARS, state.channels_unlisted
+        )
+        if unlinkable is None:
+            continue
+        LOG.warn(
+            "app",
+            f"request {request.id} started nothing: #{each.link.name} (with "
+            f"{each.link.peer}) could not be linked: {unlinkable}",
+        )
+        if each.said is None:
+            return launchrequest.Refused(launchrequest.OPERATORS_LINK)
+        return launchrequest.Refused(f"#{each.link.name} could not be linked: {unlinkable}")
+    session_base = await asyncio.to_thread(tree.session_base, plan.path)
+    spec = launchrequest.spec_for(
+        asked,
+        requester,
+        plan,
+        model=model,
+        session_base=session_base,
+        containment=sandbox.containment_settings(),
+        setting_cap=state.settings.subagent_cap,
+        links=request.links,
+    )
+    LOG.info(
+        "app",
+        f"{requester.node[0]} asked for a session on {plan.branch} and the operator "
+        f"approved it (request {request.id})",
+    )
+    outcome = await _go(state, spec, shape, REQUEST_ORIGIN)
+    match outcome:
+        case LaunchStarted(session_id=session_id):
+            return launchrequest.Launched(session_id, plan.path, plan.branch, plan.base)
+        case LaunchRefused(reason=reason):
+            return launchrequest.Refused(reason)
+        case LaunchHeldOnChanges(reason=reason):
+            return launchrequest.Held(reason)
+        case _:
+            assert_never(outcome)
+
+
+async def _recorded(state: AppState, spec: LaunchSpec) -> sessionfile.SessionFile | None:
+    """
+    The file of the session ``spec`` resumes, read once for everything a resume
+    takes from it (``_recorded_title``, ``_last_ran``), or None.
+
+    Read on a worker, as everything else a resume reads before it starts is.
+    None for a launch that resumes nothing, under ``--fake`` (which writes no
+    files), and for a file that is absent or unreadable.
+    """
+    if spec.resume is None or state.fake:
+        return None
+    found = await asyncio.to_thread(sessionfile.read, spec.resume)
+    return found if isinstance(found, sessionfile.SessionFile) else None
+
+
+def _recorded_title(spec: LaunchSpec, recorded: sessionfile.SessionFile | None) -> LaunchSpec:
     """
     ``spec`` under the task its session's file recorded, when ``spec`` resumes a
     session and has only a label for a title; ``spec`` itself otherwise.
@@ -3231,19 +4956,29 @@ async def _recorded_title(state: AppState, spec: LaunchSpec) -> LaunchSpec:
     (``LauncherState.resumed``), and the announce puts the spec's title on the
     card. For a session this application ran before and no longer shows -- one
     removed from the fleet in an earlier run -- the file is the one place the
-    task still is. Read on a worker, as everything else a resume reads before
-    it starts is.
+    task still is.
 
-    Nothing is read under ``--fake``, which writes no files, and a file that is
-    absent, unreadable or records no task leaves the label standing: the card
-    then says its title is no task, and Fork and Retry refuse it.
+    A file that is absent, unreadable or records no task leaves the label
+    standing: the card then says its title is no task, and Fork and Retry
+    refuse it. A title that is a task is never replaced.
     """
-    if spec.resume is None or not spec.task_is_label or state.fake:
+    if recorded is None or not spec.task_is_label or not recorded.task.strip():
         return spec
-    found = await asyncio.to_thread(sessionfile.read, spec.resume)
-    if not isinstance(found, sessionfile.SessionFile) or not found.task.strip():
-        return spec
-    return dataclasses.replace(spec, task=found.task, task_is_label=False)
+    return dataclasses.replace(spec, task=recorded.task, task_is_label=False)
+
+
+def _last_ran(recorded: sessionfile.SessionFile | None) -> LastRan | None:
+    """
+    What the resumed session was gated and contained by on its last run, as its
+    file says, or None where there is no file or it states no rung: with nothing
+    recorded there is no change to tell the session of
+    (``driver.mode_change_notice``). The rung is the file's last word on it,
+    which ``fleetsync.gate_changed`` keeps current through a run as well as at
+    its start.
+    """
+    if recorded is None or not isinstance(recorded.policy, Policy):
+        return None
+    return LastRan(recorded.policy, recorded.contained, recorded.cwd or None)
 
 
 def _note_started(state: AppState, spec: LaunchSpec, session: AgentSession) -> None:
@@ -3279,7 +5014,7 @@ def _launch_ended(
     """
     Why a finished launch started no session, or None when it started one.
 
-    Total over the three ways a future ends. ``go`` turns its own exceptions into a
+    Total over the three ways a future ends. ``_go`` turns its own exceptions into a
     ``LaunchRefused``, so the other two arms are a coroutine cancelled by the loop
     shutting down and anything that escaped regardless; neither is a session, and
     both are refusals. The outcome is handed on as its variant, not as its words:
@@ -3380,7 +5115,10 @@ def _form_up(state: AppState, but: str | None = None) -> bool:
         or cards.details.node is not None
         or cards.confirming is not None
         or cards.gating is not None
+        or cards.closing is not None
         or state.link.busy
+        or state.pause.busy
+        or state.charter.busy
         or state.settings_dialog.is_open
     )
 
@@ -3620,6 +5358,27 @@ def _interrupt(state: AppState, node: NodeId) -> None:
     _session_action(state, lambda p: p.interrupt(node))
 
 
+def _reconnect(state: AppState, node: NodeId, name: str) -> None:
+    """
+    The health card's reconnect press: ask the session holding ``node`` to
+    reconnect its admitted connector ``name`` (``AgentSession.reconnect_connector``,
+    which refuses any other name). The operator's act only; no tool reaches it.
+    """
+
+    async def ask(pool: SessionPool) -> None:
+        session = pool.session_for(node)
+        refused = (
+            "no session holds it" if session is None else await session.reconnect_connector(name)
+        )
+        if refused is not None:
+            LOG.warn("connector", f"{name}: not reconnected: {refused}")
+            # Onto the card's note of the press; ``ReconnectAsks`` locks the write
+            # against the draw thread's read.
+            state.reconnect_asks.refused(node, name, refused)
+
+    _session_action(state, ask)
+
+
 def _close(state: AppState, node: NodeId) -> None:
     """
     Close a session: end its run through the pool, which reports the end.
@@ -3688,7 +5447,25 @@ def _from_a_label(state: AppState, spec: LaunchSpec, what: str) -> bool:
     return True
 
 
+FORK_GRANTS_REFUSED = "not forked: a fork starts with no grants armed"
+
+
 def _fork(state: AppState, spec: LaunchSpec) -> None:
+    """
+    Start a new session from another's record (``LaunchSpec.from_record``).
+
+    **A fork carrying grants is refused, not launched without them.** A grant
+    is armed for one session by the operator who saw it, and a fork is a new
+    session nobody has armed anything for, so ``from_record`` leaves grants
+    out. A spec that arrives here with some was built by a surface that broke
+    that rule; emptying them would launch something other than what that
+    surface showed, so nothing starts and the operator is told. A fork that
+    needs grants is a New Task, where they are typed and shown.
+    """
+    if spec.grants:
+        LOG.error("app", f"refused a fork carrying {len(spec.grants)} grant(s) in {spec.cwd}")
+        _not_done(state, FORK_GRANTS_REFUSED)
+        return
     if not _from_a_label(state, spec, "forked"):
         _launch(state, spec, origin="fork")
 
@@ -3713,7 +5490,24 @@ def _fork_of(state: AppState, node: NodeId | None, spec: LaunchSpec) -> None:
     _fork(state, spec)
 
 
+RELAUNCH_GRANTS_REFUSED = "not relaunched: a relaunch starts with no grants armed"
+
+
 def _relaunch(state: AppState, spec: LaunchSpec) -> None:
+    """
+    Start a session again from its record (Retry, ``LaunchSpec.from_record``).
+
+    **A relaunch carrying grants is refused, not launched without them**, as a
+    fork is (``_fork``). Grants are re-reviewed before they are armed again, so
+    a relaunch arms none of its own accord: the resume form shows them again,
+    and a fresh launch types them. A spec that arrives here with some was built
+    by a surface that broke that rule, so nothing starts and the operator is
+    told.
+    """
+    if spec.grants:
+        LOG.error("app", f"refused a relaunch carrying {len(spec.grants)} grant(s) in {spec.cwd}")
+        _not_done(state, RELAUNCH_GRANTS_REFUSED)
+        return
     if not _from_a_label(state, spec, "relaunched"):
         _launch(state, spec, origin="relaunch")
 
@@ -3727,20 +5521,24 @@ def _send(state: AppState, node: NodeId, text: str) -> None:
     Send a session the operator's message, and note it in the session's file as
     the last thing they sent it (``fleetsync.sent``).
 
-    **Noted only for a send a client took.** ``SessionPool.send`` says whether
-    the text was handed to a connected client or dropped for want of one, and
-    that answer is the whole of the test: a session that has not connected, one
-    whose run is over, and a relaunch held behind a run that is still ending
-    all drop the text, and the last of them does it under a row that reads
-    live. The note is queued after the send has returned, so one that raised is
-    not noted either. The message box of the resume form opens with what is
-    noted here, one press from being sent again.
+    **Noted only once a client has taken the text** (``AgentSession.send``'s
+    ``on_handed``). A session that has not connected, one whose run is over,
+    and a relaunch held behind a run that is still ending all drop the text,
+    and the last of them does it under a row that reads live. One the session's
+    outbox holds behind a notice of pptmstr's is noted when it is handed over,
+    and never if the run ends first, when its transcript says it was not sent.
+    A hand-over that raised is not noted either. The message box of the resume
+    form opens with what is noted here, one press from being sent again.
+
+    On the asyncio thread, at the hand-over, as the send is.
     """
 
+    def handed() -> None:
+        state.last_sent[node[0]] = text
+        state.fleet_writer.submit(fleetsync.sent(node[0], text, time.time()))
+
     async def go(pool: SessionPool) -> None:
-        if await pool.send(node, text):
-            state.last_sent[node[0]] = text
-            state.fleet_writer.submit(fleetsync.sent(node[0], text, time.time()))
+        await pool.send(node, text, on_handed=handed)
 
     _session_action(state, go)
 
@@ -3774,7 +5572,17 @@ def _open_resume(state: AppState, rec: AgentRecord, rung: Policy | None = None) 
     """
     session_id = rec.node_id[0]
     recalled = rec.recalled
-    template: str | None | resume_form.UnknownTeam = rec.template or resume_form.UnknownTeam()
+    # A team this run does not have is the form's to ask about, never solo
+    # (the templates record's R10).
+    template: str | None | resume_form.UnknownTeam = (
+        resume_form.UnknownTeam()
+        if rec.template is None
+        else (
+            rec.template
+            if templates.by_name(rec.template) is not None
+            else resume_form.UnknownTeam(recorded=rec.template)
+        )
+    )
     policy: Policy | sessionfile.UnknownPolicy
     if recalled is not None:
         policy = recalled.policy or sessionfile.UnknownPolicy()
@@ -3797,6 +5605,7 @@ def _open_resume(state: AppState, rec: AgentRecord, rung: Policy | None = None) 
         policy=policy,
         contained=contained,
         model=rec.model,
+        effort=rec.effort,
         subagent_cap=cap,
         brief=rec.brief,
         last_message=last,
@@ -3888,6 +5697,29 @@ def _show_thread(state: AppState) -> None:
     state.pending_pane = panes.DETAIL.title
 
 
+def _show_owed(state: AppState) -> None:
+    """
+    Bring DETAIL in front after a click on a card's badge, which has already
+    pointed the cursor at the obligation it announces (``rail._tail``) -- in
+    FOCUS only, where DETAIL is the one place to act on it. In TRIAGE that place
+    is the queue's row, which the cursor already opens, and DETAIL is left
+    behind whatever the operator had in front.
+    """
+    if hello_imgui.current_layout_name() == FOCUS:
+        state.pending_pane = panes.DETAIL.title
+
+
+def _show_task(state: AppState, session_id: str, task_id: str) -> None:
+    """
+    Open a task's board row and bring BOARD in front, after a fleet search hit on
+    that task has already pointed the cursor at its session
+    (``fleet_find.choose``). BOARD follows the cursor, so the row is opened on the
+    board it will draw next. The layout is left as it is: both layouts dock BOARD.
+    """
+    state.board.open_row(session_id, task_id)
+    state.pending_pane = panes.BOARD.title
+
+
 def _resume_session(state: AppState, node: NodeId) -> None:
     """
     Open the resume form for the session a row names, as its card's
@@ -3918,7 +5750,20 @@ def _card_actions(state: AppState) -> session_menu.Actions:
         set_policy=lambda node, rung: _set_policy(state, node, rung),
         link=lambda rec: state.link.open_for(rec.node_id[0]),
         close_channel=lambda channel_id: _close_channel_pressed(state, channel_id),
+        pause_link=lambda channel_id: state.pause.open_for(channel_id, state.frame_snap),
+        lift_pause=lambda channel_id: lift_pause(state, channel_id),
+        edit_charter=lambda channel_id: state.charter.open_for(channel_id, state.frame_snap),
     )
+
+
+def lift_pause(state: AppState, channel_id: ChannelId) -> None:
+    """
+    A card's "Lift pause on #name": the operator lifts the link's pause in
+    force, at the wall clock now. The store records the operator as the
+    lifter, and does nothing where no pause is in force by the time it is
+    applied (``intents.LinkPauseLifted``).
+    """
+    state.bridge.emit(LinkPauseLifted(channel_id, time.time()))
 
 
 def _close_channel_pressed(state: AppState, channel_id: str) -> None:
@@ -3949,7 +5794,6 @@ def _card_wiring(state: AppState) -> session_menu.Wiring:
         snap=state.frame_snap,
         running=lambda node: pool is not None and pool.has_run(node),
         contained=contained,
-        recording=_recording(state),
     )
 
 
@@ -3999,8 +5843,22 @@ def _draw_card_overlays(state: AppState) -> None:
     link_form.draw(
         state.link,
         snap,
-        _recording(state),
         link=lambda name, members, charter: _link_pressed(state, name, members, charter),
+        charter_cap=channel_log.CHARTER_CHARS,
+        wrap=state.settings.wrap_inputs,
+    )
+    pause_form.draw(
+        state.pause,
+        snap,
+        emit=state.bridge.emit,
+        now=time.time,
+        wrap=state.settings.wrap_inputs,
+    )
+    charter_form.draw(
+        state.charter,
+        snap,
+        emit=state.bridge.emit,
+        now=time.time,
         charter_cap=channel_log.CHARTER_CHARS,
         wrap=state.settings.wrap_inputs,
     )
@@ -4813,6 +6671,9 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 now_wall=state.frame_wall,
                 new_task=lambda: _perform(state, main_menu.NewTask()),
                 link_opened=lambda: _show_thread(state),
+                obligation_opened=lambda: _show_owed(state),
+                task_opened=lambda session_id, task_id: _show_task(state, session_id, task_id),
+                links_unrecorded=state.channel_writer is None,
             )
 
     def inbox_pane() -> None:
@@ -4869,6 +6730,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 _command_rows(state),
                 state.bridge,
                 wrap=state.settings.wrap_inputs,
+                now_wall=state.frame_wall,
             )
 
     def board_pane_fn() -> None:
@@ -4942,6 +6804,8 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 close=lambda node: _close(state, node),
                 fork=lambda spec: _fork_of(state, node, spec),
                 revoke_policy=lambda node: _revoke_policy(state, node),
+                reconnect=lambda node, name: _reconnect(state, node, name),
+                asks=state.reconnect_asks,
             ),
             state.frame_now,
             _policy_of(state, node),
@@ -5005,6 +6869,8 @@ def _draw_overlays(state: AppState) -> None:
     # launcher for a slower splash. `request` is a no-op after the first one.
     state.catalog.request()
     state.catalog.poll()
+    # What the team combo says of the files that did not load at this start.
+    state.launcher.templates_refused = state.templates_refused
     launcher.draw(
         state.launcher,
         running=pool.running_count,
@@ -5026,6 +6892,11 @@ def _draw_overlays(state: AppState) -> None:
             if state.launcher.is_open
             else frozenset()
         ),
+        # What the link rows offer and are checked against, and the shell's own
+        # two refusals of a link (``link_leads``).
+        snap=state.frame_snap,
+        charter_cap=channel_log.CHARTER_CHARS,
+        links_unlisted=state.channels_unlisted,
     )
     # Beside the launcher and under its rules: root level, and a press here
     # reaches ``_launch`` as a press there does. Asked for by a card and by
@@ -5833,6 +7704,28 @@ def _say_recall(fleet: fleetsync.Fleet) -> None:
         )
 
 
+def _ensure_config_files(state: AppState) -> None:
+    """
+    Make the operator's settings, session list and templates directory exist
+    under the configuration directory (``configfiles.ensure_config_files``), so
+    a contained session's sandbox binds over a real file and directory and
+    cannot make either itself. Never overwrites: a file already there is the
+    operator's. What could not be made, or a ``templates`` that is not a
+    directory, is said in LOG and in front of the operator, and left as it is.
+    """
+    # The settings file's directory is the configuration directory, asked at the
+    # call (tests/test_settings.py holds the two together). Asked through it
+    # because a function that calls ``config_dir`` is taken there for a path
+    # deriver and called with nothing, and this one makes directories.
+    for unmade in configfiles.ensure_config_files(settings_mod.settings_path().parent):
+        LOG.warn("app", f"{unmade.path}: {unmade.reason}")
+        _not_done(
+            state,
+            f"pptmstr's configuration: {drawable.text(str(unmade.path))}:"
+            f" {drawable.text(unmade.reason)}",
+        )
+
+
 def _start(
     args: argparse.Namespace,
     found: settings_mod.Loaded,
@@ -5856,7 +7749,9 @@ def _start(
        Then every channel log is read (``_restore_channels``), and the links
        are the first intent queued, once the bridge exists.
     2. The state and its writers are built. Neither writer touches the disk
-       until it is handed something.
+       until it is handed something. Before either, the operator's config
+       files are made to exist where absent (``_ensure_config_files``), ahead
+       of any session that could launch contained.
     3. The recall worker is started, last: it emits into a bridge that exists
        and admits to a writer that exists. Its cards arrive on whichever frame
        follows its read; a launch that beats one wins, since a recall replaces
@@ -5881,6 +7776,23 @@ def _start(
     recorded = loaded.board_log and not args.fake
     migration = _migrate_board_logs() if recorded else None
     restored = _restore_channels() if recorded else None
+    mail: tuple[Concern, ...] = ()
+    pauses: tuple[tuple[ChannelId, Pause], ...] = ()
+    told = _Told()
+    lifts: tuple[tuple[ChannelId, float, frozenset[str]], ...] = ()
+    checked_in: tuple[tuple[ChannelId, float, float, bool], ...] = ()
+    contracts: tuple[tuple[ChannelId, tuple[channel_contracts.Contract, ...]], ...] = ()
+    if restored is not None and not isinstance(restored, channel_log.Unlisted):
+        restored, mail = _read_conversations(
+            restored,
+            channel_log.FileChannels(),
+            boardlog.Clock(wall=time.time(), monotonic=time.monotonic()),
+        )
+        pauses = _read_pauses(restored, channel_log.FileChannels())
+        told = _read_told(restored, channel_log.FileChannels())
+        lifts, checked_in = _read_remembered(restored, channel_log.FileChannels())
+        restored = _read_charters(restored, channel_log.FileChannels())
+        contracts = _read_contracts(restored, channel_log.root())
 
     state = AppState(
         store=Store(),
@@ -5889,8 +7801,14 @@ def _start(
         board_log_unread=found.board_log_unread,
         fake=bool(args.fake),
         migration=migration,
+        link_mail=LinkMail(mail),
     )
     state.pool = SessionPool(state.bridge, cap=state.settings.concurrency_cap)
+    # How an operator's edit of a request's ``repo`` is read before its approve.
+    state.review.reread = functools.partial(_reread_request, state)
+    if not args.fake:
+        # Before any session exists, so before any can launch contained.
+        _ensure_config_files(state)
     if recorded:
         # Builds nothing on disk: a session's directory is made by its first record.
         state.board_writer = boardsync.BoardWriter()
@@ -5905,7 +7823,14 @@ def _start(
                     each.channel
                     for each in restored
                     if each.channel is not None and each.withheld is None
-                )
+                ),
+                pauses=pauses,
+                untold=told.untold,
+                untold_swept=told.swept,
+                untold_unknown=told.unknown,
+                lifts=lifts,
+                checked_in=checked_in,
+                contracts=contracts,
             )
         )
     state.pending_layout = args.layout
@@ -5920,9 +7845,7 @@ def _start(
         # something. On the fleet writer's root, which is where a session's
         # other files are.
         state.command_files = CommandFiles(state.fleet_writer.root)
-        state.command_runner = commandrun.Runner(
-            _command_ended(state), root=state.fleet_writer.root
-        )
+        state.command_runner = _new_command_runner(state)
         # A daemon, as the writers' workers are: a listing held by a dead mount
         # must not hold the exit.
         threading.Thread(
@@ -6006,7 +7929,53 @@ def _text_overrides(
     return loaded
 
 
+def _load_user_templates(
+    directory: Path | None = None,
+) -> tuple[template_files.TemplateRefused, ...]:
+    """
+    Load the operator's template files into the registry, once, before anything
+    reads ``templates.names()`` (the templates record's R8), and log one line for
+    each file that did not load and why (R7).
+
+    **Never stops the app.** A file that refuses is a value the loader returns;
+    anything else the load raises is caught here, said, and the run goes on
+    with the built-in templates alone -- a malformed file costs that template,
+    never the start.
+    """
+    where = template_files.templates_dir() if directory is None else directory
+    try:
+        refused = template_files.load_user_templates(directory)
+    except Exception as exc:  # noqa: BLE001 - a template file must not stop the start
+        LOG.error(
+            "templates",
+            f"the template files under {where} were not loaded, and only the built-in"
+            f" templates are offered: {type(exc).__name__}: {exc}",
+        )
+        templates.use_loaded(())
+        return (template_files.TemplateRefused(where, f"{type(exc).__name__}: {exc}"),)
+    for each in refused:
+        LOG.warn("templates", f"template {each.path.name} was not loaded: {each.reason}")
+    return refused
+
+
+def _template_refusal(name: str, refused: tuple[template_files.TemplateRefused, ...]) -> str | None:
+    """
+    Why ``--template name`` cannot be used, or None when it names a template
+    that loaded: the file's own reason when a file of that name refused (R7),
+    and the templates there are otherwise.
+    """
+    if templates.by_name(name) is not None:
+        return None
+    for each in refused:
+        if each.path.stem == name:
+            return f"template {name!r} was not loaded from {each.path}: {each.reason}"
+    return f"no template is called {name!r}; the templates are {', '.join(templates.names())}"
+
+
 def main(argv: list[str] | None = None) -> int:
+    # Ahead of the parser, which lists the templates: loaded once, so their
+    # order is the same for the whole run (R8).
+    refused_templates = _load_user_templates()
     ap = argparse.ArgumentParser(description="pptmstr - multi-agent orchestrator")
     # Answered by `pptmstr.__main__` before this module is imported; declared
     # here so that --help lists it and a caller of this function gets the same.
@@ -6024,12 +7993,20 @@ def main(argv: list[str] | None = None) -> int:
         help="run a real agent on this task; repeat for concurrent sessions",
     )
     ap.add_argument("--model", default=None, help="model for --task")
+    ap.add_argument(
+        "--effort",
+        default=None,
+        choices=EFFORT_LEVELS,
+        help="reasoning effort for --task; absent is the model's own default",
+    )
     ap.add_argument("--cap", type=int, default=None, help="max concurrent sessions")
     ap.add_argument("--cwd", default=".", help="working directory for --task sessions")
     ap.add_argument(
         "--template",
         default="solo",
-        choices=templates.names(),
+        # Not ``choices``: a name whose file refused is answered with that file's
+        # reason (``_template_refusal``), not argparse's "invalid choice".
+        metavar="{" + ",".join(templates.names()) + "}",
         help="team shape for --task sessions",
     )
     ap.add_argument("--fps-idle", type=float, default=None)
@@ -6069,8 +8046,12 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.version:
         return version_mod.main()
+    unusable = _template_refusal(args.template, refused_templates)
+    if unusable is not None:
+        ap.error(unusable)
 
     state = _start(args, settings_mod.read())
+    state.templates_refused = refused_templates
     state.settings = _text_overrides(args, state.settings)
     theme.set_theme(state.settings.theme)
     _configure_typeset(state.settings)
@@ -6169,8 +8150,9 @@ def main(argv: list[str] | None = None) -> int:
                         cwd=_cli_cwd,
                         session_base=tree.session_base(_cli_cwd),
                         template=args.template,
+                        effort=args.effort,
                     ),
-                    origin="command-line task",
+                    origin=CLI_ORIGIN,
                 )
 
         state.bridge.submit(launch_initial())

@@ -72,11 +72,10 @@ def roots(snap: Snapshot) -> list[NodeId]:
     A session the operator took off the fleet (``Snapshot.off_fleet``) is not
     one: its records stay in the store and it is listed nowhere. A session
     recalled from its file is on the fleet and is listed, after everything this
-    process launched (``Snapshot.order``).
+    process launched (``Snapshot.order``). Defined by ``Snapshot.fleet_roots``,
+    which fleet search reads as well.
     """
-    return [
-        nid for nid in snap.order if snap.nodes[nid].parent is None and not snap.off_fleet(nid[0])
-    ]
+    return list(snap.fleet_roots())
 
 
 def group_roots(snap: Snapshot) -> list[tuple[str, list[NodeId]]]:

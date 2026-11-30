@@ -45,6 +45,7 @@ from pptmstr.ui import board_pane, typeset, widgets
 from pptmstr.ui.focus import FocusState, Scope
 from pptmstr.ui.typeset import Kind, Part
 from tests import test_typeset_views as rig
+from tests.conftest import draw_through
 
 
 @pytest.fixture(autouse=True)
@@ -149,10 +150,11 @@ def board_snapshot(
 
 def _fake_imgui(monkeypatch: pytest.MonkeyPatch, fake: Any) -> None:
     """
-    ``fake`` for Dear ImGui in the pane, and its ``small_button`` for the wrapper the
+    ``fake`` for Dear ImGui in every module that draws (``draw_through``), the
+    pane's and ``widgets``' included, and its ``small_button`` for the wrapper the
     pane draws its small buttons with, so a press and a label are the fake's.
     """
-    monkeypatch.setattr(board_pane, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(
         widgets,
@@ -3038,7 +3040,7 @@ class _CloseFrames:
             note(label)
             return pressed
 
-        self._monkeypatch.setattr(board_pane, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(widgets, "small_button", small_button)
         self._monkeypatch.setattr(board_pane, "multiline_input", box)
         return self
@@ -3641,3 +3643,183 @@ def test_the_typeset_board_honours_the_filter_and_counts_the_whole_board(
 
     frames.pane.hidden = set()
     assert "held title" in frames.draw(snap)
+
+
+# -- a fleet search hit opens its row -------------------------------------------------
+
+
+def test_a_request_to_open_a_row_is_taken_once_and_only_by_its_own_session() -> None:
+    pane = board_pane.BoardState()
+    pane.open_row("s1", "t1")
+    assert pane.take_opening("s1") == "t1"
+    assert pane.take_opening("s1") is None, "once"
+
+    pane.open_row("s1", "t1")
+    assert pane.take_opening("s2") is None, "task ids repeat across teams"
+    assert pane.opening is None, "a board for another session ends the request"
+
+    pane.open_row("s1", "t1")
+    assert pane.take_opening(None) is None and pane.opening is None
+
+
+def _tree_states(im: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bool]]:
+    """
+    What ImGui answered for each task node, frame after frame, by task id. A spy:
+    it sets no node's state.
+    """
+    seen: dict[str, list[bool]] = {}
+    tree_node_ex = im.tree_node_ex
+
+    def tree(label: str, *args: Any) -> bool:
+        opened = bool(tree_node_ex(label, *args))
+        seen.setdefault(label.split("###")[-1], []).append(opened)
+        return opened
+
+    monkeypatch.setattr(im, "tree_node_ex", tree)
+    return seen
+
+
+@pytest.mark.parametrize("typeset_on", [True, False], ids=["typeset", "native"])
+def test_a_hit_opens_its_row_once_in_real_frames_and_no_other(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, typeset_on: bool
+) -> None:
+    """
+    In real ImGui frames, on both row paths: the row asked for opens on the next
+    draw, its neighbour stays shut, and the request is gone after that draw. What
+    keeps the row open afterwards is ImGui's own storage, so the operator closing
+    it closes it: the request is not reapplied.
+    """
+    typeset.configure(typeset=typeset_on, mono=False)
+    # Ids unique to this test and path: ImGui keeps a node's state across tests.
+    want, other = f"t-fs2b-want-{typeset_on}", f"t-fs2b-other-{typeset_on}"
+    snap = board_snapshot(
+        Task(id=other, title="the other", declared_by=ROOT),
+        Task(id=want, title="the hit", declared_by=ROOT),
+    )
+    pane = board_pane.BoardState()
+    seen = _tree_states(seam, monkeypatch)
+
+    def frame() -> None:
+        rig.frame(seam, lambda: board_pane.draw(snap, at_root(snap), pane, Bridge()))
+
+    frame()
+    assert seen == {other: [False], want: [False]}, "nothing opens unasked"
+
+    pane.open_row("s1", want)
+    frame()
+    assert seen[want][-1] is True and seen[other][-1] is False
+    assert pane.opening is None
+
+    pane.open_row("s2", other)
+    frame()
+    assert seen[other][-1] is False, "a request for another session's board"
+    assert pane.opening is None
+
+
+def test_the_rail_is_handed_the_board_as_what_a_task_hit_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The wiring: ``app`` passes ``rail.draw`` a ``task_opened`` that asks BOARD to
+    open the row and brings BOARD in front.
+    """
+    from pptmstr import app
+    from pptmstr.settings import Settings
+    from pptmstr.store import Store
+
+    store = Store()
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    state.frame_snap = store.snapshot()
+    handed: dict[str, Any] = {}
+    monkeypatch.setattr("pptmstr.app.rail.draw", lambda *_a, **kw: handed.update(kw))
+
+    app._panels(state)["FLEET"]()
+    handed["task_opened"]("s1", "t1")
+
+    assert state.board.opening == ("s1", "t1")
+    assert state.pending_pane == "BOARD"
+
+
+# -- a hit on a row the board does not draw says why ----------------------------------
+
+
+def _missed(monkeypatch, pane: board_pane.BoardState, pressed: Collection[str] = ()) -> list[str]:
+    """
+    What the pane drew above its rows for ``_filter_board``, with ``pressed``
+    pressed.
+    """
+    header, _ = _header_and_body(monkeypatch, _filter_board(), pane=pane, pressed=pressed)
+    return header
+
+
+def test_a_hit_on_a_row_the_filter_hides_says_so_and_leaves_the_filter_alone(
+    monkeypatch,
+) -> None:
+    hidden = {board_pane.RowKind.DONE, board_pane.RowKind.HELD}
+    pane = board_pane.BoardState(hidden=set(hidden))
+    pane.open_row("s1", "t-done")
+
+    assert "t-done is hidden by the done filter" in _missed(monkeypatch, pane)
+    assert pane.hidden == hidden
+    assert "t-done is hidden by the done filter" in _missed(monkeypatch, pane), "until moved on"
+    assert pane.hidden == hidden, "nothing but the press changes the filter"
+
+    _missed(monkeypatch, pane, pressed={"show it##board-missed"})
+    assert pane.hidden == {board_pane.RowKind.HELD}, "only the hit's kind is shown"
+    assert pane.opening == ("s1", "t-done"), "and the row is asked for again"
+
+    assert not any("t-done is" in line for line in _missed(monkeypatch, pane))
+    assert pane.missed is None and pane.opening is None
+
+
+def test_a_hit_past_the_rows_the_board_draws_says_so_and_offers_no_press(monkeypatch) -> None:
+    monkeypatch.setattr(board_pane, "_MAX_BOARD_TASKS", 2)
+    pane = board_pane.BoardState()
+    pane.open_row("s1", "t-held")
+    fake = MagicMock()
+    fake.tree_node_ex.return_value = False
+    fake.small_button.return_value = False
+    _fake_imgui(monkeypatch, fake)
+    monkeypatch.setattr(board_pane, "section", MagicMock())
+
+    board_pane.draw(_filter_board(), at_root(_filter_board()), pane, Bridge())
+
+    said = [str(c.args[1]) for c in fake.text_colored.call_args_list]
+    assert "t-held is past the first 2 tasks this board draws" in said
+    pressable = [str(c.args[0]) for c in fake.small_button.call_args_list]
+    assert "show it##board-missed" not in pressable, "no filter press would show it"
+    assert pane.hidden == set()
+
+
+def test_the_line_about_a_missed_hit_ends_when_the_operator_moves_on(monkeypatch) -> None:
+    pane = board_pane.BoardState(hidden={board_pane.RowKind.DONE})
+    pane.open_row("s1", "t-done")
+    assert "t-done is hidden by the done filter" in _missed(monkeypatch, pane)
+
+    fake = MagicMock()
+    _fake_imgui(monkeypatch, fake)
+    board_pane.draw(_filter_board(), FocusState(), pane, Bridge())
+    assert pane.missed is None, "another board, or none, is moving on"
+    assert not any("t-done is" in line for line in _missed(monkeypatch, pane))
+
+    pane.open_row("s1", "t-done")
+    _missed(monkeypatch, pane)
+    pane.open_row("s1", "t-open")
+    assert not any(" is " in line for line in _missed(monkeypatch, pane)), "a hit it can show"
+    assert pane.missed is None
+
+    pane.open_row("s1", "t-done")
+    _missed(monkeypatch, pane)
+    pane.hidden.clear()
+    assert pane.missed is not None
+    assert not any("t-done is" in line for line in _missed(monkeypatch, pane)), "a filter press"
+    assert pane.missed is None
+
+
+def test_a_hit_on_a_task_no_longer_on_the_board_says_so() -> None:
+    assert board_pane.unshown((), set(), "t-gone") == board_pane.Unshown(
+        "t-gone is not on this board"
+    )
+    assert board_pane.unshown((), set(), "t\nforged") == board_pane.Unshown(
+        "t forged is not on this board"
+    )

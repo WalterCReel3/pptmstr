@@ -976,12 +976,259 @@ def _spend(state: Any, fixtures: Path) -> Steps:
     yield from _frames()
 
 
+_LINK_A = "a11a0b7c-2f3a-4c11-8e90-5d1e0b7c0001"
+_LINK_B = "b22b4e19-8d6c-4f02-b7a3-5d1e0b7c0002"
+_LONG_TITLE = (
+    "Rewrite the operator runbook for the ingest cluster so that every alert names "
+    "its dashboard, its owner and the first command to run, then check each one "
+    "against last quarter's incidents"
+)
+
+# Peer bodies as a lead writes them: a table, a list, code spans and a fence.
+_PEER_BODIES = (
+    (
+        _LINK_A,
+        "the pages that still name the old alerts",
+        "Three pages link to alerts your runbook renames:\n\n"
+        "| page | alert | since |\n"
+        "| --- | --- | --- |\n"
+        "| `/status` | `ingest_lag_high` | March |\n"
+        "| `/ops/ingest` | `ingest_rows_dropped` | May |\n"
+        "| `/help/alerts` | both | June |\n\n"
+        "Tell me the **new names** and I change them in one commit.",
+    ),
+    (
+        _LINK_B,
+        "new names, and one that goes away",
+        "The renames:\n\n"
+        "- `ingest_lag_high` becomes `ingest_lag_over_slo`\n"
+        "- `ingest_rows_dropped` becomes `ingest_stage_dropped_rows`, and it now "
+        "carries the *stage* as a label\n"
+        "- `ingest_backfill_slow` is **removed**; nothing pages on it\n\n"
+        "The check I ran:\n\n"
+        "```sh\n"
+        "grep -rn 'ingest_' alerts/ | wc -l\n"
+        "```\n\n"
+        "Leave `/help/alerts` until I say the page owner signed off.",
+    ),
+    (
+        _LINK_A,
+        "done, two of three",
+        "1. `/status` and `/ops/ingest` point at the new names.\n"
+        "2. `/help/alerts` is untouched, as asked.\n\n"
+        "> Your list says the stage is a label; the page shows it as a column.\n\n"
+        "Plain line after the quote, with a `code span` at its end.",
+    ),
+)
+
+
+def _badge_clicks(state: Any) -> Steps:
+    """
+    A real click on a question badge and on a decision badge, each on a card
+    that shows a badge of another kind beside it, so the click has a kind to
+    tell apart. The badges' boxes are read from what ``rail._draw_badges``
+    returns as it draws, over one frame; the cursor is checked to have landed
+    on the badge's kind.
+    """
+    from imgui_bundle import imgui
+
+    from pptmstr.model import ObligationKind
+    from pptmstr.ui import rail
+
+    drawn: list[tuple[Any, ...]] = []
+    real = rail._draw_badges
+
+    def recording(*args: Any) -> Any:
+        spans = real(*args)
+        drawn.extend(spans)
+        return spans
+
+    rail._draw_badges = recording  # type: ignore[assignment]
+    try:
+        io = imgui.get_io()
+        for n, kind in enumerate((ObligationKind.QUESTION, ObligationKind.DECISION)):
+            drawn.clear()
+            yield None
+            # A card whose badges include this kind beside another kind.
+            rows: dict[float, list[tuple[Any, ...]]] = {}
+            for span in drawn:
+                rows.setdefault(span[2], []).append(span)
+            target = next(
+                (s for row in rows.values() if len(row) > 1 for s in row if s[0] is kind), None
+            )
+            if target is None:
+                raise RuntimeError(f"no card shows a {kind.value} badge beside another kind")
+            _, x0, y0, x1, y1 = target
+            io.add_mouse_pos_event((x0 + x1) / 2, (y0 + y1) / 2)
+            yield None
+            io.add_mouse_button_event(0, True)
+            yield None
+            # Where ImGui took the press. On a live display the window system's
+            # own pointer and focus events share the input queue with these, and
+            # either can move the press off the badge or clear it; under
+            # scripts/xvfb_shot.sh nothing else writes to it.
+            pressed = (io.mouse_pos.x, io.mouse_pos.y, imgui.is_mouse_down(0), io.app_focus_lost)
+            io.add_mouse_button_event(0, False)
+            yield from _frames()
+            owed = state.focus.obligation(state.frame_snap)
+            if owed is None or owed.kind is not kind:
+                px, py, down, lost = pressed
+                raise RuntimeError(
+                    f"the {kind.value} badge's click left the cursor on {owed!r}; the badge is"
+                    f" at x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f} and ImGui took the press"
+                    f" at ({px:.0f}, {py:.0f}), button down {down}, focus lost {lost}"
+                )
+            yield f"70{'ab'[n]}-badge-{kind.name.lower()}-clicked"
+            io.add_mouse_pos_event(-1.0, -1.0)
+            yield from _frames(2)
+    finally:
+        rail._draw_badges = real
+
+
+def _link(state: Any, fixtures: Path) -> Steps:
+    """
+    This round's changed UI, none of which a bare ``--fake`` run reaches: the
+    fake team's card with its badges; the Link leads form with a long-titled
+    peer in the dropped rows, hovered, and as the chosen preview, hovered; and
+    the link's thread in DETAIL with Markdown bodies inside the provenance bar.
+
+    Two leads of its own are spawned as intents, so the long title and the
+    projects are this script's and not the fake fleet's. The list is dropped
+    and the combo hovered by real pointer events, and each is checked to have
+    landed; the chosen peer is set on the form as a row's click sets it. The
+    peer messages are filed as ``ConcernPosted`` in the shape a restore files
+    them, since the bus's ``PeerSent`` needs a running session.
+    """
+    from imgui_bundle import imgui
+
+    from pptmstr import app as pptmstr_app
+    from pptmstr import ids
+    from pptmstr.channels import log as channel_log
+    from pptmstr.intents import AgentSpawned, ConcernPosted, StateChanged
+    from pptmstr.model import AgentState, Concern
+    from pptmstr.ui import link_form, panes, session_menu
+
+    yield from _until("the fake team", lambda: _team(state) is not None)
+    yield from _frames()
+    yield "70-card-badges"
+    yield from _badge_clicks(state)
+
+    emit = state.bridge.emit
+    for sid, task, project in (
+        (_LINK_A, "brand pages", "brandsite"),
+        (_LINK_B, _LONG_TITLE, "ingest-runbooks-and-alert-catalogue"),
+    ):
+        cwd = fixtures / project
+        cwd.mkdir()
+        emit(AgentSpawned((sid, None), None, task, "m", time.time(), cwd=str(cwd)))
+        emit(StateChanged((sid, None), AgentState.THINKING))
+    yield from _until(
+        "the two leads",
+        lambda: all((sid, None) in state.frame_snap.nodes for sid in (_LINK_A, _LINK_B)),
+    )
+
+    state.link.open_for(_LINK_A)
+    yield from _until("the link form", lambda: state.link.is_open)
+    yield from _frames()
+    io = imgui.get_io()
+    form = _window(link_form.TITLE)
+    # The combo is the first framed item, under the one line naming this lead.
+    start = form.dc.cursor_start_pos
+    combo_y = start.y + imgui.get_text_line_height_with_spacing() + imgui.get_frame_height() / 2
+    io.add_mouse_pos_event(start.x + 120.0, combo_y)
+    yield None
+    io.add_mouse_button_event(0, True)
+    yield None
+    io.add_mouse_button_event(0, False)
+    yield from _frames()
+    if not state.link.dropped:
+        raise RuntimeError(f"the click at y={combo_y:.0f} did not drop the peer list")
+    io.add_mouse_pos_event(-1.0, -1.0)
+    yield from _frames(3)
+    yield "71-link-form-list-dropped"
+
+    rows = session_menu.link_candidates(state.frame_snap, _LINK_A)
+    at = next(i for i, c in enumerate(rows) if c.rec.node_id[0] == _LINK_B)
+    line = imgui.get_text_line_height_with_spacing()
+    spacing = imgui.get_style().item_spacing.y
+    above = sum(line * (2 if link_form.candidate_note(c) else 1) + spacing for c in rows[:at])
+    # The filter box fs-3 put at the top of the dropped list stands above the rows.
+    form_now = state.link.form
+    if form_now is not None and form_now.filter is not None:
+        above += imgui.get_frame_height() + spacing
+    combo = _window("##Combo_")
+    io.add_mouse_pos_event(
+        combo.dc.cursor_start_pos.x + 60.0, combo.dc.cursor_start_pos.y + above + line / 2
+    )
+    yield from _frames()
+    yield "72-link-form-long-row-hovered"
+
+    # A click on the form's own heading line, outside the list, puts the list up.
+    io.add_mouse_pos_event(start.x + 300.0, start.y + line / 2)
+    yield None
+    io.add_mouse_button_event(0, True)
+    yield None
+    io.add_mouse_button_event(0, False)
+    io.add_mouse_pos_event(-1.0, -1.0)
+    yield from _frames()
+    if state.link.dropped or state.link.form is None:
+        raise RuntimeError("a click beside the list did not put it up, or closed the form")
+    state.link.form.peer = _LINK_B
+    yield from _frames()
+    yield "73-link-form-long-peer-chosen"
+
+    io.add_mouse_pos_event(start.x + 120.0, combo_y)
+    yield from _frames()
+    yield "74-link-form-chosen-peer-hovered"
+    io.add_mouse_pos_event(-1.0, -1.0)
+    yield from _frames(3)
+
+    yield from _press(imgui.Key.escape)
+    yield from _until("the link form to close", lambda: not state.link.is_open)
+    linked = pptmstr_app.link_leads(
+        state,
+        "ingest-alerts",
+        frozenset({_LINK_A, _LINK_B}),
+        "Keep the brand site's alert pages in step with the runbook's alert names.",
+    )
+    if isinstance(linked, channel_log.Refused):
+        raise RuntimeError(f"the link was refused: {linked.reason}")
+    yield from _until("the link", lambda: linked.channel_id in state.frame_snap.channels)
+    for n, (sender, subject, body) in enumerate(_PEER_BODIES):
+        recipient = _LINK_B if sender == _LINK_A else _LINK_A
+        emit(
+            ConcernPosted(
+                (sender, None),
+                Concern(
+                    id=ids.concern(),
+                    sender=(sender, None),
+                    recipient=(recipient, None),
+                    subject=subject,
+                    body=body,
+                    posted_at=time.time() + n,
+                    channel=linked.name,
+                    link=linked.channel_id,
+                ),
+            )
+        )
+    yield from _until(
+        "the peer messages",
+        lambda: sum(c.link == linked.channel_id for c in state.frame_snap.concerns.values())
+        == len(_PEER_BODIES),
+    )
+    state.focus.to_link(state.frame_snap.channels[linked.channel_id], (_LINK_A, None))
+    state.pending_pane = panes.DETAIL.title
+    yield from _frames()
+    yield from _pages(_window("DETAIL/##thread"), "75-link-thread-markdown")
+
+
 SCENARIOS: dict[str, Callable[[Any, Path], Steps]] = {
     "resume": _resume,
     "containment": _containment,
     "failure": _failure,
     "board": _board,
     "spend": _spend,
+    "link": _link,
 }
 
 

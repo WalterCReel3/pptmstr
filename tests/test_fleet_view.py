@@ -15,12 +15,16 @@ from typing import Any
 
 import pytest
 
+from pptmstr.command import Exited
 from pptmstr.intents import (
     AgentFinished,
     AgentResumed,
     AgentSpawned,
     ApprovalRequested,
+    CommandsRestored,
     ConcernPosted,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -40,6 +44,8 @@ from pptmstr.model import (
     Answered,
     Concern,
     ConcernState,
+    ConnectorCall,
+    ConnectorReading,
     Decision,
     Dismissed,
     NodeId,
@@ -50,7 +56,8 @@ from pptmstr.model import (
     TaskState,
 )
 from pptmstr.store import Store
-from pptmstr.ui.fleet_view import Folded, fold
+from pptmstr.ui.fleet_view import Folded, connector_marker, fold
+from tests.test_command_view import ended as ended_command
 
 ROOT: NodeId = ("sess-1", None)
 A: NodeId = ("sess-1", "agent-a")
@@ -388,7 +395,9 @@ def test_a_session_is_folded_on_its_own_facts() -> None:
     snap = store.snapshot()
 
     assert fold(snap, ROOT, None, True).folded == (A, B)
-    assert fold(snap, OTHER, None, True) == Folded(drawn=(OTHER_A,), folded=())
+    other = fold(snap, OTHER, None, True)
+    assert (other.drawn, other.folded) == ((OTHER_A,), ())
+    assert [nid for nid, _ in other.kept] == [OTHER_A]
 
 
 def test_a_root_the_snapshot_does_not_hold_has_nothing_to_draw() -> None:
@@ -452,6 +461,132 @@ def test_an_earlier_runs_agent_holding_a_claim_is_drawn() -> None:
 
 def test_an_earlier_runs_agent_holding_nothing_folds_like_any_other() -> None:
     assert folded_of(earlier_run(claim=False)).folded == (A,)
+
+
+def test_an_earlier_runs_claim_says_on_the_card_that_it_is_one() -> None:
+    assert folded_of(earlier_run(claim=True)).kept == ((A, "kept: holds task t1 (earlier run)"),)
+
+
+def test_mail_to_an_earlier_runs_agent_does_not_keep_its_card() -> None:
+    """
+    Nothing in the run going now wakes it to read the mail, so the card would be up
+    for good: the board calls the same concern undeliverable.
+    """
+    store = earlier_run(claim=False)
+    store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A)))
+    assert store.snapshot().concerns["c1"].state is ConcernState.POSTED
+
+    assert folded_of(store).folded == (A,)
+
+
+def test_an_answer_an_earlier_runs_agent_never_read_does_not_keep_its_card() -> None:
+    store = Store()
+    store.apply(spawn(ROOT, at=0.0))
+    store.apply(spawn(A, ROOT, at=1.0))
+    store.apply(DecisionRaised(A, decision("d-1", A)))
+    store.apply(DecisionAnswered("d-1", "yes"))
+    store.apply(done(A))
+    assert folded_of(store).drawn == (A,), "this run's asker can still be woken to read it"
+
+    store.apply(spawn(ROOT, at=10.0))
+    assert store.snapshot().of_earlier_run(A)
+    assert store.snapshot().decisions["d-1"].first_delivered_at is None
+
+    assert folded_of(store).folded == (A,)
+
+
+def test_a_command_result_an_earlier_runs_agent_never_read_does_not_keep_its_card() -> None:
+    store = earlier_run(claim=False)
+    cmd = ended_command(Exited(0), asker=A)
+    assert cmd.unread is True
+    store.apply(CommandsRestored(session_id=ROOT[0], commands=(cmd,)), now=10.0)
+    assert cmd.id in store.snapshot().commands
+
+    assert folded_of(store).folded == (A,)
+
+
+# -- why a card is kept -------------------------------------------------------------
+
+
+def test_every_reason_a_card_is_kept_is_said_on_it() -> None:
+    store = Store()
+    store.apply(spawn(ROOT))
+    store.apply(spawn(A, ROOT, at=1.0))
+    store.apply(spawn(B, ROOT, at=1.0))
+    for tid in ("t1", "t2"):
+        store.apply(TaskDeclared(Task(id=tid, title=tid), node_id=ROOT))
+        store.apply(TaskClaimRequested(A, request_id=f"k-{tid}", task_id=tid))
+    store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A)))
+    store.apply(ConcernPosted(ROOT, concern("c2", ROOT, A)))
+    store.apply(DecisionRaised(B, decision("d-1", B)))
+    store.apply(done(A))
+    store.apply(done(B))
+
+    view = folded_of(store)
+    assert view.kept_line(A) == "kept: holds tasks t1, t2; 2 messages waiting"
+    assert view.kept_line(B) == "kept: decision open"
+
+    store.apply(DecisionAnswered("d-1", "yes"))
+    assert folded_of(store).kept_line(B) == "kept: an answer it has not read"
+
+
+def test_what_the_operator_owes_a_kept_card_is_named_by_its_kind() -> None:
+    """
+    An approval parked on an ended node and an unacknowledged failure, each said
+    as itself rather than as "waiting on you".
+    """
+    store = ended_pair()
+    store.apply(
+        ApprovalRequested(
+            A,
+            PendingApproval(
+                id="p1",
+                node=A,
+                tool_name="Write",
+                tool_use_id="tu",
+                raw_args={},
+                summary="Write x",
+                requested_at=6.0,
+            ),
+        )
+    )
+    store.apply(spawn(B, ROOT, at=1.0))
+    store.apply(AgentFinished(B, AgentState.FAILED, ended_at=5.0, error="boom"))
+
+    view = folded_of(store)
+    assert view.kept_line(A) == "kept: approval waiting"
+    assert view.kept_line(B) == "kept: ended FAILED, not acknowledged"
+
+
+def test_every_kind_the_operator_can_owe_has_words_on_a_kept_card() -> None:
+    from pptmstr.model import ObligationKind
+    from pptmstr.ui import fleet_view
+
+    assert set(fleet_view._OWED) == set(ObligationKind)
+    assert all(words and words != "waiting on you" for words in fleet_view._OWED.values())
+
+
+def test_a_result_it_has_not_read_is_said_on_its_card() -> None:
+    store = ended_pair()
+    store.apply(
+        CommandsRestored(session_id=ROOT[0], commands=(ended_command(Exited(0), asker=A),)),
+        now=10.0,
+    )
+
+    assert folded_of(store).kept == ((A, "kept: a command result it has not read"),)
+
+
+def test_no_kept_line_for_a_live_node_a_parent_of_a_kept_one_or_with_the_setting_off() -> None:
+    store = nested()
+    store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A1)))
+    store.apply(ConcernPosted(ROOT, concern("c2", ROOT, B)))
+    store.apply(AgentResumed(B, at=9.0))
+    assert not store.snapshot().nodes[B].state.is_terminal
+
+    view = folded_of(store)
+    assert set(view.drawn) == {A, A1, B}
+    assert view.kept == ((A1, "kept: 1 message waiting"),)
+    assert fold(store.snapshot(), ROOT, None, False).kept == ()
 
 
 # -- purity -----------------------------------------------------------------------
@@ -591,6 +726,9 @@ def test_no_generated_fold_breaks_a_clause_and_none_draws_without_a_reason() -> 
                 reasons.add(own)
             if snap.nodes[node].state.is_terminal:
                 seen_drawn_ended += 1
+                said = view.kept_line(node)
+                assert (said is not None) is (own not in (None, "not ended")), (node, said)
+        assert {nid for nid, _ in view.kept} <= set(view.drawn)
         seen_folded += len(view.folded)
 
         assert fold(snap, ROOT, None, True) == view, "the cursor changed what is hidden"
@@ -609,3 +747,97 @@ def test_no_generated_fold_breaks_a_clause_and_none_draws_without_a_reason() -> 
 
 def nodes_in_order(snap: Snapshot) -> list[NodeId]:
     return [n for n in snap.order if n != ROOT]
+
+
+# -- the connector marker (connectors-report-their-health R5) ------------------------
+
+
+def _health_store() -> Store:
+    store = Store()
+    for intent in (spawn(ROOT), spawn(A, ROOT)):
+        store.apply(intent, now=1.0)
+    return store
+
+
+def _polled(store: Store, *readings: ConnectorReading, at: float = 10.0) -> None:
+    store.apply(ConnectorsPolled(ROOT, readings, at), now=at)
+
+
+def test_a_session_with_no_connectors_carries_no_marker() -> None:
+    snap = _health_store().snapshot()
+    assert connector_marker(snap.nodes[ROOT]) is None
+
+
+def test_a_connected_connector_or_one_never_read_is_not_down() -> None:
+    store = _health_store()
+    _polled(store, ConnectorReading("slack", "connected", None, 10.0))
+    store.apply(ConnectorCallEnded(ROOT, ConnectorCall("slack", True, None, 11.0)), now=11.0)
+    # Called once, never read: no reading says it is down, and its call was fine.
+    store.apply(ConnectorCallEnded(ROOT, ConnectorCall("jira", True, None, 12.0)), now=12.0)
+    assert connector_marker(store.snapshot().nodes[ROOT]) is None
+
+
+@pytest.mark.parametrize(
+    ("connection", "call_ok"),
+    [("failed", True), ("needs-auth", None), (None, None), ("connected", False)],
+)
+def test_either_signal_failing_marks_the_session(
+    connection: str | None, call_ok: bool | None
+) -> None:
+    """
+    A reading that is not connected -- an unknown one included -- or a last call
+    that failed while the connection reads connected: the upstream outage O1 leaves
+    open.
+    """
+    store = _health_store()
+    _polled(store, ConnectorReading("slack", connection, None, 10.0))
+    if call_ok is not None:
+        store.apply(ConnectorCallEnded(ROOT, ConnectorCall("slack", call_ok, "x", 11.0)), now=11.0)
+    snap = store.snapshot()
+    assert connector_marker(snap.nodes[ROOT]) == "slack down"
+    # Marked on the session's card, not its sub-agents'.
+    assert connector_marker(snap.nodes[A]) is None
+
+
+def test_two_down_are_counted() -> None:
+    store = _health_store()
+    _polled(
+        store,
+        ConnectorReading("slack", "failed", None, 10.0),
+        ConnectorReading("jira", None, "timeout", 10.0),
+        ConnectorReading("linear", "connected", None, 10.0),
+    )
+    assert connector_marker(store.snapshot().nodes[ROOT]) == "2 connectors down"
+
+
+# -- a command's read-state ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "unread", "kept"),
+    [
+        # An older build kept no read-state: no record says it was never read.
+        ({"delivery_kept": False}, None, False),
+        # Records that keep reads, and no stamp: never read.
+        ({}, True, True),
+        # Read.
+        ({"first_delivered_at": 250.0}, False, False),
+    ],
+    ids=["older-build", "unread", "read"],
+)
+def test_a_command_keeps_its_askers_card_only_when_its_records_show_it_unread(
+    fields: dict[str, object], unread: bool | None, kept: bool
+) -> None:
+    """
+    The property: a card stays up for a command only when ``Command.unread`` is
+    True. One recorded by an older build (``unread is None``) would otherwise keep
+    its asker's card up for good, since nothing can ever mark it read.
+    """
+    store = ended_pair()
+    cmd = ended_command(Exited(0), asker=A, **fields)
+    assert cmd.unread is unread
+    store.apply(CommandsRestored(session_id=ROOT[0], commands=(cmd,)), now=10.0)
+    assert cmd.id in store.snapshot().commands
+    folded = folded_of(store)
+    assert (A in folded.drawn) is kept
+    assert (A in folded.folded) is not kept

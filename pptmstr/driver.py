@@ -17,13 +17,16 @@ nothing else, which is I8 satisfied structurally rather than by convention.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, assert_never, cast
 
 from claude_agent_sdk import (
     AgentDefinition,
@@ -56,15 +59,27 @@ from claude_agent_sdk.types import SystemPromptCustom, SystemPromptPreset
 
 from . import commandbus, ids, plugins
 from .bridge import Bridge
-from .bus import CALLED_AT_KEY, EDITED_KEY, FROM_KEY, SERVER_NAME, build_server, offered_tools
+from .bus import (
+    CALLED_AT_KEY,
+    EDITED_KEY,
+    FROM_KEY,
+    NOT_WIRED,
+    SERVER_NAME,
+    LinkLog,
+    _NotWired,
+    build_server,
+    offered_tools,
+)
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
 from .figures import fences
 from .gate.classify import classify
 from .gate.diff import render_texts
-from .gate.park import diff_texts, summarize
+from .gate.park import contract_sizes, diff_texts, summarize
 from .gate.policy import Disposition, Policy, inherits_to_subagents, requires_containment
-from .gate.reach import records_read, records_written
+from .gate.reach import channels_read, channels_written, records_read, records_written
 from .gate.rows import is_edit
+from .gate.sandbox import is_contained
+from .grant import Grant
 from .intents import (
     AgentFinished,
     AgentResumed,
@@ -72,14 +87,20 @@ from .intents import (
     ApprovalRequested,
     ApprovalResolved,
     CompactionObserved,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    EffortApplied,
     Intent,
+    ModelReported,
     StateChanged,
     SubagentDelivered,
     SubagentProgress,
     TopicChanged,
     UsageAccrued,
 )
+from .launchrequest import ASKED_KEY, REQUEST_KEY, SEEN_AT_KEY, Outcome, Planned, Request
+from .launchrequest import QUALIFIED as SESSION_REQUEST
 from .log import LOG
 from .model import (
     AWAITING_TOPIC,
@@ -89,17 +110,31 @@ from .model import (
     SUPERVISING_TOPIC,
     WRITING_TOOLS,
     AgentState,
+    ConnectorCall,
+    ConnectorReading,
     ContextSnapshot,
+    Effort,
     NodeId,
     PendingApproval,
+    RequestHeld,
+    RequestResolution,
     UsageRollup,
     written_path,
 )
+from .model_catalog import DEFAULT_MODEL
 from .naming import ROOT_NAMES, address_for
+from .replies import _one_line
 from .settings import McpConnector
-from .templates import SOLO, WorkTemplate, lead_briefing, worker_prompt
+from .templates import (
+    SANDBOX_WORKTREE_WRITES,
+    SOLO,
+    WorkTemplate,
+    lead_briefing,
+    worker_prompt,
+)
 from .transcript import SegmentKind, Transcript
 from .tree import lies_inside_checkout, source_tree_of
+from .waketext import PPTMSTR_SAYS
 
 # Hours, not minutes. HookMatcher.timeout defaults to 60s and the CLI enforces it
 # with a per-hook abort, which would kill any review that took longer than a coffee
@@ -110,6 +145,15 @@ APPROVAL_TIMEOUT_S = 6 * 60 * 60
 # Slow on purpose: get_context_usage is a control request, not a push, and the
 # number it returns moves on the scale of turns rather than frames.
 CONTEXT_POLL_S = 20.0
+
+# How often a session with admitted connectors reads their status
+# (planning/2026-11-20-connectors-report-their-health.md, R3). On its own task, so a
+# session waiting on the operator is still read: a connector goes down on its own
+# clock. Sixty seconds, not twenty: an outage that lasts hours is not missed at a
+# minute, and each read is a round trip that may reach the claude.ai proxy.
+CONNECTOR_POLL_S = 60.0
+# How much of a connector's error a reading or a call outcome keeps: one line.
+_CONNECTOR_ERROR_CHARS = 300
 
 # The longest single line of the CLI's output the transport will take, passed as
 # ``ClaudeAgentOptions.max_buffer_size``. One line is one message, and a line over
@@ -156,6 +200,20 @@ MAX_STREAM_FRAME = 64 * 1024 * 1024
 # spawning host set is the CLI's to decide, and is measured by
 # ``scripts/probe_cli_git_status.py``'s ``g-pptmstr-vs-settings-env`` arm.
 GIT_STATUS_OFF = {"CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1"}
+
+# Claude Code's auto memory off, for a session launched with nobody to review it
+# (``AgentSession._env``). The operator's decision, 2026-11-25: an unattended session
+# does not write memory, because what it writes there is loaded into every later
+# session of the repository and nobody reads it first
+# (planning/2026-11-25-an-unattended-session-has-memory-it-can-write.md, option c).
+# The name is from https://code.claude.com/docs/en/memory ("Enable or disable auto
+# memory"), read 2026-11-25; its effect on an SDK session's prompt is unmeasured.
+#
+# The environment and not ``autoMemoryEnabled`` through ``--settings``, for
+# ``GIT_STATUS_OFF``'s reasons and one more: ``AgentSession.contained`` reads any
+# non-blank settings string as a sandbox, so a key there would report containment
+# an uncontained launch does not have.
+AUTO_MEMORY_OFF = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
 # How often the post-result read loop wakes to re-examine its sub-agents. A poll
 # interval and nothing else: a tick that finds every sub-agent still alive costs one
@@ -304,18 +362,161 @@ class SessionIdentityError(RuntimeError):
     """
 
 
+@dataclass(frozen=True, slots=True)
+class LastRan:
+    """
+    The gate and the containment a session's previous run was under, as its file
+    recorded them (``sessionfile.SessionFile.policy``, ``.contained`` and
+    ``.cwd``), or, for a change made while it runs, as it was last told them.
+
+    Only a recorded rung makes one: a file that states no gate says nothing about
+    what changed, and a guess here would tell a session its permissions moved
+    when nobody knows that they did. ``region`` is the directory a contained
+    run's writes were bounded to (its cwd, ``AgentSession._write_region``), or
+    None where nothing said: then only whether it was contained is compared.
+    """
+
+    policy: Policy
+    contained: bool
+    region: str | None = None
+
+
+def _sandbox_now(contained: bool, region: str | None) -> str:
+    """
+    The containment in force, in the words a session is told. What a linked
+    worktree adds is the briefing's own sentence (``SANDBOX_WORKTREE_WRITES``),
+    so the notice and the briefing cannot disagree about it.
+    """
+    if contained:
+        where = "this session's directory" if region is None else f"`{_one_line(region)}`"
+        return (
+            f"Your Bash commands run inside a sandbox: a write outside {where} "
+            f"is denied. {SANDBOX_WORKTREE_WRITES} No network host is reachable but "
+            "the API this session runs on. `git add -A` fails under it on the sandbox's own "
+            "placeholder files, while `git add <path>` and `git commit` work. A step the "
+            "sandbox denies can be asked of the operator with `request_command`."
+        )
+    return (
+        "Your Bash commands do not run inside a sandbox. What bounds them is the gate "
+        "below, so a command your conversation shows the sandbox denying is not denied "
+        "by one now."
+    )
+
+
+def _gate_now(policy: Policy) -> str:
+    """
+    The rung in force, in the words a session is told: what runs without a
+    person and what does not, as ``gate.policy`` documents each rung.
+    """
+    match policy:
+        case Policy.STRICT:
+            return (
+                "Every tool call off the standing allowlist, every `Bash` command among "
+                "them, waits for the operator to approve it, and messages between agents "
+                "are read by the operator on the way past."
+            )
+        case Policy.PERMISSIVE:
+            return (
+                "A `Bash` command that only reads runs without approval. Any other "
+                "command, every write, spawn and message, and `WebFetch` and `WebSearch` "
+                "wait for the operator to approve them."
+            )
+        case Policy.AUTONOMOUS:
+            return (
+                "This session runs unattended: nothing waits for a person. Most calls "
+                "run without approval, and a call that would still need one is refused "
+                "rather than parked. Claude Code's auto memory is not yours to write "
+                "while it does, whatever your prompt says of it: keep a lesson in a "
+                "note inside this session's directory, or send it over a link this "
+                "session holds."
+            )
+    assert_never(policy)
+
+
+def mode_change_notice(
+    before: LastRan | None,
+    policy: Policy,
+    contained: bool,
+    region: str | None = None,
+    *,
+    live: bool = False,
+) -> str | None:
+    """
+    The message a session is sent when it runs under a gate or a containment
+    other than the one it last ran under or was last told of, or None when
+    nothing changed or nothing recorded what it was: at a resume
+    (planning/2026-10-07-a-session-can-continue-under-a-different-mode.md,
+    R5), and, with ``live``, when the operator moves a running session's gate
+    (``AgentSession.set_policy``).
+
+    The conversation a session carries shows what was allowed and denied under
+    the old arrangement, and it acts on that: it retries installs the sandbox
+    now denies, or believes nobody is reading. So the notice says which changed
+    and then both as they now stand, never only the one that moved -- the
+    session needs the whole of what is in force, not a diff to apply to a
+    history it may have compacted.
+
+    **Containment is compared as the notice states it**: whether there is a
+    sandbox, and where its writes are bounded (``region``) when both runs say.
+
+    Opens with ``waketext.PPTMSTR_SAYS``: in the CLI's transcript an operator
+    prompt and a message pptmstr wrote are both user entries told apart only by
+    their text, and this sentence is the text. It is sent by ``notify``, which
+    leaves the session's displayed state to what the session then does.
+    """
+    if before is None:
+        return None
+    moved: list[str] = []
+    if before.contained != contained or (
+        contained and before.region is not None and region is not None and before.region != region
+    ):
+        moved.append("containment")
+    if before.policy is not policy:
+        moved.append("gate")
+    if not moved:
+        return None
+    what = " and ".join(moved)
+    then = _arrangement(before.policy, before.contained, before.region)
+    now = _arrangement(policy, contained, region)
+    said = (
+        f"The operator moved this session's {what} while it runs ({then} until now; {now} "
+        "from now on). What your conversation so far shows being allowed or denied may "
+        "not be true any more."
+        if live
+        else f"This session was resumed under a different {what} from the one its last "
+        f"run was under ({then} then; {now} now). What your conversation so far shows "
+        "being allowed or denied was true then and may not be now."
+    )
+    return "\n".join(
+        [
+            PPTMSTR_SAYS,
+            f"- {said}",
+            f"- {_sandbox_now(contained, region)}",
+            f"- {_gate_now(policy)}",
+        ]
+    )
+
+
+def _arrangement(policy: Policy, contained: bool, region: str | None = None) -> str:
+    """A rung and its containment as one short phrase, for the notice's first line."""
+    if not contained:
+        return f"gate `{policy.value}`, not contained"
+    within = "" if region is None else f" to `{_one_line(region)}`"
+    return f"gate `{policy.value}`, contained{within}"
+
+
 class UncontainedAutonomy(RuntimeError):
     """
     The session would release every reviewed tool with no containment settings
     on its CLI process.
 
     **What the raise establishes is narrower than its name.** The guard,
-    ``AgentSession._unpaired``, refuses a rung that requires containment when no
-    non-empty ``--settings`` string reaches the CLI's argv. It does not read the
-    string, so its passing says that settings were sent and does not say that
-    they describe a sandbox, that the CLI accepted them, or that the sandbox
-    came up. The paragraphs below argue why the pair matters; "sandbox" in them
-    names what the settings are for, and the check itself is on their presence.
+    ``AgentSession._unpaired``, refuses a rung that requires containment unless
+    the ``--settings`` string on the CLI's argv enables a sandbox
+    (``gate.sandbox.is_contained``). Its passing says that settings asking for a
+    sandbox were sent, and does not say that the CLI accepted them or that the
+    sandbox came up. The paragraphs below argue why the pair matters; "sandbox" in
+    them names what the settings ask for, and the check itself is on that request.
 
     ``Policy.AUTONOMOUS`` and the containment settings are one arrangement and not
     two options. The policy releases the tools; the sandbox is what bounds what a
@@ -346,9 +547,9 @@ class UncontainedAutonomy(RuntimeError):
     later: the caller that asked for the rung would go on to draw it.
 
     Nothing a user can do reaches either raise today. ``ui/launcher`` sets both
-    fields from one checkbox, ``app._launch`` is the only place in the tree that
-    constructs an ``AgentSession``, and ``LaunchSpec.from_record`` carries neither
-    field, so a fork or relaunch drops both together; and the only live policy
+    fields from one checkbox, ``app._start_launch`` is the only place in the tree
+    that constructs an ``AgentSession``, and ``LaunchSpec.from_record`` carries
+    neither field, so a fork or relaunch drops both together; and the only live policy
     change any surface makes is ``revoke_policy``, which narrows. This guards the
     next call site rather than an existing one.
     """
@@ -359,8 +560,8 @@ class OwnCheckoutRefused(RuntimeError):
     A session at a rung that requires containment was about to start in pptmstr's
     own checkout, or in a directory that cannot be located at all.
 
-    The launcher and ``app._launch`` both ask this before a launch is handed to the
-    pool, and neither is the last point pptmstr controls: the pool can queue a
+    The launcher and ``app._start_launch`` both ask this before a launch is handed
+    to the pool, and neither is the last point pptmstr controls: the pool can queue a
     session at its cap, or hold it behind a run that is still ending, for as long
     as other sessions live, and a directory judged then is a string that may lead
     somewhere else by the time the slot frees. ``AgentSession.run`` is what every
@@ -652,6 +853,66 @@ def _escapes_write_region(tool_name: str, tool_input: Mapping[str, Any], region:
     return None
 
 
+def _names_memory(parts: Sequence[str]) -> bool:
+    """
+    Whether a path's components run through a Claude Code memory directory:
+    ``.claude/agent-memory*/`` (a sub-agent's ``project`` and ``local`` scopes, and
+    ``user`` under the home directory) or ``.claude/projects/<slug>/memory/`` (auto
+    memory). Matched anywhere in the path rather than only at the region's root, so
+    the answer does not depend on which ancestor the CLI counts as the project.
+    """
+    for i, part in enumerate(parts):
+        if part != ".claude":
+            continue
+        rest = parts[i + 1 :]
+        if rest and rest[0].startswith("agent-memory"):
+            return True
+        if len(rest) >= 3 and rest[0] == "projects" and rest[2] == "memory":
+            return True
+    return False
+
+
+def _writes_memory(tool_name: str, tool_input: Mapping[str, Any], region: str) -> str | None:
+    """
+    Why this write into a Claude Code memory directory may not run, or None when
+    it names none. Asked of an unattended session's auto-approved writes only,
+    after ``_escapes_write_region`` has passed them.
+
+    That check refuses auto memory under ``~/.claude/projects`` because it is
+    outside ``cwd``. It cannot refuse a sub-agent's ``project`` or ``local``
+    memory, which the CLI keeps at ``.claude/agent-memory/<name>/`` and
+    ``.claude/agent-memory-local/<name>/`` inside ``cwd``
+    (https://code.claude.com/docs/en/sub-agents, "Enable persistent memory"), nor
+    auto memory for a session whose ``cwd`` contains the home directory. And
+    ``AUTO_MEMORY_OFF`` reaches neither a session moved to ``AUTONOMOUS`` while it
+    runs nor a write the model makes by hand. So this refuses by name.
+
+    Both the spelling as joined to the region and the resolved target are
+    measured, and either naming a memory directory refuses: a symlink into one is
+    caught by the second, and a memory directory that is itself a symlink out to
+    somewhere else in the region by the first.
+    """
+    if tool_name not in WRITING_TOOLS:
+        return None
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        spelled = Path(region) / Path(raw).expanduser()
+    except (RuntimeError, ValueError):
+        spelled = Path(raw)
+    target = _located(raw, _located(region))
+    if not (_names_memory(spelled.parts) or (target is not None and _names_memory(target.parts))):
+        return None
+    return (
+        f"{tool_name} names {raw}, which is a Claude Code memory directory. This session "
+        f"runs unattended, and memory is not its to write: what is written there is "
+        f"loaded into later sessions with nobody reading it first. Keep a lesson in a "
+        f"note inside this session's directory, or send it over a link this session "
+        f"holds."
+    )
+
+
 # TaskCreate does not choose its own id: the call carries a subject, and the id the
 # CLI assigned appears only in the result text -- "Task #3 created successfully: ...".
 _TASK_CREATED = re.compile(r"[Tt]ask #(\d+)")
@@ -716,7 +977,9 @@ class Translator:
     # cumulative the delta is the increment, and if it is per-turn the previous
     # value has already been banked and reset to 0 does not subtract.
     _last_cost: float = 0.0
-    # Tool calls seen this turn, so a ToolResultBlock can name what it belongs to.
+    # Tool calls whose result has not arrived, so a ToolResultBlock can name what it
+    # belongs to. A result takes its id out (``_user``), so a repeat result for the
+    # same id is named by nothing, and the map holds only calls still in flight.
     _tool_names: dict[str, str] = field(default_factory=dict)
     # Nodes whose deltas have already written the current message's content. Added
     # by _stream, consumed and discarded by _assistant. Keyed by node because a
@@ -725,6 +988,9 @@ class Translator:
     # cleared only by a complete message for the *same* node, so a node whose
     # attribution changes between its deltas and its message keeps its mark.
     _streamed_nodes: set[NodeId] = field(default_factory=set)
+    # The model id each node's assistant messages were last reported under, so a
+    # ``ModelReported`` is emitted only when it changes, not once per message.
+    _models_reported: dict[NodeId, str] = field(default_factory=dict)
     # taskId -> subject, so a TaskUpdate carrying nothing but an id and a status can
     # still say which piece of work it is about. This is the agent's own statement of
     # what it is driving towards, which no amount of deriving from file paths reaches.
@@ -814,6 +1080,11 @@ class Translator:
 
         if msg.usage:
             out.append(UsageAccrued(node, _usage_from(msg.usage)))
+        # The model the CLI ran this message under, which an alias such as
+        # "opus" names only once the CLI resolves it.
+        if msg.model and self._models_reported.get(node) != msg.model:
+            self._models_reported[node] = msg.model
+            out.append(ModelReported(node, msg.model))
         out.append(
             StateChanged(
                 node,
@@ -896,7 +1167,7 @@ class Translator:
         for block in msg.content:
             if isinstance(block, ToolResultBlock):
                 self._bind_task_id(block)
-                name = self._tool_names.get(block.tool_use_id, "tool")
+                name = self._tool_names.pop(block.tool_use_id, "tool")
                 transcript.append_tool_result(
                     block.tool_use_id, name, block.content, is_error=bool(block.is_error)
                 )
@@ -1000,6 +1271,147 @@ class Translator:
         return []
 
 
+class Author(Enum):
+    """Who wrote a prompt handed to the CLI (``Outbox``)."""
+
+    OPERATOR = "operator"
+    PPTMSTR = "pptmstr"
+
+
+class Sent(Enum):
+    """
+    What became of an operator's prompt (``AgentSession.send``).
+
+    ``HANDED``: the client took it. ``HELD``: the outbox holds it behind a
+    notice of pptmstr's still in the CLI's queue (``Outbox``), and it goes when
+    that turn ends, or never if the run ends first. ``DROPPED``: there was no
+    client to hand it to.
+
+    **Not a truth value.** Read as one, ``HELD`` would pass for a prompt the
+    CLI has, which it may never get; so asking it raises.
+    """
+
+    HANDED = "handed"
+    HELD = "held"
+    DROPPED = "dropped"
+
+    def __bool__(self) -> bool:
+        raise TypeError("Sent is not a truth value: compare it with a member")
+
+
+@dataclass(frozen=True, slots=True)
+class _Held:
+    """
+    A prompt the outbox is holding: whose it is, what hands it over, the
+    operator's text, so a prompt that never went can say so in the log, and
+    whom to tell once it is handed over (``AgentSession.send``'s ``on_handed``).
+    """
+
+    author: Author
+    deliver: Callable[[], Awaitable[bool]]
+    text: str | None
+    on_handed: Callable[[], None] | None = None
+
+
+def _answers_a_prompt(result: ResultMessage) -> bool:
+    """
+    Whether ``result`` ends a turn a prompt of ours started. A turn the CLI
+    injects by itself (a background task's notification, a peer's message)
+    carries an ``origin`` naming it; a prompt handed through ``query`` carries
+    none, or ``human``.
+    """
+    origin = getattr(result, "origin", None)
+    return not isinstance(origin, Mapping) or origin.get("kind") in (None, "human")
+
+
+def _starts_a_turn(message: object) -> bool:
+    """
+    Whether ``message`` is the root's own turn under way: an assistant message,
+    a stream event or a tool result of the root's. System messages are left out,
+    since a sub-agent's task notices arrive as those between the root's turns.
+    """
+    return (
+        isinstance(message, (AssistantMessage, StreamEvent, UserMessage))
+        and message.parent_tool_use_id is None
+    )
+
+
+@dataclass
+class Outbox:
+    """
+    The one place a session's prompts leave for the CLI, and the rule they leave
+    by: **a prompt of one author is never handed over while a prompt of the
+    other's may still be waiting in the CLI's queue.**
+
+    The CLI takes every prompt waiting in its queue at once when it starts a turn,
+    and records them as one user entry (CLI 2.1.300, sb-4). An entry holding a
+    notice of pptmstr's and words of the operator's says one of them in the
+    other's name, and the metrics read the entry by how it opens. Prompts of one
+    author may still go together, as they always have.
+
+    What can be observed is what was handed over and the results that come back.
+    ``owed`` is how many results of ours are still to come: one for the batch the
+    first prompt at rest opened, and one more once a prompt is handed while that
+    turn is seen under way (``started``), since it waits in the queue for the next
+    turn (a prompt sent mid-turn runs as its own turn, measured on CLI 2.1.226).
+    A result the CLI's own injected turn produced counts for nothing. While
+    ``owed`` is not zero only ``author`` may hand over; anything else, and
+    anything behind something held, waits, and goes one at a time as the results
+    come in.
+
+    Where it can be wrong: a second prompt of the same author handed after the
+    CLI took the first but before any message of its turn came back is counted
+    as joining that turn when it is queued behind it. Then the next result is
+    read as the last owed while one is still to come.
+    """
+
+    author: Author | None = None
+    owed: int = 0
+    started: bool = False
+    held: deque[_Held] = field(default_factory=deque)
+
+    def admit(self, author: Author) -> bool:
+        """
+        Whether a prompt of ``author`` goes now; counted as gone when it does.
+        """
+        if self.held or (self.owed and self.author is not author):
+            return False
+        self._count(author)
+        return True
+
+    def hold(self, held: _Held) -> None:
+        self.held.append(held)
+
+    def observe(self, message: object) -> _Held | None:
+        """
+        Read one message off the stream: the prompt it lets go, if any, counted
+        as gone. The caller hands it over.
+        """
+        if isinstance(message, ResultMessage):
+            if not _answers_a_prompt(message):
+                return None
+            self.owed = max(self.owed - 1, 0)
+            self.started = False
+            if self.owed:
+                return None
+            self.author = None
+            if not self.held:
+                return None
+            going = self.held.popleft()
+            self._count(going.author)
+            return going
+        if self.owed and _starts_a_turn(message):
+            self.started = True
+        return None
+
+    def _count(self, author: Author) -> None:
+        if self.owed == 0:
+            self.owed, self.started = 1, False
+        elif self.owed == 1 and self.started:
+            self.owed = 2
+        self.author = author
+
+
 def _usage_from(usage: Mapping[str, Any]) -> UsageRollup:
     def count(key: str) -> int:
         value = usage.get(key)
@@ -1063,9 +1475,34 @@ class AgentSession:
         restored_addresses: Mapping[str, str | None] | None = None,
         message: str | None = None,
         task_is_label: bool = False,
+        last_ran: LastRan | None = None,
+        effort: Effort | None = None,
+        grants: Sequence[Grant] = (),
+        link_log: LinkLog | None | _NotWired = NOT_WIRED,
     ) -> None:
         self.bridge = bridge
         self.task = task
+        # The window's link log, which ``send_to_peer`` asks where a message is
+        # kept (``bus.link_log_of``): the channel writer, or None where the window
+        # records no link. The launcher passes the window's (``app._launch``);
+        # ``NOT_WIRED`` is for a session built without one, which a test does,
+        # and its reply then says nothing of where a message is kept.
+        self.link_log = link_log
+        # What a resumed session's own file says its previous run was gated and
+        # contained by, or None when nothing says (``mode_change_notice``). Read by
+        # ``run`` against the live values at the moment it connects.
+        self.last_ran = last_ran
+        # A gate the operator moves while the session runs is told to it
+        # (``_tell_policy``): the rung its prompt or its last notice described,
+        # once ``run`` has built the prompt, and the loop the tell is scheduled on
+        # from the UI thread (``set_policy``). ``_tell_asked`` coalesces moves that
+        # land before the tell runs into one notice of where the gate ends up.
+        self._policy_told: Policy | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._tell_asked = False
+        # Every prompt into the session -- the operator's, and pptmstr's notices
+        # and wakes -- leaves through here (``Outbox``).
+        self._outbox = Outbox()
         # ``task`` is the CLI's label for a conversation whose original task
         # nothing recorded (``LaunchSpec.task_is_label``). ``announce`` says so,
         # which is how the record keeps a title without it passing for a prompt.
@@ -1074,9 +1511,12 @@ class AgentSession:
         # (``LaunchSpec.message``). ``announce`` never reads it, so the record's
         # title stays the task.
         self.message = message
-        # Called once, by ``run``, when the opening text has been handed to a
-        # connected client: the first moment this run is known to have reached
-        # the CLI. Set by whoever constructs the session, before it is started.
+        # Called once, when the opening text has been handed to a connected
+        # client (``run`` passes it as the opening's ``on_handed``): at once,
+        # or, for an opening the outbox holds behind a resume notice's turn, when
+        # that turn ends; never for an opening still held when the run ends. The
+        # first moment this run is known to have been given its text. Set by
+        # whoever constructs the session, before it is started.
         self.on_started: Callable[[], None] | None = None
         # Whether ``announce`` has put this session in the tree. A pool holds a
         # session unannounced behind a run still ending under its id
@@ -1086,6 +1526,38 @@ class AgentSession:
         # Called by ``announce`` right behind the announce, on the same queue:
         # what a held session's launcher has to say once it is in the tree.
         self.on_announced: Callable[[], None] | None = None
+        # Called by the pool instead, when it drops this session held and
+        # unannounced (``SessionPool._retire``): ``on_announced`` never runs, and
+        # what the launcher queued for it is said not to have happened.
+        self.on_discarded: Callable[[], None] | None = None
+        # What starts a session this one asked for and the operator approved
+        # (``bus.request_session``), or None where nothing will: set by the
+        # shell that built this session (``app._launch``), which alone holds a
+        # pool to start one in. Awaited on this session's own loop, and answers
+        # once the pool has the new session or has refused it.
+        self.launch_requested: Callable[[Request], Awaitable[Outcome]] | None = None
+        # The worktree that launch makes, planned once by the same shell before
+        # the request is recorded, so ``request.json`` names the plan the launch
+        # is handed: given the request's id, this session's directory and the
+        # branch as released, the plan or why there is none (``bus.Team``,
+        # ``app._plan_requested``). Set and left None beside ``launch_requested``.
+        self.plan_requested: Callable[[str, str | None, str], Planned | str] | None = None
+        # Why this session may not request one at all, or None. Set by the same
+        # shell, in place of ``launch_requested``, on a session a request started
+        # (``LaunchSpec.from_request``): the gate refuses the call with it before
+        # it parks (``_no_launch_reason``), and the handler says it too.
+        self.request_refusal: str | None = None
+        # What resolves a ``request_session`` call as it parks -- the worktree it
+        # would make, or why none can be -- given the park's id, this session's
+        # directory, the call's arguments and the node that made it (a
+        # sub-agent's request is refused at release, so it is held here); None
+        # where no shell measures it, and then the row shows none. Set beside
+        # ``launch_requested`` by the same shell, which keeps what it read for
+        # the launch to plan from (``app._measure_request``).
+        self.measure_request: (
+            Callable[[str, str | None, Mapping[str, Any], NodeId], Awaitable[RequestResolution]]
+            | None
+        ) = None
         # The team shape, or None for a lone agent. Held rather than unpacked at
         # construction because resolve_role needs the role names for a role that has
         # not spawned yet -- "part of this team, not started" and "no such role" are
@@ -1104,13 +1576,28 @@ class AgentSession:
         # Whether the CLI has named an id and it matched. Only a resumed session acts
         # on this; a fresh one supplied its own id and is not re-litigating it here.
         self._identity_confirmed = False
+        # Whether an ``init`` frame has been read for the briefing floor. The CLI
+        # sends one before every turn, all from the same process, so the first
+        # answers the question for the session (``_note_briefing_floor``).
+        self._briefing_floor_read = False
+        # The root's last failure this run has not recovered from, as the
+        # AgentFinished that reported it. Set and cleared per message by
+        # ``_emit_taken``, whichever read loop the message came through, and
+        # re-asserted at the run's end (``run``).
+        self._failure: AgentFinished | None = None
         # Whether this session's transcript has been marked as ours, and the
         # background task doing it. The task handle is what stops a second one being
         # started and what lets `run` settle it before ending.
         self._tagged = False
         self._tag_task: asyncio.Task[None] | None = None
         self.transcript = Transcript()
-        self.model = model or "claude-sonnet-5"
+        # The catalog's default and not a literal of its own, so a launch that names no
+        # model gets the same one here as from the launcher and the command line.
+        self.model = model or DEFAULT_MODEL
+        # The session's reasoning effort (``LaunchSpec.effort``), or None for the
+        # model's own default: ``_options`` hands it to the SDK as given, and None
+        # puts no ``--effort`` on argv.
+        self.effort = effort
         self.cwd = cwd
         self.session_base = session_base
         # §8's containment configuration as the JSON string ``settings`` takes -- what
@@ -1120,6 +1607,10 @@ class AgentSession:
         # ``_options`` says why the typed field must stay unset. Read through the
         # ``containment`` property, which has no setter.
         self._containment = containment
+        # The grants the operator armed for this session at launch, empty for none.
+        # Read through the ``grants`` property, which has no setter, for
+        # ``containment``'s reason: the server is built with them once.
+        self._grants = tuple(grants)
         # The claude.ai connectors the operator admitted, from `Settings`. Held as the
         # persisted records rather than as the CLI's dicts because `_options` is the
         # only place the wire shape is needed and building it early would put a
@@ -1231,6 +1722,16 @@ class AgentSession:
         # is already reading (I7), rather than to a replacement the record does not
         # hold.
         self._subagent_transcripts: dict[str, Transcript] = {}
+        # node -> the effort level its calls last reported (``_note_effort``), so a
+        # level is emitted when it changes and not on every call.
+        self._effort_seen: dict[NodeId, str] = {}
+        # The tool_use_ids the gate did not allow -- denied, or refused by the
+        # operator -- so their error results are never counted as a connector
+        # failing (``_connector_outcomes``): "no" from a person is not an outage.
+        self._gate_refused: set[str] = set()
+        # The reads started outside the poll's own loop (``_read_connectors_soon``),
+        # held so they are not collected mid-flight and are cancelled with the poll.
+        self._connector_reads: set[asyncio.Task[None]] = set()
         # address -> agent_id, so the bus can route on a name the model can plausibly
         # write ("qa", "builder-2") instead of an opaque id it has no way to learn.
         # Driver-side rather than a store lookup because the answer is needed on the
@@ -1300,17 +1801,34 @@ class AgentSession:
     def contained(self) -> bool:
         """
         Whether this session's CLI process is started with containment: the
-        settings string has something in it besides whitespace.
+        settings string enables a sandbox (``gate.sandbox.is_contained``).
 
         The one reading of ``containment`` everything in this process takes:
         ``_unpaired`` refuses a rung by it, ``bus.build_server`` offers the
         command tools by it, and the briefings name those tools by it.
-        ``_unpaired`` says why a blank string counts as none, and what a string
-        that passes does not establish -- a sandbox that works is not shown by
-        this. It is a fact about the process and not about the rung, so it does
-        not change when ``set_policy`` narrows the session.
+        ``_unpaired`` says what a string that passes does not establish -- a
+        sandbox that works is not shown by this. It is a fact about the process
+        and not about the rung, so it does not change when ``set_policy`` narrows
+        the session.
         """
-        return bool((self.containment or "").strip())
+        return is_contained(self.containment)
+
+    @property
+    def grants(self) -> tuple[Grant, ...]:
+        """
+        The grants armed for this session when it was started or resumed, and
+        empty when none were.
+
+        One value read by every place that says whether ``run_granted`` exists:
+        ``bus.build_server`` registers it, ``_stamp`` stamps it, and the briefing
+        and each role's tool list name it, all from this. They have to agree, or
+        a tool is offered that its gate leaves unstamped and its handler raises
+        on. Each of them also requires ``contained``, so an uncontained session
+        handed grants still has no such tool. They are the grants app.py armed
+        in the store (``intents.GrantsArmed``); the store, not this, decides
+        whether a granted run starts.
+        """
+        return self._grants
 
     # -- the gate's policy -----------------------------------------------------
 
@@ -1352,10 +1870,11 @@ class AgentSession:
         under the top rung, narrowed, and widened back reaches it live. The
         settings it was started with are still on that process's argv, which is
         all this guard asks. What a move here
-        does not reach is what the agents were told: the system prompt and the
-        worker prompts read ``self.policy`` once, when ``run`` builds the options,
-        so they describe the rung the session started under whichever way it has
-        moved since.
+        does not reach is the prompts: the system prompt and the worker prompts
+        read ``self.policy`` once, when ``run`` builds the options, so they
+        describe the rung the session started under. The running session is
+        told of the move instead, by a notice of pptmstr's (``_tell_policy``),
+        once for moves that land together.
 
         The only writer, now that nothing narrows or widens on its own -- see the
         comment at ``self._policy``'s assignment in ``__init__`` for why the
@@ -1378,6 +1897,9 @@ class AgentSession:
                 f"session under {policy.value} has to be launched as one."
             )
         self._policy = policy
+        # The prompts describe the rung the session started under; a move is
+        # told to the running session in its own words (``_tell_policy``).
+        self._ask_to_tell()
 
     def revoke_policy(self) -> None:
         """
@@ -1605,6 +2127,22 @@ class AgentSession:
         role = self.template.role(agent_type)
         return (role.model if role else None) or self.model
 
+    def _effort_for_type(self, agent_type: str) -> Effort | None:
+        """
+        The reasoning effort a sub-agent of this type was asked to run at, for
+        its record: its role's own (``_team`` sends it), or, for a role that
+        names neither a model nor an effort, the session's, which such a role
+        runs at. None where nothing asked one -- an agent type outside the
+        template, which the CLI resolved from its own definitions -- and what
+        the model actually ran at is not this.
+        """
+        role = self.template.role(agent_type)
+        if role is None:
+            return None
+        if role.effort is not None:
+            return role.effort
+        return self.effort if role.model is None else None
+
     async def _subagent_start(
         self, hook_input: HookInput, _tool_use_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
@@ -1650,6 +2188,7 @@ class AgentSession:
                 model=self._model_for_type(agent_type),
                 started_at=time.monotonic(),
                 agent_type=agent_type,
+                effort=self._effort_for_type(agent_type),
                 topic="starting",
                 transcript=transcript,
             )
@@ -1741,11 +2280,14 @@ class AgentSession:
         this code and the root observation, and has not been observed.
         """
         data = cast(PreToolUseHookInput, hook_input)
+        self._note_effort(data)
         # agent_id is present only when the call comes from inside a sub-agent, and
         # it is the only reliable attribution when several run in parallel.
         agent_id = data.get("agent_id")
         if not agent_id:
-            return await self._gate_tool_use(data, tool_use_id, context)
+            root_decision = await self._gate_tool_use(data, tool_use_id, context)
+            self._note_refused(data, root_decision)
+            return root_decision
 
         # The id both halves of the bracket agree on: PostToolUse and PostToolUseFailure
         # report the tool_use_id their PreToolUse carried (measured). Without one there
@@ -1763,6 +2305,7 @@ class AgentSession:
         decision: HookJSONOutput | None = None
         try:
             decision = await self._gate_tool_use(data, tool_use_id, context)
+            self._note_refused(data, decision)
             return decision
         finally:
             # `decision` is None when the gate raised -- the timeout cancellation, or a
@@ -1797,6 +2340,7 @@ class AgentSession:
         open holds the agent's capacity slot for SUBAGENT_CALL_VETO_S.
         """
         data = cast(PostToolUseHookInput | PostToolUseFailureHookInput, hook_input)
+        self._note_effort(data)
         agent_id = data.get("agent_id")
         if not agent_id:
             return {}
@@ -1805,6 +2349,188 @@ class AgentSession:
             self._end_tool_call(agent_id, call_id)
         self._note_subagent_activity(agent_id)
         return {}
+
+    def _note_effort(self, hook_input: Mapping[str, Any]) -> None:
+        """
+        The effort level a call ran at, as its hook input reports it
+        (``BaseHookInput.effort.level``: after any downgrade for the model), emitted
+        as ``EffortApplied`` for the node that made the call when it differs from
+        what that node last reported.
+
+        **It decides nothing and cannot fail the hook.** It is read before the gate
+        and nothing it reads reaches the gate's decision. An input without
+        ``effort``, or with one that is not ``{"level": <text>}``, emits nothing:
+        no default is recorded, and an older CLI that does not send the field leaves
+        ``AgentRecord.effort_applied`` None.
+        """
+        effort = hook_input.get("effort")
+        level = effort.get("level") if isinstance(effort, Mapping) else None
+        if not isinstance(level, str) or not level:
+            return
+        agent_id = hook_input.get("agent_id")
+        node = self._node_for(agent_id if isinstance(agent_id, str) else None)
+        if self._effort_seen.get(node) == level:
+            return
+        self._effort_seen[node] = level
+        self.bridge.emit(EffortApplied(node, level))
+
+    def _note_refused(self, data: Mapping[str, Any], decision: HookJSONOutput | None) -> None:
+        """Remember a call the gate did not let run, by its tool_use_id."""
+        call = data.get("tool_use_id")
+        if isinstance(call, str) and call and not _is_allow(decision):
+            self._gate_refused.add(call)
+
+    # -- connector health (planning/2026-11-20-connectors-report-their-health.md) --
+
+    @property
+    def _connector_names(self) -> frozenset[str]:
+        return frozenset(c.name for c in self.connectors)
+
+    def _connector_of(self, tool_name: str | None) -> str | None:
+        """
+        The admitted connector a tool belongs to, by its ``mcp__<name>__`` prefix.
+
+        Matched against each admitted name rather than split at the first ``__``:
+        admission takes any string (``settings._connectors`` reads a hand-edited
+        ``admitted_connectors``), so a name may hold ``__`` itself. Where two
+        admitted names both prefix the tool -- ``a`` and ``a__b`` for
+        ``mcp__a__b__x`` -- the longer is taken; the tool name alone cannot tell
+        them apart, and the longer is the one whose own tool it would be if both
+        servers named their tools plainly.
+        """
+        if not tool_name or not tool_name.startswith("mcp__"):
+            return None
+        best: tuple[int, str] | None = None
+        for name in self._connector_names:
+            # The admitted name as written, or as the CLI may spell it in a tool
+            # name (anything outside [A-Za-z0-9_-] as "_"): which one it uses is
+            # unmeasured.
+            for spelled in {name, re.sub(r"[^A-Za-z0-9_-]", "_", name)}:
+                if tool_name.startswith(f"mcp__{spelled}__") and (
+                    best is None or len(spelled) > best[0]
+                ):
+                    best = (len(spelled), name)
+        return None if best is None else best[1]
+
+    @contextlib.asynccontextmanager
+    async def _connector_poll(self) -> AsyncIterator[None]:
+        """
+        A poll of the session's connectors on a task of its own for as long as the
+        client is open, cancelled before the client closes. **A session with no
+        connector starts nothing and sends no ``mcp_status``.** The message loop
+        never awaits the poll: the task sleeps and reads on its own (R3).
+        """
+        if not self.connectors:
+            yield
+            return
+        task = asyncio.create_task(self._poll_connectors())
+        try:
+            yield
+        finally:
+            for running in (task, *self._connector_reads):
+                running.cancel()
+            self._connector_reads.clear()
+
+    async def _poll_connectors(self) -> None:
+        """Read the connectors' status every ``CONNECTOR_POLL_S``, the first after one wait."""
+        while True:
+            await asyncio.sleep(CONNECTOR_POLL_S)
+            await self._read_connectors()
+
+    def _read_connectors_soon(self) -> None:
+        """One read now, off the message loop: after a connector call ends in error."""
+        if not self.connectors or self._client is None:
+            return
+        task = asyncio.create_task(self._read_connectors())
+        self._connector_reads.add(task)
+        task.add_done_callback(self._connector_reads.discard)
+
+    async def _read_connectors(self) -> None:
+        """
+        One ``get_mcp_status``, as a ``ConnectorsPolled``. A read that raises or times
+        out is said as a failure -- every connector unknown since now -- and never
+        left unsaid, so the last ``connected`` does not stand (R3).
+        """
+        client = self._client
+        if client is None or not self.connectors:
+            return
+        at = time.monotonic()
+        try:
+            status = await client.get_mcp_status()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.debug("connector", f"status read failed: {type(exc).__name__}: {exc}")
+            failure = _one_line(f"{type(exc).__name__}: {exc}")[:_CONNECTOR_ERROR_CHARS]
+            self.bridge.emit(ConnectorsPolled(self.node_id, (), at, failure=failure))
+            return
+        servers = cast(Mapping[str, Any], status).get("mcpServers")
+        self.bridge.emit(
+            ConnectorsPolled(
+                self.node_id, connector_readings(self._connector_names, servers, at), at
+            )
+        )
+
+    def _note_connectors_init(self, message: object) -> None:
+        """The ``init`` frame's ``mcp_servers``, as the first reading: free, status only."""
+        if not self.connectors:
+            return
+        if not (isinstance(message, SystemMessage) and message.subtype == "init"):
+            return
+        at = time.monotonic()
+        servers = message.data.get("mcp_servers")
+        self.bridge.emit(
+            ConnectorsPolled(
+                self.node_id, connector_readings(self._connector_names, servers, at), at
+            )
+        )
+
+    def _connector_outcomes(self, message: object, translator: Translator) -> None:
+        """
+        A ``ConnectorCallEnded`` for each connector tool result in ``message``, and a
+        read soon after one that ended in error. **A call the gate did not let run
+        -- refused by the operator, or denied -- is no connector's failure**, and is
+        not recorded (``_gate_refused``); its result is where its id leaves that
+        set, after it has been passed over.
+
+        **Counted at most once per call id.** One result per call is all that has
+        been measured, so a repeat is not trusted to be absent: any result takes
+        its id out of ``_gate_refused`` here, and the translator takes it out of
+        ``Translator._tool_names`` when it handles the same message, which ``run``
+        does after this. A second result for the id then names no tool, so it is
+        no connector's.
+        """
+        if not isinstance(message, UserMessage) or isinstance(message.content, str):
+            return
+        failed = False
+        for block in message.content:
+            if not isinstance(block, ToolResultBlock):
+                continue
+            refused = block.tool_use_id in self._gate_refused
+            # The refused call's own result -- an error reading "PreToolUse:<tool>
+            # hook error: ..." for a call the hook denied, measured on the root
+            # (conn-probe2) -- is checked against the set before the id leaves it,
+            # for a session with connectors or without. An id whose result never
+            # comes (a denied connector call, a sub-agent's: unmeasured) stays.
+            self._gate_refused.discard(block.tool_use_id)
+            if refused:
+                continue
+            if not self.connectors:
+                continue
+            connector = self._connector_of(translator._tool_names.get(block.tool_use_id))
+            if connector is None:
+                continue
+            ok = not bool(block.is_error)
+            error = None if ok else _result_error(block.content)
+            self.bridge.emit(
+                ConnectorCallEnded(
+                    translator._node_of(message),
+                    ConnectorCall(connector, ok, error, time.monotonic()),
+                )
+            )
+            failed = failed or not ok
+        if failed:
+            self._read_connectors_soon()
 
     def _end_tool_call(self, agent_id: str, key: str) -> None:
         """
@@ -1913,6 +2639,8 @@ class AgentSession:
             # exists to serve, which is a different decision from bounding the calls
             # no human sees.
             escape = _escapes_write_region(tool_name, tool_input, self._write_region())
+            if escape is None and self._unattended(agent_id):
+                escape = _writes_memory(tool_name, tool_input, self._write_region())
             if escape is not None:
                 return _deny(tool_name, escape)
             self._expect_spawn(spawn, tool_use_id, tool_input)
@@ -1921,7 +2649,14 @@ class AgentSession:
             # it is, and a handler that reached its body unstamped would raise.
             return _allow_with(self._stamp_bus_call(tool_name, tool_input, node))
         if disposition is Disposition.DENY:
-            return _deny(tool_name, f"{tool_name} is not permitted by policy")
+            # classify's DENY carries no reason, so the two arms that answer it are
+            # asked again for their words: an agent refused a link's log by path is
+            # told which peer tools reach it, rather than to try another spelling.
+            region = self._write_region()
+            closed = channels_read(tool_name, tool_input, cwd=region) or channels_written(
+                tool_name, tool_input, cwd=region
+            )
+            return _deny(tool_name, closed or f"{tool_name} is not permitted by policy")
         unreviewable = self._no_reviewer_reason(tool_name, agent_id)
         if unreviewable is not None:
             foreign = self._records_refusal(tool_name, tool_input, agent_id)
@@ -2069,6 +2804,12 @@ class AgentSession:
         here is one it does not recognise, and no deployment would have run it
         unreviewed.
         """
+        if tool_name == SESSION_REQUEST:
+            # A session that may not request at all, whatever its policy: no
+            # operator could approve its call, so it never parks.
+            if self.request_refusal is not None:
+                return self.request_refusal
+            return self._no_launch_reason(agent_id)
         if self._policy_for(agent_id) is Policy.AUTONOMOUS:
             return (
                 f"{tool_name} needs approval and this session is running unattended by "
@@ -2081,6 +2822,41 @@ class AgentSession:
             # timeout. A run with no operator must fail closed and say why.
             return f"{tool_name} needs approval and no operator is attached"
         return None
+
+    def _unattended(self, agent_id: str | None) -> bool:
+        """
+        Whether nobody reviews this node's calls now: the two cases
+        ``_no_reviewer_reason`` refuses an approval in, read at the call rather than
+        at launch, so a session moved to ``AUTONOMOUS`` while it runs is counted.
+        """
+        return self._policy_for(agent_id) is Policy.AUTONOMOUS or not self.interactive
+
+    def _no_launch_reason(self, agent_id: str | None) -> str | None:
+        """
+        ``_no_reviewer_reason`` for ``request_session``, in its own words.
+
+        That function's ``AUTONOMOUS`` sentence says the calls still needing
+        approval are the ones this build does not recognise, which is wrong for a
+        tool it knows and parks on purpose. A session is started only by the
+        operator, so under ``AUTONOMOUS`` and with nobody attached the request is
+        refused at once, and the requester is told to put what it would have
+        asked for in its result, where the operator will read it.
+        """
+        unattended = self._policy_for(agent_id) is Policy.AUTONOMOUS
+        if not unattended and self.interactive:
+            return None
+        why = (
+            "this session is running unattended by choice"
+            if unattended
+            else "no operator is attached to this run"
+        )
+        return (
+            f"request_session is refused: a new session is started only by the operator "
+            f"approving the request on its own row, and {why}, so nobody will. Retrying "
+            f"will not change that. Say in your result what session you would have asked "
+            f"for -- its branch, its task and why -- and the operator can start it from "
+            f"New Task."
+        )
 
     def _expect_spawn(self, spawn: bool, tool_use_id: str, tool_input: Mapping[str, Any]) -> None:
         """
@@ -2155,6 +2931,9 @@ class AgentSession:
         *,
         edited: bool = False,
         called_at: float | None = None,
+        seen_at: float | None = None,
+        request_id: str | None = None,
+        asked: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any] | None:
         """
         Attach the authenticated sender to a bus call, or None for anything else.
@@ -2173,10 +2952,19 @@ class AgentSession:
         the only participant that can know the operator rewrote the call, and a
         handler building a record from the rewritten arguments alone cannot tell
         them from what the sender wrote.
+
+        ``request_session`` is stamped with three more, for the same reason
+        (``launchrequest``): ``seen_at``, the instant of the operator's single
+        approve on the row, which only that release carries; ``request_id``, the
+        park's id, so the record and the row name one thing; and ``asked``, the
+        arguments as the agent wrote them before any edit. Each is written on
+        every stamped call of that tool over whatever the model put under the
+        key; an unseen release carries ``seen_at`` False.
         """
         # The names this session's own server offers: the command tools are on
-        # a contained session's and on no other (``bus.offered_tools``).
-        if tool_name not in offered_tools(self.contained):
+        # a contained session's and on no other, and run_granted only on one
+        # with grants armed (``bus.offered_tools``).
+        if tool_name not in offered_tools(self.contained, bool(self.grants)):
             return None
         stamped = dict(tool_input)
         # A list, not the NodeId tuple: this crosses to the CLI as JSON and comes
@@ -2186,9 +2974,27 @@ class AgentSession:
         # a copy of the model's own arguments, so writing this only when it is True
         # would let a sender that put `_edited` in its input keep it -- and claim
         # the operator had vetted a message the operator never saw. Overwriting
-        # unconditionally is the same rule FROM_KEY follows, and it also makes it
-        # moot whether the CLI forwards an out-of-schema argument, which is
-        # unmeasured.
+        # unconditionally is the same rule FROM_KEY follows, and it makes it moot
+        # whether the CLI forwards an out-of-schema key the *model* wrote, which
+        # is unmeasured.
+        #
+        # Every stamp here also rests on the other direction: an out-of-schema
+        # key the *gate* adds through updatedInput reaching the handler. Measured:
+        # scripts/verify_message_bus.py, CLI 2.1.226 and SDK 0.2.134 on 2026-08-12
+        # (planning/archive/2026-08-12-a-message-has-no-sender-until-the-gate-
+        # gives-it-one.md), had a flat string key, `_stamped_by`, arrive at a bare
+        # SDK MCP handler for root and sub-agent calls alike; and
+        # scripts/verify_bus_live.py saw a concern's sender resolve from FROM_KEY,
+        # a two-item list, through this gate and the bus server (same record, no
+        # CLI version given). scripts/probe_request_stamps.py, run by the
+        # operator as cmd-20261125T020554Z-4f5168a1a915 on 2026-11-25 (CLI
+        # 2.1.251, SDK 0.2.167, haiku, STRICT; planning/2026-11-24-a-lead-
+        # proposes-a-session.md, Probe commands), had a bool (EDITED_KEY, False
+        # and True), a float (SEEN_AT_KEY), CALLED_AT_KEY, a nested object
+        # (ASKED_KEY) and an edit-added array of objects (`links`) all reach a
+        # request_session handler on every call. Not measured: whether the CLI
+        # drops a null-valued key, which is why an unseen release is stamped
+        # False rather than None.
         stamped[EDITED_KEY] = bool(edited)
         # When the call reached this gate, on the monotonic clock: the park's
         # ``requested_at`` for a parked call, which is before the operator
@@ -2196,6 +3002,15 @@ class AgentSession:
         # reason. The store binds a call that names a channel to a link that was
         # live by then (``bus.CALLED_AT_KEY``).
         stamped[CALLED_AT_KEY] = time.monotonic() if called_at is None else called_at
+        if tool_name == SESSION_REQUEST:
+            # False, not None, when nothing was seen: a value the handler refuses
+            # (it rejects a bool) that survives a CLI which drops null-valued keys
+            # from updatedInput before merging it over the model's own arguments,
+            # where a None would let a model-written seen instant through.
+            stamped[SEEN_AT_KEY] = False if seen_at is None else seen_at
+            stamped[REQUEST_KEY] = request_id
+            source = tool_input if asked is None else asked
+            stamped[ASKED_KEY] = {k: v for k, v in source.items() if not k.startswith("_")}
         return stamped
 
     async def _park(
@@ -2215,14 +3030,31 @@ class AgentSession:
         learns that something is pending.
         """
         texts = diff_texts(tool_name, tool_input)
+        # Measured once and held on the record, so the store's re-compose of the
+        # row (``store.approvals._peer_row``) says the sizes this row does.
+        measured = contract_sizes(tool_name, tool_input, cwd=self._write_region())
+        pending_id = ids.pending(self.session_id, tool_use_id)
+        # A request for a session is resolved before its row exists, so the row
+        # never shows it unresolved and a hold is in place from the first frame.
+        resolved: RequestResolution | None = None
+        if tool_name == SESSION_REQUEST and self.measure_request is not None:
+            try:
+                resolved = await self.measure_request(pending_id, self.cwd, dict(tool_input), node)
+            except Exception as exc:  # noqa: BLE001 - a hold, so the row still parks
+                LOG.error("gate", f"a session request could not be resolved: {exc!r}")
+                resolved = RequestHeld(f"the request could not be resolved: {exc}")
         pending = PendingApproval(
-            id=ids.pending(self.session_id, tool_use_id),
+            id=pending_id,
             node=node,
             tool_name=tool_name,
             tool_use_id=tool_use_id,
             raw_args=dict(tool_input),
             summary=summarize(
-                tool_name, tool_input, session_id=self.session_id, cwd=self._write_region()
+                tool_name,
+                tool_input,
+                session_id=self.session_id,
+                cwd=self._write_region(),
+                measured=measured,
             ),
             # Monotonic, like every other instant a wait is measured from -- see
             # PendingApproval.requested_at for why an epoch reading here renders the
@@ -2230,6 +3062,8 @@ class AgentSession:
             requested_at=time.monotonic(),
             diff=render_texts(tool_name, texts),
             texts=texts,
+            measured=measured,
+            resolved=resolved,
         )
         future = self.bridge.park(pending.id)
         self.bridge.emit(ApprovalRequested(node, pending))
@@ -2281,6 +3115,7 @@ class AgentSession:
                 reason=decision.reason,
                 edited_args=decision.edited_args,
                 from_operator=decision.from_operator,
+                seen_at=decision.seen_at,
             )
         )
         if decision.approved:
@@ -2306,7 +3141,14 @@ class AgentSession:
             edited = decision.edited_args is not None and is_edit(decision.edited_args, tool_input)
             return _allow_with(
                 self._stamp_bus_call(
-                    tool_name, approved_args, node, edited=edited, called_at=parked_at
+                    tool_name,
+                    approved_args,
+                    node,
+                    edited=edited,
+                    called_at=parked_at,
+                    seen_at=decision.seen_at,
+                    request_id=pending.id,
+                    asked=tool_input,
                 )
                 or decision.edited_args
             )
@@ -2360,14 +3202,14 @@ class AgentSession:
         drawn_by = {can: fences.session_prompt(skill=can) for can in (True, False)}
         team: dict[str, AgentDefinition] = {}
         for role in self.template.roles:
-            tools = role.tool_list(self.contained)
+            tools = role.tool_list(self.contained, bool(self.grants))
             drawn = drawn_by[tools is None or "Skill" in tools]
             team[role.name] = AgentDefinition(
                 description=role.description,
                 prompt="\n\n".join(
                     text
                     for text in (
-                        worker_prompt(role, self.brief, self.policy, self.contained),
+                        worker_prompt(role, self.brief, self.policy, self.contained, self.grants),
                         drawn,
                     )
                     if text
@@ -2378,6 +3220,10 @@ class AgentSession:
                 # the SDK's default, or the launcher's model choice would silently
                 # apply to the lead alone.
                 model=role.model or "inherit",
+                # None is left off the wire (the SDK drops None fields), so a role
+                # with no effort runs at the session's level and its definition is
+                # what it was before roles had one (``templates.Role``).
+                effort=role.effort,
             )
         return team
 
@@ -2433,7 +3279,19 @@ class AgentSession:
         append = "\n\n".join(
             text
             for text in (
-                lead_briefing(self.template, self.policy, self.contained),
+                # ``request_refusal`` is set by ``app._start_launch`` exactly when
+                # ``LaunchSpec.from_request`` is, before ``run`` builds the options:
+                # it is this session's one record of having come from a request.
+                lead_briefing(
+                    self.template,
+                    self.policy,
+                    self.contained,
+                    self.grants,
+                    from_request=self.request_refusal is not None,
+                    # The attribute the at-cap refusal reads, so the number the
+                    # lead is told is the number it is held to.
+                    subagent_cap=self.subagent_cap,
+                ),
                 fences.session_prompt(),
             )
             if text
@@ -2490,12 +3348,34 @@ class AgentSession:
         Keyed by the operator's own name for the server, which is what the CLI
         prefixes its tools with and therefore what the operator sees on a parked call.
         """
-        servers: dict[str, Any] = {SERVER_NAME: build_server(self, commandbus.TOOLS)}
+        servers: dict[str, Any] = {SERVER_NAME: build_server(self, commandbus.TOOLS, self.grants)}
         for connector in self.connectors:
             servers[connector.name] = cast(
                 Any, {"type": "claudeai-proxy", "url": connector.url, "id": connector.id}
             )
         return servers
+
+    def _env(self) -> dict[str, str]:
+        """
+        What ``options.env`` adds to the CLI's environment: ``GIT_STATUS_OFF``
+        always, and ``AUTO_MEMORY_OFF`` when nobody reviews this session -- under
+        ``AUTONOMOUS``, or with no operator attached -- the two cases
+        ``_no_reviewer_reason`` refuses an approval in. A fresh dict, so the
+        transport's options cannot reach the module's values.
+
+        Read once, when ``run`` builds the options, as the prompts are. A session
+        moved to ``AUTONOMOUS`` while it runs keeps the environment it was started
+        with, auto memory on: its prompt goes on naming the memory directory, the
+        notice of the move (``_gate_now``) says memory is not its to write, and
+        ``_escapes_write_region`` refuses the write as for any target outside
+        ``cwd``, and ``_writes_memory`` one into a memory directory inside it. A
+        session moved down from ``AUTONOMOUS`` keeps memory off, which
+        costs it context and widens nothing.
+        """
+        env = dict(GIT_STATUS_OFF)
+        if self.policy is Policy.AUTONOMOUS or not self.interactive:
+            env.update(AUTO_MEMORY_OFF)
+        return env
 
     def _options(self) -> ClaudeAgentOptions:
         # Exactly one of the two id arguments, never both, and `fork_session` left
@@ -2517,6 +3397,7 @@ class AgentSession:
         # production does not take, and so a path nothing here should be shaped by.
         return ClaudeAgentOptions(
             model=self.model,
+            effort=self.effort,
             cwd=self.cwd,
             resume=self.resume,
             session_id=None if self.resume is not None else self.session_id,
@@ -2535,10 +3416,9 @@ class AgentSession:
             # `if settings_value:` -- and `_unpaired` reads it as none, along with
             # the blank string the transport does pass through.
             settings=self.containment,
-            # On every launch -- new, resumed, forked, contained or not -- and with
-            # nothing else in it (GIT_STATUS_OFF says why this channel). A copy, so
-            # the transport's options cannot reach the module's value.
-            env=dict(GIT_STATUS_OFF),
+            # GIT_STATUS_OFF on every launch -- new, resumed, forked, contained or
+            # not -- and AUTO_MEMORY_OFF on an unattended one (``_env``).
+            env=self._env(),
             #
             # `sandbox` is deliberately absent, and not merely because None is its
             # default. `_build_settings_value` ASSIGNS rather than merges --
@@ -2645,8 +3525,10 @@ class AgentSession:
                 # they inherit in the store, which is the rule ``_policy_for``
                 # already implements on the gate's side.
                 policy=self.policy,
+                contained=self.contained,
                 transcript=self.transcript,
                 task_is_label=self.task_is_label,
+                effort=self.effort,
             )
         )
         self.announced = True
@@ -2704,18 +3586,24 @@ class AgentSession:
 
         Read from the ``init`` frame rather than from ``claude --version``: the
         frame is the process that is actually running reporting on itself, it costs
-        no subprocess, and it arrives once per connection. It arrives after the
+        no subprocess, and it arrives ahead of the first turn. It arrives after the
         prompt was built, which is all a notice needs -- nothing here could have
         refused the launch, and a resume whose briefing did not apply is still the
         conversation the operator asked to continue.
 
+        Once per session and not once per frame: the CLI sends an ``init`` frame
+        before every turn (notes/2026-10-16-does-the-cli-start-turns-unprompted.md),
+        each from the same process and so reporting the same version, and a
+        notice repeated every turn says nothing the first did not.
+
         Written to the transcript directly, as ``_stderr_line`` does and for the
         same reason: this is where the operator is looking.
         """
-        if self.resume is None:
+        if self.resume is None or self._briefing_floor_read:
             return
         if not (isinstance(message, SystemMessage) and message.subtype == "init"):
             return
+        self._briefing_floor_read = True
         notice = resume_briefing_notice(message.data.get("claude_code_version"))
         if notice is None:
             return
@@ -2781,35 +3669,23 @@ class AgentSession:
         """
         Whether this session under ``policy`` would be the half-arrangement
         ``UncontainedAutonomy`` names: a rung that requires containment, and no
-        settings string for the process to be started with.
+        sandbox in the settings the process is to be started with.
 
         One predicate for both moments the pair is checked -- ``run``, through
         ``_uncontained_autonomy``, and ``set_policy`` -- so the launch path and the
         live path cannot come to disagree about what they refuse.
 
-        **What is enforced is that a settings string with something in it reaches
-        argv, and nothing more than that.** ``None`` and the empty string are
-        absent the way the transport measures it: ``--settings`` is appended under
-        ``if settings_value:``, so either leaves the flag off argv and is the same
-        uncontained process. A string of only whitespace is absent here and is
-        *not* absent there -- it is truthy, so the flag goes out with a value that
-        names no settings -- which is why this strips rather than borrowing the
-        transport's test. What the CLI makes of ``--settings " "`` is not
-        measured; refusing the rung does not depend on the answer. Any other
-        string reaches the CLI as the flag's value and counts as present here.
-
-        Only ``app._launch`` supplies the value and it supplies
-        ``gate.sandbox.containment_settings()`` or ``None``, so neither blank reaches
-        this from the application: the edge is the guard's own, not a route in.
-
-        So this does not establish a working sandbox, or a sandbox at all. The
-        string is not parsed: ``"{}"`` passes, as would a string that is not JSON
-        or one whose JSON names no sandbox key. That the string is the one
-        ``gate.sandbox.containment_settings`` builds is a property of the single call
-        site that supplies it, ``app._launch``, and not of this check.
+        **What is enforced is that the settings string reaching argv asks for a
+        sandbox, and nothing more than that.** ``gate.sandbox.is_contained`` reads
+        it: the JSON must parse and set ``sandbox.enabled`` to true. ``None``, a
+        blank string, a string that is not JSON, and settings that carry other keys
+        but no sandbox all count as none. The settings string is not only for
+        containment, so being present is not enough. Whether the string's other
+        sandbox keys are §8's is not checked here: that is a property of the call
+        site that builds it, ``gate.sandbox.containment_settings``.
 
         Whether the CLI honours the keys inside it is a different question again,
-        asked at a different layer: ``app._launch`` refuses a contained launch
+        asked at a different layer: ``app._start_launch`` refuses a contained launch
         whose CLI version cannot be confirmed to support them, and §8a.2's failure
         mode -- a CLI that warns on stderr and runs unsandboxed anyway -- is not
         visible from here at all.
@@ -2893,10 +3769,9 @@ class AgentSession:
         """
         self.announce()
         translator = Translator(self.node_id, self.transcript)
-        # The last failure this session reported and has not recovered from. Held
-        # across the whole body, not just the loop, because the cancellation arm has
-        # to know about it too.
-        failure: AgentFinished | None = None
+        # Held across the whole body, not just the loop, because the cancellation
+        # arm has to know about it too.
+        self._failure = None
 
         try:
             # Ahead of the client, so a refused session never spawns a CLI, and
@@ -2914,10 +3789,39 @@ class AgentSession:
             moved = self._own_checkout_refusal()
             if moved is not None:
                 raise OwnCheckoutRefused(moved)
-            async with ClaudeSDKClient(options=self._options()) as client:
+            self._loop = asyncio.get_running_loop()
+            # The rung the prompt ``_options`` builds describes; a move after this
+            # is told (``_tell_policy``).
+            self._policy_told = self.policy
+            async with ClaudeSDKClient(options=self._options()) as client, self._connector_poll():
                 self._client = client
-                await self.send(self.task if self.message is None else self.message)
-                self._say_started()
+                # Ahead of the opening text, so the first thing the resumed
+                # conversation reads is that its permissions are not the ones its
+                # history shows. Built here and not at construction: the rung can
+                # be moved between the launch and the connect, and the notice is
+                # about what this run is under.
+                notice = mode_change_notice(
+                    self.last_ran,
+                    self.policy,
+                    self.contained,
+                    self._write_region() if self.contained else None,
+                )
+                opening = self.task if self.message is None else self.message
+                # The outbox holds the opening until the notice's turn ends, so
+                # the two are two user entries (``Outbox``). A notice is sent
+                # only on a resume, whose session file already exists, so the
+                # notice's turn moving the root off SPAWNING ahead of the opening
+                # creates no file for a run that was never given its text.
+                if notice is not None:
+                    await self.notify(notice)
+                self._policy_told = self.policy
+                # Said started from the opening's hand-over and not from here: an
+                # opening held behind the notice's turn is handed over only when
+                # that turn ends, and one still held when the run ends never was.
+                await self.send(opening, on_handed=self._say_started)
+                # A move made while the session was connecting, held behind the
+                # opening's turn by the same rule.
+                await self._tell_policy()
                 await self._poll_context()
 
                 last_poll = time.monotonic()
@@ -2932,54 +3836,27 @@ class AgentSession:
                 # session that is correctly waiting, which is I8 broken by the
                 # plumbing rather than by the design.
                 async for message in client.receive_messages():
-                    # Before anything is attributed to a node, because the whole
-                    # question is whether this session's NodeId names the session the
-                    # CLI is actually running. Deliberately synchronous: this loop is
-                    # the only thing servicing the approval gate and every hook
-                    # callback for this session, and nothing before the first message
-                    # suspends it today.
-                    self._check_identity(message)
-                    self._note_briefing_floor(message)
-                    self._sync_subagent_map(translator)
-                    for intent in translator.handle(message):
-                        if (
-                            isinstance(intent, AgentFinished)
-                            and intent.node_id == self.node_id
-                            and intent.state is AgentState.FAILED
-                        ):
-                            # Held, not just noted: re-asserting the failure later
-                            # needs the error text, and this is the only object that
-                            # has it. Re-emitting the same frozen intent also keeps
-                            # ended_at at the moment the session actually died rather
-                            # than moving it to whenever the stream happened to close.
-                            failure = intent
-                        self.bridge.emit(intent)
-                    if isinstance(message, ResultMessage):
-                        # A completed turn is the first moment the session's file is
-                        # certain to be on disk, which is what `tag_session` needs.
-                        self._start_tagging()
-                    if isinstance(message, ResultMessage) and not message.is_error:
-                        # A good turn clears the standing failure. Read per result
-                        # rather than latched: a session that errored and then
-                        # answered is an ordinary session again.
-                        failure = None
-                    if isinstance(message, ResultMessage) and failure is None:
+                    self._emit_taken(message, translator)
+                    # Read here, ahead of the sub-agent drain below, so a prompt
+                    # held for this result does not wait out the workers; handed
+                    # over once this turn's own state is said.
+                    going = self._outbox.observe(message)
+                    if isinstance(message, ResultMessage) and self._failure is None:
                         if self._live_subagents:
-                            # The lead's own turn is over and its workers are not.
-                            # Said here rather than left on whatever the last
-                            # assistant message set, because THINKING is what that
-                            # leaves behind and THINKING is also what a lead
-                            # mid-turn looks like -- one state for two situations
-                            # the operator has to act on differently.
-                            self.bridge.emit(
-                                StateChanged(
-                                    self.node_id,
-                                    AgentState.SUPERVISING,
-                                    topic=SUPERVISING_TOPIC,
-                                )
-                            )
-                            await self._await_subagents(client, translator)
+                            self._say_supervising()
+                            if going is not None:
+                                to_hand, going = going, None
+                                await self._deliver(to_hand)
+                            if await self._await_subagents(client, translator):
+                                # The stream ended in the drain: straight to the
+                                # close below, as if this loop had read the end.
+                                break
                         await self._poll_context()
+                    # Asked again, not carried over from above: a turn released
+                    # during the drain can fail there, and that failure stands
+                    # over this turn's good result as it would had ``run``'s own
+                    # loop read it.
+                    if isinstance(message, ResultMessage) and self._failure is None:
                         # Ready for another prompt rather than finished. Idle, so a
                         # conversation paused on the operator still costs nothing.
                         #
@@ -3002,6 +3879,9 @@ class AgentSession:
                         # sub-agent still reporting, so nothing admitted during it is
                         # still on its way to starting.
                         self._forget_pending_spawns()
+                    if going is not None:
+                        # The turn it waited on has ended, however it ended.
+                        await self._deliver(going)
                     if time.monotonic() - last_poll > CONTEXT_POLL_S:
                         await self._poll_context()
                         last_poll = time.monotonic()
@@ -3027,6 +3907,7 @@ class AgentSession:
                 # the root. Emitting nothing here would leave a session whose
                 # subprocess is gone reading as rate-limited or thinking -- no
                 # obligation, no error text, and `any_active` never settling.
+                failure = self._failure
                 self._settle_subagents_at_run_end(
                     "the session stream closed while it was running",
                     session_failed=failure is not None,
@@ -3058,8 +3939,8 @@ class AgentSession:
             )
             if self.teardown_requested:
                 self.bridge.emit(AgentFinished(self.node_id, AgentState.DONE, time.monotonic()))
-            elif failure is not None:
-                self.bridge.emit(failure)
+            elif self._failure is not None:
+                self.bridge.emit(self._failure)
             else:
                 self.bridge.emit(
                     AgentFinished(
@@ -3081,12 +3962,14 @@ class AgentSession:
                 AgentFinished(self.node_id, AgentState.FAILED, time.monotonic(), error=why)
             )
         finally:
+            self._drop_held()
             await self._finish_tagging()
             self._client = None
 
     def _say_started(self) -> None:
         """
-        Tell whoever asked (``on_started``) that this run reached the CLI.
+        Tell whoever asked (``on_started``) that this run's opening text was
+        handed to the CLI.
 
         Whatever the callback raises is logged and goes no further: it is the
         caller's bookkeeping, and the session it is about is running.
@@ -3099,14 +3982,19 @@ class AgentSession:
         except Exception as exc:  # noqa: BLE001 - the run is worth more than its bookkeeping
             LOG.error("agent", f"on_started raised: {type(exc).__name__}: {exc}")
 
-    async def send(self, text: str) -> bool:
+    async def send(self, text: str, on_handed: Callable[[], None] | None = None) -> Sent:
         """
         Send a prompt on the live session. The opening text uses this too.
 
-        True when the text was handed to a connected client, and False when
-        there was none to hand it to and it was dropped: a session that has not
-        connected, or whose run is over. True says the client took it, and not
-        that the model has read it.
+        ``Sent.HANDED`` when the text was handed to a connected client,
+        ``Sent.DROPPED`` when there was none to hand it to: a session that has
+        not connected, or whose run is over. ``HANDED`` says the client took it,
+        and not that the model has read it.
+
+        ``on_handed`` is called once the client has taken the text, and only
+        then: before this returns ``HANDED``, at the release of one ``HELD``,
+        and never for one dropped or still held when the run ends. Whatever it
+        raises is logged and goes no further, as ``on_started``'s is.
 
         Safe to call while the message loop is iterating: query() writes to the
         subprocess's stdin while the loop reads its stdout, so the two do not
@@ -3127,6 +4015,75 @@ class AgentSession:
         answer. A ``query`` that raised withdraws the turn the line opened or
         queued for (``Transcript.withdraw_prompt``) and says under it that it was
         not sent, then raises as before.
+
+        **A prompt the outbox holds** (``Outbox``: a notice of pptmstr's may
+        still be waiting in the CLI's queue) returns ``Sent.HELD`` and goes,
+        line and all, once that notice's turn has ended; until then nothing is
+        written.
+        """
+        if self._client is None:
+            LOG.warn("agent", "cannot send: session is not connected")
+            return Sent.DROPPED
+        return await self._offer(
+            _Held(Author.OPERATOR, lambda: self._send_now(text), text, on_handed)
+        )
+
+    async def _offer(self, prompt: _Held) -> Sent:
+        """
+        Hand ``prompt`` over now if the outbox lets it go, or hold it for the
+        result that does.
+        """
+        if self._outbox.admit(prompt.author):
+            return await self._deliver(prompt)
+        LOG.info("agent", f"{prompt.author.value} prompt held until the CLI's queue is clear")
+        self._outbox.hold(prompt)
+        return Sent.HELD
+
+    async def _deliver(self, prompt: _Held) -> Sent:
+        """
+        Hand ``prompt`` to the client, and tell its ``on_handed`` if the client
+        took it. Every hand-over goes through here, held or not, so no path
+        hands a prompt over without telling.
+        """
+        if not await prompt.deliver():
+            return Sent.DROPPED
+        told = prompt.on_handed
+        if told is not None:
+            try:
+                told()
+            except Exception as exc:  # noqa: BLE001 - the prompt went; its bookkeeping did not
+                LOG.error("agent", f"on_handed raised: {type(exc).__name__}: {exc}")
+        return Sent.HANDED
+
+    async def _release(self, message: object) -> None:
+        """
+        Hand over whatever prompt ``message`` lets go (``Outbox.observe``).
+        """
+        going = self._outbox.observe(message)
+        if going is not None:
+            await self._deliver(going)
+
+    def _drop_held(self) -> None:
+        """
+        The run is over with prompts still held: none of them will go, and no
+        ``on_handed`` of theirs is called. An operator's says so in the log.
+        """
+        while self._outbox.held:
+            prompt = self._outbox.held.popleft()
+            if prompt.text is None:
+                LOG.warn("agent", "a notice of pptmstr's was held and never sent")
+                continue
+            # Written and withdrawn as a refused ``query`` is: in the log, opening
+            # no turn.
+            line = self.transcript.append(SegmentKind.SYSTEM, f"\n> {prompt.text}\n")
+            self.transcript.withdraw_prompt(line)
+            self.transcript.append(
+                SegmentKind.ERROR, "not sent: the session ended while it waited its turn\n"
+            )
+
+    async def _send_now(self, text: str) -> bool:
+        """
+        ``send``'s hand-over, once the outbox has let it go.
         """
         client = self._client
         if client is None:
@@ -3159,8 +4116,16 @@ class AgentSession:
         Written after the client took it and not before: a line opens a turn
         (``Transcript._prompt_locked``), and one for a query that raised would
         open a turn no result ever ends. ``send`` writes the operator's prompt
-        first, so it stays in the log, and withdraws its turn on a raise.
+        first, so it stays in the log, and withdraws its turn on a raise. One the
+        outbox holds (``Outbox``) is written when it goes.
         """
+        if self._client is None:
+            LOG.warn("agent", "no wake sent: session is not connected")
+            return False
+        sent = await self._offer(_Held(Author.PPTMSTR, lambda: self._wake_now(text), None))
+        return sent is not Sent.DROPPED
+
+    async def _wake_now(self, text: str) -> bool:
         client = self._client
         if client is None:
             LOG.warn("agent", "no wake sent: session is not connected")
@@ -3171,6 +4136,71 @@ class AgentSession:
             StateChanged(self.node_id, AgentState.THINKING, topic="reading a notice from pptmstr")
         )
         return True
+
+    async def notify(self, text: str) -> bool:
+        """
+        Send the session a notice of pptmstr's own -- what changed about the
+        gate or the sandbox it runs under (``mode_change_notice``) -- and leave
+        its displayed state alone. True when a connected client took it.
+
+        ``wake``'s line kind (``SegmentKind.NOTICE``, never the operator's
+        prompt) and none of its ``StateChanged``: a notice is not something the
+        session was waiting for, and saying it is "reading a notice" would move
+        a card out of its starting state before its opening text was sent, or
+        take an idle one out of what it was waiting on. Whatever the session
+        does in answer moves its state as any turn does. Held and written as
+        ``wake``'s is.
+        """
+        if self._client is None:
+            LOG.warn("agent", "no notice sent: session is not connected")
+            return False
+        sent = await self._offer(_Held(Author.PPTMSTR, lambda: self._notify_now(text), None))
+        return sent is not Sent.DROPPED
+
+    async def _notify_now(self, text: str) -> bool:
+        client = self._client
+        if client is None:
+            LOG.warn("agent", "no notice sent: session is not connected")
+            return False
+        await client.query(text)
+        self.transcript.append(SegmentKind.NOTICE, f"\n{text}\n")
+        return True
+
+    def _ask_to_tell(self) -> None:
+        """
+        From ``set_policy``, on the UI thread: have the asyncio thread tell the
+        session its gate moved, once for however many moves land before it does.
+        Nothing is asked before ``run`` has a loop: the prompt it builds then
+        describes the rung as it is.
+        """
+        loop = self._loop
+        if loop is None or self._tell_asked or loop.is_closed():
+            return
+        self._tell_asked = True
+        loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._tell_policy()))
+
+    async def _tell_policy(self) -> None:
+        """
+        Tell a running session that the operator moved its gate since it was
+        last told (``mode_change_notice`` with ``live``): once per move, and one
+        notice for moves that land together. A move undone before the tell
+        tells nothing. A session not connected is told nothing now, and the
+        rung it was last told stays, so the next tell compares against it.
+        """
+        self._tell_asked = False
+        told = self._policy_told
+        if told is None or self._client is None or told is self.policy:
+            return
+        region = self._write_region() if self.contained else None
+        notice = mode_change_notice(
+            LastRan(told, self.contained, region),
+            self.policy,
+            self.contained,
+            region,
+            live=True,
+        )
+        if notice is not None and await self.notify(notice):
+            self._policy_told = self.policy
 
     def _sync_subagent_map(self, translator: Translator) -> None:
         """
@@ -3191,9 +4221,85 @@ class AgentSession:
             for agent_id, transcript in self._subagent_transcripts.items()
         }
 
-    async def _await_subagents(self, client: ClaudeSDKClient, translator: Translator) -> None:
+    def _take(self, message: object, translator: Translator) -> list[Intent]:
+        """
+        Every per-message step a CLI message is owed, then its intents, for the
+        caller to emit. Both read loops -- ``run``'s and the sub-agent drain in
+        ``_await_subagents`` -- take each message through here, so a message is
+        handled the same whichever loop happens to read it.
+
+        All of it is owed in the drain as well. The drain releases held prompts,
+        and the CLI sends an ``init`` frame before every turn
+        (notes/2026-10-16-does-the-cli-start-turns-unprompted.md), so a fresh turn
+        of the root's -- its ``init`` frame and its ``ResultMessage`` -- can arrive
+        there: the identity check must see that
+        result's session id, and the briefing floor and the connectors' first
+        reading are read off that ``init`` frame as they are in ``run``.
+
+        Synchronous, and the identity check first: it runs before anything is
+        attributed to a node, because the whole question is whether this
+        session's NodeId names the session the CLI is actually running, and a
+        read loop here is the only thing servicing the approval gate and every
+        hook callback for this session.
+        """
+        self._check_identity(message)
+        self._note_briefing_floor(message)
+        self._note_connectors_init(message)
+        self._sync_subagent_map(translator)
+        # Ahead of the translator, which takes each result's tool name out of its
+        # map as it handles it (``_connector_outcomes``), so a connector call is
+        # counted here or never.
+        self._connector_outcomes(message, translator)
+        return translator.handle(message)
+
+    def _emit_taken(self, message: object, translator: Translator) -> None:
+        """
+        Take ``message`` (``_take``), emit its intents, and keep the root's
+        standing failure (``_failure``) in step with it. Both read loops call
+        this, so a root turn that fails is held the same whichever loop reads
+        its result -- the drain releases held prompts, so a root turn can start
+        and end inside it.
+        """
+        for intent in self._take(message, translator):
+            if (
+                isinstance(intent, AgentFinished)
+                and intent.node_id == self.node_id
+                and intent.state is AgentState.FAILED
+            ):
+                # Held, not just noted: re-asserting the failure later needs the
+                # error text, and this is the only object that has it.
+                # Re-emitting the same frozen intent also keeps ended_at at the
+                # moment the session actually died rather than moving it to
+                # whenever the stream happened to close.
+                self._failure = intent
+            self.bridge.emit(intent)
+        if isinstance(message, ResultMessage):
+            # A completed turn is the first moment the session's file is certain
+            # to be on disk, which is what `tag_session` needs.
+            self._start_tagging()
+            if not message.is_error:
+                # A good turn clears the standing failure. Read per result rather
+                # than latched: a session that errored and then answered is an
+                # ordinary session again.
+                self._failure = None
+
+    def _say_supervising(self) -> None:
+        """
+        The lead's own turn is over and its workers are not.
+
+        Said rather than left on whatever the last assistant message set,
+        because THINKING is what that leaves behind and THINKING is also what a
+        lead mid-turn looks like -- one state for two situations the operator has
+        to act on differently.
+        """
+        self.bridge.emit(
+            StateChanged(self.node_id, AgentState.SUPERVISING, topic=SUPERVISING_TOPIC)
+        )
+
+    async def _await_subagents(self, client: ClaudeSDKClient, translator: Translator) -> bool:
         """
         Keep reading after the parent's result while sub-agents are still running.
+        True when the stream ended here, which tells ``run`` not to read again.
 
         The read is on one channel and the thing being waited for arrives on another,
         which is what this loop has to keep straight. Sub-agent completion is the
@@ -3207,13 +4313,24 @@ class AgentSession:
         gate, not here. `_settle_silent_subagents` owns the judgement, per agent.
 
         A stream that *ends* is different in kind from one that is quiet, and it is the
-        one case where nothing further can arrive for anybody -- so it settles whatever
-        is left rather than continuing to poll a closed transport. That holds across
-        both channels, not just this one: the SDK reads the transport in a single task
+        one case where nothing further can arrive for anybody -- so the drain stops
+        rather than continuing to poll a closed transport. That holds across both
+        channels, not just this one: the SDK reads the transport in a single task
         that dispatches control frames to the hook callbacks and puts only the
         remainder on this stream, and the end of this stream is emitted by that task's
         own teardown. So there is no state in which this read has ended and a
         SubagentStop can still arrive.
+
+        The workers still live then are left for ``run``'s stream-close arm to end
+        (``_settle_subagents_at_run_end``), and ``run`` goes there without reading
+        again. One place ends them, so they end the same whichever loop saw the
+        close: CANCELLED with a root that ends FAILED, FAILED with one that ends
+        DONE. And ``run``'s own end does not rest on a second ``receive_messages()``
+        seeing an end this one already took. The SDK in use (0.2.167) closes the
+        send side right behind its single end marker, so a later read does end,
+        but that is the SDK's internals and not its contract, and ``run``'s
+        post-turn steps (the context poll, a held prompt's hand-over) would
+        otherwise each be tried on a process that is gone.
 
         Which is exactly why the read may not be *destroyed* to poll it. What
         `receive_messages()` returns is an async generator, so cancelling `__anext__`
@@ -3236,17 +4353,28 @@ class AgentSession:
                 try:
                     message = pending.result()
                 except StopAsyncIteration:
-                    self._settle_live_subagents("the session stream closed while it was running")
-                    return
+                    return True
                 pending = asyncio.ensure_future(stream.__anext__())
-                self._sync_subagent_map(translator)
-                for intent in translator.handle(message):
-                    self.bridge.emit(intent)
+                self._emit_taken(message, translator)
+                if isinstance(message, ResultMessage):
+                    # A root turn released below has ended, and its result gets
+                    # what ``run``'s loop gives one, but for the drain, the context
+                    # poll and AWAITING_INPUT: this is that drain, and ``run`` does
+                    # both once it returns -- AWAITING_INPUT only if no failure
+                    # read here stands.
+                    if self._failure is None and self._live_subagents:
+                        self._say_supervising()
+                    self._forget_pending_spawns()
+                # The root takes prompts while its workers run, and their turns'
+                # results let held prompts go as the main loop's do, once the
+                # ended turn's state is said.
+                await self._release(message)
                 # Also here, and not only on the tick. The tick fires when the stream is
                 # quiet, so a loop that judged nowhere else would stop judging exactly when
                 # a sibling started talking -- one chatty sub-agent would keep a dead one
                 # alive for as long as it kept the stream busy.
                 self._settle_silent_subagents()
+            return False
         finally:
             # The generator draws on the same single-consumer stream as the session's
             # main read loop, which resumes the moment this returns, and each message
@@ -3314,19 +4442,6 @@ class AgentSession:
             elif now - seen_at > SUBAGENT_SILENCE_S:
                 self._settle_subagent(agent_id, f"no sign of life for {SUBAGENT_SILENCE_S:g}s", now)
 
-    def _settle_live_subagents(self, reason: str) -> None:
-        """
-        Settle everything still outstanding, for a reason that really is collective.
-
-        Only a stream that has genuinely ended reaches this, and a poll tick is not
-        that -- see `_await_subagents` for what keeps the two apart. Left live, a
-        record never reaches a terminal state: its card spins for the session's life
-        and the capacity count read off the set can only shrink.
-        """
-        now = time.monotonic()
-        for agent_id in list(self._live_subagents):
-            self._settle_subagent(agent_id, reason, now)
-
     def _settle_subagents_at_run_end(self, reason: str, *, session_failed: bool = False) -> None:
         """
         End every sub-agent that has not stopped, because the run they belong to
@@ -3334,8 +4449,9 @@ class AgentSession:
 
         A sub-agent is a task inside this session's CLI process, so none outlives
         the run, and nothing else says so: a run that is cancelled, raises or
-        loses its stream mid-turn gets no SubagentStop for the workers it had, and
-        ``_await_subagents`` is not on any of those paths. A record left live
+        loses its stream gets no SubagentStop for the workers it had, and that
+        includes a stream lost inside ``_await_subagents``, which leaves its
+        workers to this rather than ending them itself. A record left live
         holds the render loop awake and reads as an agent at work to everything
         that asks -- the fleet, a decision's asker, and the lead of the session's
         next run, which may give back a claim only when its holder's record has
@@ -3425,7 +4541,7 @@ class AgentSession:
         when it runs the tool the gate just allowed. One still here when the turn is
         over is owed to a call that will not start, and because the cap counts these
         it would take a slot away for the session's life -- the same permanently
-        shrinking capacity `_settle_live_subagents` exists to prevent above.
+        shrinking capacity `_settle_silent_subagents` exists to prevent.
 
         Clearing costs nothing a spawn wanted: a sub-agent that starts afterwards has
         no admitted call to match anyway, so it joins nothing either way, and the
@@ -3452,11 +4568,86 @@ class AgentSession:
             ContextPolled(self.node_id, _context_from(cast(Mapping[str, Any], usage), self.model))
         )
 
+    async def reconnect_connector(self, name: str) -> str | None:
+        """
+        Ask the CLI to reconnect one of this session's admitted connectors
+        (planning/2026-11-20-connectors-report-their-health.md, R8): the operator's
+        lever on a connector that is not connected. None when the CLI took it, and
+        otherwise why not.
+
+        **Only a name in ``self.connectors`` is reconnected**, so this cannot reach the
+        bus or any server the operator did not admit; it changes nothing about what
+        is admitted. ``toggle_mcp_server`` is not exposed anywhere: disabling a
+        connector mid-session is a containment decision, made in the settings. A
+        status read follows, off the caller, so the card shows what came of it.
+        """
+        if name not in self._connector_names:
+            return f"{name!r} is not a connector admitted to this session"
+        client = self._client
+        if client is None:
+            return "the session is not running"
+        try:
+            await client.reconnect_mcp_server(name)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            why = f"{type(exc).__name__}: {exc}"
+            LOG.warn("connector", f"{name}: reconnect failed: {why}")
+            self._read_connectors_soon()
+            return _one_line(why)[:_CONNECTOR_ERROR_CHARS]
+        LOG.info("connector", f"{name}: reconnect asked")
+        self._read_connectors_soon()
+        return None
+
     async def interrupt(self) -> None:
         """Stop work without ending the session (design §9: the recoverable lever)."""
         client = self._client
         if client is not None:
             await client.interrupt()
+
+
+def connector_readings(
+    names: Collection[str], servers: object, at: float
+) -> tuple[ConnectorReading, ...]:
+    """
+    The readings of the admitted connectors among ``servers`` -- ``mcpServers`` of a
+    ``get_mcp_status`` or ``mcp_servers`` of an ``init`` frame, each ``{name,
+    status, error?}`` -- at ``at``. Read defensively: the shapes are TypedDicts, a
+    promise about the CLI and not a check. A server not admitted -- the bus -- is
+    not a connector and is left out (R2); a connector the answer does not name is
+    the store's to mark unknown (``model.connectors_polled``).
+    """
+    if not isinstance(servers, list):
+        return ()
+    out: list[ConnectorReading] = []
+    for server in servers:
+        if not isinstance(server, Mapping):
+            continue
+        name = server.get("name")
+        if not isinstance(name, str) or name not in names:
+            continue
+        status = server.get("status")
+        error = server.get("error")
+        out.append(
+            ConnectorReading(
+                name,
+                status if isinstance(status, str) and status else None,
+                _one_line(error)[:_CONNECTOR_ERROR_CHARS] if isinstance(error, str) else None,
+                at,
+            )
+        )
+    return tuple(out)
+
+
+def _result_error(content: object) -> str:
+    """A tool result's error as one line: its text, or what kind of thing it was."""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(str(part.get("text", "")) for part in content if isinstance(part, Mapping))
+    else:
+        text = ""
+    return _one_line(text.strip() or "the tool reported an error")[:_CONNECTOR_ERROR_CHARS]
 
 
 def frame_over_limit(exc: BaseException) -> bool:

@@ -57,6 +57,11 @@ class Decision:
     # therefore not read alike, which is the be4cc53 property applied to the gate's
     # own failure rather than to the tool's.
     from_operator: bool = True
+    # The wall-clock time (``time.time()``) of an approve the operator gave on the
+    # call's own row with its body whole on screen (``ui.review.resolve``), and
+    # None for every other decision: a refusal, a batch, the host's. It is the
+    # one input a seen record is made from (``boardfacts``, ``boardlog.Seen``).
+    seen_at: float | None = None
 
 
 class Bridge:

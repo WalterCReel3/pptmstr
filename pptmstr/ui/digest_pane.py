@@ -39,16 +39,15 @@ one drawn, and it is what "new" means in the incident section.
 **At most one line per item in the first two sections**, and nothing in them
 wraps. An agent's text on such a line -- a question, a subject -- is flattened,
 cut to what is left of the row, and drawn behind the author's bar
-(``board_pane.author_inline``) after the pane's words, never among them.
+(``widgets.author_inline``) after the pane's words, never among them.
 
-The row type, the tone colours and the author's bar are ``board_pane``'s, so "not
-the application's own words" is one bar in both panes.
+The row type and the tone colours are ``board_pane``'s, and the author's bar is
+``widgets``', so "not the application's own words" is one bar in every pane.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
 from imgui_bundle import imgui
@@ -67,23 +66,23 @@ from ..board.digest import (
     unverified_label,
 )
 from ..board.rows import board_concerns, board_tasks, has_board
-from ..command import Command, CommandId
+from ..command import Command
 from ..model import Answered, Decision, DecisionOwed, Dismissed, Snapshot
 from ..theme import P
 from . import command_view, decision_view, inbox, widgets
-from .board_pane import (
-    Line,
-    Tone,
-    absent_line,
-    author,
-    author_inline,
-    shows_board,
-    tone_colour,
-)
+from .board_pane import Line, Tone, absent_line, shows_board, tone_colour
 from .command_view import command_text, log_path
 from .decision_view import asker_role
 from .focus import FocusState
-from .widgets import ellipsis, ellipsis_by, flat_line, format_elapsed, one_line
+from .widgets import (
+    author,
+    author_inline,
+    ellipsis,
+    ellipsis_by,
+    flat_line,
+    format_elapsed,
+    one_line,
+)
 
 
 def draw(
@@ -207,26 +206,23 @@ def ended_heading(count: int) -> str:
     return f"commands ended in this session ({count})"
 
 
-def unread_command_lines(
-    snap: Snapshot, session_id: str, restored: AbstractSet[CommandId] = frozenset()
-) -> tuple[str, ...]:
+def unread_command_lines(snap: Snapshot, session_id: str) -> tuple[str, ...]:
     """
     One line for each asker that has not been handed how a command of its ended,
     drawn above the list and outside its triangle: nothing wakes an asker for a
     result, so this is where one that sits unread shows.
 
     A withdrawal is not among them. Its asker made it (``command_view.delivery_line``).
-    Nor is a command in ``restored``: it came from a file, a file does not say
-    whether its asker read it, and a warning for every command of an earlier
-    run would be one the operator learns to read past. Its own body says
-    where it is from (``command_view.delivery_line``).
+    Nor is a command whose records do not say whether it was read
+    (``Command.unread`` None): a build before reads were recorded wrote it, and
+    a warning for every command of an earlier run would be false of the ones
+    that were read. Its own body says so (``command_view.delivery_line``). One
+    read back from files that record reads is counted like any other.
     """
     by_asker: dict[str, list[str]] = {}
     for command in reversed(ended_commands(snap, session_id)):
         delivery = command_view.delivery_line(command, "")
-        if delivery is None or command.first_delivered_at is not None:
-            continue
-        if command.id in restored:
+        if delivery is None or not command.unread:
             continue
         by_asker.setdefault(widgets.one_line(inbox.command_role(snap, command)), []).append(
             widgets.one_line(command.id)
@@ -263,9 +259,7 @@ def draw_ended_commands(snap: Snapshot, rows: inbox.CommandRows | None, session_
         return
     now = 0.0 if rows is None else rows.now
     imgui.spacing()
-    for line in unread_command_lines(
-        snap, session_id, frozenset() if rows is None else rows.restored
-    ):
+    for line in unread_command_lines(snap, session_id):
         imgui.text_colored(P.warn.vec4, line)
     label = f"{ended_heading(len(ended))}###ended-commands"
     if not imgui.tree_node_ex(label, int(imgui.TreeNodeFlags_.span_avail_width)):

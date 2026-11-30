@@ -13,12 +13,14 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from types import MappingProxyType
 
-from ..channels.records import WITHDRAW_PEER_TOOL, Channel, ChannelId
+from ..channels.records import THE_OPERATOR, WITHDRAW_PEER_TOOL, Channel, ChannelId
 from ..effects import Effect, SessionWoken, WakeReason
 from ..gate.tools import peer_channel
 from ..intents import (
     ApprovalResolved,
     BoardRestored,
+    ChannelClosed,
+    ChannelsRestored,
     ConcernEdited,
     ConcernWithdrawn,
     DecisionAnswered,
@@ -26,6 +28,11 @@ from ..intents import (
     DecisionRaised,
     DecisionWakeSent,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
     PeerInboxRead,
     PeerSent,
     PeerWakeSent,
@@ -35,10 +42,13 @@ from ..intents import (
 from ..model import (
     PEER_WAKE_CHAIN,
     Answered,
+    CheckInDue,
+    CheckInTold,
     Concern,
     Decision,
     DecisionId,
     Dismissed,
+    NodeId,
     Obligation,
     PeerMailHeld,
     PeerQuestionUnanswered,
@@ -61,8 +71,8 @@ def _peer_waking(
 
     - **What wakes.** A message filed by ``PeerSent`` that is not quiet wakes
       its recipient's session. So does mail already waiting, at a session's
-      ``SessionSettled`` (its restore is in the store) and at a sender's
-      ``BoardRestored`` (its restore brought mail back for a running peer).
+      ``SessionSettled`` (its link mail and its restore are in the store) and,
+      for a running peer, at a member's ``BoardRestored``.
     - **A decision raised on a channel wakes the other members' leads**
       through the same per-link wake (``PeerWakes.untold``), whose line names
       it by id beside the unread count: an agent's act like a message, so it
@@ -108,28 +118,48 @@ def _peer_waking(
       settle.** A lead that owes an answer on a live link
       (``Snapshot.owed_answers``) is woken on it at its ``SessionSettled``,
       uncounted, with nothing else waiting, and the wake's line names those
-      questions (``PeerWakes.owing``). So is a running lead at an asker's
-      ``BoardRestored`` that brings back a question it owes: the question
-      and its delivery are in the asker's log, so after a restart that
-      resumes the recipient first, its own settle finds nothing owed. So is
-      a lead whose held wake on the link the operator's act on it wakes
-      (``_moved``): the operator is looking at that link. Only these ask
-      it: the shell's ``PeerWakeSent`` lets it go and asks nothing again for
-      it, so a lead that ends its turn without answering is not woken for
-      them before its next settle, such a restore or such an act.
+      questions (``PeerWakes.owing``). So is a lead whose held wake on the
+      link the operator's act on it wakes (``_moved``): the operator is
+      looking at that link. Only these ask it: the shell's ``PeerWakeSent``
+      lets it go and asks nothing again for it, so a lead that ends its turn
+      without answering is not woken for them before its next settle or such
+      an act.
     - **The backstop.** Each wake an agent's message brings about counts
       toward its link's chain; at ``PEER_WAKE_CHAIN`` the next is held, and
       owed to the operator as a ``WakeChainHeld`` row. A wake the system
-      orders on its own -- at a ``SessionSettled`` or a sender's
+      orders on its own -- at a ``SessionSettled`` or a member's
       ``BoardRestored`` -- is not a turn of the exchange, and is neither
       counted nor held. The operator acting on the link (``_moved``) starts
       the chain again and wakes what was held at once.
 
+    - **A link closed with mail left on it is told to both its leads**
+      (``PeerWakes.closed_untold``, ``Snapshot.left_on``): each member running
+      at the close is woken on it once, uncounted, and one that is down is
+      woken at its next ``SessionSettled``. Its next ``read_peer_messages``,
+      on any channel, lets it go: the shell reports a dropped wake as it does
+      a sent one, so a wake alone is not taken as told. No row is
+      raised for it (planning/2026-10-18-building-the-inter-lead-channel.md):
+      the operator saw the counts when they confirmed the close. Who is
+      still to be told is kept in the link's told log, and a restart hands
+      it back (``ChannelsRestored.untold``), so a lead down at the close and
+      not resumed before pptmstr restarts is told at its settle after it. An
+      earlier link a relink's sweep closed with mail on it reaches the store
+      as it is swept (``LinkSwept``) and is told the same way, as swept
+      (``PeerWakes.closed_swept``); one whose conversation the sweep could not
+      read is told as well, with what it left unknown
+      (``PeerWakes.closed_unknown``), and never as having left nothing.
+
+    - **A pause's check-in is told once** (``_check_in_due``): to its owner's
+      lead by a wake of its own, or to the operator as a ``CheckInDue`` row.
+      A check-in a member lead set or renewed counts toward the chain and is
+      held at its bound, so a lead renewing with near check-ins cannot keep
+      a link awake; one the operator set does not count. Neither resets it.
+
     A wake is only ever ordered here for a session with a message on the link
     that is not quiet and that the link would hand over now, a decision on
-    it still owed, or, at its settle, an asker's restore or the operator's
-    release of its held wake, a question on it owed an answer. Quiet mail is
-    read with the next wake or read, and wakes nobody.
+    it still owed, or, at its settle or the operator's release of its held
+    wake, a question on it owed an answer. Quiet mail is read with the next
+    wake or read, and wakes nobody.
     """
     wakes = {
         lid: kept
@@ -161,6 +191,14 @@ def _peer_waking(
         case PeerInboxRead():
             if intent.node_id[1] is None:
                 reader = intent.node_id[0]
+                # Any read tells the lead every closed link it was still to
+                # be told of (``effects.PeerInboxDelivered.closed``).
+                for lid in world.closed_untold_to(reader):
+                    if lid not in wakes:
+                        continue
+                    wakes[lid] = dataclasses.replace(
+                        wakes[lid], closed_untold=wakes[lid].closed_untold - {reader}
+                    )
                 for link in _read_covers(world, reader, intent.channel):
                     # A read of the link's mail is not a read of the decisions
                     # raised on it: a wake still owed for one stays as it is,
@@ -175,6 +213,9 @@ def _peer_waking(
                         wakes[link.id] = wakes[link.id].without(reader)
         case PeerWakeSent():
             spent_on = world.channels.get(intent.link_id)
+            # A close's wake (a link not live) marks nothing of
+            # ``closed_untold``: the shell reports a wake it dropped as it does
+            # one it sent, so only the lead's own read lets it go.
             if spent_on is not None:
                 if spent_on.id in wakes:
                     spent = wakes[spent_on.id]
@@ -198,8 +239,8 @@ def _peer_waking(
             # docstring's "A resume" item). The decisions still open on its
             # links are named to it again: nothing records what an earlier run
             # was told or read. So are the questions it was handed and owes an
-            # answer to, once: its own log holds any reply it sent in an earlier
-            # run, restored ahead of this.
+            # answer to, once: any reply it sent in an earlier run is in the link
+            # mail handed to the store ahead of this (``app._launch``).
             for link in world.channels_of(intent.session_id):
                 if link.id in wakes:
                     wakes[link.id] = wakes[link.id].without(intent.session_id)
@@ -212,26 +253,106 @@ def _peer_waking(
                 only=intent.session_id,
             )
             woken.extend(_unheard(world, wakes, intent.session_id))
+            # A lead down when a link of its was closed with mail on it is told
+            # now, once per link, uncounted.
+            if _wakeable(world, intent.session_id):
+                woken.extend(
+                    SessionWoken(
+                        session_id=intent.session_id,
+                        reason=WakeReason.PEER_MESSAGE,
+                        subject_id=lid,
+                    )
+                    for lid in world.closed_untold_to(intent.session_id)
+                    if lid in wakes
+                )
+        case ChannelClosed():
+            shut = world.channels.get(intent.channel_id)
+            was = before.channels.get(intent.channel_id)
+            if (
+                shut is not None
+                and not shut.live
+                and was is not None
+                and was.live
+                and any(world.left_on(shut.id, m) is not None for m in shut.members)
+            ):
+                wakes[shut.id] = dataclasses.replace(
+                    wakes.get(shut.id, PeerWakes()), closed_untold=frozenset(shut.members)
+                )
+                woken.extend(
+                    SessionWoken(session_id=m, reason=WakeReason.PEER_MESSAGE, subject_id=shut.id)
+                    for m in sorted(shut.members)
+                    if _wakeable(world, m)
+                )
+        case ChannelsRestored():
+            # Who a closed link's told log says is still to be told, and how the
+            # link closed, carried across a restart: its settle then wakes it,
+            # and its read lets it go, as for a close in this run. A link this
+            # run already set it for keeps what this run set.
+            for cid, members in intent.untold:
+                shut = world.channels.get(cid)
+                if shut is None or shut.live or not members & shut.members:
+                    continue
+                if wakes.get(cid, PeerWakes()).closed_untold:
+                    continue
+                wakes[cid] = dataclasses.replace(
+                    wakes.get(cid, PeerWakes()),
+                    closed_untold=members & shut.members,
+                    closed_swept=cid in intent.untold_swept,
+                    closed_unknown=cid in intent.untold_unknown,
+                )
+            # A check-in the told log says was told, carried across a restart
+            # while its pause is the one in force, so the shell's word that it
+            # passed tells nobody again; told to the operator, its row is back.
+            # A mark this run set is its own.
+            for cid, set_at, check_in, to_operator in intent.checked_in:
+                pause = world.pause_on(cid)
+                if pause is None or (pause.set_at, pause.check_in) != (set_at, check_in):
+                    continue
+                if wakes.get(cid, PeerWakes()).check_in is not None:
+                    continue
+                wakes[cid] = dataclasses.replace(
+                    wakes.get(cid, PeerWakes()),
+                    check_in=CheckInTold(pause, now, to_operator=to_operator),
+                )
+        case LinkSwept():
+            # A link a relink's sweep closed with mail on it, held here first
+            # by this step, is told as a close in this run is: who its told log
+            # names, each woken now if running and at its settle if not, until
+            # its read lets it go. The sweep judged what was left from the
+            # link's own log, so the store's mail is not asked again.
+            shut = world.channels.get(intent.channel.id)
+            members = frozenset() if shut is None else intent.untold & shut.members
+            if (
+                shut is not None
+                and not shut.live
+                and shut.id not in before.channels
+                and members
+                and not wakes.get(shut.id, PeerWakes()).closed_untold
+            ):
+                wakes[shut.id] = dataclasses.replace(
+                    wakes.get(shut.id, PeerWakes()),
+                    closed_untold=members,
+                    closed_swept=True,
+                    closed_unknown=intent.unknown,
+                )
+                woken.extend(
+                    SessionWoken(session_id=m, reason=WakeReason.PEER_MESSAGE, subject_id=shut.id)
+                    for m in sorted(members)
+                    if _wakeable(world, m)
+                )
         case DecisionWakeSent():
             _heard(world, wakes, intent.session_id, intent.decisions)
         case BoardRestored():
             restored = frozenset(world.decisions) - frozenset(before.decisions)
             for link in world.channels_of(intent.session_id):
                 for peer in sorted(link.members - {intent.session_id}):
-                    # The asker's log holds a question and its delivery, so a
-                    # restore can bring back one a running lead owes.
-                    #
-                    # By the shell's order, nothing makes ``peer`` pending on
-                    # this link before the asker's restore: only the asker's
-                    # log or its live acts can, and a live act comes after its
-                    # restore (``app._open_board_log``). So a question brought
-                    # back is woken for below and never coalesced into a wake
-                    # already pending, which would not name it.
-                    owes = bool(
-                        frozenset(c.id for c in world.owed_answers(peer, link))
-                        - frozenset(c.id for c in before.owed_answers(peer, link))
-                    )
-                    asked.append((peer, link, False, owes))
+                    # Never owing: a board log holds no link mail
+                    # (``store.restore`` passes over a concern on a channel), and
+                    # a team concern carries no ``re``, so a restore adds no
+                    # question and answers none. The link's mail, and with it
+                    # what a lead owes, reaches the store at a launch
+                    # (``app.LinkMail``).
+                    asked.append((peer, link, False, False))
                     woken.extend(_unheard(world, wakes, peer, among=restored))
             _to_tell(
                 world,
@@ -242,6 +363,8 @@ def _peer_waking(
                     if did not in before.decisions and d.is_open
                 ),
             )
+        case LinkCheckInDue():
+            woken.extend(_check_in_due(world, wakes, intent, now))
         case _:
             pass
     for lid in _moved(before, intent, world, wakes):
@@ -313,6 +436,60 @@ def _to_tell(
             wakes[link.id] = dataclasses.replace(owed, untold=(*owed.untold, (member, decision.id)))
             owing.append((member, link))
     return owing
+
+
+def _check_in_due(
+    world: Snapshot,
+    wakes: dict[ChannelId, PeerWakes],
+    intent: LinkCheckInDue,
+    now: float,
+) -> list[SessionWoken]:
+    """
+    Tell the check-in ``intent`` names once (R10 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md), and mark it told
+    (``PeerWakes.check_in``). Nothing, for a pause no longer in force with
+    that ``set_at`` and check-in, or one already told.
+
+    - **Its owner's lead, by a wake** (``WakeReason.CHECK_IN``), when the
+      owner is a member whose session can be woken. Not coalesced with the
+      link's mail wake (``PeerWakes.pending``): it says something else, and
+      the mark is what keeps it to one.
+    - **The operator, as a ``CheckInDue`` row** (``_owing_check_ins``), when
+      the operator owns it, the owner's session cannot be woken, or the
+      owner's wake on the link is held. Fixed here: an owner resumed later
+      has the row and not a wake.
+    - **The bound.** A check-in a member lead set or renewed (``Pause.set_by``)
+      counts toward the link's chain as an agent's message does, and at
+      ``PEER_WAKE_CHAIN`` the wake is held (``WakeChainHeld``) and the
+      check-in goes to the operator: a lead renewing with near check-ins
+      cannot keep waking itself or its peer. One the operator set neither
+      counts nor is held. No check-in wake resets the chain.
+    """
+    lid = intent.channel_id
+    pause = world.pause_on(lid)
+    if pause is None or (pause.set_at, pause.check_in) != (intent.set_at, intent.check_in):
+        return []
+    owed = wakes.get(lid, PeerWakes())
+    if owed.check_in is not None and owed.check_in.pause == pause:
+        return []
+    owner = pause.owner
+    if not isinstance(owner, str) or not _wakeable(world, owner) or owed.is_held(owner):
+        wakes[lid] = dataclasses.replace(owed, check_in=CheckInTold(pause, now, to_operator=True))
+        return []
+    counted = pause.set_by is not THE_OPERATOR
+    if counted and owed.chain >= PEER_WAKE_CHAIN:
+        wakes[lid] = dataclasses.replace(
+            owed,
+            held=(*owed.held, (owner, now)),
+            check_in=CheckInTold(pause, now, to_operator=True),
+        )
+        return []
+    wakes[lid] = dataclasses.replace(
+        owed,
+        chain=owed.chain + counted,
+        check_in=CheckInTold(pause, now, to_operator=False),
+    )
+    return [SessionWoken(session_id=owner, reason=WakeReason.CHECK_IN, subject_id=lid)]
 
 
 def _heard(
@@ -405,14 +582,18 @@ def _still_owed(world: Snapshot, link_id: ChannelId, owed: PeerWakes) -> PeerWak
     """
     ``owed`` with every session that can no longer be woken let go of, and
     every pending session with nothing left on the link to wake it for no
-    longer pending, or None when its link is no longer live: a closed link
-    hands nothing over, so it has nothing to wake anybody for.
+    longer pending, or None when its link is gone. A closed link hands nothing
+    over, so it has nothing to wake anybody for: all it keeps is
+    ``closed_untold``, and None once that is empty.
 
     Nothing left to wake it for is a withdrawal of the last message that is
     not quiet, which is the last the wake was for: quiet mail still unread
     wakes nobody. The shell drops that wake unsent (``app._still_to_read``),
     and a session left pending for it would have every later message on the
     link coalesced into a wake nobody sends.
+
+    The told check-in (``PeerWakes.check_in``) is kept only while its pause
+    is the one in force on the link.
 
     A decision owed (``PeerWakes.untold``) that has ended -- answered,
     dismissed or withdrawn -- or that its lead can no longer read is owed no
@@ -423,8 +604,22 @@ def _still_owed(world: Snapshot, link_id: ChannelId, owed: PeerWakes) -> PeerWak
     once its lead owes none of them: a message from its session answers each.
     """
     link = world.channels.get(link_id)
-    if link is None or not link.live:
+    if link is None:
         return None
+    if owed.check_in is not None and world.pause_on(link_id) != owed.check_in.pause:
+        # Renewed, lifted or closed since it was told: a renewal is a new
+        # pause, with its own check-in to tell.
+        owed = dataclasses.replace(owed, check_in=None)
+    if not link.live:
+        # A closed link hands nothing over and wakes nobody for mail; all it
+        # keeps is which of its leads are still to be told it closed, and how.
+        if not owed.closed_untold:
+            return None
+        return PeerWakes(
+            closed_untold=owed.closed_untold,
+            closed_swept=owed.closed_swept,
+            closed_unknown=owed.closed_unknown,
+        )
     still = tuple(
         (sid, did)
         for sid, did in owed.untold
@@ -471,7 +666,10 @@ def _moved(
     or for a withdrawal, which names no channel, the withdrawn message's link
     as ``Snapshot.parked_link`` finds it), an answer or a dismissal of a decision raised
     on it, an edit or a withdrawal of a message sent over it that changed the
-    message, and a release of its held wakes (``WakeChainReleased``).
+    message, a pause set, renewed or lifted on it from the link's menu
+    (``LinkPaused``, ``LinkPauseLifted`` with no node), its charter edited
+    from the link's menu (``LinkCharterEdited``), and a release of its held
+    wakes (``WakeChainReleased``).
 
     - **Only the operator's.** A park the CLI aborted at its timeout, or one a
       teardown cancelled, settles with nobody having looked
@@ -479,7 +677,8 @@ def _moved(
       only with no node on it, which is how the operator's is told from an
       agent's (as on ``TaskAmended``), and only when it changed the message's
       body or state: one of a message already handed over is not applied,
-      and nobody saw anything new.
+      and nobody saw anything new. A pause, a lift or a charter edit counts
+      likewise only with no node, and only when the store applied it.
     - **Scoped to the link** and not to its members' sessions: the operator
       approving a builder's write in one of them has not seen what the two
       leads are saying to each other. What the operator types into a lead's
@@ -519,6 +718,22 @@ def _moved(
             decided = world.decisions.get(intent.decision_id)
             on = None if decided is None else decided.link
             return (on,) if on is not None and on in wakes else ()
+        case LinkPaused() | LinkPauseLifted():
+            # The operator's, from the link's menu, and only when it was applied.
+            if intent.node_id is not None or before.pauses.get(
+                intent.channel_id
+            ) == world.pauses.get(intent.channel_id):
+                return ()
+            return (intent.channel_id,) if intent.channel_id in wakes else ()
+        case LinkCharterEdited():
+            # The operator's alone, from the link's menu, and only when applied.
+            had = before.channels.get(intent.channel_id)
+            has = world.channels.get(intent.channel_id)
+            if intent.node_id is not None or had is None or has is None:
+                return ()
+            if had.charter == has.charter:
+                return ()
+            return (intent.channel_id,) if intent.channel_id in wakes else ()
         case ConcernEdited() | ConcernWithdrawn():
             if intent.node_id is not None:
                 return ()
@@ -564,6 +779,52 @@ def _owing_wake_chains(world: Snapshot) -> Snapshot:
     )
 
 
+def _owing_check_ins(world: Snapshot) -> Snapshot:
+    """
+    ``world`` with a ``CheckInDue`` row in ``needs_you`` for every link whose
+    told check-in went to the operator (``CheckInTold.to_operator``), at its
+    place by age. Derived from ``peer_wakes`` on every step, as a held wake's
+    row is, so it leaves exactly when the mark does: at a renewal, a lift or
+    the link's close (``_still_owed``). Nothing dismisses it.
+    """
+    owed: list[Obligation] = []
+    for lid, wakes in world.peer_wakes.items():
+        told = wakes.check_in
+        link = world.channels.get(lid)
+        if told is None or not told.to_operator or link is None:
+            continue
+        pause = told.pause
+        owner = pause.owner
+        if not isinstance(owner, str):
+            node: NodeId = (pause.paused, None)
+            why = "you own it"
+        else:
+            node = (owner, None)
+            if wakes.is_held(owner):
+                why = f"its owner, the lead of {owner[:8]}, has its wake on the link held"
+            elif not _wakeable(world, owner):
+                why = f"its owner, the lead of {owner[:8]}, is not running"
+            else:
+                why = f"its owner, the lead of {owner[:8]}, could not be woken when it passed"
+        owed.append(
+            CheckInDue(
+                node=node,
+                since=told.at,
+                summary=(
+                    f"#{link.name}: the pause on {pause.paused[:8]} reached its check-in and "
+                    f"{why} - renew or lift it from the link's menu"
+                ),
+                link=lid,
+                channel=link.name,
+            )
+        )
+    if not owed:
+        return world
+    return dataclasses.replace(
+        world, needs_you=tuple(sorted((*world.needs_you, *owed), key=lambda o: o.since))
+    )
+
+
 def _owing_peer_mail(world: Snapshot) -> Snapshot:
     """
     ``world`` with a ``PeerQuestionUnanswered`` row for every question still
@@ -591,7 +852,7 @@ def _owing_peer_mail(world: Snapshot) -> Snapshot:
     too, though nobody closed it on purpose. Either way a closed link is never
     live again, so its mail can never be handed over and its row would return
     after every restart. The mail stays in the
-    store and its sender's log, and ``read_peer_messages`` still reports it
+    store and its link's log, and ``read_peer_messages`` still reports it
     held. Mail on a link this run does not hold (withheld, or not restored)
     or on a live link that does not hand it over still raises one.
 
@@ -642,8 +903,9 @@ def _owing_peer_mail(world: Snapshot) -> Snapshot:
         if running and cid not in aged:
             continue
         # Not "unanswered" while the session is down: its lead read the
-        # question, and an answer it sent is in its own log, which is not read
-        # until the session is resumed (``Snapshot.awaiting_answer``).
+        # question, and an answer it sent in an earlier run reaches the store
+        # only with the link mail handed over at a launch of one of the link's
+        # members (``app.LinkMail``, ``Snapshot.awaiting_answer``).
         why = (
             "is unanswered past its age"
             if running

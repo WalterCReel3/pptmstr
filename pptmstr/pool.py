@@ -22,11 +22,12 @@ import asyncio
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
 from .bridge import Bridge
-from .driver import AgentSession
+from .driver import AgentSession, Sent
 from .intents import AgentFinished
 from .log import LOG
 from .model import AgentState, NodeId
@@ -301,21 +302,24 @@ class SessionPool:
                 or any(s.node_id == root for s in self._waiting)
             )
 
-    async def send(self, node_id: NodeId, text: str) -> bool:
+    async def send(
+        self, node_id: NodeId, text: str, on_handed: Callable[[], None] | None = None
+    ) -> Sent:
         """
-        Send another prompt to a live session. True when the text was handed to
-        a connected client (``AgentSession.send``), False when it was dropped.
+        Send another prompt to a live session: what ``AgentSession.send`` made
+        of it, whose ``on_handed`` is called once a client has taken the text.
 
         A session with no client drops the text with a log line and nothing else:
-        no transcript entry and no intent, only the False. That is any session
-        before its connect returns, one whose run has ended, and a relaunch held
-        behind a run that is ending -- where the row typed into still looks live
-        and the wait is the earlier subprocess's teardown, seconds and not turns.
+        no transcript entry and no intent, only ``Sent.DROPPED``. That is any
+        session before its connect returns, one whose run has ended, and a
+        relaunch held behind a run that is ending -- where the row typed into
+        still looks live and the wait is the earlier subprocess's teardown,
+        seconds and not turns.
         """
         session = self.session_for(node_id)
         if session is None:
-            return False
-        return await session.send(text)
+            return Sent.DROPPED
+        return await session.send(text, on_handed)
 
     async def wake(self, node_id: NodeId, text: str) -> bool:
         """
@@ -346,8 +350,8 @@ class SessionPool:
         A run is cancelled once and then cannot be reached from here again. While
         a relaunch is held behind a run that is ending, the row is the ending
         run's and the session under its id is the relaunch, so a second close on
-        that row discards the relaunch: it is never announced, and the log line
-        below is the only thing that says so.
+        that row discards the relaunch: it is never announced, and its
+        ``on_discarded`` is called instead (``_retire``).
         """
         if self._retire(node_id) is _Found.HELD:
             LOG.warn(
@@ -363,9 +367,18 @@ class SessionPool:
 
         Says what there was. Does not drain: ``submit`` retires a node in order to
         register its successor, and the slot is the successor's to take.
+
+        A session held behind an ending run is never announced once it is
+        retired, so its ``on_discarded`` is called -- what its launcher queued
+        for the announce is said not to have happened -- after the lock is let
+        go, since it is the caller's code.
         """
         with self._moving:
-            return self._retired(node_id)
+            held = self._succeeding.get(node_id)
+            found = self._retired(node_id)
+        if found is _Found.HELD and held is not None:
+            _tell_discarded(held)
+        return found
 
     def _retired(self, node_id: NodeId) -> _Found:
         found = _Found.NOTHING
@@ -549,3 +562,19 @@ async def _outlasting(tasks: set[asyncio.Task[None]], timeout: float) -> set[asy
         if not task.cancelled():
             task.exception()
     return pending
+
+
+def _tell_discarded(session: AgentSession) -> None:
+    """
+    Call ``session.on_discarded``: a session held unannounced behind an ending
+    run has been dropped and will never be announced. Its exception is logged
+    and not raised: the caller is ``submit`` or ``close``, which go on to
+    register a successor or drain the queue.
+    """
+    told = session.on_discarded
+    if told is None:
+        return
+    try:
+        told()
+    except Exception as exc:  # noqa: BLE001 - logged; the discard stands
+        LOG.error("pool", f"on_discarded raised: {type(exc).__name__}: {exc}")

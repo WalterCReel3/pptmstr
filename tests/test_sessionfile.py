@@ -64,7 +64,10 @@ _PLANNED = (
     "brief",
     "policy",
     "contained",
+    "contained_by_request",
     "subagent_cap",
+    "effort",
+    "from_request",
     "cost_usd",
     "error",
 )
@@ -86,7 +89,10 @@ _FULL: dict[str, Any] = {
     "brief": "/home/op/.claude/briefs/x",
     "policy": "permissive",
     "contained": True,
+    "contained_by_request": True,
     "subagent_cap": 4,
+    "effort": "xhigh",
+    "from_request": True,
     "cost_usd": 1.25,
     "error": "the CLI exited 1",
 }
@@ -296,6 +302,7 @@ _TYPES: dict[str, tuple[type, ...]] = {
     "brief": (str, type(None)),
     "policy": (Policy, UnknownPolicy),
     "contained": (bool,),
+    "contained_by_request": (bool,),
     "subagent_cap": (int, type(None)),
     "cost_usd": (float, type(None)),
     "error": (str, type(None)),
@@ -1088,3 +1095,19 @@ def test_importing_the_module_computes_no_path() -> None:
         timeout=120,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_an_effort_this_build_does_not_define_reads_as_the_models_own_default(
+    tmp_path: Path,
+) -> None:
+    """
+    A level a newer build wrote reads as None, which sends nothing: no level is
+    asked for that the operator did not choose. One that is a level reads as it.
+    """
+    for stated, read in (("high", "high"), ("ultra", None), (3, None), (None, None)):
+        assert sessionfile.decode({"effort": stated}, session_id=SID).effort == read
+    assert isinstance(sessionfile.update(SID, {"effort": "ultra"}, tmp_path), sessionfile.Unwritten)
+    _written(sessionfile.update(SID, {"effort": "low"}, tmp_path))
+    assert _record(sessionfile.read(SID, tmp_path)).effort == "low"
+    _written(sessionfile.update(SID, {"effort": None}, tmp_path))
+    assert _record(sessionfile.read(SID, tmp_path)).effort is None

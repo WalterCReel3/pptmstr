@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from pptmstr import ondisk
+from pptmstr.gate.tools import markable
 
 APP_NAME = "pptmstr"
 
@@ -161,6 +162,19 @@ class Settings:
     # `gate.classify.classify`'s fail-closed fallthrough and parks in front of the
     # operator at every policy, `AUTONOMOUS` included.
     admitted_connectors: tuple[McpConnector, ...] = ()
+    # Connector tools the operator has marked read-only, each by its whole name
+    # (``mcp__<server>__<tool>``, ``gate.tools.markable``). A marked tool's parked
+    # call is sent by the batch approves of an attended session, beside the calls
+    # they always sent; every other connector call is approved on its own row with
+    # its body on screen (``ui.review.batch_split``). Nothing else reads it: the
+    # gate classifies a marked tool as it does any connector tool, and an
+    # unattended session refuses it as before (``dq-9db2baeaa1e5``,
+    # ``dq-4ca87edbada5``).
+    #
+    # Edited in this file and nowhere else, as ``admitted_connectors`` is: the
+    # dialog lists it. A name that is not one connector tool's -- a server, a
+    # pattern, pptmstr's own bus -- is dropped when the file is read.
+    read_only_connector_tools: tuple[str, ...] = ()
     # Whether a team session's board is written to disk as it changes and read
     # back when the session is resumed (``boardsync``).
     #
@@ -241,6 +255,18 @@ def _connectors(value: Any) -> tuple[McpConnector, ...] | None:
         if isinstance(name, str) and isinstance(url, str) and isinstance(ident, str):
             out.append(McpConnector(name=name, url=url, id=ident))
     return tuple(out)
+
+
+def _read_only_tools(value: Any) -> tuple[str, ...] | None:
+    """
+    Decode the persisted read-only markings, or None when it is not a list. An
+    entry that is not a string naming one connector tool (``gate.tools.markable``)
+    is dropped, for the reason ``_connectors`` gives; the rest are kept once each,
+    in order of name.
+    """
+    if not isinstance(value, list):
+        return None
+    return tuple(sorted({each for each in value if isinstance(each, str) and markable(each)}))
 
 
 def _roles(value: Any) -> tuple[RoleChoice, ...] | None:
@@ -451,6 +477,7 @@ def _positive_seconds(value: Any) -> float | None:
 
 _DECODERS: dict[str, Any] = {
     "admitted_connectors": _connectors,
+    "read_only_connector_tools": _read_only_tools,
     "typeset_roles": _roles,
     "typeset_panes": _panes,
     "peer_answer_age_s": _positive_seconds,

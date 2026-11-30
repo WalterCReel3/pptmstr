@@ -89,7 +89,7 @@ def name(ordinal: int) -> str:
     return f"{ordinal:0{_ORDINAL_WIDTH}d}.json"
 
 
-def _ordinals(names: Iterable[str]) -> list[int]:
+def ordinals(names: Iterable[str]) -> list[int]:
     """
     The ordinals among ``names``, ascending: each name that is exactly how its own
     ordinal is spelled. ``000000099.json`` is nine digits for 99 and is not one.
@@ -97,10 +97,17 @@ def _ordinals(names: Iterable[str]) -> list[int]:
     The one definition of which names are records, for the writer and the reader
     both. A name only the writer counted would put every later record past a gap,
     and one only the reader took would be a record no append could have made.
+    Public because a caller that counts record files beside ``read`` -- to say how
+    many it withheld -- must count by this rule and not a copy of it.
     """
     return sorted(
         int(match.group(1)) for name in names if (match := _RECORD.match(name)) is not None
     )
+
+
+# The same function under its earlier name, for callers outside this module that
+# have not moved to ``ordinals``. Not a second definition.
+_ordinals = ordinals
 
 
 def _first_gap(ordinals: list[int]) -> int | None:
@@ -135,7 +142,7 @@ def next_ordinal(directory: Path) -> int | Unlisted:
     answered by the names and not by the timestamp.
     """
     try:
-        present = _ordinals(os.listdir(directory))
+        present = ordinals(os.listdir(directory))
     except FileNotFoundError:
         return 0
     except OSError as exc:
@@ -221,7 +228,7 @@ def append(directory: Path, record: codec.Kinded | codec.Unrecognised) -> Writte
                 reason=f"{len(data)} bytes, over the {MAX_RECORD_BYTES} a record may be"
             )
         directory.mkdir(parents=True, exist_ok=True)
-        present = _ordinals(os.listdir(directory))
+        present = ordinals(os.listdir(directory))
         start = present[-1] + 1 if present else 0
         linked = ondisk.create_once(directory, (name(n) for n in itertools.count(start)), data)
     except (OSError, ValueError) as exc:
@@ -259,7 +266,7 @@ def read(directory: Path, kinds: codec.Kinds[R]) -> codec.Log[R | codec.Unrecogn
     except OSError as exc:
         return codec.Log(damage=codec.Damage(ordinal=0, reason=f"{type(exc).__name__}: {exc}"))
 
-    found = _ordinals(names)
+    found = ordinals(names)
     records: list[R | codec.Unrecognised] = []
     for position, ordinal in enumerate(found):
         unread = len(found) - position

@@ -41,6 +41,7 @@ from pptmstr.board import digest, digesttext
 from pptmstr.boardfacts import outcomes
 from pptmstr.boardlog import Clock
 from pptmstr.bridge import Bridge
+from pptmstr.channels import facts as channel_facts
 from pptmstr.channels import text as channel_text
 from pptmstr.channels.records import (
     EVERY_CHANNEL,
@@ -73,6 +74,7 @@ from pptmstr.journal import codec
 from pptmstr.model import (
     AgentState,
     ApprovalNeeded,
+    Concern,
     ConcernState,
     DetachRefusal,
     NodeId,
@@ -251,6 +253,37 @@ def _logged(*intents: Intent) -> boardlog.Board:
     return boardlog.restore(records)
 
 
+def _link_mail(*intents: Intent, delivered_wall: float | None = None) -> tuple[Concern, ...]:
+    """
+    The link's conversation after ``intents``, as ``channels.facts.said`` wrote
+    it, through the codec, and folded back under ``_CLOCK`` -- each fact's store
+    time read as its wall time, as ``_logged`` reads a board's. ``delivered_wall``
+    adds a read of every message at that wall time.
+    """
+    snap = linked()
+    facts: list[channel_facts.Said] = []
+    for intent in intents:
+        after, _ = _apply(snap, intent, 5.0)
+        for _link, fact in channel_facts.said(snap, intent, after, 5.0):
+            back = channel_facts.decode_message(
+                codec.decode(codec.encode(channel_facts.encode(fact)), boardlog.KINDS)  # type: ignore[arg-type]
+            )
+            assert not isinstance(back, channel_facts.Malformed)
+            facts.append(back)
+        snap = after
+    if delivered_wall is not None:
+        ids = tuple(f.message_id for f in facts if isinstance(f, channel_facts.MessagePosted))
+        facts.append(channel_facts.MessagesDelivered(delivered_wall, "k1", ids))
+    conversed = channel_facts.conversation(channel_facts.LinkKey("brand", "k1"), facts, _CLOCK)
+    assert conversed.unplaced == 0
+    return conversed.messages
+
+
+def _arrived(mail: tuple[Concern, ...]) -> ChannelsRestored:
+    """The link mail a launch hands the store (``app._launch``)."""
+    return ChannelsRestored((), messages=mail)
+
+
 def _fresh(*, z_running: bool = True) -> Snapshot:
     snap = Snapshot.empty()
     snap, _ = step(snap, _spawned(LEAD, None))
@@ -328,7 +361,7 @@ def test_a_restore_names_only_what_it_brought_back() -> None:
     """
     snap, _ = run(
         linked(),
-        ChannelLinked("k2", "ops", frozenset({C, Z}), "c", 1.0, frozenset({C, Z})),
+        ChannelLinked("k2", "ops", frozenset({C, Z}), "c", 1.0),
     )
     snap = _ended(snap, Z)
     snap, _ = run(snap, raise_on(by=C_LEAD, on="ops", did="d-ops"), DecisionAnswered("d-ops", "y"))
@@ -468,12 +501,9 @@ def test_the_row_does_not_keep_an_ended_session_on_the_fleet() -> None:
 def test_a_restored_question_is_owed_from_its_logged_delivery() -> None:
     """Re-armed on restore: the delivery comes back on this run's clock."""
     question = sent(needs_answer=True)
-    board = _logged(question)
-    (logged,) = board.concerns
-    delivered = dataclasses.replace(logged, state=ConcernState.DELIVERED, delivered_at=4_900.0)
-    board = dataclasses.replace(board, concerns=(delivered,))
+    mail = _link_mail(question, delivered_wall=4_900.0)
 
-    snap, _ = step(_fresh(), BoardRestored(S, board, _CLOCK))
+    snap, _ = step(_fresh(), _arrived(mail))
 
     (owed,) = snap.awaiting_answer()
     assert owed.id == question.concern_id
@@ -540,16 +570,11 @@ def test_an_answer_or_a_close_ends_a_down_recipients_row() -> None:
 
 
 def test_a_question_to_a_session_not_in_this_run_is_a_row_at_once() -> None:
-    """After a restart that restored the asker and not the recipient: off the fleet."""
+    """After a restart that resumed the asker and not the recipient: off the fleet."""
     question = sent(needs_answer=True)
-    board = _logged(question)
-    (logged,) = board.concerns
-    board = dataclasses.replace(
-        board,
-        concerns=(dataclasses.replace(logged, state=ConcernState.DELIVERED, delivered_at=4_900.0),),
-    )
+    mail = _link_mail(question, delivered_wall=4_900.0)
 
-    snap, _ = step(_fresh(z_running=False), BoardRestored(S, board, _CLOCK))
+    snap, _ = step(_fresh(z_running=False), _arrived(mail))
 
     (row,) = questions(snap)
     assert row.question == question.concern_id and not row.running
@@ -590,7 +615,7 @@ def test_an_unread_question_sent_to_a_session_already_down_is_a_row_at_once() ->
 
 def test_an_unread_question_to_a_session_not_in_this_run_is_a_row_at_once() -> None:
     question = sent(needs_answer=True)
-    snap, _ = step(_fresh(z_running=False), BoardRestored(S, _logged(question), _CLOCK))
+    snap, _ = step(_fresh(z_running=False), _arrived(_link_mail(question)))
 
     (row,) = questions(snap)
     assert row.question == question.concern_id and not row.delivered
@@ -606,7 +631,7 @@ def test_an_unread_question_to_a_recalled_session_is_a_row_at_once() -> None:
     snap, _ = step(snap, _spawned(LEAD, None))
     snap, _ = step(snap, SessionRecalled(Z, "a task", "claude-sonnet-5", Recalled()))
     snap, _ = step(snap, ChannelsRestored((_K1,)))
-    snap, _ = step(snap, BoardRestored(S, _logged(question), _CLOCK))
+    snap, _ = step(snap, _arrived(_link_mail(question)))
 
     (row,) = questions(snap)
     assert row.node == Z_LEAD and not row.running and not row.delivered
@@ -679,13 +704,13 @@ def test_a_withdrawn_question_is_not_named_at_its_recipients_settle() -> None:
 
 def test_a_withdrawal_after_delivery_restores_as_owed_nothing_and_raises_no_row() -> None:
     question = sent(needs_answer=True)
-    board = _logged(
+    mail = _link_mail(
         question, read(), ConcernWithdrawn(question.concern_id, reason="x", node_id=LEAD)
     )
-    (logged,) = board.concerns
-    assert logged.state is ConcernState.WITHDRAWN and not logged.contested
+    (logged,) = mail
+    assert logged.state is ConcernState.WITHDRAWN and logged.delivered_at is not None
 
-    snap, woken = step(_fresh(), BoardRestored(S, board, _CLOCK))
+    snap, woken = step(_fresh(), _arrived(mail))
     snap, settled = step(snap, SessionSettled(Z))
 
     assert snap.awaiting_answer() == () and questions(snap) == []
@@ -928,14 +953,8 @@ def test_a_restore_re_arms_the_timer_from_the_logged_delivery(shell: Any) -> Non
     """
     state, frame = shell
     question = sent(needs_answer=True)
-    board = _logged(question)
-    (logged,) = board.concerns
-    board = dataclasses.replace(
-        board,
-        concerns=(dataclasses.replace(logged, state=ConcernState.DELIVERED, delivered_at=4_900.0),),
-    )
 
-    frame(100.0, BoardRestored(S, board, _CLOCK))
+    frame(100.0, _arrived(_link_mail(question, delivered_wall=4_900.0)))
 
     # Delivered 100 s before the restore's reading, so at 0.0 here: due at 60.0,
     # which has passed, so the word went with this frame.
@@ -991,14 +1010,14 @@ def test_an_answer_applied_and_withdrawn_around_the_word_leaves_the_timer_armed(
 
 def _unheld(*messages: Intent, z_running: bool = True) -> Snapshot:
     """
-    A new process that restored ``s``'s log of ``messages`` and not the link
+    A new process that restored the link mail of ``messages`` and not the link
     they were sent over (withheld, or not restored): held mail.
     """
     snap = Snapshot.empty()
     snap, _ = step(snap, _spawned(LEAD, None))
     if z_running:
         snap, _ = step(snap, _spawned(Z_LEAD, None))
-    snap, _ = step(snap, BoardRestored(S, _logged(*messages), _CLOCK))
+    snap, _ = step(snap, _arrived(_link_mail(*messages)))
     return snap
 
 
@@ -1021,7 +1040,7 @@ def test_mail_on_a_link_the_operator_closed_raises_no_row_and_stays_held() -> No
 
     snap, woken = step(snap, ChannelClosed("k1", 9.0))
 
-    assert held_rows(snap) == [] and woken == []
+    assert held_rows(snap) == [] and woken == [wake(S), wake(Z)]
     assert len(snap.peer_held()) == 2  # still held, and kept in the store
     assert all(c.state is ConcernState.POSTED for c in snap.peer_held())
 
@@ -1075,14 +1094,14 @@ def test_mail_read_before_the_close_is_not_held() -> None:
 
 
 def test_mail_whose_link_this_run_does_not_hold_is_a_row_until_the_link_comes() -> None:
-    """Restored from the sender's log before its link: withheld, or not restored."""
+    """Its mail restored before its link: withheld, or not restored."""
     message = sent()
-    board = _logged(message)
+    mail = _link_mail(message)
     snap = Snapshot.empty()
     for node in (LEAD, Z_LEAD):
         snap, _ = step(snap, _spawned(node, None))
 
-    snap, _ = step(snap, BoardRestored(S, board, _CLOCK))
+    snap, _ = step(snap, _arrived(mail))
 
     (row,) = held_rows(snap)
     assert row.messages == (message.concern_id,)
@@ -1166,67 +1185,56 @@ def test_the_question_row_text_in_a_digest_is_its_own() -> None:
 # -- Round four, 2: a question owed across a restart, in either order of resume -------
 
 
-def _both_logs(*intents: Intent) -> dict[str, boardlog.Board]:
-    """Each session's board log after ``intents``, as the reducer's facts wrote it."""
-    snap = linked()
-    records: dict[str, list[boardlog.Record]] = {S: [], Z: []}
-    for intent in intents:
-        after, _ = _apply(snap, intent, 5.0)
-        for fact in outcomes(snap, intent, after, 5.0):
-            record = codec.decode(codec.encode(fact.record), boardlog.KINDS)
-            assert not isinstance(record, codec.Malformed)
-            records.setdefault(fact.session_id, []).append(record)
-        snap = after
-    return {sid: boardlog.restore(rs) for sid, rs in records.items()}
-
-
-def _question_on_disk(*, answered: bool) -> tuple[dict[str, boardlog.Board], str]:
+def _question_on_disk(*, answered: bool) -> tuple[tuple[Concern, ...], str]:
     """
     An earlier run: ``s`` asked ``z``, ``z`` read it, and answered or did not.
-    The question and its delivery are in ``s``'s log, the answer in ``z``'s.
+    The question, its delivery and the answer are all in the link's log.
     """
     question = sent(needs_answer=True)
     intents: list[Intent] = [question, read()]
     if answered:
         intents.append(sent(by=Z_LEAD, re=question.concern_id))
-    logs = _both_logs(*intents)
-    assert [c.id for c in logs[S].concerns] == [question.concern_id]
-    return logs, question.concern_id
+    mail = _link_mail(*intents)
+    assert mail[0].id == question.concern_id
+    return mail, question.concern_id
 
 
-def _z_comes_back(
-    snap: Snapshot, logs: dict[str, boardlog.Board]
-) -> tuple[Snapshot, list[SessionWoken]]:
-    """``z`` is resumed: announced, its log restored, then settled (``app._launch``)."""
+def _z_comes_back(snap: Snapshot, mail: tuple[Concern, ...]) -> tuple[Snapshot, list[SessionWoken]]:
+    """
+    ``z`` is resumed: announced, handed the link mail it is a party to that no
+    earlier launch took, then settled (``app._launch``).
+    """
     snap, _ = step(snap, _spawned(Z_LEAD, None))
-    return run(snap, BoardRestored(Z, logs[Z], _CLOCK), SessionSettled(Z))
+    return run(snap, _arrived(mail), SessionSettled(Z))
 
 
-def test_recipient_first_then_asker_the_askers_restore_wakes_it_for_the_question() -> None:
-    logs, cid = _question_on_disk(answered=False)
-    snap, settled = _z_comes_back(_fresh(z_running=False), logs)
-    assert settled == [] and snap.owed_answers(Z, _K1) == ()
+def test_recipient_first_its_settle_wakes_it_for_the_question_it_was_handed() -> None:
+    """
+    D3 (planning/2026-11-20-a-link-owns-its-conversation.md): the mail is the
+    link's, so the recipient resumed first has the question its lead was handed,
+    and its settle wakes it for it. The asker's resume after brings nothing back:
+    the launch that came first took the link's mail (``app.LinkMail``).
+    """
+    mail, cid = _question_on_disk(answered=False)
+    snap, settled = _z_comes_back(_fresh(z_running=False), mail)
 
-    snap, woken = step(snap, BoardRestored(S, logs[S], _CLOCK))
-
-    assert wake(Z) in woken
+    assert settled == [wake(Z)]
     k1 = snap.channels["k1"]
-    assert snap.peer_owing(Z, k1) == (cid,) and snap.peer_wakes["k1"].chain == 0
+    assert snap.peer_owing(Z, k1) == (cid,)
     assert f"question(s) {cid} on #brand" in waketext.wake_line(snap, wake(Z))
-    # No loop: the shell's word ends it and asks nothing, and a second restore
-    # of the same log brings nothing back to name.
     snap, again = step(snap, PeerWakeSent(Z, "k1"))
-    assert again == []
-    snap, again = step(snap, BoardRestored(S, logs[S], _CLOCK))
-    assert wake(Z) not in again and snap.peer_owing(Z, k1) == ()
+    assert again == [] and snap.peer_owing(Z, k1) == ()
+    # The same mail again changes nothing.
+    snap, again = step(snap, _arrived(mail))
+    assert again == [] and snap.peer_owing(Z, k1) == ()
 
 
 def test_asker_first_then_recipient_the_recipients_settle_wakes_it() -> None:
-    logs, cid = _question_on_disk(answered=False)
-    snap, woken = step(_fresh(z_running=False), BoardRestored(S, logs[S], _CLOCK))
+    mail, cid = _question_on_disk(answered=False)
+    snap, woken = step(_fresh(z_running=False), _arrived(mail))
     assert not any(w.session_id == Z for w in woken)
 
-    snap, settled = _z_comes_back(snap, logs)
+    snap, settled = _z_comes_back(snap, ())
 
     assert settled == [wake(Z)] and snap.peer_owing(Z, snap.channels["k1"]) == (cid,)
     snap, again = step(snap, PeerWakeSent(Z, "k1"))
@@ -1237,16 +1245,15 @@ def test_asker_first_then_recipient_the_recipients_settle_wakes_it() -> None:
 def test_a_recipient_that_answered_in_an_earlier_run_is_not_told_it_owes(
     asker_first: bool,
 ) -> None:
-    """Build 5: the recipient's own log holds its answer, restored ahead of its settle."""
-    logs, cid = _question_on_disk(answered=True)
+    """The link's log holds the answer beside the question, whichever side resumes first."""
+    mail, cid = _question_on_disk(answered=True)
     snap = _fresh(z_running=False)
     woken: list[SessionWoken] = []
     if asker_first:
-        snap, _ = step(snap, BoardRestored(S, logs[S], _CLOCK))
-        snap, woken = _z_comes_back(snap, logs)
+        snap, _ = step(snap, _arrived(mail))
+        snap, woken = _z_comes_back(snap, ())
     else:
-        snap, _ = _z_comes_back(snap, logs)
-        snap, woken = step(snap, BoardRestored(S, logs[S], _CLOCK))
+        snap, woken = _z_comes_back(snap, mail)
 
     assert cid in snap.concerns
     assert snap.owed_answers(Z, EVERY_CHANNEL) == ()
@@ -1281,9 +1288,15 @@ def test_a_read_lists_an_owed_question_again_after_the_new_mail_and_marks_nothin
     assert [c.id for c in reply.concerns] == [fresh.concern_id]
     assert [c.id for c in reply.owed] == [cid]
     assert after.concerns[cid] is snap.concerns[cid]
-    # Only the new message's delivery reaches a log; the owed one's is as it was.
-    facts = outcomes(snap, read(), after, 9.0)
-    assert [f.record for f in facts] == [boardlog.Delivered(4.0, (fresh.concern_id,))]
+    # Only the new message's delivery reaches the link's log; the owed one's is as
+    # it was, and no board log is told of either.
+    assert outcomes(snap, read(), after, 9.0) == ()
+    assert channel_facts.said(snap, read(), after, 9.0) == (
+        (
+            channel_facts.LinkKey("brand", "k1"),
+            channel_facts.MessagesDelivered(4.0, "k1", (fresh.concern_id,)),
+        ),
+    )
     text = channel_text._peer_messages_text(reply, None, Z)
     assert text.index(f"message {fresh.concern_id}") < text.index(f"message {cid}")
     owed_header = next(line for line in text.splitlines() if f"message {cid}" in line)
@@ -1545,6 +1558,9 @@ def _scanning_whose_move(snap: Snapshot, link: Channel) -> WhoseMove:
         if times:
             owed.append((snap.wakeable(member), min(times), member))
     if not owed:
+        pause = snap.pause_on(link.id)
+        if pause is not None:
+            return WhoseMove(MoveOwner.PAUSED, pause=pause)
         return WhoseMove(MoveOwner.IDLE)
     running, since, member = min(owed)
     return WhoseMove(MoveOwner.MEMBER if running else MoveOwner.UNREACHABLE, member, since)
@@ -1561,15 +1577,16 @@ def _random_world(rng: Any) -> tuple[Snapshot, list[Channel]]:
     Times come from a few values, so ties are common. Returns the links to
     ask about: every one the store holds, and one it does not.
     """
+    from pptmstr.channels.records import THE_OPERATOR, Lift, Pause
     from pptmstr.model import Answered, Concern, Decision, Standing
 
     snap = linked()
     pair = frozenset({Z, C})
-    snap, _ = _apply(snap, ChannelLinked("k2", "ops", pair, "c", 1.0, pair), 1.0)
+    snap, _ = _apply(snap, ChannelLinked("k2", "ops", pair, "c", 1.0), 1.0)
     if rng.random() < 0.5:
         snap, _ = _apply(snap, ChannelClosed("k2", 1.2), 1.2)
         other = frozenset({S, C})
-        snap, _ = _apply(snap, ChannelLinked("k3", "ops", other, "c", 1.3, other), 1.3)
+        snap, _ = _apply(snap, ChannelLinked("k3", "ops", other, "c", 1.3), 1.3)
     names = {"k1": "brand", "k2": "ops", "k3": "ops", "k9": "gone"}
     nodes = [LEAD, BUILDER, Z_LEAD, C_LEAD]
     times = [1.0, 2.0, 2.0, 3.0, 4.5]
@@ -1668,6 +1685,16 @@ def _random_world(rng: Any) -> tuple[Snapshot, list[Channel]]:
         )
         for _ in range(rng.choice([0, 0, 1, 2]))
     )
+    # Drawn last, so every draw above is what it was before pauses were drawn.
+    # A pause on any link the store holds, owned by the other member or the
+    # operator, and lifted now and then.
+    pauses = {}
+    for lid, held_link in snap.channels.items():
+        if rng.random() < 0.4:
+            waits, other = sorted(held_link.members)
+            owner = rng.choice([other, THE_OPERATOR])
+            lift = Lift(other, 4.0) if rng.random() < 0.2 else None
+            pauses[lid] = Pause(waits, "t", owner, 9.0, "", other, 1.0, lift)
     snap = dataclasses.replace(
         snap,
         nodes=MappingProxyType(records),
@@ -1675,6 +1702,7 @@ def _random_world(rng: Any) -> tuple[Snapshot, list[Channel]]:
         decisions=MappingProxyType(decisions),
         peer_wakes=MappingProxyType(wakes),
         needs_you=(*snap.needs_you, *rows),
+        pauses=MappingProxyType(pauses),
     )
     stranger = Channel(id="k9", name="gone", members=frozenset({S, Z}), charter="", created_at=1.0)
     return snap, [*snap.channels.values(), stranger]
@@ -2121,3 +2149,112 @@ def test_a_row_with_no_lead_described_is_cut_from_the_right_as_before(
     shown = inbox.summary_shown(plain, 7.0 * 40)
 
     assert shown == row.approval.summary[:39] + "…"
+
+
+# -- link mail read at startup and handed over at a launch ----------------------------
+
+
+def test_link_mail_is_taken_once_by_the_first_launch_of_either_party() -> None:
+    to_z, from_z, other = (
+        _link_mail(sent())[0],
+        _link_mail(sent(by=Z_LEAD))[0],
+        dataclasses.replace(
+            _link_mail(sent())[0], id="c-other", sender=("x", None), recipient=("y", None)
+        ),
+    )
+    held = app.LinkMail((to_z, from_z, other))
+
+    assert held.take(Z) == (to_z, from_z)
+    assert held.take(S) == () and held.take(Z) == ()
+    assert len(held) == 1  # mail between two sessions never launched stays
+
+
+class _Conversations:
+    """A ``ChannelLog`` that answers ``conversation`` and nothing else."""
+
+    def __init__(self, kept: dict[str, tuple[channel_facts.Said, ...] | None]) -> None:
+        self.kept = kept
+
+    def conversation(self, link: channel_facts.LinkKey) -> channel_facts.Conversation:
+        said = self.kept[link.link_id]
+        if said is None:
+            return channel_facts.Conversation(kept=False)
+        return channel_facts.Conversation(kept=True, said=said)
+
+
+def test_a_link_made_before_conversations_were_kept_is_withheld_and_its_mail_read() -> None:
+    """
+    D2 and R8: a link with no ``messages`` directory is never live; every other
+    link's conversation is folded, a withheld one's included (held mail).
+    """
+    from pptmstr.channels import log as channel_log
+
+    old = channel_log.Restored(
+        channel_facts.LinkKey("brand", "k0"),
+        dataclasses.replace(_K1, id="k0"),
+        channel_facts.Whole(),
+    )
+    new = channel_log.Restored(channel_facts.LinkKey("brand", "k1"), _K1, channel_facts.Whole())
+    short = channel_log.Restored(
+        channel_facts.LinkKey("ops", "k2"),
+        dataclasses.replace(_K1, id="k2", name="ops"),
+        channel_facts.Short("x"),
+        withheld="its log is short: x",
+    )
+    message = sent()
+    after, _ = _apply(linked(), message, 5.0)
+    ((_, posted),) = channel_facts.said(linked(), message, after, 5.0)
+    assert isinstance(posted, channel_facts.MessagePosted)
+    on_k2 = dataclasses.replace(posted, channel_id="k2", message_id="c-000000000099")
+    log = _Conversations({"k0": None, "k1": (posted,), "k2": (on_k2,)})
+
+    links, mail = app._read_conversations((old, new, short), log, _CLOCK)  # type: ignore[arg-type]
+
+    assert [r.withheld for r in links] == [app._RELINK, None, "its log is short: x"]
+    assert [(m.id, m.link) for m in mail] == [
+        (message.concern_id, "k1"),
+        ("c-000000000099", "k2"),
+    ]
+
+
+def test_a_launch_hands_over_its_link_mail_behind_its_announce_and_ahead_of_its_settle(
+    tmp_path: Any,
+) -> None:
+    """
+    ``app._launch``: the mail a resumed session is a party to reaches the store
+    after its root is announced -- the store places it only beside a card -- and
+    before ``SessionSettled``, which decides the resume's wake.
+    """
+    from pptmstr.model import LaunchSpec
+
+    mail = _link_mail(sent())
+    taken: list[Any] = []
+
+    class _Pool:
+        def submit(self, session: Any) -> bool:
+            taken.append(session)
+            return True
+
+    bridge = Bridge()
+    bridge.start()
+    try:
+        state = app.AppState(
+            store=Store(),
+            bridge=bridge,
+            settings=Settings(),
+            fake=True,
+            link_mail=app.LinkMail(mail),
+        )
+        state.pool = _Pool()  # type: ignore[assignment]
+        app._launch(state, LaunchSpec(task="t", model="m", cwd=str(tmp_path), resume=Z))
+    finally:
+        bridge.stop()
+    (session,) = taken
+    assert not session.announced and list(bridge.drain()) == []
+
+    session.on_announced()
+
+    restored, settled = bridge.drain()
+    assert restored == ChannelsRestored((), messages=mail)
+    assert settled == SessionSettled(Z)
+    assert len(state.link_mail) == 0

@@ -38,6 +38,7 @@ import ast
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -211,33 +212,34 @@ def im(imgui: Any) -> Iterator[Any]:
 
 @pytest.fixture
 def handed(monkeypatch: pytest.MonkeyPatch, im: Any) -> list[str]:
-    """Every string a pane hands one of ImGui's text calls."""
+    """
+    Every string a pane hands any function of ImGui's, ``imgui.internal``'s
+    included.
+
+    Every function and not a list of the text calls: a list sees only the calls
+    somebody thought to name, and a field handed to one left off it -- a
+    combo's items, a hint, a header, an id -- would go unseen and the test pass.
+    Set on the module object, which every pptmstr module binds, so it is seen
+    whichever module draws.
+    """
     strings: list[str] = []
 
-    def recording(name: str, at: int) -> None:
-        real = getattr(im, name)
+    def recording(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            if len(args) > at and isinstance(args[at], str):
-                strings.append(args[at])
+            strings.extend(a for a in (*args, *kwargs.values()) if isinstance(a, str))
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(im, name, call)
+        monkeypatch.setattr(owner, name, call)
 
-    for name in (
-        "text",
-        "text_unformatted",
-        "text_wrapped",
-        "text_disabled",
-        "calc_text_size",
-        "button",
-        "small_button",
-        "selectable",
-        "set_tooltip",
-        "set_clipboard_text",
-    ):
-        recording(name, 0)
-    recording("text_colored", 1)
+    for owner in (im, im.internal):
+        for name in dir(owner):
+            found = getattr(owner, name)
+            if name.startswith("_") or isinstance(found, (type, ModuleType)):
+                continue
+            if callable(found):
+                recording(owner, name)
     return strings
 
 
@@ -273,6 +275,27 @@ def test_every_pane_draws_a_session_whose_verbatim_fields_no_text_call_takes(
     # And the fields were drawn, not left out: the directory, and the task.
     assert any("CAF<U+DCE9>" in s for s in handed)
     assert any(f"task a{widgets.NUL_SHOWN}b<U+DC80>c" in s for s in handed)
+
+
+def test_a_string_handed_to_a_call_that_is_not_a_text_call_is_seen(
+    im: Any, handed: list[str]
+) -> None:
+    """
+    ``handed`` hears an id, a hint and ``imgui.internal`` as it hears ``text``,
+    whichever module's binding of ``imgui`` makes the call.
+    """
+    im.new_frame()
+    try:
+        im.begin("seen")
+        widgets.imgui.push_id(f"an id{NUL}")
+        widgets.imgui.pop_id()
+        im.input_text_with_hint("##hint", f"a hint{NUL}", "")
+        im.internal.find_window_by_name(f"by name{NUL}")
+        im.end()
+    finally:
+        im.render()
+
+    assert {f"an id{NUL}", f"a hint{NUL}", f"by name{NUL}"} <= set(handed)
 
 
 @pytest.mark.parametrize("node", [LIVE, CLOSED], ids=["live", "recalled"])
@@ -355,6 +378,8 @@ NOT_A_RECORD = frozenset(
     {
         ("launcher.py", "input_text_with_hint", ".cwd"),
         ("launcher.py", "input_text_with_hint", ".brief"),
+        # A New Task link row's channel name, as the operator types it; no record's.
+        ("launcher.py", "input_text", ".name"),
     }
 )
 

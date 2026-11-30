@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 from collections.abc import Callable, Iterator
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -49,9 +50,10 @@ from pptmstr.model import (
 from pptmstr.pool import SessionPool
 from pptmstr.settings import Settings
 from pptmstr.store import Store
-from pptmstr.ui import gate_menu, health, inbox, launcher, rail, session_details, session_menu
+from pptmstr.ui import gate_menu, health, inbox, launcher, session_details, session_menu
 from pptmstr.ui.session_menu import Action, Facts, Heading, Item, Kind, Line, Rule
 from pptmstr.ui.widgets import gate_adds
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -600,7 +602,7 @@ def _health_button(
 ) -> MagicMock:
     """What HEALTH's button with this label calls, for the first session."""
     actions = MagicMock()
-    monkeypatch.setattr(health, "imgui", _Pressing(label))
+    draw_through(monkeypatch, _Pressing(label))
     imgui.new_frame()
     imgui.begin("health")
     health.draw(store.snapshot(), ROOT, actions, 50.0, policy)
@@ -660,7 +662,7 @@ def test_retry_and_dismiss_call_what_the_failure_rows_buttons_call(
 
     def row(label: str) -> list[tuple[str, tuple[object, ...]]]:
         actions = MagicMock()
-        monkeypatch.setattr(inbox, "imgui", _Pressing(label))
+        draw_through(monkeypatch, _Pressing(label))
         imgui.new_frame()
         imgui.begin("needs you")
         inbox._expand_failure(snap, actions, owed)  # type: ignore[arg-type]
@@ -1052,7 +1054,22 @@ class _Fleet:
             low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
             return ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
 
-        class Cards:
+        # Non-empty while session_menu draws (``draw_popup``, ``draw_confirm``):
+        # ``items``, ``said`` and ``dim`` are the menu's, whichever module the
+        # menu draws them through, and not the other panes'.
+        menu: list[str] = []
+
+        def drawing_the_menu(real: Callable[..., None]) -> Callable[..., None]:
+            def draw(*args: object, **kwargs: object) -> None:
+                menu.append(real.__name__)
+                try:
+                    real(*args, **kwargs)
+                finally:
+                    menu.pop()
+
+            return draw
+
+        class Noting:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
@@ -1063,36 +1080,38 @@ class _Fleet:
                     cards.append(middle())
                 return pressed
 
-        class Items:
-            def __getattr__(self, name: str) -> object:
-                return getattr(imgui, name)
-
             @staticmethod
-            def selectable(label: str, selected: bool) -> tuple[bool, bool]:
-                result = imgui.selectable(label, selected)
-                items[label.split("##")[0]] = middle()
-                if selected:
-                    said.append(f"> {label.split('##')[0]}")
+            def selectable(label: str, selected: bool, *rest: object) -> tuple[bool, bool]:
+                result = imgui.selectable(label, selected, *rest)  # type: ignore[arg-type]
+                if menu:
+                    items[label.split("##")[0]] = middle()
+                    if selected:
+                        said.append(f"> {label.split('##')[0]}")
                 return result
 
             @staticmethod
-            def button(label: str) -> bool:
-                pressed = imgui.button(label)
-                items[label] = middle()
+            def button(label: str, *size: object) -> bool:
+                pressed = imgui.button(label, *size)  # type: ignore[arg-type]
+                if menu:
+                    items[label] = middle()
                 return pressed
 
             @staticmethod
             def text_colored(colour: object, text: str) -> None:
-                said.append(text)
+                if menu:
+                    said.append(text)
                 imgui.text_colored(colour, text)  # type: ignore[arg-type]
 
             @staticmethod
             def text_disabled(text: str) -> None:
-                dim.append(text)
+                if menu:
+                    dim.append(text)
                 imgui.text_disabled(text)
 
-        self._monkeypatch.setattr(rail, "imgui", Cards())
-        self._monkeypatch.setattr(session_menu, "imgui", Items())
+        for name in ("draw_popup", "draw_confirm"):
+            real = getattr(session_menu, name)
+            self._monkeypatch.setattr(session_menu, name, drawing_the_menu(real))
+        draw_through(self._monkeypatch, Noting())
         self.frame(3)
         return self
 
@@ -2727,37 +2746,34 @@ def _linked(store: Store, name: str = "brand", channel_id: str = "k1") -> Store:
     from pptmstr.intents import ChannelLinked
 
     pair = frozenset({ROOT[0], OTHER[0]})
-    store.apply(ChannelLinked(channel_id, name, pair, "", 5.0, pair), now=5.0)
+    store.apply(ChannelLinked(channel_id, name, pair, "", 5.0), now=5.0)
     assert store.snapshot().channels[channel_id].live
     return store
 
 
 @pytest.mark.parametrize(
-    ("other", "recording", "wired", "told", "refused"),
+    ("other", "wired", "told", "refused"),
     [
-        (AgentState.THINKING, frozenset({"s1", "s2"}), _LINKING, True, None),
-        (AgentState.AWAITING_INPUT, frozenset({"s1", "s2"}), _LINKING, True, None),
+        (AgentState.THINKING, _LINKING, True, None),
+        (AgentState.AWAITING_INPUT, _LINKING, True, None),
         # A failed lead can still answer, and is still linkable.
-        (AgentState.FAILED, frozenset({"s1", "s2"}), _LINKING, True, None),
-        (AgentState.DONE, frozenset({"s1", "s2"}), _LINKING, True, session_menu.NO_PEER),
-        (AgentState.THINKING, frozenset({"s1"}), _LINKING, True, session_menu.NO_PEER),
-        (AgentState.THINKING, frozenset({"s2"}), _LINKING, True, session_menu.LINK_NOT_RECORDED),
-        (AgentState.THINKING, None, _LINKING, True, session_menu.RECORDING_NOT_KNOWN),
-        (AgentState.THINKING, frozenset({"s1", "s2"}), _LINKING, False, None),
-        (AgentState.THINKING, frozenset({"s1", "s2"}), frozenset(), True, session_menu.NOT_WIRED),
+        (AgentState.FAILED, _LINKING, True, None),
+        (AgentState.DONE, _LINKING, True, session_menu.NO_PEER),
+        (AgentState.THINKING, _LINKING, False, None),
+        (AgentState.THINKING, frozenset(), True, session_menu.NOT_WIRED),
     ],
 )
 def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link(
     other: AgentState,
-    recording: frozenset[str] | None,
     wired: frozenset[Action],
     told: bool,
     refused: str | None,
 ) -> None:
     """
-    Enabled only where the form would have a lead to offer: this lead and
-    another running one are both recorded. ``told`` False is a menu given no
-    snapshot, which says so rather than guessing.
+    Enabled only where the form would have a lead to offer: another lead
+    running in this window. Nothing about either board is asked (R1).
+    ``told`` False is a menu given no snapshot, which says so rather than
+    guessing.
     """
     store = _store()
     if other.is_terminal:
@@ -2765,7 +2781,7 @@ def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link
     elif other is not AgentState.THINKING:
         store.apply(StateChanged(OTHER, other), now=3.0)
     snap = store.snapshot()
-    facts = Facts(snap=snap if told else None, wired=wired, recording=recording)
+    facts = Facts(snap=snap if told else None, wired=wired)
     item = session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK)
 
     assert item is not None and item.label == session_menu.LINK_LABEL
@@ -2781,7 +2797,7 @@ def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link
 def test_a_finished_roots_card_and_a_sub_agents_offer_no_link(state: AgentState) -> None:
     store = _store(state)
     snap = store.snapshot()
-    facts = Facts(snap=snap, wired=_LINKING, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING)
     assert (
         session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK) is None
     )
@@ -2793,7 +2809,7 @@ def test_a_finished_roots_card_and_a_sub_agents_offer_no_link(state: AgentState)
 def test_choosing_link_leads_opens_the_form_and_links_nothing() -> None:
     snap = _store().snapshot()
     actions = dataclasses.replace(_actions(), link=MagicMock(), close_channel=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
     rec = snap.nodes[ROOT]
 
     session_menu.choose(Action.LINK, rec, None, session_menu.MenuState(), actions, facts=facts)
@@ -2804,9 +2820,11 @@ def test_choosing_link_leads_opens_the_form_and_links_nothing() -> None:
 
 
 def test_a_refused_link_leads_does_nothing_when_chosen() -> None:
-    snap = _store().snapshot()
+    store = _store()
+    store.apply(AgentFinished(OTHER, AgentState.DONE, 3.0), now=3.0)
+    snap = store.snapshot()
     actions = dataclasses.replace(_actions(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1"}))
+    facts = Facts(snap=snap)
     session_menu.choose(
         Action.LINK, snap.nodes[ROOT], None, session_menu.MenuState(), actions, facts=facts
     )
@@ -2820,7 +2838,7 @@ def test_each_live_link_a_lead_is_in_gets_a_close_and_a_closed_one_none() -> Non
     store.apply(ChannelClosed("k2", 6.0), now=6.0)
     _linked(store, "zeta", "k3")
     snap = store.snapshot()
-    facts = Facts(snap=snap, wired=_LINKING, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING)
 
     for node in (ROOT, OTHER):
         closes = [
@@ -2845,7 +2863,7 @@ def test_close_channel_is_offered_on_an_ended_member_and_closes_that_link_only()
     snap = store.snapshot()
     assert session_menu.kind_of(snap.nodes[ROOT]) is Kind.ENDED_ROOT
     actions = dataclasses.replace(_actions(), close_channel=MagicMock(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
 
     session_menu.choose(
         Action.CLOSE_CHANNEL,
@@ -2868,7 +2886,7 @@ def test_a_close_channel_choice_that_names_no_link_closes_none() -> None:
     store = _linked(_linked(_store()), "zeta", "k3")
     snap = store.snapshot()
     actions = dataclasses.replace(_actions(), close_channel=MagicMock(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
     offered = session_menu.entries(snap.nodes[ROOT], None, facts)
 
     assert session_menu.find(offered, Action.CLOSE_CHANNEL) is None
@@ -2882,7 +2900,7 @@ def test_a_close_channel_choice_that_names_no_link_closes_none() -> None:
 
 def test_close_channel_unwired_is_greyed_and_chooses_nothing() -> None:
     snap = _linked(_store()).snapshot()
-    facts = Facts(snap=snap, wired=frozenset(), recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=frozenset())
     item = session_menu.find(
         session_menu.entries(snap.nodes[ROOT], None, facts), Action.CLOSE_CHANNEL, channel="k1"
     )
@@ -2900,19 +2918,34 @@ def test_close_channel_unwired_is_greyed_and_chooses_nothing() -> None:
     assert _called(actions) == {}
 
 
-def test_the_wiring_tells_the_menu_which_boards_are_recorded() -> None:
-    snap = _store().snapshot()
+def test_a_pair_linkable_at_the_start_stays_linkable_when_a_board_stops_recording() -> None:
+    """
+    The operator's case (planning/2026-11-20-a-link-owns-its-conversation.md,
+    "Why linking depended on board state"): recording can stop mid-run and is
+    never regained in that run, and a link no longer depends on it. Nothing a
+    menu, a form or the store is told says anything about a board, so the pair
+    is offered and linked as it was before the board stopped.
+    """
+    from pptmstr.intents import ChannelLinked
+
+    store = _store()
     wiring = session_menu.Wiring(
         state=session_menu.MenuState(),
         actions=dataclasses.replace(_actions(), link=MagicMock()),
         gate=lambda node: None,
-        snap=snap,
-        recording=frozenset({"s1", "s2"}),
+        snap=store.snapshot(),
     )
     facts = wiring.facts(ROOT)
-    assert facts.recording == frozenset({"s1", "s2"}) and Action.LINK in facts.wired
-    item = session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK)
+    item = session_menu.find(
+        session_menu.entries(store.snapshot().nodes[ROOT], None, facts), Action.LINK
+    )
     assert item is not None and item.enabled
+    assert not hasattr(facts, "recording")
+
+    pair = frozenset({ROOT[0], OTHER[0]})
+    assert store.snapshot().link_refusal("k1", "brand", pair) is None
+    store.apply(ChannelLinked("k1", "brand", pair, "", 5.0), now=5.0)
+    assert store.snapshot().channels["k1"].live
 
 
 def test_a_failed_roots_card_offers_link_leads_as_the_store_would_link_it() -> None:
@@ -2924,15 +2957,14 @@ def test_a_failed_roots_card_offers_link_leads_as_the_store_would_link_it() -> N
     snap = _store(AgentState.FAILED).snapshot()
     rec = snap.nodes[ROOT]
     assert session_menu.kind_of(rec) is Kind.ENDED_ROOT
-    recording = frozenset({"s1", "s2"})
-    facts = Facts(snap=snap, wired=_LINKING, recording=recording)
+    facts = Facts(snap=snap, wired=_LINKING)
 
     item = session_menu.find(session_menu.entries(rec, None, facts), Action.LINK)
 
     assert item is not None and item.enabled
-    assert snap.link_refusal("k9", "brand", frozenset({"s1", "s2"}), recording) is None
+    assert snap.link_refusal("k9", "brand", frozenset({"s1", "s2"})) is None
     other = snap.nodes[OTHER]
-    assert rec in session_menu.link_peers(snap, other.node_id[0], recording)
+    assert rec in session_menu.link_peers(snap, other.node_id[0])
 
 
 def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_draws() -> None:
@@ -2948,7 +2980,7 @@ def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_
         recalled=Recalled(transcript=TranscriptPresence.GONE),
     )
     assert session_menu.kind_of(rec) is Kind.ENDED_ROOT
-    facts = Facts(snap=snap, wired=_LINKING | ALL_WIRED, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING | ALL_WIRED)
 
     offered = session_menu.entries(rec, None, facts)
 
@@ -2970,3 +3002,344 @@ def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_
         facts=facts,
     )
     assert actions.close_channel.call_args_list == [(("k3",),)]  # type: ignore[union-attr]
+
+
+# -- closing a link with mail left on it (close-1) -------------------------------------
+
+
+def _mail_on_brand(*, read: bool = False, question: bool = True) -> Store:
+    """``ROOT`` and ``OTHER`` linked as #brand; ``OTHER`` asked ``ROOT`` something."""
+    from pptmstr.channels.records import EVERY_CHANNEL
+    from pptmstr.intents import PeerInboxRead, PeerSent
+
+    store = _linked(_store())
+    store.apply(
+        PeerSent(OTHER, "rq", "c-0123456789ab", "brand", "s", "b", 6.0, needs_answer=question),
+        now=6.0,
+    )
+    if read:
+        store.apply(PeerInboxRead(ROOT, "rr", 7.0, EVERY_CHANNEL), now=7.0)
+    return store
+
+
+def test_what_a_close_would_leave_is_counted_for_each_lead() -> None:
+    unread = _mail_on_brand().snapshot()
+    assert session_menu.left_on_link(unread, "k1") == (session_menu.LeftFor("s1", 1, 0),)
+
+    owed = _mail_on_brand(read=True).snapshot()
+    assert session_menu.left_on_link(owed, "k1") == (session_menu.LeftFor("s1", 0, 1),)
+
+    acked = _mail_on_brand(read=True, question=False).snapshot()
+    assert session_menu.left_on_link(acked, "k1") == ()
+    assert session_menu.channel_close_text(acked, "k1") is None
+
+    text = session_menu.channel_close_text(owed, "k1")
+    assert text is not None and text.startswith("Closing #brand leaves mail on it")
+    assert f"for {session_menu.peer_label(owed, 's1')}: 1 question(s) it read" in text
+    assert "Both leads are told" in text
+
+
+def test_a_close_with_mail_on_the_link_asks_first_and_one_without_closes_at_once() -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+
+    snap = _mail_on_brand().snapshot()
+    facts = Facts(snap=snap, wired=_LINKING)
+    session_menu.choose(
+        Action.CLOSE_CHANNEL, snap.nodes[ROOT], None, state, actions, channel="k1", facts=facts
+    )
+    assert not actions.close_channel.called  # type: ignore[union-attr]
+    assert state.closing == "k1"
+
+    state = session_menu.MenuState()
+    quiet = _mail_on_brand(read=True, question=False).snapshot()
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        quiet.nodes[ROOT],
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=quiet, wired=_LINKING),
+    )
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+
+def test_a_menu_with_no_snapshot_offers_no_close_to_take_unseen() -> None:
+    """
+    Nothing closes unseen: a menu told no snapshot lists no link to close, so
+    the choice does nothing and holds nothing.
+    """
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+    rec = _mail_on_brand().snapshot().nodes[ROOT]
+
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        rec,
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=None, wired=_LINKING),
+    )
+
+    assert state.closing is None and not actions.close_channel.called  # type: ignore[union-attr]
+
+
+@pytest.fixture
+def imgui_io() -> Any:
+    made = imgui.create_context()
+    io = imgui.get_io()
+    io.display_size = imgui.ImVec2(1280.0, 900.0)
+    io.delta_time = 1.0 / 60.0
+    io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+    io.set_ini_filename("")
+    io.add_focus_event(True)
+    yield io
+    imgui.destroy_context(made)
+
+
+def _confirm_frame(state: session_menu.MenuState, snap: Any, actions: Any) -> None:
+    imgui.new_frame()
+    session_menu.draw_confirm(state, snap, actions)
+    imgui.end_frame()
+
+
+def test_the_confirmation_closes_only_on_its_answer_and_cancel_closes_nothing(
+    imgui_io: Any,
+) -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    snap = _mail_on_brand(read=True).snapshot()
+
+    state = session_menu.MenuState(closing="k1")
+    for _ in range(3):
+        _confirm_frame(state, snap, actions)
+    assert state.closing == "k1" and not actions.close_channel.called  # type: ignore[union-attr]
+    imgui_io.add_key_event(imgui.Key.enter, True)
+    _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.enter, False)
+    _confirm_frame(state, snap, actions)
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState(closing="k1")
+    for _ in range(2):
+        _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.escape, True)
+    _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.escape, False)
+    _confirm_frame(state, snap, actions)
+    assert state.closing is None and not actions.close_channel.called  # type: ignore[union-attr]
+
+
+def test_a_held_close_whose_mail_is_gone_by_its_frame_closes_at_once(imgui_io: Any) -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState(closing="k1")
+    quiet = _mail_on_brand(read=True, question=False).snapshot()
+
+    _confirm_frame(state, quiet, actions)
+
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+
+# -- pausing a link -------------------------------------------------------------------
+
+_PAUSING = frozenset({Action.PAUSE_LINK, Action.LIFT_PAUSE, Action.CLOSE_CHANNEL})
+
+
+def _paused(store: Store) -> Store:
+    """``store``'s #brand paused by the operator: ``OTHER`` waits, and ``ROOT`` owns it."""
+    from pptmstr.intents import LinkPaused
+
+    store.apply(
+        LinkPaused("k1", OTHER[0], "the PR merges", ROOT[0], 2_000_000_000.0, "", 6.0), now=6.0
+    )
+    assert store.snapshot().pause_on("k1") is not None
+    return store
+
+
+def _pause_items(snap: Any, wired: frozenset[Action] = _PAUSING) -> list[Item]:
+    offered = session_menu.entries(snap.nodes[ROOT], None, Facts(snap=snap, wired=wired))
+    return [
+        e
+        for e in offered
+        if isinstance(e, Item) and e.action in (Action.PAUSE_LINK, Action.LIFT_PAUSE)
+    ]
+
+
+def test_a_link_with_no_pause_offers_pause_and_a_paused_one_renew_and_lift() -> None:
+    """R11: the operator may pause, renew and lift, on any live link of the card."""
+    unpaused = _linked(_store()).snapshot()
+    assert [(i.action, i.label, i.channel) for i in _pause_items(unpaused)] == [
+        (Action.PAUSE_LINK, "Pause #brand…", "k1")
+    ]
+
+    paused = _paused(_linked(_store())).snapshot()
+    assert [(i.action, i.label, i.channel) for i in _pause_items(paused)] == [
+        (Action.PAUSE_LINK, "Renew pause on #brand…", "k1"),
+        (Action.LIFT_PAUSE, "Lift pause on #brand", "k1"),
+    ]
+    assert all(i.enabled for i in _pause_items(paused))
+
+
+def test_pause_and_lift_unwired_are_greyed() -> None:
+    paused = _paused(_linked(_store())).snapshot()
+    items = _pause_items(paused, wired=frozenset())
+    assert items and all(i.refused == session_menu.NOT_WIRED for i in items)
+
+
+def test_choosing_pause_opens_the_form_for_that_link_and_lift_lifts_it() -> None:
+    actions = dataclasses.replace(_actions(), pause_link=MagicMock(), lift_pause=MagicMock())
+    snap = _paused(_linked(_store())).snapshot()
+    facts = Facts(snap=snap)
+    rec = snap.nodes[ROOT]
+
+    session_menu.choose(
+        Action.PAUSE_LINK, rec, None, session_menu.MenuState(), actions, channel="k1", facts=facts
+    )
+    assert actions.pause_link.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert not actions.lift_pause.called  # type: ignore[union-attr]
+
+    session_menu.choose(
+        Action.LIFT_PAUSE, rec, None, session_menu.MenuState(), actions, channel="k1", facts=facts
+    )
+    assert actions.lift_pause.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+
+
+def test_lift_is_not_offered_and_does_nothing_on_a_link_with_no_pause() -> None:
+    actions = dataclasses.replace(_actions(), pause_link=MagicMock(), lift_pause=MagicMock())
+    snap = _linked(_store()).snapshot()
+
+    session_menu.choose(
+        Action.LIFT_PAUSE,
+        snap.nodes[ROOT],
+        None,
+        session_menu.MenuState(),
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap),
+    )
+
+    assert not actions.lift_pause.called  # type: ignore[union-attr]
+
+
+def test_closing_a_paused_link_with_no_mail_asks_first_and_names_the_pause() -> None:
+    """R12: a close ends the pause with it, so the confirmation says so."""
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+    snap = _paused(_linked(_store())).snapshot()
+    assert session_menu.left_on_link(snap, "k1") == ()
+
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        snap.nodes[ROOT],
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap, wired=_PAUSING),
+    )
+
+    assert state.closing == "k1" and not actions.close_channel.called  # type: ignore[union-attr]
+    text = session_menu.channel_close_text(snap, "k1")
+    assert text is not None and not text.startswith("Closing #brand leaves mail")
+    assert f"#brand is paused: {session_menu.peer_label(snap, OTHER[0])} waits" in text
+    assert "ends the pause" in text
+
+
+def test_a_lifted_pause_does_not_hold_a_close() -> None:
+    from pptmstr.intents import LinkPauseLifted
+
+    store = _paused(_linked(_store()))
+    store.apply(LinkPauseLifted("k1", 7.0), now=7.0)
+
+    assert session_menu.channel_close_text(store.snapshot(), "k1") is None
+
+
+def test_a_close_with_mail_and_a_pause_names_both() -> None:
+    snap = _paused(_mail_on_brand()).snapshot()
+    text = session_menu.channel_close_text(snap, "k1")
+    assert text is not None and text.startswith("Closing #brand leaves mail on it")
+    assert "is paused" in text
+
+
+def test_whose_move_on_a_paused_link_names_its_owner() -> None:
+    """R9: a pause in force with nothing owed is "paused", naming the owner."""
+    from pptmstr.channels.records import THE_OPERATOR, MoveOwner, WhoseMove
+    from pptmstr.intents import LinkPaused
+
+    snap = _paused(_linked(_store())).snapshot()
+    link = snap.channels["k1"]
+    move = snap.whose_move(link)
+    assert move.owner is MoveOwner.PAUSED and move.pause == snap.pause_on("k1")
+    assert (
+        session_menu.whose_move_text(snap, move, ROOT[0])
+        == "paused, this lead says when it resumes"
+    )
+    assert session_menu.whose_move_text(snap, move, OTHER[0]) == (
+        f"paused, {session_menu.peer_label(snap, ROOT[0])} says when it resumes"
+    )
+
+    store = _linked(_store())
+    store.apply(
+        LinkPaused("k1", OTHER[0], "the PR merges", THE_OPERATOR, 2_000_000_000.0, "", 6.0),
+        now=6.0,
+    )
+    by_operator = store.snapshot()
+    assert (
+        session_menu.whose_move_text(by_operator, by_operator.whose_move(link), "")
+        == "paused, you say when it resumes"
+    )
+
+    idle = _linked(_store()).snapshot()
+    assert idle.whose_move(idle.channels["k1"]) == WhoseMove(MoveOwner.IDLE)
+
+
+# -- editing a link's charter ---------------------------------------------------------
+
+
+def _charter_items(
+    snap: Any, wired: frozenset[Action] = frozenset({Action.EDIT_CHARTER})
+) -> list[Item]:
+    offered = session_menu.entries(snap.nodes[ROOT], None, Facts(snap=snap, wired=wired))
+    return [e for e in offered if isinstance(e, Item) and e.action is Action.EDIT_CHARTER]
+
+
+def test_each_live_link_of_a_root_offers_edit_charter_and_a_closed_one_does_not() -> None:
+    from pptmstr.intents import ChannelClosed
+
+    store = _linked(_linked(_store()), name="ops", channel_id="k2")
+    assert [(i.label, i.channel, i.enabled) for i in _charter_items(store.snapshot())] == [
+        ("Edit charter of #brand…", "k1", True),
+        ("Edit charter of #ops…", "k2", True),
+    ]
+    store.apply(ChannelClosed("k2", 7.0), now=7.0)
+    assert [i.channel for i in _charter_items(store.snapshot())] == ["k1"]
+
+
+def test_edit_charter_unwired_is_greyed() -> None:
+    items = _charter_items(_linked(_store()).snapshot(), wired=frozenset())
+    assert items and all(i.refused == session_menu.NOT_WIRED for i in items)
+
+
+def test_choosing_edit_charter_opens_the_form_for_that_link_and_changes_nothing() -> None:
+    actions = dataclasses.replace(_actions(), edit_charter=MagicMock())
+    store = _linked(_store())
+    snap = store.snapshot()
+
+    session_menu.choose(
+        Action.EDIT_CHARTER,
+        snap.nodes[ROOT],
+        None,
+        session_menu.MenuState(),
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap),
+    )
+
+    assert actions.edit_charter.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert store.snapshot().channels["k1"].charter == snap.channels["k1"].charter

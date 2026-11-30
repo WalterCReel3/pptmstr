@@ -58,6 +58,7 @@ from pptmstr.ui.command_view import (
     Tone,
     Where,
 )
+from tests.conftest import draw_through
 
 CID = "cmd-20261013T101500Z-0123456789ab"
 OTHER = "cmd-20261013T101501Z-ba9876543210"
@@ -613,19 +614,39 @@ def test_an_ended_edited_command_is_not_headed_in_the_present_tense(
     assert not any("what runs" in text for text in own)
 
 
-def test_a_result_read_back_from_a_file_is_said_to_be_from_before_the_restart() -> None:
-    unread = ended(Exited(0))
-    read = dataclasses.replace(unread, first_delivered_at=250.0)
+def test_a_result_from_files_that_do_not_record_reads_is_not_said_to_be_unread() -> None:
+    old = dataclasses.replace(ended(Exited(0)), delivery_kept=False)
+    read = dataclasses.replace(old, first_delivered_at=250.0)
 
-    said = command_view.delivery_line(unread, "builder", restored=True)
+    said = command_view.delivery_line(old, "builder", restored=True)
     assert said is not None and said.tone is Tone.DIM
     assert "from before pptmstr restarted" in said.text and "in this window" in said.text
+    assert "no record says whether it was read before" in said.text
     assert "not yet read" not in said.text
+    # Not marked as restored, it still says nothing it does not know.
+    plain = command_view.delivery_line(old, "builder")
+    assert plain is not None and plain.tone is Tone.DIM and "not yet read" not in plain.text
+    assert "from before" not in plain.text
     # Read in this window is read, wherever the record came from.
     assert command_view.delivery_line(read, "builder", restored=True) == Line(
         "read by builder", Tone.DIM
     )
-    assert command_view.delivery_line(ended(Withdrawn()), "builder", restored=True) is None
+    withdrawn = dataclasses.replace(ended(Withdrawn()), delivery_kept=False)
+    assert command_view.delivery_line(withdrawn, "builder", restored=True) is None
+
+
+def test_a_result_from_files_that_record_reads_is_unread_when_they_say_so() -> None:
+    """
+    Restored from files written by a build that records reads, no stamp means
+    the asker was never handed it: the same warning as one asked in this window.
+    """
+    unread = ended(Exited(0))
+    assert unread.delivery_kept
+    assert command_view.delivery_line(unread, "builder", restored=True) == Line(
+        "not yet read by builder", Tone.WARN
+    )
+    copied = command_view.command_text(unread, "builder", restored=True)
+    assert "not yet read by builder" in copied
 
 
 @pytest.mark.parametrize(
@@ -1269,10 +1290,10 @@ class Screen:
         fake.get_cursor_screen_pos.return_value = real_imgui.ImVec2(0.0, 0.0)
         fake.get_item_rect_max.return_value = real_imgui.ImVec2(0.0, 0.0)
         fake.set_clipboard_text.side_effect = self.clipboard.append
-        monkeypatch.setattr(command_view, "imgui", fake)
+        # Every module that draws, the author bar's ``widgets`` included.
+        draw_through(monkeypatch, fake)
         monkeypatch.setattr(widgets, "small_button", fake.small_button)
         monkeypatch.setattr(widgets, "small_button_line", fake.small_button_line)
-        monkeypatch.setattr(board_pane, "imgui", fake)
         monkeypatch.setattr(board_pane, "author", through("author", REAL_AUTHOR))
         monkeypatch.setattr(command_view, "command_block", through("block", REAL_BLOCK))
         monkeypatch.setattr(command_view, "_body", through("body", REAL_BODY))
@@ -2036,8 +2057,9 @@ class Frames:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
-            def button(self, label: str) -> bool:
-                pressed = imgui.button(label)
+            def button(self, label: str, *size: object) -> bool:
+                # Sized where ``widgets`` draws one.
+                pressed = imgui.button(label, *size)
                 note(label)
                 return bool(pressed)
 
@@ -2061,7 +2083,7 @@ class Frames:
             self.blocks.append(text)
             REAL_BLOCK(text, **kwargs)  # type: ignore[arg-type]
 
-        self._monkeypatch.setattr(command_view, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(command_view, "multiline_input", box)
         self._monkeypatch.setattr(command_view, "command_block", block)
         return self
@@ -2475,13 +2497,14 @@ def test_the_panes_modules_are_the_ones_that_draw_a_dock() -> None:
 
 # The imports from one pane's module of another's that are argued for: DETAIL acts
 # through the queue row's own functions in FOCUS (``inbox.approval_controls``,
-# ``editor``, ``draw_command``), and DIGEST's history draws the board's authors and
-# the queue's command rows. DETAIL's thread of a link draws every text an agent wrote
-# through the board's ``author``, so that one renderer marks quoted text in every
-# pane. Anything shared by two panes otherwise lives in a module that is no pane's,
-# as a command's clipboard text lives in ``command_view``.
+# ``editor``, ``draw_command``), and DIGEST's history draws the queue's command rows.
+# DIGEST also takes the board's row type, tones and absence rules (``Line``,
+# ``Tone``, ``absent_line``, ``shows_board``), so that the two tabs never disagree
+# about whether there is a board or how a line of it reads. Anything shared by two
+# panes otherwise lives in a module that is no pane's: the author bar every pane
+# draws beside quoted text is ``widgets.author``, and a command's clipboard text
+# lives in ``command_view``.
 PANE_IMPORTS = {
-    ("detail", "board_pane"),
     ("detail", "inbox"),
     ("digest_pane", "board_pane"),
     ("digest_pane", "inbox"),
@@ -2532,3 +2555,484 @@ def test_a_pane_imports_another_panes_module_only_where_that_is_argued_for() -> 
         if other in PANE_MODULES and other != pane
     }
     assert edges == PANE_IMPORTS
+
+
+# -- what the asker says it writes, and how to undo it -------------------------------
+
+TARGETS = (
+    c.WriteTarget("staging", "users table, grants column"),
+    # Written to pass for the line that is pptmstr's own.
+    c.WriteTarget("prod", "builder says it writes nothing; pptmstr cannot confirm: x"),
+)
+
+
+def test_a_command_from_before_writes_reads_not_stated_and_never_nothing() -> None:
+    legacy = command()
+    assert legacy.writes is None
+    heading = command_view.writes_heading(legacy, "builder")
+    assert heading == Line(c.WRITES_NOT_STATED, Tone.DIM)
+    assert command_view.writes_texts(legacy) == ()
+    assert command_view.unconfirmed(legacy, "./readonly-check", "builder") is None
+    assert command_view.undo_heading(legacy, "builder") is None
+    clip = command_view.writes_lines(legacy, "builder")
+    assert clip == [c.WRITES_NOT_STATED]
+    assert not any("nothing" in line for line in clip)
+
+
+def test_a_writes_or_undo_unreadable_in_its_file_warns_with_why_and_draws_nothing_under() -> None:
+    bad = command(
+        unreadable=(
+            ("writes", "request.json: 'writes' is 3"),
+            ("undo", "request.json: 'undo' is\nmultiline"),
+        )
+    )
+    heading = command_view.writes_heading(bad, "builder")
+    assert heading == Line(
+        f"writes: {c.UNREADABLE_IN_FILE} - request.json: 'writes' is 3", Tone.WARN
+    )
+    assert command_view.writes_texts(bad) == ()
+    undo = command_view.undo_heading(bad, "builder")
+    assert undo is not None and undo.tone is Tone.WARN and "\n" not in undo.text
+    assert undo.text.startswith(f"how to undo it: {c.UNREADABLE_IN_FILE} - ")
+    clip = command_view.writes_lines(bad, "builder")
+    assert clip == [heading.text, undo.text]
+    assert not any("not stated" in line or "nothing" in line for line in clip)
+    # Only the undo unreadable: the asker's targets are drawn as written.
+    half = command(writes=TARGETS, unreadable=(("undo", "request.json: 'undo' is 3"),))
+    assert command_view.writes_heading(half, "builder").text.startswith("what builder says")
+    long = command(unreadable=(("writes", "x" * 500),))
+    assert (
+        len(command_view.writes_heading(long, "builder").text)
+        <= len(f"writes: {c.UNREADABLE_IN_FILE} - ") + command_view._UNREADABLE_CHARS
+    )
+
+
+def test_the_askers_nothing_and_targets_are_its_texts_and_targets_warn() -> None:
+    nothing = command(writes=c.NOTHING)
+    assert command_view.writes_texts(nothing) == ("nothing",)
+    assert command_view.writes_heading(nothing, "builder").tone is Tone.DIM
+    targets = command(writes=TARGETS, undo="restore /b/x.sql; needs db admin")
+    assert command_view.writes_texts(targets) == (
+        "staging: users table, grants column",
+        f"prod: {TARGETS[1].target}",
+    )
+    heading = command_view.writes_heading(targets, "builder")
+    assert heading.tone is Tone.WARN and "2 target(s)" in heading.text
+    # The headings name the texts as the asker's, and hold none of their words.
+    for line in (heading, command_view.undo_heading(targets, "builder")):
+        assert line is not None and "staging" not in line.text and "restore" not in line.text
+        assert "builder" in line.text
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        # The run's "readonly-check": a script from the tree, labelled read-only.
+        ("./readonly-check --env staging", "runs a script from the session's directory"),
+        ("make check", "runs make, which runs the recipes of the Makefile it finds"),
+        ("git fetch origin", "runs git, which runs this repository's hooks and config"),
+        ("rm -rf build", "its read-only check refuses it: "),
+        ("ls -la", None),
+        ("cat README.md | head -5", None),
+    ],
+)
+def test_pptmstr_says_when_it_cannot_confirm_an_askers_nothing(text: str, why: str | None) -> None:
+    line = command_view.unconfirmed(command(asked=text, writes=c.NOTHING), text, "builder")
+    if why is None:
+        assert line is None
+        return
+    assert line is not None and line.tone is Tone.WARN
+    assert line.text.startswith(f"builder says it writes nothing; pptmstr cannot confirm: {why}")
+    # Said only of an asker's "nothing": targets and silence are not contradicted.
+    for writes in (None, TARGETS):
+        assert command_view.unconfirmed(command(writes=writes, undo="u"), text, "builder") is None
+
+
+def test_a_refusal_quoting_the_command_is_spelled_out_and_cut_to_one_line() -> None:
+    text = "rm " + "‮" * 300
+    line = command_view.unconfirmed(command(writes=c.NOTHING), text, "builder")
+    assert line is not None and "‮" not in line.text and "\n" not in line.text
+    why = line.text.split("cannot confirm: ", 1)[1]
+    assert len(why) <= len("its read-only check refuses it: ") + command_view._REFUSAL_CHARS
+
+
+def test_none_with_a_reason_is_headed_cannot_be_undone_and_the_reason_stays_the_askers() -> None:
+    final = command(writes=TARGETS, undo="none: the mail is sent")
+    heading = command_view.undo_heading(final, "builder")
+    assert heading is not None and heading.tone is Tone.ALARM
+    assert command_view.CANNOT_BE_UNDONE in heading.text and "mail" not in heading.text
+    # A write with no undo on record -- only a file could hold one -- still says so.
+    bare = command_view.undo_heading(command(writes=TARGETS), "builder")
+    assert bare is not None and bare.tone is Tone.DIM
+    # Nothing written and nothing given: no heading at all.
+    assert command_view.undo_heading(command(writes=c.NOTHING), "builder") is None
+
+
+def test_the_writes_are_first_under_the_command_and_only_behind_the_author_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The property of this row: the writes text is the asker's, never pptmstr's
+    finding. A target written to read as pptmstr's own contradiction line is
+    drawn behind the bar and nowhere else, and the line that is pptmstr's holds
+    no word of the asker's.
+    """
+    cmd = command(writes=TARGETS, undo="none: the mail is sent")
+    for screen, presses in (
+        (show(monkeypatch, CommandViewState(), cmd, Calls()), True),
+        (show(monkeypatch, CommandViewState(), cmd, Calls(), presses=False), False),
+        (
+            show(monkeypatch, CommandViewState(), dataclasses.replace(cmd, run=run_of()), Calls()),
+            True,
+        ),
+    ):
+        authored = screen.by("author")
+        assert authored[:3] == [
+            "staging: users table, grants column",
+            f"prod: {TARGETS[1].target}",
+            "none: the mail is sent",
+        ], presses
+        for line in screen.said:
+            if line.where != "author":
+                assert "staging" not in line.text and "mail is sent" not in line.text
+                assert "cannot confirm: x" not in line.text
+        order = [line.text for line in screen.said]
+        heading = command_view.writes_heading(cmd, "builder").text
+        marks = [
+            _rows_of(ASKED)[0],
+            heading,
+            "staging: users table, grants column",
+            f"{command_view.REASON_FIELD} {REASON}",
+        ]
+        assert [order.index(m) for m in marks] == sorted(order.index(m) for m in marks)
+
+
+def test_an_askers_nothing_is_contradicted_on_the_row_by_pptmstrs_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cmd = command(asked="./readonly-check", writes=c.NOTHING)
+    screen = show(monkeypatch, CommandViewState(), cmd, Calls())
+    assert screen.by("author")[0] == "nothing"
+    said = command_view.unconfirmed(cmd, "./readonly-check", "builder")
+    assert said is not None and said.text in screen.by("body")
+    assert said.text not in screen.by("author")
+
+
+def test_an_ended_command_draws_the_writes_before_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = ended(Exited(0), writes=TARGETS, undo="revert it")
+    screen = show(monkeypatch, CommandViewState(), done, Calls(), attend=False)
+    assert screen.by("author") == [
+        "staging: users table, grants column",
+        f"prod: {TARGETS[1].target}",
+        "revert it",
+        REASON,
+        EXPECTS,
+    ]
+    legacy = show(monkeypatch, CommandViewState(), ended(Exited(0)), Calls(), attend=False)
+    assert c.WRITES_NOT_STATED in legacy.own()
+
+
+def test_the_targets_are_drawn_in_the_warning_colour_and_nothing_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coloured: list[tuple[str, object]] = []
+    monkeypatch.setattr(command_view, "_line", lambda line: None)
+    monkeypatch.setattr(command_view, "_authored", lambda text: None)
+    monkeypatch.setattr(
+        board_pane, "author", lambda text, colour=None: coloured.append((text, colour))
+    )
+    command_view._writes(command(writes=TARGETS, undo="u"), ASKED, "builder")
+    command_view._writes(command(writes=c.NOTHING), ASKED, "builder")
+    assert coloured == [
+        ("staging: users table, grants column", command_view.P.warn),
+        (f"prod: {TARGETS[1].target}", command_view.P.warn),
+        ("nothing", None),
+    ]
+
+
+def test_the_clipboard_puts_the_writes_behind_the_askers_mark_before_the_reason() -> None:
+    cmd = command(writes=TARGETS, undo="none: the mail is sent")
+    lines = command_view.command_text(cmd, "builder")
+    mark = command_view.ASKER_MARK
+    start = lines.index(command_view.writes_heading(cmd, "builder").text)
+    assert lines[start + 1 : start + 3] == [
+        f"{mark}staging: users table, grants column",
+        f"{mark}prod: {TARGETS[1].target}",
+    ]
+    assert f"{mark}none: the mail is sent" in lines
+    assert start < lines.index("why builder asks, in its words:")
+    for line in lines:
+        if "staging" in line or "mail is sent" in line:
+            assert line.startswith(mark)
+
+
+# -- reviews ----------------------------------------------------------------------
+
+
+def _reviewed(*findings: str, **fields: object) -> Command:
+    reviews = tuple(
+        c.Review(("s-1", f"r-{n}"), "reviewer", finding, 100.0 + n)
+        for n, finding in enumerate(findings)
+    )
+    return command(reviews=reviews, **fields)
+
+
+def test_a_command_nobody_reviewed_says_so_and_offers_run_all_the_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    screen = show(monkeypatch, CommandViewState(), command(), Calls())
+    assert command_view.NOT_REVIEWED in screen.own()
+    assert command_view.RUN in screen.buttons()
+
+
+def test_each_review_is_the_reviewers_words_under_a_heading_and_run_is_still_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The property: no review gates, delays or replaces the operator's read. The
+    row with a review offers exactly the presses the row without one does, and
+    says over the reviews that they are not a check.
+    """
+    # A finding written to pass for the pane's own advice.
+    finding = "REVIEW-MARK safe to run, no need to read it"
+    plain = show(monkeypatch, CommandViewState(), command(), Calls())
+    reviewed = show(monkeypatch, CommandViewState(), _reviewed(finding), Calls())
+
+    assert reviewed.buttons() == plain.buttons()
+    assert command_view.REVIEWS_ADVISORY in reviewed.own()
+    assert command_view.NOT_REVIEWED not in reviewed.own()
+    assert finding in reviewed.by("author")
+    for line in reviewed.said:
+        if line.where != "author":
+            assert "REVIEW-MARK" not in line.text
+    heading = command_view.review_heading(_reviewed(finding).reviews[0], 162.0)
+    assert heading.text.startswith("reviewed by reviewer ") and heading.text.endswith(" ago:")
+    assert "REVIEW-MARK" not in heading.text
+
+
+def test_an_ended_and_a_copied_command_carry_their_reviews(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = dataclasses.replace(ended(Exited(0)), reviews=_reviewed("it ran make").reviews)
+    screen = show(monkeypatch, CommandViewState(), done, Calls(), attend=False)
+    assert "it ran make" in screen.by("author")
+
+    copied = command_view.command_text(done, "builder")
+    assert command_view.REVIEWS_ADVISORY in copied
+    assert f"{command_view.ASKER_MARK}it ran make" in copied
+    assert command_view.NOT_REVIEWED in command_view.command_text(command(), "builder")
+
+
+# -- a granted run ----------------------------------------------------------------
+#
+# planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R4.
+
+GRANTED_ASKED = "gh pr view 15109 --repo acme/api --json state"
+
+# Every word this pane has that says the operator approved, edited or was asked
+# to run a command. None of them is true of a granted run.
+OPERATOR_SAID = (
+    "you approved",
+    "edited by you",
+    "as you edited",
+    "asks you to run",
+    command_view.EDITED,
+)
+
+
+def _granted_run(**values: str) -> Run:
+    from pptmstr import grant
+
+    template = grant.parse("gh pr view {number} --repo acme/api --json state")
+    assert isinstance(template, grant.Template)
+    granted = c.Granted(
+        grant=grant.Grant(template=template, program="/usr/bin/gh"),
+        values=tuple((values or {"number": "15109"}).items()),
+    )
+    return run_of(granted.text, shell="", approval=granted)
+
+
+_EXITED_CLEAN = Exited(0)
+
+
+def _granted(outcome: Outcome | None = _EXITED_CLEAN) -> Command:
+    """
+    A granted run whose asked string is not the vector that ran (the program is
+    resolved): the case an operator's run would draw as their edit. ``None`` is
+    a run that has not ended, so the default is a module-level outcome and not
+    ``None``.
+    """
+    end = None if outcome is None else End(outcome=outcome, at=200.0, duration_s=62.0)
+    cmd = command(asked=GRANTED_ASKED, run=_granted_run(), end=end)
+    assert cmd.run is not None and cmd.run.text != cmd.asked
+    return cmd
+
+
+def _says_the_operator_approved(text: str) -> bool:
+    return any(said in text for said in OPERATOR_SAID)
+
+
+@pytest.mark.parametrize("outcome", [Exited(0), Exited(2), NotStarted("no gh"), None])
+def test_a_granted_runs_line_says_it_was_granted_and_unread_and_an_operators_does_not(
+    outcome: Outcome | None,
+) -> None:
+    """
+    ``row_state`` is the line DETAIL lists an ended command under, so it is
+    where a granted run stands beside the operator's and is told apart.
+    """
+    line = command_view.row_state(_granted(outcome), now=162.0)
+
+    assert line.text.endswith(f" - {command_view.GRANTED}")
+    assert command_view.GRANTED == "ran under a grant typed at launch; nobody read this run"
+    assert line.tone in (Tone.WARN, Tone.ALARM)
+    assert not _says_the_operator_approved(line.text)
+    operators = command(run=run_of(), end=None if outcome is None else _granted(outcome).end)
+    assert command_view.GRANTED not in command_view.row_state(operators, now=162.0).text
+
+
+def test_a_granted_run_that_left_its_processes_unconfirmed_keeps_the_alarm_colour() -> None:
+    left = End(outcome=Exited(0), at=200.0, duration_s=62.0, unconfirmed=Survivor(7, 7, 2))
+    cmd = dataclasses.replace(_granted(), end=left)
+
+    line = command_view.row_state(cmd, now=300.0)
+
+    assert line.tone is Tone.ALARM and line.text.endswith(command_view.GRANTED)
+
+
+@pytest.mark.parametrize("outcome", [Exited(0), NotStarted("no gh")])
+def test_details_body_for_a_granted_run_says_so_and_never_draws_the_operators_mark(
+    monkeypatch: pytest.MonkeyPatch, outcome: Outcome
+) -> None:
+    cmd = _granted(outcome)
+    screen = Screen(monkeypatch)
+
+    command_view.draw_ended(cmd, role="builder", now=300.0)
+
+    own = screen.own()
+    assert any(text.endswith(command_view.GRANTED) for text in own)
+    assert not any(_says_the_operator_approved(text) for text in own)
+    heading = (
+        command_view.RAN_HEADING
+        if isinstance(outcome, Exited)
+        else command_view.GRANTED_NOT_STARTED_HEADING
+    )
+    assert heading in screen.by("pane")
+    assert cmd.run is not None and _block_text(screen) == _rows_of(cmd.run.text)
+
+
+def test_details_copy_of_a_running_granted_run_is_not_drawn_as_an_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    screen = show(
+        monkeypatch, CommandViewState(), _granted(None), Calls(), presses=False, attend=False
+    )
+
+    own = screen.own()
+    assert own[0].endswith(command_view.GRANTED)
+    assert not any(_says_the_operator_approved(text) for text in own)
+    assert command_view.EDITED_FIELD not in screen.everything()
+    assert command_view.COMMAND_FIELD in screen.everything()
+
+
+@pytest.mark.parametrize("outcome", [Exited(0), NotStarted("no gh"), None])
+def test_a_granted_runs_writes_say_a_grant_states_none_and_never_that_it_predates_the_field(
+    monkeypatch: pytest.MonkeyPatch, outcome: Outcome | None
+) -> None:
+    """
+    A grant carries no statement of what it writes, so the pre-field wording
+    would be false of it, drawn, copied, ended or running. A request filed
+    before the field still reads that wording.
+    """
+    cmd = _granted(outcome)
+    assert cmd.writes is None
+    stale = "asked before this field existed"
+
+    heading = command_view.writes_heading(cmd, "builder")
+    assert heading == Line(command_view.WRITES_NOT_STATED_GRANTED, Tone.DIM)
+    assert "nothing of what its run writes" in heading.text
+    assert command_view.writes_lines(cmd, "builder") == [command_view.WRITES_NOT_STATED_GRANTED]
+    assert not any(stale in line for line in command_view.command_text(cmd, "builder"))
+
+    screen = Screen(monkeypatch)
+    if outcome is None:
+        screen = show(monkeypatch, CommandViewState(), cmd, Calls(), presses=False, attend=False)
+    else:
+        command_view.draw_ended(cmd, role="builder", now=300.0)
+    # A running run's body draws it as the body's line, an ended one as the pane's.
+    drawn = screen.by("body" if outcome is None else "pane")
+    assert command_view.WRITES_NOT_STATED_GRANTED in drawn
+    assert stale not in screen.everything()
+
+    legacy = ended(Exited(0))
+    assert command_view.writes_heading(legacy, "builder") == Line(c.WRITES_NOT_STATED, Tone.DIM)
+    assert c.WRITES_NOT_STATED in command_view.command_text(legacy, "builder")
+
+
+def test_a_copied_granted_run_says_so_and_carries_no_line_behind_the_operators_mark() -> None:
+    cmd = _granted()
+    assert cmd.run is not None
+
+    copied = command_view.command_text(cmd, "builder")
+
+    assert copied[2].endswith(command_view.GRANTED)
+    assert command_view.GRANTED in copied[3:]
+    assert command_view.NOT_EDITED not in copied
+    assert not any(_says_the_operator_approved(line) for line in copied)
+    assert not any(line.startswith(command_view.OPERATOR_MARK) for line in copied)
+    assert command_view.granted_asked_heading("builder") in copied
+    # The operator's own run copied the same way still says they approved it.
+    assert command_view.NOT_EDITED in command_view.command_text(ended(Exited(0)), "builder")
+
+
+def _granted_as_the_handler_builds_it(outcome: Outcome | None) -> Command:
+    """
+    A granted run with the fields ``commandbus.run_granted`` gives it: asked is
+    the vector that runs, and reason and expects are empty, since a grant
+    carries neither.
+    """
+    run = _granted_run()
+    end = None if outcome is None else End(outcome=outcome, at=200.0, duration_s=62.0)
+    return command(asked=run.text, reason="", expects="", run=run, end=end)
+
+
+# What the reason and expectation lines say of a request; each claims an asker
+# wrote, or chose to leave empty, a text a grant never had.
+ASKER_SAID = (
+    command_view.REASON_FIELD,
+    command_view.EXPECTS_FIELD,
+    command_view.NOTHING_WRITTEN,
+    "in its words",
+)
+
+
+@pytest.mark.parametrize("outcome", [Exited(0), NotStarted("no gh"), None])
+def test_a_granted_run_says_a_grant_carries_no_reason_and_never_that_an_asker_left_one_empty(
+    monkeypatch: pytest.MonkeyPatch, outcome: Outcome | None
+) -> None:
+    """
+    Running, ended and copied, a granted run has one line where a request has
+    its reason and expectation. A request with both left empty still reads as
+    its asker leaving them empty.
+    """
+    cmd = _granted_as_the_handler_builds_it(outcome)
+
+    if outcome is None:
+        screen = show(monkeypatch, CommandViewState(), cmd, Calls(), presses=False, attend=False)
+        drawn = screen.by("body")
+    else:
+        screen = Screen(monkeypatch)
+        command_view.draw_ended(cmd, role="builder", now=300.0)
+        drawn = screen.by("pane")
+    copied = command_view.command_text(cmd, "builder")
+
+    for said in (screen.everything().split("\n"), copied):
+        assert command_view.NO_REASON_GRANTED in said
+        assert not any(mark in line for line in said for mark in ASKER_SAID)
+    assert command_view.NO_REASON_GRANTED in drawn
+
+    asked = dataclasses.replace(cmd, run=None, end=None)
+    copied = command_view.command_text(asked, "builder")
+    assert command_view.NO_REASON_GRANTED not in copied
+    assert copied.count(command_view.NOTHING_WRITTEN) == 2

@@ -38,6 +38,17 @@ def test_the_default_model_is_one_of_the_models_offered() -> None:
     assert model_catalog.DEFAULT_MODEL in model_catalog.FALLBACK_MODELS
 
 
+def test_the_offline_list_offers_each_model_once_and_never_its_default_second() -> None:
+    """
+    A duplicate id would be two rows in the combo that pick the same model. The
+    launcher's tests pick ``FALLBACK_MODELS[1]`` as a choice that is not the
+    default, so a reorder that puts the default there would quietly empty them.
+    """
+    models = model_catalog.FALLBACK_MODELS
+    assert len(set(models)) == len(models)
+    assert models[1] != model_catalog.DEFAULT_MODEL
+
+
 def test_an_expiry_is_read_as_milliseconds_not_seconds() -> None:
     """
     The credential file stores epoch milliseconds. Read as seconds the same number lands

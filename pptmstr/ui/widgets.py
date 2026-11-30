@@ -14,7 +14,7 @@ import math
 import os
 import re
 import zlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -24,6 +24,8 @@ from ..gate.classify import classify
 from ..gate.policy import Disposition, Policy
 from ..model import AgentRecord, AgentState, ContextSnapshot, EndedHow, TranscriptPresence
 from ..theme import STATE_GLYPH, STATE_LABEL, Color, LinkInks, P, dialog_colors, faded, link_inks
+from . import typeset
+from .typeset import Part
 
 # One representative call per class of thing an operator would ask about. The
 # dispositions are asked of the real classifier rather than written down, so a rung
@@ -957,6 +959,20 @@ def short_model(model: str) -> str:
     return model
 
 
+def running_model(rec: AgentRecord) -> str:
+    """
+    The model id to show as the one ``rec`` runs under: the id the CLI reported
+    (``AgentRecord.model_reported``) once it has reported one, and the model asked
+    for until then.
+
+    Every surface that shows a node's model as a fact about its run reads it here,
+    the health pane and the rail's model tag alike, so no two of them can name
+    different models for the same node. Session details shows both ids and says
+    which is which, so it reads the two fields itself.
+    """
+    return rec.model_reported or rec.model
+
+
 def _fmt_tokens(count: int) -> str:
     """Compact token count. Terse on purpose -- this sits in a narrow column."""
     if count >= 1_000_000:
@@ -1300,3 +1316,123 @@ def ended_how_label(how: EndedHow | None) -> str:
     if how is None:
         return "not recorded how its last run ended (killed, or the file does not say)"
     return f"its last run ended when {_ENDED_HOW[how]}"
+
+
+# -- text an agent wrote ----------------------------------------------------------
+
+# The gutter an agent's text is indented by, in font heights, and the bar drawn in
+# it (``author``).
+_GUTTER_EMS = 0.75
+_BAR_THICKNESS = 2.0
+
+
+def author(text: str, colour: Color | None = None) -> None:
+    """
+    Draw text an agent wrote, behind a bar no pane draws beside anything else.
+
+    **Every body goes through here** -- a board result, a not-run list, a note, a
+    specification, the bodies the digest quotes, a link's thread, a decision's
+    texts and a write request's. They are prose with line breaks of their
+    author's choosing, and a line of one is otherwise a line of the pane: a
+    result can spell a row headline, a standing line and a heading as exactly as
+    the board does. So the difference is not left to the words. The
+    text is indented by a gutter and the bar is drawn in it, where no character of
+    the text can land, and a line without the bar is the pane speaking.
+
+    The bar is a line on the draw list from the top of the text to the bottom of
+    what it wrapped to, not a character ahead of each line. ImGui wraps inside
+    ``text_colored`` and reports only the finished rectangle, so a per-line mark
+    would be on the lines the author broke and missing from the ones the pane's
+    width broke -- which in a narrow dock is most of them.
+
+    Here and not in any pane's module so that every pane draws the one bar
+    without importing another's: "not the application's own words" looks the
+    same in every pane.
+
+    Colour is not the channel, so ``colour`` is free to say what it says elsewhere
+    in the pane -- an incident's subject is the warning colour here too. No
+    palette role is a pane's to spare for quoted text, and ``text`` and
+    ``text_strong`` are the same bytes on two themes.
+    """
+    gutter = imgui.get_font_size() * _GUTTER_EMS
+    top = imgui.get_cursor_screen_pos()
+    imgui.indent(gutter)
+    imgui.text_colored((P.text if colour is None else colour).vec4, author_text(text))
+    imgui.unindent(gutter)
+    x = top.x + gutter * 0.35
+    imgui.get_window_draw_list().add_line(
+        imgui.ImVec2(x, top.y),
+        imgui.ImVec2(x, imgui.get_item_rect_max().y),
+        P.accent.u32,
+        _BAR_THICKNESS,
+    )
+
+
+def author_inline(text: str, colour: Color | None = None) -> None:
+    """
+    ``author`` for a text that finishes a line the pane began: the same bar in the
+    same gutter, ahead of the text, at the cursor and not at the indent.
+
+    ``text`` must already be one line that fits what is left of the row
+    (``widgets.ellipsis``). Nothing here wraps, so a text that did not fit would
+    run past the pane's edge rather than onto a line without the bar.
+    """
+    gutter = imgui.get_font_size() * _GUTTER_EMS
+    top = imgui.get_cursor_screen_pos()
+    imgui.set_cursor_screen_pos(imgui.ImVec2(top.x + gutter, top.y))
+    imgui.text_colored((P.text if colour is None else colour).vec4, author_text(text))
+    x = top.x + gutter * 0.35
+    imgui.get_window_draw_list().add_line(
+        imgui.ImVec2(x, top.y),
+        imgui.ImVec2(x, imgui.get_item_rect_max().y),
+        P.accent.u32,
+        _BAR_THICKNESS,
+    )
+
+
+def author_document(
+    views: typeset.ViewCache,
+    key: Hashable,
+    parts: tuple[Part, ...],
+    *,
+    height_cap: float | None = None,
+) -> None:
+    """
+    ``author`` for a typeset document: the same bar in the same gutter, from the
+    top of the document to its foot. Markdown is set inside the bar and never in
+    place of it, so a line without the bar is the pane speaking under either
+    renderer.
+
+    The board and DETAIL's link thread both draw their bodies through it, and
+    one function is what keeps the two bars from drifting apart. With no parts
+    nothing is drawn, the bar included: a caller with a text whose parts are none
+    draws it with ``author``, which still puts it behind the bar.
+    """
+    gutter = imgui.get_font_size() * _GUTTER_EMS
+    top = imgui.get_cursor_screen_pos()
+    imgui.indent(gutter)
+    if parts:
+        typeset.document(views, key, parts, height_cap=height_cap)
+    imgui.unindent(gutter)
+    foot = imgui.get_cursor_screen_pos().y - imgui.get_style().item_spacing.y
+    if foot > top.y:
+        x = top.x + gutter * 0.35
+        imgui.get_window_draw_list().add_line(
+            imgui.ImVec2(x, top.y), imgui.ImVec2(x, foot), P.accent.u32, _BAR_THICKNESS
+        )
+
+
+def clip_lines(text: str, limit: int) -> tuple[str, int]:
+    """
+    ``clip``, with the cut moved back to the end of a line when there is one near.
+
+    A cut in the middle of a line can land inside a code span or an emphasis and
+    change how everything before it on that line is read. A text that is one long
+    line is cut where the limit falls.
+    """
+    if len(text) <= limit:
+        return text, 0
+    at = text.rfind("\n", limit // 2, limit + 1)
+    if at < 0:
+        at = limit
+    return text[:at], len(text) - at

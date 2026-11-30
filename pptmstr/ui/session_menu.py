@@ -53,12 +53,13 @@ from typing import assert_never
 
 from imgui_bundle import imgui
 
-from .. import drawable
-from ..channels.records import Channel, ChannelId, MoveOwner, WhoseMove
+from .. import drawable, model
+from ..channels.records import THE_OPERATOR, Channel, ChannelId, MoveOwner, WhoseMove
 from ..gate.policy import Policy
 from ..model import (
     AgentRecord,
     AgentState,
+    ConcernState,
     DetachRefusal,
     LaunchSpec,
     NodeId,
@@ -74,6 +75,7 @@ from .widgets import RESUME_ITEM, ellipsis, gate_adds
 POPUP_ID = "##session-menu"
 # ``###`` keeps the window's identity while the words in front of it may change.
 CONFIRM_TITLE = "Close this session?###session-close"
+CHANNEL_CLOSE_TITLE = "Close this channel?###channel-close"
 GATE_TITLE = "Change this session's gate?###session-gate"
 
 # The last line of every menu. Nothing else says the menu answers the keyboard,
@@ -113,9 +115,9 @@ class Action(enum.Enum):
     Everything a card's menu can ask for.
 
     ``SET_GATE`` and ``RESUME_AS`` are asked for once per rung, and
-    ``CLOSE_CHANNEL`` once per link, so the member alone does not say which line
-    was meant: the ``Item`` carries the rung or the link, and ``Item.key`` is
-    what tells two of them apart.
+    ``CLOSE_CHANNEL``, ``PAUSE_LINK`` and ``LIFT_PAUSE`` once per link, so the
+    member alone does not say which line was meant: the ``Item`` carries the
+    rung or the link, and ``Item.key`` is what tells two of them apart.
     """
 
     INTERRUPT = "interrupt"
@@ -136,6 +138,14 @@ class Action(enum.Enum):
     LINK = "link"
     # Close the item's link, now.
     CLOSE_CHANNEL = "close channel"
+    # Open the pause form for the item's link: set a pause, or renew the one in
+    # force. Nothing is paused until it is submitted.
+    PAUSE_LINK = "pause link"
+    # Lift the pause in force on the item's link, now.
+    LIFT_PAUSE = "lift pause"
+    # Open the charter form for the item's link. Nothing changes until it is
+    # submitted.
+    EDIT_CHARTER = "edit charter"
 
 
 class Kind(enum.Enum):
@@ -295,17 +305,22 @@ RUN_ATTACHED = Reason("a process is still attached to it", "a process is still a
 RUN_NOT_KNOWN = Reason("not known whether a process is still attached", "process state not known")
 
 LINK_LABEL = "Link leads…"
-# Why Link leads cannot open its form: a link joins two running leads whose
-# boards are both recorded (``Snapshot.link_refusal``), and the form would
-# have nothing to offer. The two halves are the store's and the shell's, as
-# for removal.
-RECORDING_NOT_KNOWN = Reason("not known which leads' boards are recorded", "recording not known")
-LINK_NOT_RECORDED = Reason(
-    "this lead's board is not being recorded, and a link is kept in no other place",
-    "board not recorded",
-)
-NO_PEER = Reason(
-    "no other running lead has its board recorded to link to", "no other recorded lead"
+# Why Link leads cannot open its form: a link joins two leads running in this
+# window (``Snapshot.link_refusal``), and the form would have nothing to offer.
+# Nothing about either lead's board is asked: a link keeps its own log.
+NO_PEER = Reason("no other lead is running in this window to link to", "no other running lead")
+# Why a lead the link form lists cannot be chosen, said on its greyed row
+# (``link_candidates``). The two a store refuses a member for, told apart by
+# what the operator can do about each.
+PEER_RECALLED = "not running in this window: resume it first"
+PEER_ENDED = "it has ended"
+# What the operator is told of a link in a window that writes no channel log:
+# the sentence when it is made, the words on its card line (``rail.channel_rows``).
+# board_log off or --fake leave ``AppState.channel_writer`` None, and the next
+# start restores nothing of the link or its conversation.
+LINK_UNRECORDED = Reason(
+    "not recorded in this window: this link and its conversation last this run only",
+    "not recorded: this run only",
 )
 
 # The rung ``Actions.revoke_policy`` narrows to. A Gate row for it is that
@@ -326,16 +341,13 @@ class Facts:
     ``contained`` is whether the running process was started with containment,
     as the driver's guard judges it (``session_details.is_contained``).
     ``wired`` is which of the menu's own levers ``Actions`` has a callable for
-    (``Actions.wired``). ``recording`` is the sessions whose boards the shell
-    is recording (``AppState.board_logs``), which no snapshot holds: the
-    shell's half of whether a lead can be linked.
+    (``Actions.wired``).
     """
 
     snap: Snapshot | None = None
     run_held: bool | None = None
     contained: bool | None = None
     wired: frozenset[Action] = frozenset()
-    recording: frozenset[str] | None = None
 
 
 # A menu nobody told anything.
@@ -590,22 +602,55 @@ def _removal(rec: AgentRecord, policy: Policy | None, facts: Facts) -> list[Entr
     return [Rule(), Item(Action.REMOVE, REMOVE_LABEL, removal_refused(rec, policy, facts))]
 
 
-def link_peers(
-    snap: Snapshot, session_id: str, recording: frozenset[str]
-) -> tuple[AgentRecord, ...]:
+@dataclass(frozen=True, slots=True)
+class LinkCandidate:
     """
-    The leads ``session_id`` could be linked to: every other root that is
-    running (in the store and not final, ``Snapshot.link_refusal``'s reading)
-    and whose board is recorded. In the store's order, which is spawn order.
+    One lead the link form lists: its root, why it cannot be chosen, or None
+    when it can, and the names of the live links it already shares with the
+    form's lead -- which do not stop another link under another name.
     """
-    return tuple(
-        rec
-        for node, rec in snap.nodes.items()
-        if node[1] is None
-        and node[0] != session_id
-        and not rec.state.is_final
-        and node[0] in recording
-    )
+
+    rec: AgentRecord
+    refused: str | None = None
+    linked_as: tuple[str, ...] = ()
+
+
+def link_candidates(snap: Snapshot, session_id: str) -> tuple[LinkCandidate, ...]:
+    """
+    Every other session's lead the store holds, in the store's order, which is
+    spawn order: the ones ``session_id`` could be linked to now, and the rest
+    with the reason they cannot (``Snapshot.link_refusal``'s reading of
+    running) -- **none is left out without its reason**. A card recalled from
+    its file has no process in this window and can be resumed; a lead that
+    ended in this run cannot be linked again.
+    """
+    shared: dict[str, list[str]] = {}
+    for channel in live_links(snap, session_id):
+        for member in channel.members - {session_id}:
+            shared.setdefault(member, []).append(channel.name)
+    out: list[LinkCandidate] = []
+    for node, rec in snap.nodes.items():
+        if node[1] is not None or node[0] == session_id:
+            continue
+        refused = None
+        if rec.state.is_final:
+            refused = PEER_RECALLED if rec.recalled is not None else PEER_ENDED
+        out.append(LinkCandidate(rec, refused, tuple(shared.get(node[0], ()))))
+    return tuple(out)
+
+
+def link_peers(snap: Snapshot, session_id: str) -> tuple[AgentRecord, ...]:
+    """The leads ``session_id`` could be linked to now (``link_candidates``)."""
+    return tuple(c.rec for c in link_candidates(snap, session_id) if c.refused is None)
+
+
+def unlinkable_agents(snap: Snapshot, session_id: str) -> int:
+    """
+    How many agents inside other sessions the store holds: never offered, since
+    a link joins two leads, and counted on one greyed row of the form rather
+    than listed one by one under the leads that can be.
+    """
+    return sum(1 for node in snap.nodes if node[1] is not None and node[0] != session_id)
 
 
 def link_refused(rec: AgentRecord, facts: Facts) -> str | None:
@@ -619,11 +664,7 @@ def link_refused(rec: AgentRecord, facts: Facts) -> str | None:
         return NOT_WIRED
     if facts.snap is None:
         return STORE_NOT_ASKED
-    if facts.recording is None:
-        return RECORDING_NOT_KNOWN
-    if rec.node_id[0] not in facts.recording:
-        return LINK_NOT_RECORDED
-    if not link_peers(facts.snap, rec.node_id[0], facts.recording):
+    if not link_peers(facts.snap, rec.node_id[0]):
         return NO_PEER
     return None
 
@@ -636,6 +677,77 @@ def live_links(snap: Snapshot, session_id: str) -> tuple[Channel, ...]:
             key=lambda c: (c.name, c.id),
         )
     )
+
+
+@dataclass(frozen=True, slots=True)
+class LeftFor:
+    """
+    What a link holds for one member's lead that a close would leave: messages
+    sent to it that it has not read, and questions it was handed and has not
+    answered (``Snapshot.awaiting_answer``).
+    """
+
+    session: str
+    unread: int
+    unanswered: int
+
+
+def left_on_link(snap: Snapshot, link_id: ChannelId) -> tuple[LeftFor, ...]:
+    """
+    What closing ``link_id`` now would leave behind, member by member, or
+    nothing when nothing is: the counts a close confirms with. Nothing for a
+    link that is not live -- there is no close to confirm.
+    """
+    link = snap.channels.get(link_id)
+    if link is None or not link.live:
+        return ()
+    owed = [c for c in snap.awaiting_answer() if c.link == link_id]
+    left: list[LeftFor] = []
+    for member in sorted(link.members):
+        unread = sum(
+            1
+            for c in snap.concerns.values()
+            if c.link == link_id
+            and c.state is ConcernState.POSTED
+            and c.recipient == (member, None)
+        )
+        unanswered = sum(1 for c in owed if c.recipient[0] == member)
+        if unread or unanswered:
+            left.append(LeftFor(member, unread, unanswered))
+    return tuple(left)
+
+
+def channel_close_text(snap: Snapshot, link_id: ChannelId) -> str | None:
+    """
+    The consequence a close of ``link_id`` would have, as its confirmation says
+    it, or None when nothing is left on the link and no pause is in force on it.
+    Each lead is named by its card (``peer_label``) with its own counts, so
+    neither side's is hidden in a sum. A pause in force is named, since a close
+    ends it (R12 of planning/2026-11-20-a-lead-reads-what-is-pending.md).
+    """
+    left = left_on_link(snap, link_id)
+    pause = snap.pause_on(link_id)
+    if not left and pause is None:
+        return None
+    link = snap.channels[link_id]
+    name = drawable.text(link.name)
+    lines: list[str] = []
+    if left:
+        lines.append(f"Closing #{name} leaves mail on it that nothing will hand over afterwards:")
+        for each in left:
+            said = []
+            if each.unread:
+                said.append(f"{each.unread} message(s) it has not read")
+            if each.unanswered:
+                said.append(f"{each.unanswered} question(s) it read and has not answered")
+            lines.append(f"- for {peer_label(snap, each.session)}: {' and '.join(said)}")
+        lines.append("Both leads are told what was left when it closes.")
+    if pause is not None:
+        lines.append(
+            f"#{name} is paused: {peer_label(snap, pause.paused)} waits for its trigger. "
+            "Closing the link ends the pause with it."
+        )
+    return "\n".join(lines)
 
 
 def _links(rec: AgentRecord, facts: Facts) -> list[Entry]:
@@ -652,6 +764,8 @@ def _links(rec: AgentRecord, facts: Facts) -> list[Entry]:
     if not rec.state.is_final:
         group.append(Item(Action.LINK, LINK_LABEL, link_refused(rec, facts)))
     group += _channel_closes(rec, facts)
+    group += _channel_pauses(rec, facts)
+    group += _channel_charters(rec, facts)
     return [Rule(), *group] if group else []
 
 
@@ -670,6 +784,52 @@ def _channel_closes(rec: AgentRecord, facts: Facts) -> list[Entry]:
         Item(
             Action.CLOSE_CHANNEL,
             f"Close channel #{drawable.text(c.name)}",
+            refused,
+            channel=c.id,
+        )
+        for c in live_links(facts.snap, rec.node_id[0])
+    ]
+
+
+def _channel_pauses(rec: AgentRecord, facts: Facts) -> list[Entry]:
+    """
+    Per live link the card's session is in, on a root: "Pause #name…" when it
+    holds no pause in force, and otherwise "Renew pause on #name…" and "Lift
+    pause on #name" (planning/2026-11-20-a-lead-reads-what-is-pending.md,
+    R11). The operator may pause, renew and lift any link, whatever its
+    members are doing, so nothing but the wiring greys them. The ellipsis is
+    the form that comes before anything is set; a lift does not ask first, as
+    a close does not: it takes nothing away, and a pause can be set again.
+    """
+    if facts.snap is None:
+        return []
+    pausing = None if Action.PAUSE_LINK in facts.wired else NOT_WIRED
+    lifting = None if Action.LIFT_PAUSE in facts.wired else NOT_WIRED
+    group: list[Entry] = []
+    for c in live_links(facts.snap, rec.node_id[0]):
+        name = drawable.text(c.name)
+        if facts.snap.pause_on(c.id) is None:
+            group.append(Item(Action.PAUSE_LINK, f"Pause #{name}…", pausing, channel=c.id))
+            continue
+        group.append(Item(Action.PAUSE_LINK, f"Renew pause on #{name}…", pausing, channel=c.id))
+        group.append(Item(Action.LIFT_PAUSE, f"Lift pause on #{name}", lifting, channel=c.id))
+    return group
+
+
+def _channel_charters(rec: AgentRecord, facts: Facts) -> list[Entry]:
+    """
+    "Edit charter of #name…", once per live link the card's session is in, on
+    a root. Only the operator edits a charter, from here: no tool offers it to a
+    lead. Nothing but the wiring greys it, whatever the members are doing; the
+    ellipsis is the form that comes before anything changes.
+    """
+    if facts.snap is None:
+        return []
+    refused = None if Action.EDIT_CHARTER in facts.wired else NOT_WIRED
+    return [
+        Item(
+            Action.EDIT_CHARTER,
+            f"Edit charter of #{drawable.text(c.name)}…",
             refused,
             channel=c.id,
         )
@@ -747,7 +907,10 @@ class Actions:
     ``AgentSession.set_policy`` raises, and nothing here catches. ``link``
     opens the link form for the record's session, and links nothing.
     ``close_channel`` closes a link by its id, and is where a close that cannot
-    be written is said.
+    be written is said. ``pause_link`` opens the pause form for a link by its
+    id, and pauses nothing; ``lift_pause`` lifts a link's pause in force.
+    ``edit_charter`` opens the charter form for a link by its id, and changes
+    nothing.
     """
 
     interrupt: Callable[[NodeId], None]
@@ -763,6 +926,9 @@ class Actions:
     set_policy: Callable[[NodeId, Policy], None] | None = None
     link: Callable[[AgentRecord], None] | None = None
     close_channel: Callable[[ChannelId], None] | None = None
+    pause_link: Callable[[ChannelId], None] | None = None
+    lift_pause: Callable[[ChannelId], None] | None = None
+    edit_charter: Callable[[ChannelId], None] | None = None
 
     @property
     def wired(self) -> frozenset[Action]:
@@ -773,6 +939,9 @@ class Actions:
             Action.SET_GATE: self.set_policy,
             Action.LINK: self.link,
             Action.CLOSE_CHANNEL: self.close_channel,
+            Action.PAUSE_LINK: self.pause_link,
+            Action.LIFT_PAUSE: self.lift_pause,
+            Action.EDIT_CHARTER: self.edit_charter,
         }
         return frozenset(action for action, call in supplied.items() if call is not None)
 
@@ -832,6 +1001,10 @@ class MenuState:
     # The Gate row being confirmed, or None, and its own count of frames.
     gating: GateAsk | None = None
     gating_frames: int = 0
+    # The link a close is being confirmed for, or None, and its own count of
+    # frames (``_confirm_channel_close``).
+    closing: ChannelId | None = None
+    closing_frames: int = 0
     details: session_details.DetailsState = field(default_factory=session_details.DetailsState)
 
     def claim_keys(self) -> bool:
@@ -855,6 +1028,9 @@ class MenuState:
         if self.gating is not None and self.gating.node not in snap.nodes:
             self.gating = None
             self.gating_frames = 0
+        if self.closing is not None and self.closing not in snap.channels:
+            self.closing = None
+            self.closing_frames = 0
         self.details.prune(snap)
 
 
@@ -916,8 +1092,26 @@ def choose(
             if actions.link is not None:
                 actions.link(rec)
         case Action.CLOSE_CHANNEL:
-            if actions.close_channel is not None and item.channel is not None:
+            if actions.close_channel is None or item.channel is None:
+                return
+            # Straight away only where the snapshot says nothing is left on the
+            # link and no pause is in force on it; otherwise the confirmation
+            # reads both off the frame it is drawn on, and closes at once itself
+            # if there is neither by then.
+            if facts.snap is not None and channel_close_text(facts.snap, item.channel) is None:
                 actions.close_channel(item.channel)
+            else:
+                state.closing = item.channel
+                state.closing_frames = 0
+        case Action.PAUSE_LINK:
+            if actions.pause_link is not None and item.channel is not None:
+                actions.pause_link(item.channel)
+        case Action.LIFT_PAUSE:
+            if actions.lift_pause is not None and item.channel is not None:
+                actions.lift_pause(item.channel)
+        case Action.EDIT_CHARTER:
+            if actions.edit_charter is not None and item.channel is not None:
+                actions.edit_charter(item.channel)
         case Action.DETAILS:
             state.details.ask(node)
         case Action.HEALTH:
@@ -999,7 +1193,7 @@ class Wiring:
     a run under a node's session. ``contained`` is whether the session object
     behind a node was started with containment
     (``session_details.is_contained`` of its settings string), or None where no
-    session object is held. ``recording`` is ``Facts.recording``.
+    session object is held.
     """
 
     state: MenuState
@@ -1008,7 +1202,6 @@ class Wiring:
     snap: Snapshot | None = None
     running: Callable[[NodeId], bool] | None = None
     contained: Callable[[NodeId], bool | None] | None = None
-    recording: frozenset[str] | None = None
 
     def facts(self, node: NodeId) -> Facts:
         return Facts(
@@ -1016,7 +1209,6 @@ class Wiring:
             run_held=None if self.running is None else self.running(node),
             contained=None if self.contained is None else self.contained(node),
             wired=self.actions.wired,
-            recording=self.recording,
         )
 
 
@@ -1147,9 +1339,7 @@ def card_title(rec: AgentRecord) -> str:
     a session file that recorded no task -- is titled by its session id, the one
     name nothing else has.
     """
-    if rec.node_id[1] is not None:
-        return rec.agent_type or rec.task or rec.node_id[0]
-    return rec.task or rec.node_id[0]
+    return model.card_title(rec)
 
 
 def peer_label(snap: Snapshot, session_id: str) -> str:
@@ -1167,7 +1357,8 @@ def whose_move_text(snap: Snapshot, move: WhoseMove, me: str) -> str:
     Whose move it is on a link, as the card of ``me``, one of its members,
     says it: "waiting on you" for the operator, "waiting on this lead" or
     "waiting on <peer>" for a member's lead, the same with ", not running"
-    when that session cannot be woken, and "idle". Derived each frame from
+    when that session cannot be woken, "paused, <owner> says when it
+    resumes" for a pause in force with nothing owed (R9), and "idle". Derived each frame from
     ``Snapshot.whose_move``; a lead is named by ``peer_label``, as a card's
     channel line names it.
 
@@ -1186,20 +1377,32 @@ def whose_move_text(snap: Snapshot, move: WhoseMove, me: str) -> str:
             who = "this lead" if move.session == me else peer_label(snap, move.session)
             down = ", not running" if move.owner is MoveOwner.UNREACHABLE else ""
             return f"waiting on {who}{down}"
+        case MoveOwner.PAUSED:
+            assert move.pause is not None
+            owner = move.pause.owner
+            if owner is THE_OPERATOR:
+                who = "you say"
+            elif owner == me:
+                who = "this lead says"
+            else:
+                who = f"{peer_label(snap, owner)} says"
+            return f"paused, {who} when it resumes"
     assert_never(move.owner)
 
 
 def draw_confirm(state: MenuState, snap: Snapshot, actions: Actions) -> None:
     """
-    The second step of the two things a menu does not do at one keypress: closing
-    a session that was mid-turn when it was asked, and a Gate row that ``asks``.
+    The second step of the three things a menu does not do at one keypress:
+    closing a session that was mid-turn when it was asked, a Gate row that
+    ``asks``, and closing a link with mail left on it.
 
     At root level, with the launcher, and for its reason: a popup opened inside a
-    docked window goes with that window. At most one of the two is up: each is
+    docked window goes with that window. At most one of them is up: each is
     asked from a menu, and a modal is in front of every card.
     """
     _confirm_close(state, snap, actions)
     _confirm_gate(state, snap, actions)
+    _confirm_channel_close(state, snap, actions)
 
 
 def _confirm_close(state: MenuState, snap: Snapshot, actions: Actions) -> None:
@@ -1260,6 +1463,75 @@ def _confirm_close(state: MenuState, snap: Snapshot, actions: Actions) -> None:
             actions.close(node)
         state.confirming = None
         state.confirm_frames = 0
+        imgui.close_current_popup()
+    imgui.end_popup()
+
+
+def _confirm_channel_close(state: MenuState, snap: Snapshot, actions: Actions) -> None:
+    """
+    The second step of "Close channel #name" on a link with mail left on it or
+    a pause in force: the counts, each lead's own, and the pause, read off this
+    frame's snapshot (``channel_close_text``). A link with neither by the first
+    frame closes at once, and one no longer live has
+    nothing to close; either way the question goes away. Enter confirms and
+    Escape cancels from the second frame, as for a session's close.
+    """
+    link_id = state.closing
+    if link_id is None:
+        return
+    text = channel_close_text(snap, link_id)
+    link = snap.channels.get(link_id)
+    if text is None or link is None or not link.live:
+        if state.closing_frames and imgui.begin_popup_modal(CHANNEL_CLOSE_TITLE)[0]:
+            imgui.close_current_popup()
+            imgui.end_popup()
+        if state.closing_frames == 0 and link is not None and link.live:
+            if actions.close_channel is not None:
+                actions.close_channel(link_id)
+        state.closing = None
+        state.closing_frames = 0
+        return
+
+    if state.closing_frames == 0:
+        imgui.open_popup(CHANNEL_CLOSE_TITLE)
+    viewport = imgui.get_main_viewport()
+    imgui.set_next_window_pos(viewport.get_center(), imgui.Cond_.appearing, imgui.ImVec2(0.5, 0.5))
+    imgui.set_next_window_size_constraints(
+        imgui.ImVec2(_CONFIRM_WIDTH, 0.0), imgui.ImVec2(_CONFIRM_WIDTH, viewport.work_size.y)
+    )
+    opened, _ = imgui.begin_popup_modal(
+        CHANNEL_CLOSE_TITLE, None, imgui.WindowFlags_.always_auto_resize
+    )
+    if not opened:
+        state.closing = None
+        state.closing_frames = 0
+        return
+    listening = state.closing_frames > 0
+    state.closing_frames += 1
+
+    imgui.push_text_wrap_pos(0.0)
+    imgui.text_unformatted(text)
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
+
+    confirmed = bool(imgui.button("close channel"))
+    imgui.same_line()
+    cancelled = bool(imgui.button("cancel"))
+    imgui.same_line()
+    imgui.text_disabled("Enter closes it, Esc cancels")
+    if listening:
+        confirmed = confirmed or bool(
+            imgui.is_key_pressed(imgui.Key.enter, False)
+            or imgui.is_key_pressed(imgui.Key.keypad_enter, False)
+        )
+        cancelled = cancelled or bool(imgui.is_key_pressed(imgui.Key.escape))
+
+    # Cancel wins a frame that carries both.
+    if cancelled or confirmed:
+        if confirmed and not cancelled and actions.close_channel is not None:
+            actions.close_channel(link_id)
+        state.closing = None
+        state.closing_frames = 0
         imgui.close_current_popup()
     imgui.end_popup()
 

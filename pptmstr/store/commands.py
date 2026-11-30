@@ -15,18 +15,31 @@ from types import MappingProxyType
 from ..command import (
     MAX_OPEN_PER_ASKER,
     MAX_OPEN_SUBAGENTS,
+    TIMEOUT_CHOICES_S,
     Command,
     CommandId,
     CommandState,
     End,
+    Granted,
     RequestRefusal,
+    Review,
     Run,
     request_refusal,
+    review_refusal,
 )
-from ..effects import CommandSettled, Effect
+from ..effects import CommandSettled, CommandToRun, Effect
+from ..grant import MAX_TEMPLATES
 from ..ids import is_command_id
-from ..intents import CommandApproved, CommandRequested, CommandsRestored, CommandWithdrawn
-from ..model import CommandRefusal, Snapshot
+from ..intents import (
+    CommandApproved,
+    CommandGrantedRun,
+    CommandRequested,
+    CommandReviewed,
+    CommandsRestored,
+    CommandWithdrawn,
+    GrantsArmed,
+)
+from ..model import AgentRecord, CommandRefusal, Snapshot
 from .owing import _allowance
 
 # ``command.py`` refuses, with ``ValueError``, a record that would say something
@@ -73,7 +86,9 @@ def _request_refusal(
         return CommandRefusal.BAD_ID
     if handed.id in snap.commands:
         return CommandRefusal.ALREADY_ASKED
-    unaskable = request_refusal(handed.asked, handed.reason, handed.expects)
+    unaskable = request_refusal(
+        handed.asked, handed.reason, handed.expects, handed.writes, handed.undo
+    )
     if unaskable is not None:
         return unaskable
     # The caps are on what an agent has asked and not had an end to: a command
@@ -117,6 +132,84 @@ def _approved(snap: Snapshot, intent: CommandApproved) -> Command | None:
         return None
 
 
+def _armed(snap: Snapshot, intent: GrantsArmed) -> AgentRecord | None:
+    """
+    The root record of ``intent``'s session holding exactly its grants, or None
+    when nothing is applied: an intent that names a node is an agent's, a
+    session with no root record has nowhere to hold them, and more than
+    ``MAX_TEMPLATES`` is more than one session may be granted.
+    """
+    if intent.node_id is not None or len(intent.grants) > MAX_TEMPLATES:
+        return None
+    root = snap.nodes.get((intent.session_id, None))
+    if root is None:
+        return None
+    return dataclasses.replace(root, armed_grants=intent.grants)
+
+
+def _granted_run(
+    snap: Snapshot, intent: CommandGrantedRun
+) -> tuple[Command, tuple[Effect, ...]] | CommandRefusal | RequestRefusal:
+    """
+    The command ``intent`` runs, recorded running, with the reply and the order
+    to run it; or why it is not run.
+
+    **This is the whole of who may start a command without the operator
+    reading it.** The grant must equal one the operator armed for the asker's
+    session (``_armed``), compared whole: the resolved program, every fixed
+    argument and every hole's pattern. The values are the asker's, and
+    ``Granted`` refused at construction any that do not fill the template.
+
+    The record is built again from the handed command's id, texts and run, as
+    a request's is (``CommandRequested``): the asker is the node the gate
+    authenticated, and the run starts at ``at``. The bound on what runs at once
+    is the operator's: one command of a session at a time. The bounds on what
+    an asker has open are not asked: they bound what waits on the operator, and
+    a granted run waits on nobody.
+    """
+    asker = intent.node_id
+    handed = intent.command
+    run = handed.run
+    if not is_command_id(handed.id):
+        return CommandRefusal.BAD_ID
+    if handed.id in snap.commands:
+        return CommandRefusal.ALREADY_ASKED
+    if run is None or not isinstance(run.approval, Granted) or handed.asked != run.text:
+        return CommandRefusal.NOT_GRANTED
+    if handed.asker != asker:
+        return CommandRefusal.ANOTHER_ASKER
+    root = snap.nodes.get((asker[0], None))
+    if root is None or run.approval.grant not in root.armed_grants:
+        return CommandRefusal.NOT_ARMED
+    unaskable = request_refusal(
+        handed.asked, handed.reason, handed.expects, handed.writes, handed.undo
+    )
+    if unaskable is not None:
+        return unaskable
+    if run.timeout_s not in TIMEOUT_CHOICES_S:
+        return CommandRefusal.BAD_TIMEOUT
+    if (
+        snap.running_command(asker[0]) is not None
+        or snap.unsupervised_command(asker[0]) is not None
+    ):
+        return CommandRefusal.ALREADY_RUNNING_IN_SESSION
+    running = Command(
+        id=handed.id,
+        asker=asker,
+        asked=handed.asked,
+        reason=handed.reason,
+        expects=handed.expects,
+        asked_at=intent.at,
+        run=dataclasses.replace(run, started_at=intent.at),
+        writes=handed.writes,
+        undo=handed.undo,
+    )
+    return running, (
+        *_command_settled(intent.request_id, running.id, None),
+        CommandToRun(command=running),
+    )
+
+
 def _closed(command: Command, end: End) -> Command | None:
     """
     ``command`` ended as ``end``, or None when the record cannot say that: an
@@ -140,6 +233,33 @@ def _command_withdrawal_refusal(
     if held.state is not CommandState.ASKED:
         return CommandRefusal.NOT_ASKED
     return None
+
+
+def _reviewed(
+    commands: Mapping[CommandId, Command], intent: CommandReviewed
+) -> Command | CommandRefusal | RequestRefusal:
+    """
+    The command ``intent`` reviews with the review added, or why it is not.
+
+    An agent of the session the command was asked in, not its asker, once; with
+    a finding ``command.review_refusal`` passes. The command's state is not
+    asked: a review changes nothing about whether it runs, and one filed after
+    it ended still says what the reviewer read.
+    """
+    held = commands.get(intent.command_id)
+    if held is None:
+        return CommandRefusal.NO_SUCH_COMMAND
+    if intent.node_id[0] != held.session_id:
+        return CommandRefusal.NOT_IN_SESSION
+    if intent.node_id == held.asker:
+        return CommandRefusal.OWN_COMMAND
+    if any(r.reviewer == intent.node_id for r in held.reviews):
+        return CommandRefusal.ALREADY_REVIEWED
+    unfit = review_refusal(intent.finding)
+    if unfit is not None:
+        return unfit
+    review = Review(intent.node_id, intent.role, intent.finding, intent.at)
+    return dataclasses.replace(held, reviews=(*held.reviews, review))
 
 
 def _with_restored(

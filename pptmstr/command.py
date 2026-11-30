@@ -18,11 +18,14 @@ The decisions this builds are in
 from __future__ import annotations
 
 import enum
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, assert_never
 
 from .commandtext import visible
+from .grant import Grant
+from .grant import Refused as GrantRefused
 from .shellscan import _split_segments
 
 if TYPE_CHECKING:
@@ -73,6 +76,40 @@ MAX_REASON_CHARS = 1_000
 MAX_EXPECTS_CHARS = 1_000
 MAX_REASON_LINES = 8
 MAX_EXPECTS_LINES = 8
+
+# What the asker says the command writes, and how to undo it (``Command.writes``,
+# ``Command.undo``). Each is held to the same rules as ``expects`` -- a bound in
+# characters and lines, no NUL, no lone surrogate -- and the numbers are smaller
+# because a read of one command shows every text on it whole and has to fit one
+# reply (``commandbus.worst_case_reply_chars``): four targets at 1,000 characters
+# each would not. A target is a name, not an account -- "staging", "users table,
+# grants column" -- so each is one line; the undo is steps and the access they
+# need, and one that does not fit names a file, as a long reason does.
+MAX_WRITES = 4
+MAX_WRITE_ENVIRONMENT_CHARS = 40
+MAX_WRITE_TARGET_CHARS = 100
+MAX_UNDO_CHARS = 300
+MAX_UNDO_LINES = 4
+
+# How an asker says a write cannot be reversed: ``undo`` beginning with this,
+# case aside, and a reason after it.
+UNDO_NONE_PREFIX = "none:"
+
+# An agent's review of a command (``Command.reviews``): its finding. Bounded as a
+# reason is, and drawn on the row behind the author bar.
+MAX_REVIEW_CHARS = 1_000
+MAX_REVIEW_LINES = 12
+
+# What a request filed before ``writes`` existed reads as. Never ``nothing``: a
+# record that does not say is not a record that says no.
+WRITES_NOT_STATED = "writes: not stated (asked before this field existed)"
+# What an optional request key reads as when its file holds a value nothing of
+# pptmstr's writes (``Command.unreadable``).
+UNREADABLE_IN_FILE = "unreadable in its file"
+# The request keys a command is still read without: their value is the asker's
+# statement and nothing about the run, so a malformed one marks the key and not
+# the command (``commandfile``).
+OPTIONAL_KEYS = ("writes", "undo")
 
 # The end of the output handed back to the asker. The whole of it is in a file.
 MAX_TAIL_CHARS = 4_000
@@ -127,6 +164,18 @@ class RequestRefusal(enum.Enum):
     because those texts are drawn and stored too: neither character can be
     encoded, so a record holding one could not be written to its file.
 
+    The ``WRITE*`` and ``UNDO*`` ones hold ``writes`` and ``undo`` to the same
+    rules, plus two of their own: a list of targets is one to ``MAX_WRITES`` long,
+    and a command that writes says how to undo it (``UNDO_MISSING``), where
+    ``none: <why>`` is an answer and ``none:`` alone is not (``UNDO_NONE_WITHOUT_WHY``).
+    A request with no ``writes`` at all is not refused here: that is a record
+    from before the field, and only the bus, which is asked by an agent of this
+    build, refuses an agent that leaves it out.
+
+    The ``REVIEW_*`` ones hold a review's finding (``review_refusal``) to the
+    rules a reason is held to, and refuse an empty one: a review that says
+    nothing is no review.
+
     The value is the stable name; ``sentence`` is what the bus says.
     """
 
@@ -148,6 +197,24 @@ class RequestRefusal(enum.Enum):
     REASON_LONE_SURROGATE = "reason_lone_surrogate"
     EXPECTS_NUL = "expects_nul"
     EXPECTS_LONE_SURROGATE = "expects_lone_surrogate"
+    WRITES_EMPTY = "writes_empty"
+    WRITES_TOO_MANY = "writes_too_many"
+    WRITE_BLANK = "write_blank"
+    WRITE_TOO_LONG = "write_too_long"
+    WRITE_MULTILINE = "write_multiline"
+    WRITE_NUL = "write_nul"
+    WRITE_LONE_SURROGATE = "write_lone_surrogate"
+    UNDO_MISSING = "undo_missing"
+    UNDO_NONE_WITHOUT_WHY = "undo_none_without_why"
+    UNDO_TOO_LONG = "undo_too_long"
+    UNDO_TOO_MANY_LINES = "undo_too_many_lines"
+    UNDO_NUL = "undo_nul"
+    UNDO_LONE_SURROGATE = "undo_lone_surrogate"
+    REVIEW_EMPTY = "review_empty"
+    REVIEW_TOO_LONG = "review_too_long"
+    REVIEW_TOO_MANY_LINES = "review_too_many_lines"
+    REVIEW_NUL = "review_nul"
+    REVIEW_LONE_SURROGATE = "review_lone_surrogate"
 
     @property
     def sentence(self) -> str:
@@ -236,6 +303,79 @@ _SENTENCES = {
         "U+DFFF), which is not a character and cannot be shown or stored. Send the "
         "request again without it."
     ),
+    RequestRefusal.WRITES_EMPTY: (
+        "writes is a list with no targets in it. Give the word nothing if the command "
+        "writes nothing, or list what it writes."
+    ),
+    RequestRefusal.WRITES_TOO_MANY: (
+        f"writes lists more than {MAX_WRITES} targets. Name the {MAX_WRITES} that matter "
+        "most, or split the command."
+    ),
+    RequestRefusal.WRITE_BLANK: (
+        "A target in writes has an empty environment or an empty target. Each names "
+        "where the command writes and what it writes there."
+    ),
+    RequestRefusal.WRITE_TOO_LONG: (
+        f"A target in writes is too long: an environment is at most "
+        f"{MAX_WRITE_ENVIRONMENT_CHARS} characters and a target at most "
+        f"{MAX_WRITE_TARGET_CHARS}. Name it, do not describe it."
+    ),
+    RequestRefusal.WRITE_MULTILINE: (
+        "A target in writes has more than one line. Each environment and each target "
+        "is one line."
+    ),
+    RequestRefusal.WRITE_NUL: (
+        "A target in writes contains a NUL character (U+0000), which cannot be shown "
+        "or stored. Send the request again without it."
+    ),
+    RequestRefusal.WRITE_LONE_SURROGATE: (
+        "A target in writes contains a lone surrogate (U+D800 to U+DFFF), which is not "
+        "a character and cannot be shown or stored. Send the request again without it."
+    ),
+    RequestRefusal.UNDO_MISSING: (
+        "The command writes something and undo is empty. Say the steps that reverse "
+        "the write and the access those steps need, or 'none: ' and why it cannot be "
+        "undone."
+    ),
+    RequestRefusal.UNDO_NONE_WITHOUT_WHY: (
+        "undo says 'none:' and gives no reason. Say why the write cannot be undone " "after it."
+    ),
+    RequestRefusal.UNDO_TOO_LONG: (
+        f"undo is longer than {MAX_UNDO_CHARS:,} characters. Say it shorter, or name a "
+        "file that holds the steps."
+    ),
+    RequestRefusal.UNDO_TOO_MANY_LINES: (
+        f"undo has more than {MAX_UNDO_LINES} lines. Say it in fewer, or name a file "
+        "that holds the steps."
+    ),
+    RequestRefusal.UNDO_NUL: (
+        "undo contains a NUL character (U+0000), which cannot be shown or stored. "
+        "Send the request again without it."
+    ),
+    RequestRefusal.UNDO_LONE_SURROGATE: (
+        "undo contains a lone surrogate (U+D800 to U+DFFF), which is not a character "
+        "and cannot be shown or stored. Send the request again without it."
+    ),
+    RequestRefusal.REVIEW_EMPTY: (
+        "finding is empty. Say what you found when you read the command: what it "
+        "runs, what it writes, and anything that does not match what was asked."
+    ),
+    RequestRefusal.REVIEW_TOO_LONG: (
+        f"finding is longer than {MAX_REVIEW_CHARS:,} characters. Say it shorter, or "
+        "name a file that holds the rest."
+    ),
+    RequestRefusal.REVIEW_TOO_MANY_LINES: (
+        f"finding has more than {MAX_REVIEW_LINES} lines. Say it in fewer, or name a "
+        "file that holds the rest."
+    ),
+    RequestRefusal.REVIEW_NUL: (
+        "finding contains a NUL character (U+0000), which cannot be shown or stored. "
+        "Send it again without it."
+    ),
+    RequestRefusal.REVIEW_LONE_SURROGATE: (
+        "finding contains a lone surrogate (U+D800 to U+DFFF), which is not a "
+        "character and cannot be shown or stored. Send it again without it."
+    ),
 }
 
 # The refusals that say the string could not be run as written, whatever the
@@ -250,6 +390,37 @@ _UNRUNNABLE = frozenset(
         RequestRefusal.LEADS_WITH_OPTION,
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class WriteTarget:
+    """
+    One place a command writes, as its asker names it: where (``staging``) and
+    what there (``users table, grants column``). Both are the asker's words and
+    nothing of pptmstr's checks them.
+    """
+
+    environment: str
+    target: str
+
+
+class WritesNothing(enum.Enum):
+    """The asker's statement that a command writes nothing, as a value of its own."""
+
+    NOTHING = "nothing"
+
+
+NOTHING = WritesNothing.NOTHING
+
+# What an asker states a command writes: ``NOTHING``, or one to ``MAX_WRITES``
+# targets. ``Command.writes`` is this or None, and None is "not stated" -- a
+# request filed before the field -- which no reader may take for ``NOTHING``.
+Writes = WritesNothing | tuple[WriteTarget, ...]
+
+
+def undo_impossible(undo: str) -> bool:
+    """Whether ``undo`` is the asker's ``none: <why>``: drawn as "cannot be undone"."""
+    return undo.lstrip().lower().startswith(UNDO_NONE_PREFIX)
 
 
 def _has_nul(text: str) -> bool:
@@ -304,12 +475,65 @@ def command_refusal(command: str) -> RequestRefusal | None:
     return None
 
 
-def request_refusal(command: str, reason: str, expects: str) -> RequestRefusal | None:
+def _write_refusal(writes: Writes) -> RequestRefusal | None:
+    if writes is NOTHING:
+        return None
+    if not writes:
+        return RequestRefusal.WRITES_EMPTY
+    if len(writes) > MAX_WRITES:
+        return RequestRefusal.WRITES_TOO_MANY
+    for write in writes:
+        texts = (write.environment, write.target)
+        if any(_has_nul(text) for text in texts):
+            return RequestRefusal.WRITE_NUL
+        if any(_has_lone_surrogate(text) for text in texts):
+            return RequestRefusal.WRITE_LONE_SURROGATE
+        if any(not text.strip() for text in texts):
+            return RequestRefusal.WRITE_BLANK
+        if (
+            len(write.environment) > MAX_WRITE_ENVIRONMENT_CHARS
+            or len(write.target) > MAX_WRITE_TARGET_CHARS
+        ):
+            return RequestRefusal.WRITE_TOO_LONG
+        if any(len(text.splitlines()) > 1 for text in texts):
+            return RequestRefusal.WRITE_MULTILINE
+    return None
+
+
+def _undo_refusal(writes: Writes | None, undo: str | None) -> RequestRefusal | None:
+    if undo is not None:
+        if len(undo) > MAX_UNDO_CHARS:
+            return RequestRefusal.UNDO_TOO_LONG
+        if len(undo.splitlines()) > MAX_UNDO_LINES:
+            return RequestRefusal.UNDO_TOO_MANY_LINES
+        if _has_nul(undo):
+            return RequestRefusal.UNDO_NUL
+        if _has_lone_surrogate(undo):
+            return RequestRefusal.UNDO_LONE_SURROGATE
+    if isinstance(writes, tuple):
+        if undo is None or not undo.strip():
+            return RequestRefusal.UNDO_MISSING
+        if undo_impossible(undo) and not undo.lstrip()[len(UNDO_NONE_PREFIX) :].strip():
+            return RequestRefusal.UNDO_NONE_WITHOUT_WHY
+    return None
+
+
+def request_refusal(
+    command: str,
+    reason: str,
+    expects: str,
+    writes: Writes | None = None,
+    undo: str | None = None,
+) -> RequestRefusal | None:
     """
     Why this request may not be put in front of the operator, or None.
 
     The command's own refusal is reported first: it is the one that would have
-    to be fixed whatever the other two fields say.
+    to be fixed whatever the other fields say.
+
+    ``writes`` None is a request that does not say, and is not refused here
+    (``RequestRefusal``); an ``undo`` is held to its bounds whatever ``writes``
+    is, and is required when ``writes`` names targets.
     """
     refusal = command_refusal(command)
     if refusal is not None:
@@ -330,7 +554,45 @@ def request_refusal(command: str, reason: str, expects: str) -> RequestRefusal |
         return RequestRefusal.EXPECTS_NUL
     if _has_lone_surrogate(expects):
         return RequestRefusal.EXPECTS_LONE_SURROGATE
+    if writes is not None:
+        refusal = _write_refusal(writes)
+        if refusal is not None:
+            return refusal
+    return _undo_refusal(writes, undo)
+
+
+def review_refusal(finding: str) -> RequestRefusal | None:
+    """Why ``finding`` may not be filed as a review of a command, or None."""
+    if not finding.strip():
+        return RequestRefusal.REVIEW_EMPTY
+    if len(finding) > MAX_REVIEW_CHARS:
+        return RequestRefusal.REVIEW_TOO_LONG
+    if len(finding.splitlines()) > MAX_REVIEW_LINES:
+        return RequestRefusal.REVIEW_TOO_MANY_LINES
+    if _has_nul(finding):
+        return RequestRefusal.REVIEW_NUL
+    if _has_lone_surrogate(finding):
+        return RequestRefusal.REVIEW_LONE_SURROGATE
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    """
+    One agent's read of a command, filed by the agent and drawn on the row as
+    the agent's words (planning/2026-11-20-commands-are-granted-and-say-what-they-write.md,
+    R9). **It holds nothing back**: Run is offered whether or not a command has
+    one, and the row says a review is advisory.
+
+    ``reviewer`` is the node the gate authenticated; ``role`` what its session
+    called it when it filed, for the row and for its file's name; ``at`` is
+    wall-clock, as every time on a command is.
+    """
+
+    reviewer: NodeId
+    role: str
+    finding: str
+    at: float
 
 
 # -- how it ended -----------------------------------------------------------------
@@ -642,17 +904,82 @@ class CommandState(enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class ByOperator:
+    """
+    The operator read the command and pressed Run. Every run recorded before
+    runs could be granted is one of these.
+    """
+
+
+BY_OPERATOR = ByOperator()
+
+
+@dataclass(frozen=True, slots=True)
+class Granted:
+    """
+    The run was made under a grant typed at launch, and nobody read it.
+
+    ``grant`` is the template as the operator typed it, with its program as it
+    was resolved (``grant.resolve``), and ``values`` are what the asker put in
+    its holes, by hole name. Together they are the whole of what ran, so the
+    run's record stands without the grants file: a resumed session may have
+    had its grants re-confirmed or dropped since. A pair of these that does
+    not fill the template (``grant.Grant.argv``) is refused.
+    """
+
+    grant: Grant
+    values: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        names = [name for name, _ in self.values]
+        if len(set(names)) != len(names):
+            raise ValueError(f"a granted run names a hole twice: {sorted(names)}")
+        # In one order, so that two records of the same values are equal.
+        object.__setattr__(self, "values", tuple(sorted(self.values)))
+        filled = self.grant.argv(dict(self.values))
+        if isinstance(filled, GrantRefused):
+            raise ValueError(f"a granted run does not fill its template: {filled.reason}")
+
+    @property
+    def argv(self) -> tuple[str, ...]:
+        """
+        What ran, program first, with no shell between.
+        """
+        filled = self.grant.argv(dict(self.values))
+        assert not isinstance(filled, GrantRefused)  # refused in __post_init__
+        return filled
+
+    @property
+    def text(self) -> str:
+        """
+        ``argv`` quoted as a POSIX shell would read it back into the same
+        vector: the ``Run.text`` of a granted run, for whatever shows a run as
+        one string.
+        """
+        return shlex.join(self.argv)
+
+
+Approval = ByOperator | Granted
+
+
+@dataclass(frozen=True, slots=True)
 class Run:
     """
-    The operator's approval, as the facts of what was handed to the shell.
+    An approved run, as the facts of what was handed over to run.
 
-    ``text`` is the string that runs: the argument after ``-c``, byte for byte,
-    whether or not the operator changed it. It is held to every
-    ``command_refusal`` except the length, so no ``Run`` exists whose string a
-    shell would have read as something other than a command.
+    ``approval`` is who approved it. ``BY_OPERATOR`` is the operator, and
+    the default, because every ``Run`` before grants was theirs. ``Granted``
+    is a grant typed at launch, and nobody read the run.
+
+    ``text`` is the string that runs: for the operator's run, the argument
+    after ``-c``, byte for byte, whether or not the operator changed it. It is
+    held to every ``command_refusal`` except the length, so no ``Run`` exists
+    whose string a shell would have read as something other than a command.
+    For a granted run it is ``Granted.text``. That run has no shell, and
+    ``shell`` is empty.
 
     ``shell`` is the absolute path of the program that is given it, ``cwd`` the
-    directory, ``timeout_s`` the bound the operator picked.
+    directory, ``timeout_s`` the bound.
     """
 
     text: str
@@ -660,13 +987,23 @@ class Run:
     cwd: str
     timeout_s: float
     started_at: float
+    approval: Approval = BY_OPERATOR
 
     def __post_init__(self) -> None:
         refusal = command_refusal(self.text)
         if refusal in _UNRUNNABLE:
             raise ValueError(f"a run's text cannot be run as written: {refusal.value}")
-        if not self.shell:
-            raise ValueError("a run names the shell it was given to")
+        match self.approval:
+            case ByOperator():
+                if not self.shell:
+                    raise ValueError("a run names the shell it was given to")
+            case Granted():
+                if self.shell:
+                    raise ValueError("a granted run is given to no shell")
+                if self.text != self.approval.text:
+                    raise ValueError("a granted run's text is its argument vector, quoted")
+            case _:
+                assert_never(self.approval)
         if not self.timeout_s > 0:
             raise ValueError(f"a run is bounded: timeout_s is {self.timeout_s!r}")
 
@@ -691,8 +1028,12 @@ class End:
     every other end of a run killed the session, shell and all.
 
     ``unconfirmed`` is why nothing confirms that the command's processes are
-    gone, in pptmstr's words, and None when they were seen to go. With it the
-    outcome says what pptmstr did, and this says it was not seen to work.
+    gone, in pptmstr's words. None when they were seen to go, and on a host
+    with no ``/proc`` for a command that exited by itself after its asker
+    was already told the host cannot count (``commandrun.HOST_UNCOUNTED``):
+    its ``leftover`` is then None, "not counted", so None here is never alone
+    the evidence that they went. With it the outcome says what pptmstr did,
+    and this says it was not seen to work.
 
     ``escaped`` are the pids of the processes that carried the command's tag
     (``Started.tag``) and were alive in another session than its shell's when
@@ -835,6 +1176,27 @@ class Command:
     ``stop_asked_at`` is when the operator asked for a running command to be
     killed. ``first_delivered_at`` is when the asker was first handed the result,
     a fact for the pane as on ``Decision``.
+
+    ``delivery_kept`` is whether ``first_delivered_at`` being None means the
+    asker has not been handed the result. It is True for a command asked in
+    this window, and for one read from files that say its reads are recorded
+    (``commandfile``). It is False for one read from a build's files that did
+    not record reads, and for one whose record of a read cannot be read: for
+    such a command None means only that nothing says it was read.
+
+    ``writes`` and ``undo`` are the asker's statements of what the command
+    writes and how to reverse it, never pptmstr's finding. ``writes`` None is
+    a request that did not say -- one filed before the field existed -- and
+    reads as ``WRITES_NOT_STATED``, never as ``NOTHING``; that is why None is
+    the default and ``NOTHING`` has to be given. An empty tuple of targets is
+    refused at construction, since it would be neither.
+
+    ``unreadable`` names each of ``OPTIONAL_KEYS`` whose file holds a value
+    this build could not read, with the reason. That key's field is None beside
+    it, and **that None is never "not stated"**: every reader asks
+    ``unreadable_reason`` first and says ``UNREADABLE_IN_FILE``. The command is
+    shown and not hidden, because what the asker said it writes is no part of
+    what ran.
     """
 
     id: CommandId
@@ -847,8 +1209,40 @@ class Command:
     stop_asked_at: float | None = None
     end: End | None = None
     first_delivered_at: float | None = None
+    delivery_kept: bool = True
+    writes: Writes | None = None
+    undo: str | None = None
+    # The reviews agents of the asker's session filed, in the order filed, at
+    # most one per reviewer (``Review``). Nothing about the run reads them.
+    reviews: tuple[Review, ...] = ()
+    # (key, reason) for each optional request key present in its file and
+    # unreadable there; the key's own field is None.
+    unreadable: tuple[tuple[str, str], ...] = ()
+
+    def unreadable_reason(self, key: str) -> str | None:
+        """Why ``key`` could not be read from the command's file, or None when it could."""
+        return next((why for k, why in self.unreadable if k == key), None)
+
+    @property
+    def unread(self) -> bool | None:
+        """
+        Whether the asker has not been handed how it ended: None while it is
+        open, and when nothing records whether it was (``delivery_kept``).
+        """
+        if self.end is None:
+            return None
+        if self.first_delivered_at is not None:
+            return False
+        return True if self.delivery_kept else None
 
     def __post_init__(self) -> None:
+        if isinstance(self.writes, tuple) and not self.writes:
+            raise ValueError("writes names no target: give NOTHING, or None for not stated")
+        keys = [key for key, _ in self.unreadable]
+        if len(set(keys)) != len(keys) or not set(keys) <= set(OPTIONAL_KEYS):
+            raise ValueError(f"unreadable names {keys}, not distinct keys of {OPTIONAL_KEYS}")
+        if any(getattr(self, key) is not None for key in keys):
+            raise ValueError("a key read as unreadable has a value beside it")
         if self.stop_asked_at is not None and self.run is None:
             raise ValueError("a stop was asked of a command that has no run")
         if self.end is None:
@@ -880,10 +1274,15 @@ class Command:
     @property
     def edited(self) -> bool:
         """
-        Whether the string that ran is not the string that was asked. False
-        until there is a run: an edit nobody approved is a draft, not a fact.
+        Whether the operator ran another string than the one that was asked.
+        False until there is a run: an edit nobody approved is a draft, not a
+        fact. False for a granted run, which nobody read and so nobody edited.
         """
-        return self.run is not None and self.run.text != self.asked
+        return (
+            self.run is not None
+            and isinstance(self.run.approval, ByOperator)
+            and self.run.text != self.asked
+        )
 
     @property
     def unsupervised(self) -> Survivor | None:

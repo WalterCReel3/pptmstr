@@ -33,6 +33,7 @@ from pptmstr.intents import (
     AgentResumed,
     AgentSpawned,
     ApprovalRequested,
+    ModelReported,
     SessionDetached,
     SessionRecalled,
     TaskClaimRequested,
@@ -44,6 +45,7 @@ from pptmstr.model import (
     AgentState,
     ApprovalNeeded,
     AskerFate,
+    CheckInDue,
     CommandOwed,
     Decision,
     DecisionOwed,
@@ -186,6 +188,12 @@ def peer_held(node: NodeId = ROOT) -> PeerMailHeld:
     )
 
 
+def check_in_due(node: NodeId = ROOT) -> CheckInDue:
+    return CheckInDue(
+        node=node, since=7.0, summary="#brand: check-in due", link="k1", channel="brand"
+    )
+
+
 ONE_OF_EACH: dict[ObligationKind, Obligation] = {
     ObligationKind.APPROVAL: approval(),
     ObligationKind.QUESTION: question(),
@@ -195,6 +203,7 @@ ONE_OF_EACH: dict[ObligationKind, Obligation] = {
     ObligationKind.WAKE_CHAIN: held_wake(),
     ObligationKind.PEER_QUESTION: peer_question(),
     ObligationKind.PEER_HELD: peer_held(),
+    ObligationKind.CHECK_IN: check_in_due(),
 }
 
 
@@ -825,6 +834,44 @@ def test_with_the_setting_off_every_sub_agent_is_drawn(monkeypatch: pytest.Monke
     assert len(Frame(monkeypatch, team(A, B).snapshot(), state=opened()).out.cards) == 4
 
 
+def test_the_model_tag_is_the_reported_id_once_there_is_one_and_the_asked_one_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Each card's tag reads its own node's report: the lead's and one sub-agent's
+    are reported, the other two sub-agents' are not and keep the asked model.
+
+    A working lead's card is one line and carries no tag, so the lead here owes an
+    approval: its card is the full one, where the tag is drawn. The sub-agents'
+    cards are the one-line kind, where a sub-agent's tag is drawn.
+    """
+    store = team()
+    store.apply(
+        ApprovalRequested(
+            LEAD,
+            PendingApproval(
+                id="p1",
+                node=LEAD,
+                tool_name="Write",
+                tool_use_id="tu",
+                raw_args={},
+                summary="Write x",
+                requested_at=6.0,
+            ),
+        )
+    )
+    before = Frame(monkeypatch, store.snapshot(), state=opened()).text
+    assert before.count("sonnet-5") == 4
+
+    store.apply(ModelReported(LEAD, "claude-sonnet-5-1-20261101"))
+    store.apply(ModelReported(A, "claude-haiku-5"))
+    after = Frame(monkeypatch, store.snapshot(), state=opened()).text
+
+    assert after.count("sonnet-5-1") == 1, "the lead's, its date stamp dropped"
+    assert after.count("haiku-5") == 1, "scout's own report, not its session's"
+    assert after.count("sonnet-5") == 2, "builder and skeptic have reported nothing"
+
+
 @pytest.mark.parametrize("is_open", [True, False], ids=["group open", "group collapsed"])
 def test_a_hidden_sub_agent_has_no_row_and_nothing_counts_or_names_it(
     monkeypatch: pytest.MonkeyPatch, is_open: bool
@@ -937,6 +984,68 @@ def test_an_ended_sub_agent_holding_a_claim_is_drawn_until_it_lets_go(
     assert len(released.out.cards) == 2
 
 
+def _keep_b(store: Store, why: str) -> None:
+    """Give ended ``B`` the one thing ``why`` names that keeps its card."""
+    from pptmstr.intents import DecisionRaised
+
+    if why == "holds task t1":
+        store.apply(TaskDeclared(Task(id="t1", title="one"), node_id=LEAD))
+        store.apply(TaskClaimRequested(B, request_id="k1", task_id="t1"))
+    elif why == "approval waiting":
+        # Filed after the end: one parked before it goes with the run.
+        store.apply(AgentFinished(B, AgentState.DONE, ended_at=5.0))
+        parked = PendingApproval(
+            id="p1",
+            node=B,
+            tool_name="Write",
+            tool_use_id="tu",
+            raw_args={},
+            summary="Write x",
+            requested_at=6.0,
+        )
+        store.apply(ApprovalRequested(B, parked))
+        return
+    elif why == "decision open":
+        store.apply(DecisionRaised(B, decision(B).decision))
+    elif why == "ended FAILED, not acknowledged":
+        store.apply(AgentFinished(B, AgentState.FAILED, ended_at=5.0, error="boom"))
+        return
+    store.apply(AgentFinished(B, AgentState.DONE, ended_at=5.0))
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["holds task t1", "approval waiting", "decision open", "ended FAILED, not acknowledged"],
+)
+def test_a_kept_sub_agents_card_says_what_keeps_it_on_a_line_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    store = team(A)
+    _keep_b(store, why)
+    snap = store.snapshot()
+
+    hiding = Frame(monkeypatch, snap, state=opened(), hide_ended=True)
+    showing = Frame(monkeypatch, snap, state=opened(), hide_ended=False)
+
+    assert "builder" in hiding.text and "scout" not in hiding.text
+    assert [t for t in hiding.text if t.startswith("kept:")] == [f"kept: {why}"]
+    # B's card follows the lead's, and the scout's too when nothing is hidden;
+    # the line is a row of its own.
+    assert len(hiding.out.cards) == 3 and len(showing.out.cards) == 4
+    assert hiding.out.cards[1][1] == showing.out.cards[2][1] + 18.0
+    assert not any(t.startswith("kept:") for t in showing.text)
+
+
+def test_a_card_nothing_keeps_draws_no_kept_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live sub-agent and the lead are drawn on their own account, and say nothing."""
+    store = team(B)
+    _keep_b(store, "holds task t1")
+    frame = Frame(monkeypatch, store.snapshot(), state=opened(), hide_ended=True)
+
+    assert {"scout", "builder", "skeptic"} <= set(frame.text)
+    assert [t for t in frame.text if t.startswith("kept:")] == ["kept: holds task t1"]
+
+
 def test_a_sub_agent_that_is_woken_is_drawn_again(monkeypatch: pytest.MonkeyPatch) -> None:
     store = team(A, B, C)
     state = opened()
@@ -1045,7 +1154,7 @@ def _link(store: Store, channel_id: str, name: str, peer: NodeId) -> None:
     from pptmstr.intents import ChannelLinked
 
     pair = frozenset({LEAD[0], peer[0]})
-    store.apply(ChannelLinked(channel_id, name, pair, "", 2.0, pair))
+    store.apply(ChannelLinked(channel_id, name, pair, "", 2.0))
     assert store.snapshot().channels[channel_id].live
 
 
@@ -1090,6 +1199,60 @@ def test_a_lead_draws_one_line_per_live_link_by_name_and_its_peer_by_title() -> 
     assert rail.channel_lines(snap, snap.nodes[P1]) == (
         "#brand ↔ reconcile disagreeing TLE sets · idle",
     )
+
+
+def test_a_link_where_nothing_records_says_so_before_its_peer() -> None:
+    """
+    Where the window writes no channel log, every line says the link lasts this
+    run only, straight after its name and before the peer, the counts and whose
+    move, which an ellipsis takes first; the link the line points at is
+    unchanged.
+    """
+    from pptmstr.ui import session_menu
+
+    store = _leads()
+    _link(store, "k1", "brand", P1)
+    snap = store.snapshot()
+
+    assert rail.channel_lines(snap, snap.nodes[LEAD], unrecorded=True) == (
+        f"#brand · {session_menu.LINK_UNRECORDED.words} ↔ brand pages · idle",
+    )
+    assert [c.id for c, _ in rail.channel_rows(snap, snap.nodes[LEAD], unrecorded=True)] == ["k1"]
+    assert rail.channel_lines(snap, snap.nodes[LEAD]) == ("#brand ↔ brand pages · idle",)
+
+
+# How many characters of a link line the screenshot of link-3b showed on a card at
+# the default window (1500 wide, the rail's split 0.21) before its ellipsis:
+# "#ingest-alerts ↔ brand pages · not recorded: th…". The UI face is monospaced
+# (Inconsolata), so a character count stands in for its pixel width here.
+_SHOT_LINE_CHARS = 48
+
+
+@pytest.mark.parametrize("title_chars", [12, 80, 2000])
+def test_the_not_recorded_mark_survives_any_peer_title_at_the_default_width(
+    title_chars: int,
+) -> None:
+    """
+    The rail clips each link line at its right end (``_draw_links``), and the
+    peer is named by its card title, a session's first prompt. A mark after
+    the peer was cut by a long title; ahead of it, the clip takes the peer,
+    the counts and whose move first.
+    """
+    from pptmstr.intents import StateChanged
+    from pptmstr.ui import session_menu
+    from pptmstr.ui.widgets import ellipsis_by
+
+    store = _leads()
+    long_peer: NodeId = ("lead-long", None)
+    title = ("Rewrite the operator runbook for ingest alerts " * 50)[:title_chars]
+    store.apply(AgentSpawned(node_id=long_peer, parent=None, task=title, model="m", started_at=1.0))
+    store.apply(StateChanged(long_peer, AgentState.THINKING))
+    _link(store, "k1", "ingest-alerts", long_peer)
+    snap = store.snapshot()
+
+    (line,) = rail.channel_lines(snap, snap.nodes[LEAD], unrecorded=True)
+    shown = ellipsis_by(line, float(_SHOT_LINE_CHARS), lambda text: float(len(text)))
+    assert shown.startswith(f"#ingest-alerts · {session_menu.LINK_UNRECORDED.words}")
 
 
 def test_a_closed_link_draws_no_line() -> None:
@@ -1338,3 +1501,254 @@ def test_the_link_lines_drawn_are_the_links_clicked(monkeypatch: pytest.MonkeyPa
     rows = rail.channel_rows(snap, snap.nodes[LEAD])
     assert [link.id for link, _ in rows] == ["k1", "k2"]
     assert tuple(line for _, line in rows) == rail.channel_lines(snap, snap.nodes[LEAD])
+
+
+# -- a badge selects what it announces ------------------------------------------------
+
+BADGE_B: NodeId = ("s1", "agent-b")
+
+
+def _owing() -> Snapshot:
+    """
+    One session, collapsed: the lead asks a question at 1, two sub-agents park a
+    call at 2 and 3. The oldest of any kind is the question; the oldest call is
+    agent-a's.
+    """
+    from pptmstr.intents import StateChanged
+
+    store = Store()
+    store.apply(launch(ROOT), now=0.0)
+    store.apply(launch(CHILD, ROOT), now=0.0)
+    store.apply(launch(BADGE_B, ROOT), now=0.0)
+    store.apply(StateChanged(ROOT, AgentState.AWAITING_INPUT), now=1.0)
+    for node, pid, at in ((CHILD, "pa", 2.0), (BADGE_B, "pb", 3.0)):
+        parked = PendingApproval(
+            id=pid,
+            node=node,
+            tool_name="Write",
+            tool_use_id=f"tu-{pid}",
+            raw_args={},
+            summary=f"Write {pid}",
+            requested_at=at,
+        )
+        store.apply(ApprovalRequested(node, parked), now=at)
+    return store.snapshot()
+
+
+def _badge_middle(frame: Frame, kind: ObligationKind) -> tuple[float, float]:
+    """The middle of the first card's badge for ``kind``, read off its fill."""
+    colour = rail.P.obligation(kind).u32
+    lo, hi = next((f[0], f[1]) for f in frame.out.fills if f[2] == colour and len(f) == 4)
+    return (lo.x + hi.x) / 2, (lo.y + hi.y) / 2
+
+
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [(ObligationKind.APPROVAL, "approval:pa"), (ObligationKind.QUESTION, "question:s1:")],
+    ids=["approval", "question"],
+)
+def test_a_badge_click_selects_the_oldest_obligation_of_its_own_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: ObligationKind, key: str
+) -> None:
+    """
+    The approval badge's case is the defect: the card body takes the question, the
+    session's oldest of any kind, and the badge must take the oldest call instead.
+    """
+    snap = _owing()
+    at = _badge_middle(Frame(monkeypatch, snap), kind)
+    opened: list[None] = []
+
+    frame = Frame(
+        monkeypatch, snap, clicked=0, mouse=at, obligation_opened=lambda: opened.append(None)
+    )
+
+    current = frame.focus.obligation(snap)
+    assert current is not None
+    assert current.kind is kind
+    expected = min((o for o in snap.needs_you if o.kind is kind), key=lambda o: o.since)
+    assert current is expected
+    assert current.key.startswith(key)
+    assert opened == [None]
+    assert frame.fake.set_mouse_cursor.call_count == 1
+
+
+TEAM: NodeId = ("s2", None)
+TEAM_WORKER: NodeId = ("s2", "builder")
+
+
+def _fake_fleets_shape() -> Snapshot:
+    """
+    The two cards the link screenshots click, in the fake fleet's shape: ``s1``'s
+    lead asks a question and a sub-agent parks a call; on ``s2`` a sub-agent
+    parks a call and files a decision. Both collapsed, so each card's badges
+    stand for its whole session.
+    """
+    from pptmstr.intents import DecisionRaised, StateChanged
+
+    store = Store()
+    for node, parent in ((ROOT, None), (CHILD, ROOT), (TEAM, None), (TEAM_WORKER, TEAM)):
+        store.apply(launch(node, parent), now=0.0)
+    store.apply(StateChanged(ROOT, AgentState.AWAITING_INPUT), now=1.0)
+    for node, pid, at in ((CHILD, "pa", 2.0), (TEAM_WORKER, "pt", 3.0)):
+        parked = PendingApproval(
+            id=pid,
+            node=node,
+            tool_name="Write",
+            tool_use_id=f"tu-{pid}",
+            raw_args={},
+            summary=f"Write {pid}",
+            requested_at=at,
+        )
+        store.apply(ApprovalRequested(node, parked), now=at)
+    filed = dataclasses.replace(decision(TEAM_WORKER, "d-t").decision, raised_at=4.0)
+    store.apply(DecisionRaised(TEAM_WORKER, filed, at=4.0), now=4.0)
+    return store.snapshot()
+
+
+def test_a_decision_badge_takes_the_cursor_off_another_sessions_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The link screenshots' second click: the question badge has put the cursor on
+    ``s1``'s question, and the decision badge on ``s2``'s card must move it to
+    ``s2``'s decision, filed by a sub-agent the collapsed card stands for.
+    """
+    snap = _fake_fleets_shape()
+    # Read off what ``_draw_badges`` returns, as the screenshot script reads it:
+    # an approval and a decision are filled alike, so a fill does not tell them apart.
+    spans: list[rail._BadgeSpan] = []
+    real = rail._draw_badges
+
+    def recording(*args: Any) -> tuple[rail._BadgeSpan, ...]:
+        drawn = real(*args)
+        spans.extend(drawn)
+        return drawn
+
+    monkeypatch.setattr(rail, "_draw_badges", recording)
+    tops = [y for _, y in Frame(monkeypatch, snap).out.origins]
+    monkeypatch.setattr(rail, "_draw_badges", real)
+    _, x0, y0, x1, y1 = next(s for s in spans if s[0] is ObligationKind.DECISION)
+    at = ((x0 + x1) / 2, (y0 + y1) / 2)
+    # The card whose box holds the badge: the last whose top is above it.
+    team_card = max(i for i, y in enumerate(tops) if y <= at[1])
+    focus = FocusState()
+    question = next(o for o in snap.needs_you if o.kind is ObligationKind.QUESTION)
+    focus.to_obligation(question)
+    _stub_imgui(monkeypatch, hovered=None, clicked=team_card, mouse=at)
+    monkeypatch.setattr(rail, "new_task_line", lambda *_a: None)
+    rail.draw(snap, focus, rail.RailState(), MONOTONIC, MagicMock())
+
+    current = focus.obligation(snap)
+    assert current is not None
+    assert current.kind is ObligationKind.DECISION
+    assert current.node == TEAM_WORKER
+
+
+def test_a_click_on_the_card_beside_its_badges_still_selects_the_oldest_of_any_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snap = _owing()
+    x, y = _badge_middle(Frame(monkeypatch, snap), ObligationKind.APPROVAL)
+    opened: list[None] = []
+
+    frame = Frame(
+        monkeypatch,
+        snap,
+        clicked=0,
+        mouse=(40.0, y),
+        obligation_opened=lambda: opened.append(None),
+    )
+
+    current = frame.focus.obligation(snap)
+    assert current is not None and current.kind is ObligationKind.QUESTION
+    assert opened == []
+
+
+def test_the_gap_between_two_badges_answers_for_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is the card's: a pad on either badge would make it answer for both."""
+    first = Frame(monkeypatch, _owing())
+    colour = rail.P.obligation(ObligationKind.APPROVAL).u32
+    _, hi = next((f[0], f[1]) for f in first.out.fills if f[2] == colour and len(f) == 4)
+    gap = (hi.x + rail._BADGE_GAP / 2, (hi.y - 4.0))
+
+    frame = Frame(monkeypatch, _owing(), clicked=0, mouse=gap)
+
+    current = frame.focus.obligation(_owing())
+    assert current is not None and current.kind is ObligationKind.QUESTION
+
+
+def test_badge_at_is_each_badges_own_box() -> None:
+    spans = (
+        (ObligationKind.APPROVAL, 10.0, 0.0, 30.0, 14.0),
+        (ObligationKind.DECISION, 33.0, 0.0, 50.0, 14.0),
+    )
+    assert rail._badge_at(spans, 10.0, 7.0) is ObligationKind.APPROVAL
+    assert rail._badge_at(spans, 30.0, 14.0) is ObligationKind.APPROVAL
+    assert rail._badge_at(spans, 31.5, 7.0) is None
+    assert rail._badge_at(spans, 33.0, 7.0) is ObligationKind.DECISION
+    assert rail._badge_at(spans, 40.0, 15.0) is None
+    assert rail._badge_at((), 40.0, 7.0) is None
+
+
+def test_a_link_line_marks_a_contract_to_read_and_a_change_after_confirmation_apart() -> None:
+    """
+    The card's line says which contract on the link has a version this lead
+    has not read: "new" for routine churn, and the change-after-confirmation
+    words in its place when an earlier version was confirmed. The publisher's
+    own card says nothing of its own version.
+    """
+    from tests.test_pending import _OTHER, confirmed, fold, published, read_by, with_contracts
+
+    store = _leads()
+    _link(store, "k1", "brand", P1)
+    _link(store, "k2", "ops", P2)
+    me, one, two = LEAD[0], P1[0], P2[0]
+    snap = with_contracts(
+        store.snapshot(),
+        ("k1", fold(published(1, by=one), read_by(1, me), published(2, by=one, files=(_OTHER,)))),
+        (
+            "k2",
+            fold(
+                published(1, by=two),
+                confirmed(1, by=two),
+                read_by(1, me),
+                published(2, by=two, files=(_OTHER,)),
+            ),
+        ),
+    )
+
+    assert rail.channel_lines(snap, snap.nodes[LEAD]) == (
+        "#brand ↔ brand pages · api@v2 new · idle",
+        "#ops ↔ ops runbook · api@v2 CHANGED AFTER CONFIRMATION · idle",
+    )
+    assert rail.channel_lines(snap, snap.nodes[P2]) == (
+        "#ops ↔ reconcile disagreeing TLE sets · idle",
+    )
+
+
+def test_a_link_line_marks_a_reforward_confirmed_at_its_origin_and_a_forward_behind() -> None:
+    from tests.test_pending import _OTHER, fold, origin, published, read_by, with_contracts
+
+    store = _leads()
+    _link(store, "k1", "brand", P1)
+    _link(store, "k2", "ops", P2)
+    me, one, two = LEAD[0], P1[0], P2[0]
+    came = origin("k2", 1, channel="ops", by=two)
+    snap = with_contracts(
+        store.snapshot(),
+        (
+            "k1",
+            fold(
+                published(1, by=me, origin=came),
+                read_by(1, one),
+                published(2, by=me, origin=came, status="confirmed"),
+            ),
+        ),
+        ("k2", fold(published(1, by=two), published(2, by=two, files=(_OTHER,)))),
+    )
+
+    (theirs,) = rail.channel_lines(snap, snap.nodes[P1])
+    assert "api@v2 confirmed at origin, same bytes as v1" in theirs
+    mine = rail.channel_lines(snap, snap.nodes[LEAD])
+    assert mine[0] == "#brand ↔ brand pages · api forwarded v1 of #ops, which is at v2 · idle"
+    assert mine[1].startswith("#ops ↔ ops runbook · api@v2 new")

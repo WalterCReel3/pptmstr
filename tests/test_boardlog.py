@@ -13,6 +13,7 @@ seeded ``random`` so a failure names a seed that reproduces it.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import random
 from collections.abc import Callable
@@ -44,6 +45,7 @@ from pptmstr.boardlog import (
     Record,
     Released,
     Retracted,
+    Seen,
     Withdrawn,
     WithdrawnByDeclarer,
     WritesAccrued,
@@ -241,6 +243,7 @@ _GENERATORS: dict[type, Callable[[random.Random], Record]] = {
         asker_id=r.choice(_NODES),
         channel=_maybe(r, r.choice(("brand", "café \ud800"))),
         link=_maybe(r, "k-1"),
+        undo=_maybe(r, r.choice(("git revert abc; needs push", "none: sent \ud800"))),
     ),
     Answered: lambda r: Answered(
         at=r.choice(_TIMES), decision_id=r.choice(_DECISION_IDS), answer=_text(r)
@@ -249,6 +252,15 @@ _GENERATORS: dict[type, Callable[[random.Random], Record]] = {
     Retracted: lambda r: Retracted(at=r.choice(_TIMES), decision_id=r.choice(_DECISION_IDS)),
     AnswerDelivered: lambda r: AnswerDelivered(
         at=r.choice(_TIMES), decision_id=r.choice(_DECISION_IDS)
+    ),
+    Seen: lambda r: Seen(
+        at=r.choice(_TIMES),
+        pending_id=r.choice(("p-1", "p-2")),
+        tool=r.choice(("mcp__slack__post_message", "mcp__jira__create_issue")),
+        digest=r.choice(("0" * 64, "f" * 64)),
+        edited=r.choice((True, False)),
+        seen_at=r.choice(_TIMES),
+        caller_id=r.choice(_NODES),
     ),
     RecordingStopped: lambda r: RecordingStopped(at=r.choice(_TIMES), reason=_text(r)),
     Unrecognised: _future,
@@ -1930,6 +1942,7 @@ _FULL_TASK: tuple[Record, ...] = (
         basis="read",
         property="P",
         after_all_writers=True,
+        writers_under=("src",),
     ),
     Amended(
         at=10.5,
@@ -1991,6 +2004,7 @@ _TASK_FACTS: dict[str, tuple[str, object]] = {
     "claimed_version": ("claimed_version", 2),
     "held_by": ("held_by", ("builder", "builder-2")),
     "after_all_writers": ("after_all_writers", True),
+    "writers_under": ("writers_under", ("src",)),
 }
 
 # One concern marked, tied to a task, rewritten in flight and handed over.
@@ -2293,6 +2307,7 @@ _FULL_DECISION: tuple[Record, ...] = (
         asker_id=("s", "a1"),
         channel="brand",
         link="k1",
+        undo="revert the root back; needs push to main",
     ),
     Answered(at=11.0, decision_id="d-1", answer=" yes \n"),
     AnswerDelivered(at=12.0, decision_id="d-1"),
@@ -2312,6 +2327,7 @@ _DECISION_FACTS: dict[str, tuple[str, object]] = {
     "first_delivered_at": ("first_delivered_at", 12.0),
     "channel": ("channel", "brand"),
     "link": ("link", "k1"),
+    "undo": ("undo", "revert the root back; needs push to main"),
 }
 
 
@@ -2331,6 +2347,21 @@ _NOT_PERSISTED: dict[type, dict[str, str]] = {
         "withdrawal_told": (
             "whether this run has listed the withdrawal to its lead: a restore lists "
             "it once more, since the resumed lead still holds the question"
+        ),
+        **{
+            name: (
+                "a peer message's statement, kept in its link's log "
+                "(channels.facts.MessagePosted): a board log holds no peer message "
+                "written since links own their conversation"
+            )
+            for name in ("supersedes", "status", "as_of", "as_of_wall", "source", "write")
+        },
+        "contract": (
+            "pptmstr's mark on a peer message announcing a contract version, set "
+            "only by the publish and forward paths and kept in its link's log "
+            "(channels.facts.MessagePosted.contract); a concern with no channel "
+            "refuses it (model.Concern.__post_init__), and a board log holds no "
+            "peer message written since links own their conversation"
         ),
     },
     Decision: {},
@@ -2637,3 +2668,68 @@ def test_a_peer_message_logged_without_its_link_is_not_read_as_one() -> None:
     read = codec.decode(text, boardlog.KINDS)
 
     assert isinstance(read, codec.Malformed) and "no link" in read.reason
+
+
+# -- the seen record ----------------------------------------------------------------
+
+_SEEN = Seen(
+    at=3.0,
+    pending_id="p-1",
+    tool="mcp__slack__post_message",
+    digest="ab" * 32,
+    edited=False,
+    seen_at=1_700_000_000.5,
+    caller_id=("s", "a1"),
+)
+
+
+def test_a_seen_record_restores_beside_the_board_and_does_not_make_it_short() -> None:
+    whole = boardlog.restore(_held())
+    seen = boardlog.restore((*_held(), _SEEN, dataclasses.replace(_SEEN, pending_id="p-2")))
+
+    assert seen.seen == (_SEEN, dataclasses.replace(_SEEN, pending_id="p-2"))
+    assert not seen.short
+    assert dataclasses.replace(seen, seen=()) == whole
+    assert codec.decode(codec.encode(_SEEN), boardlog.KINDS) == _SEEN
+
+
+def test_a_build_older_than_the_seen_record_reads_past_it() -> None:
+    """
+    The check hands-h3 was to make before adding a kind: a build that has no
+    entry for ``call-seen`` decodes it as ``Unrecognised``, carries it, and
+    applies every record after it. Its board is ``short`` -- the cost of a new
+    kind, as for every one before it -- and nothing it held is lost or damaged.
+    """
+    text = codec.encode(_SEEN)
+    assert '"kind": "call-seen"' in text, "the name is the format; it does not change"
+    by_name = {k: v for k, v in boardlog.KINDS.by_name.items() if v is not Seen}
+    assert len(by_name) == len(boardlog.KINDS.by_name) - 1
+    older: codec.Kinds[boardlog.Record] = codec.Kinds(by_name, boardlog.KINDS.hints)
+
+    read = codec.decode(text, older)
+    after = codec.decode(codec.encode(Completed(at=4.0, task_id="t-1", by="builder")), older)
+
+    assert isinstance(read, Unrecognised) and read.kind == "call-seen"
+    assert not isinstance(after, (Unrecognised, Malformed))
+    board = boardlog.restore((*_held(), read, after))
+    assert board.short and board.unrecognised == (read,)
+    assert [(t.id, t.state) for t in board.tasks] == [("t-1", TaskState.COMPLETED)]
+    # Carried whole, so a newer build that reads the log again gets it back.
+    assert codec.decode(codec.encode(read), boardlog.KINDS) == _SEEN
+
+
+def test_a_decision_raised_before_undo_existed_restores_without_one_and_as_logged() -> None:
+    """
+    A ``decision-raised`` with no ``undo`` key -- every one written before the
+    field -- reads as None, and ``reversible`` keeps whichever of its three values
+    the record holds: the field adds a statement and changes none.
+    """
+    for reversible in (True, False, None):
+        old = (
+            '{"kind": "decision-raised", "at": 10, "decision_id": "d-1", "asker": "builder", '
+            f'"question": "q", "standing": "taken", "reversible": {json.dumps(reversible)}}}\n'
+        )
+        record = codec.decode(old, boardlog.KINDS)
+        assert isinstance(record, Raised) and record.undo is None
+        (decision,) = boardlog.restore((record,)).decisions
+        assert decision.undo is None and decision.reversible is reversible

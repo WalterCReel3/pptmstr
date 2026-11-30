@@ -40,6 +40,7 @@ from imgui_bundle import imgui
 from .. import boardsync, sessionfile
 from .. import brief as brief_mod
 from ..addresses import role_name
+from ..gate import sandbox
 from ..gate.policy import Policy
 from ..journal import files
 from ..model import (
@@ -53,7 +54,7 @@ from ..model import (
     UsageRollup,
 )
 from ..theme import STATE_LABEL, P
-from . import board_pane, launcher, widgets
+from . import board_pane, effort_text, launch_facts, widgets
 from .widgets import author_text, flat_line, format_elapsed, one_line
 
 TITLE = "Session details###session-details"
@@ -123,14 +124,12 @@ class Held:
 
 def is_contained(settings: str | None) -> bool:
     """
-    Whether a CLI process started with this settings string was started with
-    containment: the string has something in it besides whitespace.
-
-    ``AgentSession._unpaired``'s test, spelled again so the card's menu and this
-    modal ask one function and neither imports the driver. That method says why
-    a blank string is absent. A test holds the two to one answer.
+    Whether a CLI process started with this settings string was started with a
+    sandbox: ``gate.sandbox.is_contained``, which ``AgentSession.contained`` asks
+    too. It is named here so the card's menu and this modal keep one function to
+    call and neither imports the driver.
     """
-    return bool((settings or "").strip())
+    return sandbox.is_contained(settings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +137,7 @@ class Looked:
     """
     What one look at the disk found, when the modal was opened.
 
-    ``git`` is ``launcher.git_layout`` of the directory, meaningful only where
+    ``git`` is ``launch_facts.git_layout`` of the directory, meaningful only where
     ``git_read`` is set -- None is one of its answers. ``transcript`` is where the
     CLI's naming puts the session's transcript, and ``transcript_there`` whether a
     file is there. ``agent_transcript`` is the same for a sub-agent, directly under
@@ -153,7 +152,7 @@ class Looked:
     """
 
     git_read: bool = False
-    git: launcher.GitLayout = None
+    git: launch_facts.GitLayout = None
     transcript: str | None = None
     transcript_there: bool = False
     agent_transcript: str | None = None
@@ -238,7 +237,7 @@ def look(rec: AgentRecord, reported: str | None) -> Looked:
     return dataclasses.replace(
         looked,
         git_read=True,
-        git=launcher.git_layout(rec.cwd),
+        git=launch_facts.git_layout(rec.cwd),
         transcript=str(transcript),
         transcript_there=transcript.is_file(),
         agent_transcript=None if agent_transcript is None else str(agent_transcript),
@@ -293,6 +292,39 @@ def _stated(label: str, value: str, note: str = "") -> Row:
 
 def _unknown(label: str, why: str) -> Row:
     return Row(label, NOT_KNOWN, note=why, known=False)
+
+
+def _model_row(rec: AgentRecord) -> Row:
+    """
+    The model the node runs: the id the CLI reported its messages under
+    (``model_reported``), after the one asked for where the two differ, as
+    "opus → claude-opus-5-5". Until one is reported the one asked for is shown
+    saying so, never as what runs: "not reported yet", or for a recalled card,
+    which no run in this window stands behind, "not reported this run". Copies
+    as the id reported, or the one asked for while there is none.
+    """
+    asked = one_line(rec.model)
+    reported = rec.model_reported
+    if reported is None:
+        why = "not reported this run" if rec.recalled is not None else "not reported yet"
+        return _known("model", f"{asked} ({why})", copy=rec.model)
+    if reported == rec.model:
+        return _known("model", one_line(reported), copy=reported)
+    return _known("model", f"{asked} → {one_line(reported)}", copy=reported)
+
+
+EFFORT_UNKNOWN = "none was asked for, and no call has reported the level it ran at"
+
+
+def _effort_row(rec: AgentRecord) -> Row:
+    """
+    Beside the model, the effort the node runs at, in DETAIL's words
+    (``effort_text.effort_line``): what its calls reported, with what was asked
+    where that differs. Never what was asked shown as applied; a node with
+    neither is not known, not "default".
+    """
+    line = effort_text.effort_line(rec)
+    return _unknown("effort", EFFORT_UNKNOWN) if line is None else _stated("effort", line)
 
 
 def _stamp(at: float, now: float, wall_now: float) -> str:
@@ -555,7 +587,7 @@ def _git_row(looked: Looked | None) -> Row:
                 "git layout",
                 "ordinary: under no git, or a checkout launched at its root",
             )
-        case launcher.LinkedWorktree():
+        case launch_facts.LinkedWorktree():
             main = layout.main_checkout
             where = "at its root" if layout.at_root else f"under its root {layout.root}"
             if main is None:
@@ -571,17 +603,30 @@ def _git_row(looked: Looked | None) -> Row:
                 copy=main,
                 note="copies the main checkout",
             )
-        case launcher.OutsideGit(git_dir=git_dir):
+        case launch_facts.OutsideGit(git_dir=git_dir):
             return _known(
                 "git layout",
                 f"governed by a git directory outside it: {git_dir}",
                 copy=git_dir,
                 note="copies the git directory",
             )
-        case launcher.UnreadGit(entry=entry):
+        case launch_facts.UnreadGit(entry=entry):
             return _unknown("git layout", f"{entry} could not be read as a git directory")
         case _:
             assert_never(layout)
+
+
+def _setup_row(looked: Looked | None) -> Row | None:
+    """
+    For a session in a linked worktree, that the worktree may need setting up
+    (``launch_facts.WORKTREE_UNSET``); None for any other layout. Whether it has been
+    set up is not looked for: that would be guessing what "set up" means here.
+    """
+    if looked is None or not looked.git_read:
+        return None
+    if not isinstance(looked.git, launch_facts.LinkedWorktree):
+        return None
+    return _stated("setting up", launch_facts.WORKTREE_UNSET, "pptmstr sets up no worktree")
 
 
 def _gate_rows(rec: AgentRecord, held: Held | None) -> list[Row]:
@@ -846,7 +891,8 @@ def _session_view(
         if rec.template
         else _unknown("team template", "its record carries none")
     )
-    identity.append(_known("model", one_line(rec.model)))
+    identity.append(_model_row(rec))
+    identity.append(_effort_row(rec))
     if recalled is not None:
         identity.append(
             _unknown("sub-agents", "not loaded: the session has not run in this window")
@@ -857,6 +903,9 @@ def _session_view(
         identity.append(_stated("sub-agents", f"{len(subs)}, {ended} ended" if subs else "none"))
 
     where = [_directory_row(rec), _git_row(looked)]
+    setup = _setup_row(looked)
+    if setup is not None:
+        where.append(setup)
     if rec.session_base:
         where.append(_known("writes measured from", rec.session_base))
     else:
@@ -912,7 +961,8 @@ def _agent_view(
             else _unknown("type", "its record carries none")
         ),
         _state_row(rec),
-        _known("model", one_line(rec.model)),
+        _model_row(rec),
+        _effort_row(rec),
     ]
     belongs = [
         _known("session id", session_id),
@@ -960,7 +1010,7 @@ def draw(state: DetailsState, shown: View | None) -> None:
 
     Escape closes it, read here because keyboard navigation is off and Dear ImGui
     closes nothing on Escape without it. Kept inside the viewport by the
-    launcher's rule (``launcher.modal_origin``): it is as wide as the launcher and
+    launcher's rule (``launch_facts.modal_origin``): it is as wide as the launcher and
     can be taller. The rows are a body that scrolls (``widgets.begin_dialog_body``)
     and the close button is under it, so the button stays on the display however
     many rows a session has.
@@ -981,7 +1031,7 @@ def draw(state: DetailsState, shown: View | None) -> None:
     )
     last = imgui.internal.find_window_by_name(TITLE)
     if last is not None and last.was_active and not last.appearing:
-        moved = launcher.modal_origin(
+        moved = launch_facts.modal_origin(
             (last.pos.x, last.pos.y),
             (last.size.x, last.size.y),
             (viewport.work_pos.x, viewport.work_pos.y),
