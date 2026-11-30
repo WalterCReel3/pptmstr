@@ -32,7 +32,7 @@ from pptmstr import cli_version
 from pptmstr.bridge import Bridge
 from pptmstr.cli_version import BelowFloor, FloorCheck, MeetsFloor, Unreadable
 from pptmstr.driver import AgentSession
-from pptmstr.gate.policy import Policy
+from pptmstr.gate.policy import Policy, requires_containment
 from pptmstr.log import LOG, Level
 from pptmstr.model import BEFORE_RESTART, Effort, LaunchSpec
 from pptmstr.settings import RoleChoice, Settings, legacy_faces
@@ -6691,75 +6691,82 @@ def _contained_launch(run: _Process, monkeypatch: pytest.MonkeyPatch, cwd: str) 
     return run.sessions[(run.session_id, None)]
 
 
-def test_a_live_widen_the_driver_admits_moves_the_gate_and_the_file_follows_every_move(
+def _restart_settled(run: _Process) -> None:
+    """
+    Every launch a gate move asked for has its outcome, its successor's announce
+    is applied, and a refusal is on the "Not done" notice.
+    """
+    for entry in list(run.state.launches):
+        entry.future.exception(timeout=5.0)
+    run.bridge.submit(_nothing()).result(timeout=5.0)
+    run.frame()
+    run.app._reap_launches(run.state)
+
+
+def test_a_gate_move_restarts_the_session_at_the_level_and_the_file_follows_every_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    F2. The gate in a session's file is what its closed card says it last ran
-    under. Every move the driver takes is written: the widen, a narrow by the
-    menu, and the narrow to strict that HEALTH also has.
+    F2, under a mode change being a restart. Each move ends the run and resumes
+    the same id at the new level, sandboxed exactly when the level needs it, and
+    the file's gate is the one the new run started under.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     work = tmp_path / "work"
     work.mkdir()
     with _Process(None, None) as run:
-        session = _contained_launch(run, monkeypatch, str(work))
-        node = session.node_id
+        first = _contained_launch(run, monkeypatch, str(work))
+        node = first.node_id
         _goes_live(run)
-        assert _file(session.session_id).policy is Policy.STRICT
+        assert _file(first.session_id).policy is Policy.STRICT
         set_policy = run.app._card_actions(run.state).set_policy
         assert set_policy is not None
 
+        before = first
         for rung in (Policy.AUTONOMOUS, Policy.PERMISSIVE):
             set_policy(node, rung)
-            run.frame()
-            assert session.policy is rung and run.state.not_done == []
-            assert _file(session.session_id).policy is rung
+            _restart_settled(run)
+            now = run.sessions[node]
+            assert now is not before and run.state.not_done == []
+            assert now.session_id == first.session_id and now.policy is rung
+            assert now.contained is requires_containment(rung)
+            _goes_live(run)
+            assert _file(first.session_id).policy is rung
+            before = now
 
         run.app._revoke_policy(run.state, node)
-        run.frame()
-        assert session.policy is Policy.STRICT
-        assert _file(session.session_id).policy is Policy.STRICT
+        assert before.policy is Policy.STRICT, "narrowed live before the press returned"
+        _restart_settled(run)
+        assert run.sessions[node].policy is Policy.STRICT
+        assert _file(first.session_id).policy is Policy.STRICT
 
 
-def test_a_live_widen_the_drivers_guard_refuses_changes_nothing_and_says_why(
+def test_an_unsandboxed_session_moved_to_autonomous_is_restarted_sandboxed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    A session started with no containment, asked for the rung that needs it. The
-    menu offers that as a resume, so this is the menu drawn before the facts
-    moved; the raise is caught here and shown, and the file is not told.
+    The move the driver's guard refuses live (``UncontainedAutonomy``) is a
+    restart, and the restart carries the sandbox the level requires. The
+    running process is never moved.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(cli_version, "check_installed_cli", lambda *a, **k: _MEETS)
     with _Process(None, None) as run:
         run.launch()
         run.frame()
         _goes_live(run)
-        session = run.sessions[(run.session_id, None)]
-        told: list[object] = []
-        submit = run.state.fleet_writer.submit
+        node = (run.session_id, None)
+        first = run.sessions[node]
+        assert not first.contained
 
-        def noting(change: object) -> int:
-            told.append(change)
-            return submit(change)  # type: ignore[arg-type]
+        run.app._set_policy(run.state, node, Policy.AUTONOMOUS)
+        assert first.policy is Policy.STRICT, "a widening moves nothing live"
+        _restart_settled(run)
 
-        run.state.fleet_writer.submit = noting  # type: ignore[method-assign]
-        run.app._set_policy(run.state, session.node_id, Policy.AUTONOMOUS)
-        run.frame()
-
-        assert session.policy is Policy.STRICT
-        assert told == [], "a move that was not made is not written, even as no change"
-        (said,) = run.state.not_done
-        assert said.startswith("the gate was not moved to autonomous: ")
-        assert "no containment" in said
-        assert _file(run.session_id).policy is Policy.STRICT
-
-        # The rung below needs none, and is taken.
-        run.state.not_done.clear()
-        run.app._set_policy(run.state, session.node_id, Policy.PERMISSIVE)
-        run.frame()
-        assert session.policy is Policy.PERMISSIVE and run.state.not_done == []
-        assert _file(run.session_id).policy is Policy.PERMISSIVE
+        now = run.sessions[node]
+        assert now is not first and run.state.not_done == []
+        assert now.policy is Policy.AUTONOMOUS and now.contained
+        assert first.policy is Policy.STRICT
 
 
 def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is_refused_there(
@@ -6767,10 +6774,9 @@ def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is
 ) -> None:
     """
     F5. ``AgentSession.set_policy`` asks only whether the session has
-    containment, and the menu is the first thing that can widen a live session.
-    The directory here was somewhere else when the session started and leads
-    into the checkout now -- the case each start asks about again for the same
-    reason. The driver would take the move; the shell does not make it.
+    containment. The directory here was somewhere else when the session started
+    and leads into the checkout now -- the case each start asks about again for
+    the same reason. Refused at the press, so nothing is restarted.
     """
     import os
 
@@ -6786,20 +6792,20 @@ def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is
         os.symlink(launcher.OWN_CHECKOUT, work)
 
         run.app._set_policy(run.state, session.node_id, Policy.AUTONOMOUS)
-        run.frame()
-        assert session.policy is Policy.STRICT
+        _restart_settled(run)
+        assert run.sessions[session.node_id] is session and session.policy is Policy.STRICT
         (said,) = run.state.not_done
         assert said.startswith("the gate was not moved to autonomous: ")
         assert "this session's directory" in said
         assert _file(session.session_id).policy is Policy.STRICT
+        assert run.state.launches == [], "nothing was asked of the pool"
 
-        # The guard itself has no objection: it is the shell's question.
-        session.set_policy(Policy.AUTONOMOUS)
-        session.set_policy(Policy.STRICT)
-        # A rung that needs no containment is not held to the directory.
+        # A rung that needs no sandbox is not held to the directory.
         run.state.not_done.clear()
         run.app._set_policy(run.state, session.node_id, Policy.PERMISSIVE)
-        assert session.policy is Policy.PERMISSIVE and run.state.not_done == []
+        _restart_settled(run)
+        assert run.sessions[session.node_id].policy is Policy.PERMISSIVE
+        assert run.state.not_done == []
 
 
 def test_a_gate_move_on_a_card_no_session_is_held_for_is_said_and_writes_nothing() -> None:
@@ -8185,8 +8191,10 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
     writer keeps the later value, which is then the older rung, under a session
     running on the newer one.
 
-    The move is made here at exactly that point -- after the gate has been read
-    for the launch write, before the write is queued -- from another thread.
+    The one move that still lands live is a narrowing (``_restart_as``, R4a),
+    so that is the move made here, at exactly that point -- after the gate has
+    been read for the launch write, before the write is queued -- from another
+    thread.
     """
     import threading
 
@@ -8194,20 +8202,27 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     with _Process(None, None) as run:
-        run.launch()
-        run.frame()
+        run.app._launch(
+            run.state,
+            LaunchSpec(
+                task="build the thing",
+                model="claude-sonnet-5",
+                cwd="/tmp",
+                template="feature",
+                policy=Policy.PERMISSIVE,
+            ),
+        )
+        _restart_settled(run)
         node = (run.session_id, None)
         session = run.sessions[node]
-        assert session.policy is Policy.STRICT
+        assert session.policy is Policy.PERMISSIVE
         movers: list[threading.Thread] = []
         real = fleetsync.launched
 
         def launched(spec, session_id, policy_granted, *args, **kwargs):  # type: ignore[no-untyped-def]
             # ``policy_granted`` has been read. The move either cannot begin
             # until this write is queued, or it is made right here.
-            mover = threading.Thread(
-                target=lambda: run.app._set_policy(run.state, node, Policy.PERMISSIVE)
-            )
+            mover = threading.Thread(target=lambda: run.app._revoke_policy(run.state, node))
             movers.append(mover)
             mover.start()
             mover.join(0.2)
@@ -8218,8 +8233,9 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
         for mover in movers:
             mover.join(5.0)
         run.frame()
-        assert len(movers) == 1 and session.policy is Policy.PERMISSIVE
-        assert _file(run.session_id).policy is Policy.PERMISSIVE
+        assert len(movers) == 1 and session.policy is Policy.STRICT
+        assert _file(run.session_id).policy is Policy.STRICT
+        _restart_settled(run)
 
 
 def test_a_gate_moved_on_a_session_whose_run_is_over_is_not_written_to_its_file(
@@ -8238,13 +8254,16 @@ def test_a_gate_moved_on_a_session_whose_run_is_over_is_not_written_to_its_file(
         _goes_live(run)
         node = (run.session_id, None)
         run.app._set_policy(run.state, node, Policy.PERMISSIVE)
-        run.frame()
+        _restart_settled(run)
+        _goes_live(run)
         assert _file(run.session_id).policy is Policy.PERMISSIVE, "a running session's move is"
 
         _ends(run)
+        ended = run.sessions[node]
         run.app._revoke_policy(run.state, node)
         run.frame()
-        assert run.sessions[node].policy is Policy.STRICT, "the object was narrowed"
+        assert run.state.launches == [], "an ended session is not resumed by a narrow"
+        assert run.sessions[node] is ended and ended.policy is Policy.STRICT, "it was narrowed"
         assert _file(run.session_id).policy is Policy.PERMISSIVE
 
 

@@ -824,22 +824,24 @@ def test_narrowing_from_the_menu_narrows_the_session_healths_button_narrows(
 ) -> None:
     from pptmstr import app
 
+    """
+    Both surfaces are the one brake: a restart at the lowest level
+    (``app._restart_as``), which narrows live first.
+    """
     state = _app_state(monkeypatch, _store())
     session = MagicMock()
     state.pool = MagicMock()  # type: ignore[attr-defined]
     state.pool.session_for.return_value = session  # type: ignore[attr-defined]
+    restarts: list[tuple[object, Policy]] = []
+    monkeypatch.setattr(app, "_restart_as", lambda _s, node, level: restarts.append((node, level)))
     handed: dict[str, health.HealthActions] = {}
     monkeypatch.setattr(health, "draw", lambda *a, **kw: handed.update(health=a[2]))
     app._panels(state)["HEALTH"]()  # type: ignore[arg-type]
 
     app._card_actions(state).revoke_policy(ROOT)  # type: ignore[arg-type]
-    assert session.mock_calls == [(("revoke_policy"), (), {})]
+    assert restarts == [(ROOT, Policy.STRICT)]
     handed["health"].revoke_policy(ROOT)
-    assert [call[0] for call in session.mock_calls] == ["revoke_policy"] * 2
-    assert [call.args for call in state.pool.session_for.call_args_list] == [  # type: ignore[attr-defined]
-        (ROOT,),
-        (ROOT,),
-    ]
+    assert restarts == [(ROOT, Policy.STRICT)] * 2
 
 
 def test_resume_opens_the_resume_form_for_the_cards_session_and_launches_nothing(

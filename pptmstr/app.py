@@ -234,12 +234,17 @@ class _InFlight:
     ``resumed`` is set for a launch the resume form pressed: the session it
     resumes and the form's draft, which is where a failure of it is handed back
     (``ResumeForms.report_failure``) instead of to the launcher.
+
+    ``restarted`` is set for a restart (``_restart_as``): the words its refusal
+    is said under on the "Not done" notice. A restart is pressed from a gate
+    row, so it has no form and no draft to go back to.
     """
 
     future: concurrent.futures.Future[LaunchOutcome]
     draft: launcher.Draft | None
     origin: str
     resumed: tuple[str, resume_form.Draft] | None = None
+    restarted: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3847,6 +3852,7 @@ def _launch(
     *,
     origin: str = "launch",
     resumed: tuple[str, resume_form.Draft] | None = None,
+    restarted: str | None = None,
 ) -> None:
     """
     Start a session. Safe from the UI thread; the pool is touched on the loop.
@@ -3885,7 +3891,7 @@ def _launch(
         LOG.error("app", f"a {origin} in {spec.cwd} had no session pool to start in")
         decided: concurrent.futures.Future[LaunchOutcome] = concurrent.futures.Future()
         decided.set_result(LaunchRefused("there is no session pool to start it in"))
-        state.launches.append(_InFlight(decided, draft, origin, resumed))
+        state.launches.append(_InFlight(decided, draft, origin, resumed, restarted))
         return
     if not spec.model:
         # A record recalled from a file that names no model. The launch is worth
@@ -3907,12 +3913,14 @@ def _launch(
         LOG.warn("app", f"a {origin} in {spec.cwd} was refused: {missing}")
         unrun: concurrent.futures.Future[LaunchOutcome] = concurrent.futures.Future()
         unrun.set_result(LaunchRefused(missing))
-        state.launches.append(_InFlight(unrun, draft, origin, resumed))
+        state.launches.append(_InFlight(unrun, draft, origin, resumed, restarted))
         return
     shape = named or templates.SOLO
 
     state.launches.append(
-        _InFlight(state.bridge.submit(_go(state, spec, shape, origin)), draft, origin, resumed)
+        _InFlight(
+            state.bridge.submit(_go(state, spec, shape, origin)), draft, origin, resumed, restarted
+        )
     )
 
 
@@ -5113,6 +5121,9 @@ def _reap_launches(state: AppState) -> None:
                 accept = True
             case _:
                 assert_never(ended)
+        if entry.restarted is not None:
+            _not_done(state, f"{entry.restarted}: {reason}")
+            continue
         if entry.resumed is not None and _resume_failed(state, *entry.resumed, reason):
             continue
         state.launcher.report_failure(entry.draft, reason, entry.origin, accept_uncommitted=accept)
@@ -5262,27 +5273,17 @@ def _policy_of(state: AppState, node: NodeId | None) -> Policy | None:
 
 def _revoke_policy(state: AppState, node: NodeId | None) -> None:
     """
-    End a session's relaxed phase now, rather than waiting for the call that ends
-    it by parking.
+    Narrow a session to ``STRICT`` and restart it there (``_restart_as``): the
+    brake, on HEALTH and the card menu.
 
-    Called straight from the draw thread instead of through the Bridge. The write
-    is one constant and idempotent and ``revoke_policy`` is its only writer, so
-    there is no ordering for a hop to buy -- and the hop would cost the operator a
-    frame in which the display still reads the phase they just ended.
+    Called straight from the draw thread instead of through the Bridge, so the
+    live narrow lands in the press's own frame and not one hop later. A node no
+    session holds is passed over without a word, as the brake has always been.
     """
     pool = state.pool
-    if pool is None or node is None:
+    if pool is None or node is None or pool.session_for(node) is None:
         return
-    session = pool.session_for(node)
-    if session is None:
-        return
-    with state.gate_writes:
-        before = session.policy
-        session.revoke_policy()
-        if session.policy is not before:
-            # The file's gate is the one a closed card says the session last
-            # ran under, so a narrowing is written like any other move.
-            _note_gate(state, node, session)
+    _restart_as(state, node, Policy.STRICT)
 
 
 def _note_gate(state: AppState, node: NodeId, session: AgentSession) -> None:
@@ -5305,49 +5306,140 @@ def _note_gate(state: AppState, node: NodeId, session: AgentSession) -> None:
 
 def _set_policy(state: AppState, node: NodeId, rung: Policy) -> None:
     """
-    Move a running session's gate to ``rung``, now, if the move is one that may
-    be made; say why not otherwise (``_not_done``).
+    Restart a session at ``rung`` (``_restart_as``), for the card menu's gate
+    row. On the draw thread, for ``_revoke_policy``'s reason, and called by the
+    card menu outside every ImGui begin/end pair, which is what lets the menu
+    say a refusal.
+    """
+    _restart_as(state, node, rung)
 
-    On the draw thread, for ``_revoke_policy``'s reason, and called by the card
-    menu outside every ImGui begin/end pair, which is what lets it catch.
 
-    Two things can refuse, and neither is asked by the other. **The directory**:
-    a rung that requires containment is not granted to a session whose directory
-    is inside pptmstr's own checkout, or cannot be located -- the question the
-    launcher, ``_launch`` and ``AgentSession.run`` each ask before such a session
-    starts (``launcher.refusal_for``), and which ``AgentSession.set_policy``
-    does not ask at all, because until a menu could widen a live session there
-    was no way to reach the rung except by starting under it. Asked on the way
-    to such a rung and not on the way down from one. **The driver's guard**: a
-    session started with no containment cannot be given a rung that needs it
-    (``driver.UncontainedAutonomy``). The menu offers that move as a resume and
-    not as a live one, so the raise is for a menu drawn before the facts changed.
+def _running_of(session: AgentSession) -> launcher.Running | None:
+    """
+    The live session's facts as ``launcher.restart_spec`` takes them, or None
+    for a session with no directory of its own to restart in.
 
-    A move the driver took is written to the session's file.
+    **Read before anything moves the gate.** ``policy`` and ``contained`` are
+    what the restart's notice compares the new level against, and a narrowing
+    sets the lower level live first: read after it, the notice would say the
+    mode did not change, and would drop the narrowing's "wait".
+
+    A session constructed with no directory ran in whatever directory this
+    process had, and restarting it in this process's directory now is the
+    defect ``restart_spec`` exists to rule out, so it is not restarted.
+    """
+    if session.cwd is None:
+        return None
+    return launcher.Running(
+        session_id=session.session_id,
+        task=session.task,
+        task_is_label=session.task_is_label,
+        model=session.model,
+        cwd=session.cwd,
+        session_base=session.session_base,
+        template=session.template.name,
+        brief=session.brief,
+        effort=session.effort,
+        subagent_cap=session.subagent_cap,
+        policy=session.policy,
+        contained=session.contained,
+        request_refusal_set=session.request_refusal is not None,
+    )
+
+
+def _restart_as(state: AppState, node: NodeId, level: Policy) -> None:
+    """
+    Move a session to ``level`` by ending its process and resuming it there
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, B3), or say why not
+    (``_not_done``).
+
+    **A narrowing is in force before this returns** (R4a). The lower level is
+    set live on the running process first -- a narrowing cannot raise -- and
+    written to the session's file, and only then is the restart asked for. The
+    restart can take seconds to bite (a sandboxed spec reads the CLI's version
+    first, up to ten), and the gate goes on judging calls through that wait.
+    If the restart is then refused, the live narrow stands: the session keeps
+    running at the lower level, is told so by its own notice
+    (``AgentSession._tell_policy``), and the operator is told the restart did
+    not happen.
+
+    **A widening moves nothing live.** ``refusal_for`` is asked first for a
+    level that needs the sandbox, as every sandboxed start asks it; a refusal
+    there, or one by ``_go``, leaves the running process at its level.
+
+    The restart is ``restart_spec`` through ``_launch``, so it passes every
+    check a launch passes, and ``SessionPool.submit`` holds the successor
+    unannounced behind the run it ends.
+
+    **Only a session with a run is restarted.** The pool keeps the object of a
+    session whose run ended by itself, and a restart of that would resume a
+    session nobody asked to resume. Its object's gate is moved as it always
+    was and its file is not written (``_note_gate``); the resume form is how
+    it runs again.
+
+    A move to the level the session holds already does nothing.
     """
     pool = state.pool
     session = None if pool is None else pool.session_for(node)
-    if session is None:
-        _not_done(state, f"the gate was not moved to {rung.value}: {session_menu.NOT_HELD}")
+    if pool is None or session is None:
+        _not_done(state, f"the gate was not moved to {level.value}: {session_menu.NOT_HELD}")
         return
     before = session.policy
-    if rung is before:
+    if level is before:
         return
-    if requires_containment(rung):
+    if not pool.has_run(node):
+        _move_unrun(state, node, session, level)
+        return
+    running = _running_of(session)
+    narrowing = tuple(Policy).index(level) < tuple(Policy).index(before)
+    if not narrowing and requires_containment(level):
         refusal = launcher.refusal_for(session.cwd or ".", named="this session's directory")
         if refusal is not None:
-            LOG.warn("app", f"{node[0]} was not moved to {rung.value}: {refusal}")
-            _not_done(state, f"the gate was not moved to {rung.value}: {refusal}")
+            LOG.warn("app", f"{node[0]} was not moved to {level.value}: {refusal}")
+            _not_done(state, f"the gate was not moved to {level.value}: {refusal}")
             return
+    if narrowing:
+        with state.gate_writes:
+            session.set_policy(level)
+            LOG.info("app", f"{node[0]}: gate narrowed live from {before.value} to {level.value}")
+            _note_gate(state, node, session)
+    if running is None:
+        said = _not_restarted(level, narrowing)
+        LOG.warn("app", f"{node[0]}: {said}: it has no recorded directory")
+        _not_done(state, f"{said}: this session has no recorded directory to restart in")
+        return
+    spec = launcher.restart_spec(
+        running, level, recorded_from_request=launcher.recorded_from_request(running.session_id)
+    )
+    LOG.info("app", f"{node[0]}: restarting from {before.value} under {level.value}")
+    _launch(state, spec, origin="restart", restarted=_not_restarted(level, narrowing))
+
+
+def _not_restarted(level: Policy, narrowing: bool) -> str:
+    """
+    What a refused restart is said as, ahead of the reason. After a narrowing
+    the live narrow stands, and the sentence says so, since the operator's
+    next question is whether the brake held.
+    """
+    if narrowing:
+        return (
+            f"the session was not restarted under {level.value}; its gate is "
+            f"{level.value} live, and its briefing still describes the mode it left"
+        )
+    return f"the session was not restarted under {level.value}, and its gate did not move"
+
+
+def _move_unrun(state: AppState, node: NodeId, session: AgentSession, level: Policy) -> None:
+    """
+    Move the gate of a session object no run is behind: live, because there is
+    no process to restart. Not written to its file, for ``_note_gate``'s reason.
+    """
     with state.gate_writes:
         try:
-            session.set_policy(rung)
+            session.set_policy(level)
         except UncontainedAutonomy as exc:
-            LOG.warn("app", f"{node[0]} was not moved to {rung.value}: {exc}")
-            _not_done(state, f"the gate was not moved to {rung.value}: {exc}")
-            return
-        LOG.info("app", f"{node[0]}: gate moved from {before.value} to {session.policy.value}")
-        _note_gate(state, node, session)
+            LOG.warn("app", f"{node[0]} was not moved to {level.value}: {exc}")
+            _not_done(state, f"the gate was not moved to {level.value}: {exc}")
 
 
 def _relaxed_count(state: AppState) -> int:
