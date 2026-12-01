@@ -13,25 +13,42 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
 from ..board.words import basis_label, incident_marker, property_label
 from ..channels.records import Charter
+from ..checkin import CheckInRefusal, check_in_read, check_in_said
 from ..commandtext import visible
+from ..effects import between_quotes
 from ..model import (
+    MAX_DECISION_OPTIONS,
+    MAX_DECISION_SOURCES,
+    MAX_DECISION_TEXT_CHARS,
+    MAX_ID_CHARS,
+    MIN_DECISION_OPTIONS,
     Basis,
     Provenance,
     kept_provenance,
     normalised_property,
+    options_read,
+    reversible_read,
+    sources_read,
+    standing_read,
     stated_flag,
     stated_incident,
     stated_provenance,
+    taken_irreversibly,
 )
 from .tools import (
     _BUS_AMEND,
+    _BUS_DECIDE,
     _BUS_DECLARE,
+    _BUS_FORWARD_CONTRACT,
+    _BUS_PAUSE,
     _BUS_PEER,
     _BUS_POST,
+    _BUS_PUBLISH_CONTRACT,
+    _BUS_READ_CONTRACT,
     _BUS_WITHDRAW,
     _BUS_WITHDRAW_PEER,
     _reviewed_by_arguments,
@@ -96,6 +113,7 @@ def compose(
     mark: str = "",
     reaches: str | Sequence[str] | None = None,
     across: str | None = None,
+    sizes: Mapping[str, int | None] | None = None,
 ) -> Summary:
     """
     One line naming what the call would do. This is the queue row.
@@ -153,6 +171,14 @@ def compose(
     description taken stands on the row, with its spaces run together as the
     row runs them, whole, since the row is cut only past the head; None when
     ``reaches`` is a sentence saying why nobody is reached.
+
+    **A contract publish names its files, and says the size of each one
+    ``sizes`` holds**: the path as the call gives it, to its size in bytes, or
+    None where it could not be read. The sizes need the disk, so they can only
+    be measured where the call parks (``gate.park.contract_sizes``), and the
+    driver holds them on the call (``PendingApproval.measured``) so that the
+    store, composing this row again, gives the same ones and the driver's row
+    and the store's say the same thing. DETAIL lists every argument.
     """
 
     def standing(raw: object) -> str:
@@ -250,13 +276,58 @@ def compose(
         return reaching(
             f"{what}{on}", ", " + ("saying: " if reason else ""), reason or "giving no reason"
         )
+    if tool_name == _BUS_PUBLISH_CONTRACT:
+        # Bytes copied out of this tree to another team's lead: what leaves and
+        # how much of it is the subject, so it outlasts whom it reaches.
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        return reaching(
+            f"publish {_contract_name(tool_input)} to the lead on #{channel}",
+            ": ",
+            _files_said(tool_input.get("files"), sizes),
+        )
+    if tool_name == _BUS_FORWARD_CONTRACT:
+        # Where the version comes from leads; where it goes is whom it reaches.
+        source = str(tool_input.get("from_link") or "?").strip() or "?"
+        target = str(tool_input.get("to_link") or "?").strip() or "?"
+        version = " ".join(str(tool_input.get("version") or "?").split())
+        return reaching(
+            f"forward {_contract_name(tool_input)} v{version.lstrip('vV')} from #{source} "
+            f"to the lead on #{target}",
+            "",
+            "",
+        )
+    if tool_name == _BUS_PAUSE:
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        # The handler's own reading of a lift (``bus.pause_link``).
+        if tool_input.get("lift") in (True, "true"):
+            return reaching(f"lift the pause on the link with the lead on #{channel}", "", "")
+        return reaching(
+            f"pause the link with the lead on #{channel}",
+            f": {_pause_terms(tool_input)}; until ",
+            _pause_words(tool_input),
+        )
+    if tool_name == _BUS_READ_CONTRACT and _reviewed_by_arguments(tool_name, tool_input):
+        # Parked only for the files it writes, so where they land is the subject.
+        channel = str(tool_input.get("channel") or "?").strip() or "?"
+        named = " ".join(str(tool_input.get("name") or "").split())
+        if not named:
+            return clip(f"list the contracts on #{channel}; into is ignored, nothing is copied")
+        raw_version = tool_input.get("version")
+        version = "latest" if raw_version is None else f"v{str(raw_version).strip().lstrip('vV')}"
+        return clip(f"copy {named} {version} from #{channel} into {tool_input.get('into')}")
     if _reviewed_by_arguments(tool_name, tool_input):
         # A decision the other link's lead reads. It parks only for that
         # reader, so the row leads with the channel and whom it reaches, then
         # the question.
+        # The options are counted only where they can be: what they are, and
+        # any the bus refuses, is DETAIL's block (``raised_decision``).
         channel = str(tool_input.get("channel") or "").strip()
+        offered = options_read(tool_input.get("options")).offered
+        count = "" if offered is None else f" · {len(offered)} option{_plural(len(offered))}"
         return reaching(
-            f"decision read by the lead on #{channel}", ": ", str(tool_input.get("question") or "")
+            f"decision read by the lead on #{channel}",
+            f"{count}: ",
+            str(tool_input.get("question") or ""),
         )
     if tool_name == _BUS_DECLARE:
         # The question at this row is "should this work exist", so it leads with the
@@ -346,6 +417,78 @@ def compose(
     return clip(f"{tool_name} {key}={tool_input[key]!r}")
 
 
+def _contract_name(tool_input: Mapping[str, Any]) -> str:
+    """A contract call's ``name`` as its row says it, flattened, or "?"."""
+    return " ".join(str(tool_input.get("name") or "").split()) or "?"
+
+
+def _size_said(size: int) -> str:
+    """A byte count as a row says it: bytes below a KiB, else to a tenth."""
+    if size < 1024:
+        return f"{size} B"
+    scaled, unit = size / 1024, "KB"
+    for larger in ("MB", "GB"):
+        if scaled < 1024:
+            break
+        scaled, unit = scaled / 1024, larger
+    return f"{scaled:.1f} {unit}"
+
+
+def _files_said(files: object, sizes: Mapping[str, int | None] | None) -> str:
+    """
+    The files a publish names, each between quotes as the agent wrote it,
+    followed by its size where ``sizes`` holds one. A ``files`` the handler
+    refuses (not a list, or empty) is said to be refused.
+    """
+    if not isinstance(files, list) or not files:
+        return "names no list of files, which the bus refuses"
+    said = []
+    for given in files:
+        text = between_quotes(str(given))
+        if sizes is not None and isinstance(given, str) and given in sizes:
+            size = sizes[given]
+            text += " cannot be read" if size is None else f" {_size_said(size)}"
+        said.append(text)
+    return f"{len(files)} file(s) " + ", ".join(said)
+
+
+# What a pause's two parties are on its row, by the words the handler takes.
+_PAUSED = {"me": "this session waits", "peer": "the other lead's session waits"}
+_OWNER = {"me": "this lead", "peer": "the other lead", "operator": "the operator"}
+
+
+def _check_in_said(raw: object) -> str:
+    """
+    A pause's ``check_in`` read by the handler's rule (``checkin.check_in_read``)
+    and said as every surface says one. Whether it is in the future is the
+    handler's to say; this reads no clock, so a past one is still shown.
+    """
+    text = str(raw or "").strip()
+    read = check_in_read(text)
+    if read is CheckInRefusal.MISSING:
+        return "no check-in, which the bus refuses"
+    if isinstance(read, CheckInRefusal):
+        return f"check-in {between_quotes(text)}, which the bus refuses"
+    return f"check-in {check_in_said(read)}"
+
+
+def _pause_terms(tool_input: Mapping[str, Any]) -> str:
+    """Who waits, who says it is over, and when somebody looks again."""
+    paused = str(tool_input.get("paused") or "").strip().lower()
+    owner = str(tool_input.get("owner") or "").strip().lower()
+    waits = _PAUSED.get(paused, f"paused {between_quotes(paused)}, which the bus refuses")
+    owns = _OWNER.get(owner, f"owner {between_quotes(owner)}, which the bus refuses")
+    return f"{waits}, {owns} says when, {_check_in_said(tool_input.get('check_in'))}"
+
+
+def _pause_words(tool_input: Mapping[str, Any]) -> str:
+    """A pause's trigger and what it leaves behind, quoted as the agent's."""
+    trigger = str(tool_input.get("trigger") or "")
+    left = str(tool_input.get("left_behind") or "")
+    said = between_quotes(trigger) if trigger.strip() else "no trigger, which the bus refuses"
+    return said + (f", left behind {between_quotes(left)}" if left.strip() else "")
+
+
 def _row_provenance(tool_input: Mapping[str, Any]) -> str:
     """
     A declaration's provenance as the queue row carries it, after its standing:
@@ -361,6 +504,241 @@ def _row_provenance(tool_input: Mapping[str, Any]) -> str:
     if asked is None:
         return ""
     return f"; charter: {asked.inside_charter.value} on #{asked.channel}"
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionLine:
+    """
+    One line of the block a parked ``raise_decision`` is laid out as
+    (``raised_decision``), at ``depth`` steps of indent.
+
+    ``kind`` says whose words ``text`` is: ``"said"`` is the asker's, as it
+    wrote it, line breaks and all, and nothing else is; ``"heading"``,
+    ``"note"`` and ``"refused"`` are this tool's, the last saying what the bus
+    will refuse. A surface draws the four apart, so an asker's text written to
+    look like a heading still reads as the asker's.
+    """
+
+    kind: Literal["heading", "said", "note", "refused"]
+    depth: int
+    text: str
+
+
+_REFUSES = ", which the bus refuses"
+_NONE_GIVEN = "none given" + _REFUSES
+_NO_SOURCES = "none: the raiser states it rests on nothing you have not seen"
+# Said under any sources this block lists. R3 and R8 are checked against the
+# store when the raise is handled, and a pure row reads no store.
+SOURCES_CHECKED_LATER = (
+    "checked only when it is raised, and not here: an id the raiser cannot read "
+    "(unknown) or a decision still open is refused then"
+)
+
+
+def _plural(count: int) -> str:
+    return "" if count == 1 else "s"
+
+
+def _over_limit(what: str, text: str, limit: int) -> str:
+    """``launchrequest.length_refusal``'s first sentence, for a text over ``limit``."""
+    return (
+        f"{what} is {len(text)} characters and the limit is {limit}{_REFUSES}; "
+        "it is whole in the arguments below"
+    )
+
+
+def _too_long(what: str, text: str, limit: int) -> str | None:
+    """``launchrequest.length_refusal``'s rule and its first sentence."""
+    return None if len(text) <= limit else _over_limit(what, text, limit)
+
+
+def _text_lines(name: str, label: str, raw: object) -> list[DecisionLine]:
+    """
+    A text field under its heading: the asker's text whole, or why the bus
+    refuses it. One over the limit is not drawn here, since the handler refuses
+    it and the arguments below list it uncut.
+    """
+    text = str(raw or "")
+    lines = [DecisionLine("heading", 0, label)]
+    too_long = _too_long(name, text, MAX_DECISION_TEXT_CHARS)
+    if not text.strip():
+        lines.append(DecisionLine("refused", 1, _NONE_GIVEN))
+    elif too_long is not None:
+        lines.append(DecisionLine("refused", 1, too_long))
+    else:
+        lines.append(DecisionLine("said", 1, text))
+    return lines
+
+
+def _option_lines(raw: object) -> list[DecisionLine]:
+    """
+    Each option under its own heading, its consequence under "if chosen", and
+    whatever the bus refuses about them said where it applies.
+
+    What is refused is ``model.options_read``'s, the reading ``bus._stated_options``
+    words its refusals from, so the gate and the handler cannot disagree on it.
+    """
+    read = options_read(raw)
+    if not read.given:
+        return [DecisionLine("heading", 0, "options"), DecisionLine("refused", 1, _NONE_GIVEN)]
+    if read.offered is None:
+        return [
+            DecisionLine("heading", 0, "options"),
+            DecisionLine("refused", 1, "options is not a list of choices" + _REFUSES),
+            DecisionLine("said", 2, raw if isinstance(raw, str) else repr(raw)),
+        ]
+    count = len(read.offered)
+    # Every option under the one heading, so a refusal of their count stands
+    # over all of them.
+    lines = [DecisionLine("heading", 0, "options")]
+    depth = 1
+    if not read.counted:
+        lines.append(
+            DecisionLine(
+                "refused",
+                1,
+                f"options has {count} choice{_plural(count)} and needs "
+                f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}{_REFUSES}",
+            )
+        )
+    for n, entry in enumerate(read.offered, start=1):
+        lines.append(DecisionLine("heading", depth, f"option {n} of {count}"))
+        if entry.texts is None:
+            lines.append(
+                DecisionLine("refused", depth + 1, f"options[{n}] is not an object{_REFUSES}")
+            )
+            lines.append(DecisionLine("said", depth + 2, str(entry.given)))
+            continue
+        for text in entry.texts:
+            at = depth + 1
+            if text.key == "consequence":
+                lines.append(DecisionLine("heading", at, "if chosen"))
+                at += 1
+            if text.fault == "missing":
+                lines.append(
+                    DecisionLine("refused", at, f"options[{n}] has no {text.key}{_REFUSES}")
+                )
+            elif text.fault == "too long":
+                lines.append(
+                    DecisionLine(
+                        "refused",
+                        at,
+                        _over_limit(f"options[{n}].{text.key}", text.text, text.limit),
+                    )
+                )
+            else:
+                lines.append(DecisionLine("said", at, text.text))
+    return lines
+
+
+def _source_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+    """
+    The sources as the handler files them: each once, stripped, in the order
+    given. A refused list is shown entry for entry under the reason, since
+    which entry is wrong is what the operator would look for. What is refused
+    is ``model.sources_read``'s, which ``bus._stated_sources`` words too; a
+    list it accepts is said to be checked only when raised.
+    """
+    lines = [DecisionLine("heading", 0, "sources")]
+    read = sources_read(tool_input.get("sources"), "sources" in tool_input)
+    refusal: str | None
+    match read.fault:
+        case "missing":
+            return lines + [DecisionLine("refused", 1, _NONE_GIVEN)]
+        case "null" | "blank":
+            return lines + [
+                DecisionLine(
+                    "refused", 1, f"sources is {read.fault}{_REFUSES}: only [] states none"
+                )
+            ]
+        case "not a list":
+            return lines + [
+                DecisionLine("refused", 1, "sources is not a list" + _REFUSES),
+                *(DecisionLine("said", 1, repr(entry)) for entry in read.listed),
+            ]
+        case "not text":
+            return lines + [
+                DecisionLine("refused", 1, "an entry of sources is not text" + _REFUSES),
+                *(DecisionLine("said", 1, str(entry)) for entry in read.listed),
+            ]
+        case None if not read.named:
+            return lines + [DecisionLine("note", 1, _NO_SOURCES)]
+        case None:
+            refusal = None
+        case "too many":
+            refusal = (
+                f"sources names {len(read.named)} items and the limit is "
+                f"{MAX_DECISION_SOURCES}" + _REFUSES
+            )
+        case "too long":
+            refusal = (
+                f"an entry of sources is {len(read.longest)} characters and the limit is "
+                f"{MAX_ID_CHARS}" + _REFUSES
+            )
+        case "not an id":
+            refusal = "an entry of sources is not an id or a path" + _REFUSES
+        case _:
+            assert_never(read.fault)
+    if refusal is not None:
+        lines.append(DecisionLine("refused", 1, refusal))
+    lines += [DecisionLine("said", 1, entry) for entry in read.named]
+    return (
+        lines if refusal is not None else lines + [DecisionLine("note", 1, SOURCES_CHECKED_LATER)]
+    )
+
+
+def _standing_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+    """
+    R5 from the arguments alone, by the readings the handler refuses by: a
+    decision already taken that cannot be undone. Nothing for any other
+    standing, which the pane's facts and the arguments below show.
+    """
+    standing = standing_read(tool_input.get("standing"))
+    reversible, _ = reversible_read(tool_input.get("reversible"))
+    if not taken_irreversibly(standing, reversible):
+        return []
+    return [
+        DecisionLine("heading", 0, "standing"),
+        DecisionLine(
+            "refused",
+            1,
+            f"'taken' with reversible false{_REFUSES}: what cannot be undone is asked "
+            "before it is done",
+        ),
+    ]
+
+
+def raised_decision(
+    tool_name: str, tool_input: Mapping[str, Any]
+) -> tuple[DecisionLine, ...] | None:
+    """
+    A ``raise_decision`` laid out for the operator approving it, or None for
+    any other call: situation, question, what happens if nobody answers, each
+    option with its consequence, and the sources -- the decision pane's order
+    (``ui.decision_view``) up to the evidence, which the arguments below list.
+    A standing R5 refuses is said before the options.
+
+    DETAIL's block, drawn above the arguments, which still list every one
+    uncut; the queue row cannot lay out options and only counts them.
+
+    **Read before the handler is.** A channel raise parks ahead of the bus, so
+    nothing here may assume the handler's refusals have happened: a field that
+    is missing, blank or of a shape the bus refuses is said to be refused,
+    never drawn as an empty heading -- approving that call raises nothing.
+    Every text the asker wrote is on a ``"said"`` line, whole and as written,
+    and only there.
+    """
+    if tool_name != _BUS_DECIDE:
+        return None
+    lines = [
+        *_text_lines("situation", "situation", tool_input.get("situation")),
+        *_text_lines("question", "question", tool_input.get("question")),
+        *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
+        *_standing_lines(tool_input),
+        *_option_lines(tool_input.get("options")),
+        *_source_lines(tool_input),
+    ]
+    return tuple(lines)
 
 
 @dataclass(frozen=True, slots=True)

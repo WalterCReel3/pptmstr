@@ -22,6 +22,7 @@ import signal
 import threading
 import time
 import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,17 +32,22 @@ from pptmstr import cli_version
 from pptmstr.bridge import Bridge
 from pptmstr.cli_version import BelowFloor, FloorCheck, MeetsFloor, Unreadable
 from pptmstr.driver import AgentSession
-from pptmstr.gate.policy import Policy
+from pptmstr.gate.policy import Policy, requires_containment
 from pptmstr.log import LOG, Level
-from pptmstr.model import BEFORE_RESTART, LaunchSpec
+from pptmstr.model import BEFORE_RESTART, Effort, LaunchSpec
 from pptmstr.settings import RoleChoice, Settings, legacy_faces
 from pptmstr.store import Store
 from pptmstr.ui.launcher import FailedLaunch
 
-# Stands in for what `gate.sandbox.containment_settings()` returns. Its content does not
-# matter to `_launch` -- it is opaque text that must arrive unchanged -- and a literal
-# keeps these tests from depending on the sandbox module's current spelling.
-CONTAINMENT = '{"sandbox": {"network": {"strictAllowlist": true}}}'
+# Stands in for what `gate.sandbox.containment_settings()` returns. `_launch` passes it
+# through unchanged; `sandbox.enabled` and `sandbox.failIfUnavailable` are the keys
+# read from it, and that read is what makes the session count as contained
+# (`gate.sandbox.is_contained`). A literal keeps these tests from depending on how the
+# sandbox module spells the rest.
+CONTAINMENT = (
+    '{"sandbox": {"enabled": true, "failIfUnavailable": true,'
+    ' "network": {"strictAllowlist": true}}}'
+)
 
 _MEETS = MeetsFloor("2.1.251", (2, 1, 251), cli_version.SANDBOX_FLOOR)
 _BELOW = BelowFloor("2.1.9", (2, 1, 9), cli_version.SANDBOX_FLOOR)
@@ -60,6 +66,7 @@ class _Outcome:
         self.checked_paths: list[str | None] = []
         self.checked_on: list[threading.Thread] = []
         self.pool_thread: threading.Thread | None = None
+        self.state: object = None
 
 
 def _run_launch(
@@ -68,6 +75,7 @@ def _run_launch(
     *,
     check: FloorCheck | None = None,
     settings: Settings | None = None,
+    channel_writer: Any = None,
 ) -> _Outcome:
     """
     Drive ``_launch`` against a pool that only records, with the version read faked.
@@ -78,7 +86,7 @@ def _run_launch(
     than an assertion about code nobody ran.
 
     ``bridge.stop`` is the synchronisation: it drains outstanding loop tasks before
-    it tears the loop down, so ``go`` has run to completion by the time this returns
+    it tears the loop down, so ``_go`` has run to completion by the time this returns
     and an empty ``sessions`` means refused rather than not-yet.
     """
     from pptmstr.app import AppState, _launch
@@ -105,6 +113,8 @@ def _run_launch(
     try:
         state = AppState(store=Store(), bridge=bridge, settings=settings or Settings())
         state.pool = _RecordingPool()  # type: ignore[assignment]
+        state.channel_writer = channel_writer
+        out.state = state
         _launch(state, spec)
     finally:
         bridge.stop()
@@ -148,6 +158,410 @@ def test_a_spec_that_asked_for_nothing_starts_the_session_it_always_did(
 
     assert [s.containment for s in out.sessions] == [None]
     assert [s.policy for s in out.sessions] == [Policy.STRICT]
+
+
+# -- the window's link log reaches the session's bus (link-4e) ----------------------
+
+
+def test_a_session_launched_where_links_are_recorded_asks_the_windows_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    ``send_to_peer`` asks the session's link log where a message is kept
+    (``bus.link_log_of``). Launched in a window that records links, that is the
+    window's own writer, which holds nothing back for a link it is keeping up
+    with: the reply says the message is handed to the link's log
+    (``bus.HANDED``, the branch ``test_peer_tools`` drives with such a log).
+    """
+    from pptmstr import bus
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels import log as channel_log
+
+    writer = channel_log.ChannelWriter(channel_log.FileChannels(tmp_path))
+    try:
+        out = _run_launch(_spec(), monkeypatch, channel_writer=writer)
+        (session,) = out.sessions
+
+        assert bus.link_log_of(session) is writer
+        assert writer.behind(channel_facts.LinkKey("brand", "k1")) is None
+    finally:
+        writer.close()
+
+
+def test_a_session_launched_where_nothing_records_links_says_its_message_lasts_this_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Where the window records no link (``AppState.channel_writer`` is None), the
+    session carries that None, not the unwired default, and its send reply says
+    the message lasts this run only.
+    """
+    import asyncio
+
+    from pptmstr import bus
+
+    out = _run_launch(_spec(), monkeypatch)
+    (session,) = out.sessions
+
+    assert bus.link_log_of(session) is None
+    said = asyncio.run(bus._kept_said(bus.link_log_of(session), session.bridge, ("s", None), "c1"))
+    assert said == bus.UNRECORDED
+
+
+# -- grants typed in New Task ------------------------------------------------------
+
+
+def _granted(cwd: Path, *grants: Any, contained: bool = True) -> LaunchSpec:
+    """A launch in ``cwd`` with ``grants``, contained at the top rung unless not."""
+    mode: dict[str, Any] = (
+        {"containment": CONTAINMENT, "policy": Policy.AUTONOMOUS} if contained else {}
+    )
+    return LaunchSpec(
+        task="do a thing", model="claude-sonnet-5", cwd=str(cwd), grants=grants, **mode
+    )
+
+
+def _echo_grant(cwd: str) -> Any:
+    """A grant resolved as New Task resolves one for a session in ``cwd``."""
+    import shutil
+
+    from pptmstr import grant
+    from pptmstr.ui import launcher
+
+    template = grant.parse("/usr/bin/echo hello {name}")
+    assert isinstance(template, grant.Template)
+    writable = launcher.launch_writable(cwd)
+    found = grant.resolve(
+        template,
+        session_dir=writable.session_dir,
+        writable=writable.others,
+        home=str(Path.home()),
+        which=shutil.which,
+        realpath=os.path.realpath,
+    )
+    assert isinstance(found, grant.Grant)
+    return found
+
+
+def _refusals(out: _Outcome) -> list[str]:
+    from pptmstr.app import AppState, LaunchRefused
+
+    state = out.state
+    assert isinstance(state, AppState)
+    return [
+        each.future.result().reason
+        for each in state.launches
+        if isinstance(each.future.result(), LaunchRefused)
+    ]
+
+
+def test_a_contained_launch_with_grants_hands_them_to_the_session_and_its_runner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pptmstr import app
+    from pptmstr.ui import launcher
+
+    armed = (_echo_grant(str(tmp_path)),)
+    out = _run_launch(_granted(tmp_path, *armed), monkeypatch, check=_MEETS)
+    (session,) = out.sessions
+    assert session.grants == armed
+    state = out.state
+    assert isinstance(state, app.AppState)
+    runner = app._new_command_runner(state)
+    try:
+        # The runner's lookup answers for this session and for no other.
+        assert runner._writable is not None
+        assert runner._writable(session.session_id) == launcher.launch_writable(str(tmp_path))
+        assert runner._writable("a-session-nobody-launched") is None
+    finally:
+        runner.close()
+
+
+def test_grants_are_armed_behind_the_root_announce_and_not_before_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    ``GrantsArmed`` does nothing until the root's ``AgentSpawned`` is in the
+    store, so a launch that queued it first would arm nothing. Driven through the
+    session's own announce, then applied in the order the bridge hands them over;
+    and the other order, to show it is the order that arms them.
+    """
+    from pptmstr.intents import AgentSpawned, GrantsArmed
+
+    armed = (_echo_grant(str(tmp_path)),)
+    out = _run_launch(_granted(tmp_path, *armed), monkeypatch, check=_MEETS)
+    (session,) = out.sessions
+    session.bridge.drain()
+    session.announce()
+    queued = session.bridge.drain()
+    kinds = [type(each) for each in queued]
+    assert kinds.index(AgentSpawned) < kinds.index(GrantsArmed)
+
+    store = Store()
+    store.apply_all(queued)
+    assert store.snapshot().nodes[session.node_id].armed_grants == armed
+
+    backwards = Store()
+    for each in [i for i in queued if isinstance(i, GrantsArmed)] + [
+        i for i in queued if not isinstance(i, GrantsArmed)
+    ]:
+        backwards.apply(each)
+    assert backwards.snapshot().nodes[session.node_id].armed_grants == ()
+
+
+def test_a_launch_without_grants_arms_none_and_leaves_no_directories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr import app
+    from pptmstr.intents import GrantsArmed
+
+    out = _run_launch(_spec(), monkeypatch)
+    (session,) = out.sessions
+    assert session.grants == ()
+    state = out.state
+    assert isinstance(state, app.AppState)
+    assert state.session_writable == {}
+    session.bridge.drain()
+    session.announce()
+    assert not any(isinstance(each, GrantsArmed) for each in session.bridge.drain())
+
+
+def test_a_grant_that_now_resolves_elsewhere_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    No grant is armed in a form the operator did not see: the program shown is
+    checked again when the session starts.
+    """
+    import dataclasses
+
+    shown = dataclasses.replace(_echo_grant(str(tmp_path)), program="/opt/shown/echo")
+    out = _run_launch(_granted(tmp_path, shown), monkeypatch, check=_MEETS)
+    assert out.sessions == []
+    (reason,) = _refusals(out)
+    assert "not the /opt/shown/echo shown" in reason
+
+
+def test_grants_on_a_launch_that_is_not_contained_start_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out = _run_launch(_granted(tmp_path, _echo_grant(str(tmp_path)), contained=False), monkeypatch)
+    assert out.sessions == []
+    assert _refusals(out) == ["grants were given to a launch that is not contained"]
+
+
+def _resolved(cwd: Path, line: str) -> Any:
+    """``line`` resolved as New Task and the resume form resolve one in ``cwd``."""
+    from pptmstr.ui import launcher
+
+    found = launcher.read_grants_now(line, launcher.launch_writable(str(cwd)))
+    assert isinstance(found, tuple), found
+    (only,) = found
+    return only
+
+
+def test_a_new_launch_keeps_its_grants_as_typed_for_its_resumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pptmstr import grantfile
+
+    armed = (
+        _resolved(tmp_path, "/usr/bin/echo hello {name}"),
+        _resolved(tmp_path, "/usr/bin/printf %s {w}"),
+    )
+    out = _run_launch(_granted(tmp_path, *armed), monkeypatch, check=_MEETS)
+    (session,) = out.sessions
+    assert grantfile.read(session.session_id) == grantfile.Kept(
+        ("/usr/bin/echo hello {name}", "/usr/bin/printf %s {w}")
+    )
+
+
+def test_a_launch_keeps_the_built_in_dependency_check_by_key_beside_a_typed_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    The interpreter preset's display line does not parse back, so a launch
+    keeps it by its key and the program it was launched with
+    (``grantfile.entry_of``), for the resume to rebuild and offer again; a
+    typed grant beside it is still kept as its line.
+    """
+    import os
+    import shutil
+
+    from pptmstr import grant, grantfile, grantpresets
+    from pptmstr.ui import launcher
+
+    launched, _ = launcher.read_launch_grants_now(
+        "", frozenset({grantpresets.INTERPRETER_KEY}), "", launcher.launch_writable(str(tmp_path))
+    )
+    if isinstance(launched, grant.Refused):
+        pytest.skip(f"no system interpreter can be granted here: {launched.reason}")
+    (preset,) = launched
+    python = grantpresets.system_interpreter(
+        which=lambda name, path: shutil.which(name, path=path),
+        realpath=os.path.realpath,
+        exists=os.path.exists,
+    )
+    assert isinstance(python, str)
+    typed = _resolved(tmp_path, "/usr/bin/echo hello {name}")
+
+    out = _run_launch(_granted(tmp_path, preset, typed), monkeypatch, check=_MEETS)
+
+    (session,) = out.sessions
+    assert grantfile.read(session.session_id) == grantfile.Kept(
+        (
+            grantfile.PresetEntry(grantpresets.INTERPRETER_KEY, python),
+            "/usr/bin/echo hello {name}",
+        )
+    )
+
+
+def test_a_launch_without_grants_and_a_resume_keep_nothing_new(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    Only a new launch writes the file: a resume reviews what was typed at
+    launch, so arming fewer in one resume does not take them from the next.
+    """
+    from pptmstr import grantfile
+
+    out = _run_launch(_spec(), monkeypatch)
+    (session,) = out.sessions
+    assert grantfile.read(session.session_id) == grantfile.Absent()
+
+    launched = (
+        _resolved(tmp_path, "/usr/bin/echo hello {name}"),
+        _resolved(tmp_path, "/usr/bin/printf %s {w}"),
+    )
+    first = _run_launch(_granted(tmp_path, *launched), monkeypatch, check=_MEETS).sessions[0]
+    import dataclasses
+
+    resumed = dataclasses.replace(
+        _granted(tmp_path, launched[1]), resume=first.session_id, message="go on"
+    )
+    _run_launch(resumed, monkeypatch, check=_MEETS)
+    assert grantfile.read(first.session_id) == grantfile.Kept(
+        ("/usr/bin/echo hello {name}", "/usr/bin/printf %s {w}")
+    )
+
+    # Nor does a resume of a session that kept none create a file for it.
+    unkept = dataclasses.replace(
+        _granted(tmp_path, launched[0]), resume=session.session_id, message="go on"
+    )
+    _run_launch(unkept, monkeypatch, check=_MEETS)
+    assert grantfile.read(session.session_id) == grantfile.Absent()
+
+
+def test_a_resume_arms_exactly_the_grants_confirmed_for_it_and_none_from_the_last_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    The resumed root's ``AgentSpawned`` rebuilds the record, so what the last
+    run armed is gone, and the resume's own ``GrantsArmed`` comes behind it.
+    Through the real announce and one store across both runs.
+    """
+    import dataclasses
+
+    launched = (
+        _resolved(tmp_path, "/usr/bin/echo hello {name}"),
+        _resolved(tmp_path, "/usr/bin/printf %s {w}"),
+    )
+    store = Store()
+    first = _run_launch(_granted(tmp_path, *launched), monkeypatch, check=_MEETS).sessions[0]
+    first.bridge.drain()
+    first.announce()
+    store.apply_all(first.bridge.drain())
+    assert store.snapshot().nodes[first.node_id].armed_grants == launched
+
+    def resume(*confirmed: Any) -> AgentSession:
+        spec = dataclasses.replace(
+            _granted(tmp_path, *confirmed), resume=first.session_id, message="go on"
+        )
+        (session,) = _run_launch(spec, monkeypatch, check=_MEETS).sessions
+        assert session.session_id == first.session_id
+        assert session.grants == confirmed
+        session.bridge.drain()
+        session.announce()
+        store.apply_all(session.bridge.drain())
+        return session
+
+    again = resume(launched[1])
+    assert store.snapshot().nodes[again.node_id].armed_grants == (launched[1],)
+
+    unconfirmed = resume()
+    assert store.snapshot().nodes[unconfirmed.node_id].armed_grants == ()
+
+
+def test_a_launchs_kept_grants_come_back_through_the_resume_form_and_arm_only_when_confirmed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    Both halves through their real seam: ``_launch`` writes grants.json for a
+    typed grant and the dependency-check preset, the resume form reads it on
+    open (``ResumeForms.open_for``), shows it, and its press arms it only from
+    a confirmation. What the resumed session arms is the launch's own grants,
+    and a resume pressed without confirming arms none.
+    """
+    from pptmstr import grant, grantpresets
+    from pptmstr.ui import launcher, resume_form
+
+    launched_preset, _ = launcher.read_launch_grants_now(
+        "", frozenset({grantpresets.INTERPRETER_KEY}), "", launcher.launch_writable(str(tmp_path))
+    )
+    if isinstance(launched_preset, grant.Refused):
+        pytest.skip(f"no system interpreter can be granted here: {launched_preset.reason}")
+    launched = (*launched_preset, _resolved(tmp_path, "/usr/bin/echo hello {name}"))
+
+    store = Store()
+    first = _run_launch(_granted(tmp_path, *launched), monkeypatch, check=_MEETS).sessions[0]
+    first.bridge.drain()
+    first.announce()
+    store.apply_all(first.bridge.drain())
+    assert store.snapshot().nodes[first.node_id].armed_grants == launched
+
+    gate = launcher.VersionGate()
+    worker = gate.request(prober=lambda: _MEETS)
+    assert worker is not None
+    worker.join()
+    gate.poll()
+    forms = resume_form.ResumeForms()
+
+    def resume(*, confirm: bool) -> AgentSession:
+        form = forms.open_for(
+            session_id=first.session_id,
+            cwd=str(tmp_path),
+            task="do a thing",
+            template=None,
+            policy=Policy.AUTONOMOUS,
+            contained=True,
+            model="claude-sonnet-5",
+            subagent_cap=None,
+            brief=None,
+            last_message=None,
+            as_policy=Policy.AUTONOMOUS,
+        )
+        form.message = "go on"
+        shown = form.refresh()
+        review = form.shown_grants(shown)
+        assert review is not None
+        assert [each.read for each in review] == list(launched)
+        if confirm:
+            form.confirm_grants(review)
+        pressed = resume_form.press(form, gate)
+        assert isinstance(pressed, resume_form.Launch), pressed
+        (session,) = _run_launch(pressed.spec, monkeypatch, check=_MEETS).sessions
+        assert session.session_id == first.session_id
+        session.bridge.drain()
+        session.announce()
+        store.apply_all(session.bridge.drain())
+        return session
+
+    confirmed = resume(confirm=True)
+    assert store.snapshot().nodes[confirmed.node_id].armed_grants == launched
+
+    unconfirmed = resume(confirm=False)
+    assert unconfirmed.grants == ()
+    assert store.snapshot().nodes[unconfirmed.node_id].armed_grants == ()
 
 
 # -- the per-launch sub-agent cap --------------------------------------------------
@@ -1367,6 +1781,169 @@ def test_the_frame_loop_keeps_the_baked_sizes_once_the_seam_has_had_its_turn(
     assert state.frame == 2 and state.frame_snap is not None
 
 
+def test_a_pane_that_raises_inside_a_child_has_its_failure_drawn_in_its_own_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The pane raises with a child and IDs of its own open, as inbox's ``##body``
+    does. What ``guarded`` draws is in the window the pane was entered in, and the
+    caller's ``end`` ends that window: what ImGui reports is what the raise left
+    open, repaired where it was caught, and no ``end`` refused or missing.
+
+    And between frames, as ``pre_new_frame`` is called, there is no window to
+    repair or draw in, and a text call there raises: the guard catches, logs, and
+    raises nothing itself.
+    """
+    from imgui_bundle import imgui
+
+    from pptmstr import app
+
+    def pane() -> None:
+        imgui.begin_child("##body", imgui.ImVec2(200.0, 100.0))
+        imgui.push_id("row")
+        imgui.push_id("text")
+        raise RuntimeError("could not draw the row")
+
+    def pre_frame() -> None:
+        raise RuntimeError("could not apply the intents")
+
+    drawn_in: dict[str, str | None] = {}
+    real_colored, real_wrapped = imgui.text_colored, imgui.text_wrapped
+
+    def note(text: str) -> None:
+        window = imgui.get_current_context().current_window
+        drawn_in[text] = None if window is None else window.name
+
+    def colored(colour: Any, text: str) -> None:
+        note(text)
+        real_colored(colour, text)
+
+    def wrapped(text: str) -> None:
+        note(text)
+        real_wrapped(text)
+
+    logged: list[str] = []
+    monkeypatch.setattr(app.imgui, "text_colored", colored)
+    monkeypatch.setattr(app.imgui, "text_wrapped", wrapped)
+    monkeypatch.setattr(app.LOG, "error", lambda where, said: logged.append(said))
+    monkeypatch.setattr(app.LOG, "debug", lambda where, said: None)
+    context = imgui.create_context()
+    app._PANEL_ERRORS.pop("a pane", None)
+    try:
+        io = imgui.get_io()
+        io.set_ini_filename("")
+        io.display_size = imgui.ImVec2(800, 600)
+        io.delta_time = 1 / 60
+        io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+        io.config_error_recovery = True
+        io.config_error_recovery_enable_assert = False
+        io.config_error_recovery_enable_tooltip = False
+        context.debug_log_flags &= ~int(imgui.internal.DebugLogFlags_.output_to_tty)
+        imgui.new_frame()
+        imgui.begin("pane")
+        app.guarded("a pane", pane)()
+        imgui.end()
+        imgui.end_frame()
+        reported = context.debug_log_buf.c_str()
+
+        placed = dict(drawn_in)
+        drawn_in.clear()
+        app.guarded("frame", pre_frame)()
+    finally:
+        imgui.destroy_context(context)
+        app._PANEL_ERRORS.pop("a pane", None)
+        app._PANEL_ERRORS.pop("frame", None)
+
+    assert placed == {
+        "a pane failed to draw": "pane",
+        "RuntimeError: could not draw the row": "pane",
+    }
+    said = [line.split("': ", 1)[-1] for line in reported.splitlines() if "In window" in line]
+    assert said == ["Missing EndChild()", "Missing PopID()", "Missing PopID()"], reported
+    assert drawn_in == {}
+    assert logged == [
+        "a pane: RuntimeError: could not draw the row",
+        "frame: RuntimeError: could not apply the intents",
+    ]
+
+
+@pytest.mark.parametrize(("layout", "expected"), [("FOCUS", "p3"), ("TRIAGE", "p2")])
+def test_the_frame_tells_the_cursor_which_layout_it_draws(
+    monkeypatch: pytest.MonkeyPatch, layout: str, expected: str
+) -> None:
+    """
+    planning/2026-11-20-focus-keeps-the-operator-on-one-session.md: in FOCUS a
+    resolve never moves the cursor to another session; TRIAGE lands on the row
+    that took the resolved one's place. ``FocusState.settle`` only knows which
+    by what ``begin_frame`` hands it from the current layout's name. Unwired,
+    both layouts land on s2's p2 and every test of ``settle`` still passes.
+    """
+    from pptmstr import app
+    from pptmstr.intents import AgentSpawned, ApprovalRequested, ApprovalResolved
+    from pptmstr.model import NodeId, PendingApproval
+    from pptmstr.ui import typeset
+
+    def spawn(node: NodeId) -> AgentSpawned:
+        return AgentSpawned(
+            node_id=node, parent=None, task="t", model="m", started_at=0.0, cwd="/x"
+        )
+
+    def ask(node: NodeId, pid: str, at: float) -> ApprovalRequested:
+        return ApprovalRequested(
+            node,
+            PendingApproval(
+                id=pid,
+                node=node,
+                tool_name="Write",
+                tool_use_id=f"tu-{pid}",
+                raw_args={},
+                summary=f"Write {pid}",
+                requested_at=at,
+            ),
+        )
+
+    monkeypatch.setattr(typeset, "pre_frame", lambda: None)
+    monkeypatch.setattr(app, "_keep_baked_sizes", lambda: None)
+    monkeypatch.setattr(app.figure_host, "pump", lambda: None)
+    monkeypatch.setattr(app, "_keep_gc_settled", lambda now: None)
+    # The keys read ImGui's input, and there is no ImGui context here.
+    monkeypatch.setattr(app, "_handle_keys", lambda state: None)
+    asked: list[str] = []
+
+    def current_layout_name() -> str:
+        asked.append(layout)
+        return cast(str, getattr(app, layout))
+
+    monkeypatch.setattr(
+        app, "hello_imgui", types.SimpleNamespace(current_layout_name=current_layout_name)
+    )
+
+    s1: NodeId = ("s1", None)
+    s2: NodeId = ("s2", None)
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    state.theme_dirty = False
+    # Only its presence is read on this path: with no runner there is no layout.
+    state.runner = types.SimpleNamespace()  # type: ignore[assignment]
+    # s1 owes p1 (oldest) and p3; s2's p2 stands between them in NEEDS YOU.
+    state.store.apply(spawn(s1), now=0.0)
+    state.store.apply(spawn(s2), now=0.0)
+    state.store.apply(ask(s1, "p1", 1.0), now=1.0)
+    state.store.apply(ask(s2, "p2", 2.0), now=2.0)
+    state.store.apply(ask(s1, "p3", 3.0), now=3.0)
+
+    app.begin_frame(state)
+    assert state.frame_snap is not None
+    assert state.focus.obligation(state.frame_snap).approval.id == "p1"  # type: ignore[union-attr]
+
+    state.store.apply(ApprovalResolved(s1, "p1", approved=True), now=9.0)
+    app.begin_frame(state)
+
+    snap = state.frame_snap
+    assert [o.key for o in snap.needs_you] == ["approval:p2", "approval:p3"]
+    assert state.focus.obligation(snap).approval.id == expected  # type: ignore[union-attr]
+    assert asked, "the frame never read the layout"
+
+
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
@@ -2167,7 +2744,13 @@ class _Process:
                 store=Store(), bridge=self.bridge, settings=settings or Settings()
             )
         if root is not None:
+            from pptmstr.channels import log as channel_log
+
             self.state.board_writer = boardsync.BoardWriter(root, legacy)
+            # Links and their conversations are kept in their own logs, as
+            # ``app._start`` keeps them, under the test's config directory.
+            if self.state.channel_writer is None:
+                self.state.channel_writer = channel_log.ChannelWriter(channel_log.FileChannels())
         self.sessions: dict[tuple[str, str | None], AgentSession] = {}
         # The session ids the pool says a run is attached to (``has_run``): one
         # it took, until a test says the run is over (``_ends`` does).
@@ -2222,6 +2805,8 @@ class _Process:
     def __exit__(self, *exc: object) -> None:
         if self.state.board_writer is not None:
             self.state.board_writer.close()
+        if self.state.channel_writer is not None:
+            self.state.channel_writer.close()
         self.state.fleet_writer.close()
         self.bridge.stop()
 
@@ -2508,7 +3093,7 @@ class _Relaunching:
         emit = self.process.bridge.emit
         emit(AgentSpawned(("p", None), None, "peer", "claude-sonnet-5", 0.0, cwd="/p"))
         members = frozenset({"p", session_id})
-        emit(ChannelLinked("k1", "brand", members, "c", 1.0, members))
+        emit(ChannelLinked("k1", "brand", members, "c", 1.0))
         emit(PeerSent(("p", None), "rq", "c-00000000000a", "brand", "s", "b", 2.0))
 
     def relaunch(self, session_id: str) -> None:
@@ -2635,7 +3220,7 @@ def _asked_and_read(root: Path, *, answered: bool) -> tuple[str, str]:
         assert first.log(s).recording and first.log(z).recording
         emit = first.bridge.emit
         members = frozenset({s, z})
-        emit(ChannelLinked("k1", "brand", members, "c", 1.0, members))
+        emit(ChannelLinked("k1", "brand", members, "c", 1.0))
         emit(PeerSent((s, None), "rq-1", _QUESTION, "brand", "q", "b", 2.0, needs_answer=True))
         emit(PeerInboxRead((z, None), "rq-2", 3.0, EVERY_CHANNEL))
         if answered:
@@ -2649,12 +3234,25 @@ def _asked_and_read(root: Path, *, answered: bool) -> tuple[str, str]:
 
 
 def _second_start(process: _Process, s: str, z: str) -> None:
-    """The link back, as a start restores it from its log before any launch."""
-    from pptmstr.channels.records import Channel
+    """
+    The link back and its conversation, as a start reads them from their logs
+    before any launch (``app._start``): the links restored, every link's mail
+    read and held until a session it is from or to is launched.
+    """
+    from pptmstr import app, boardlog
+    from pptmstr.channels import log as channel_log
     from pptmstr.intents import ChannelsRestored
 
-    members = frozenset({s, z})
-    process.bridge.emit(ChannelsRestored((Channel("k1", "brand", members, "c", 1.0),)))
+    log = channel_log.FileChannels()
+    restored = channel_log.restore_all(log)
+    assert not isinstance(restored, channel_log.Unlisted)
+    restored, mail = app._read_conversations(
+        restored, log, boardlog.Clock(wall=time.time(), monotonic=time.monotonic())
+    )
+    live = tuple(r.channel for r in restored if r.channel is not None and r.withheld is None)
+    assert {c.id for c in live} == {"k1"} and all(c.members == {s, z} for c in live)
+    process.state.link_mail = app.LinkMail(mail)
+    process.bridge.emit(ChannelsRestored(live))
     process.frame()
 
 
@@ -2684,18 +3282,18 @@ def test_two_resumed_leads_are_each_restored_between_their_announce_and_anyone_e
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered: bool, asker_launched_first: bool
 ) -> None:
     """
-    What keeps a lead that answered in an earlier run from being told it owes
-    (``store.waking._peer_waking``'s ``BoardRestored`` arm): with both leads resumed at
-    once, no other session's restore is applied between a session's announce
-    and its own restore, so the asker's restore never meets the recipient
-    wakeable without its answer. The two launches race on the log reads they
-    await (``app._launch``'s ``start``); the order that matters is the queue's.
+    The link's mail -- the question, its delivery and any answer -- is in the
+    link's own log (planning/2026-11-20-a-link-owns-its-conversation.md, D1),
+    and is handed to the store once, by whichever of the two leads is launched
+    first, between that lead's announce and its settle (``app._launch``,
+    ``app.LinkMail``). So a question and its answer always arrive together,
+    and a recipient that answered in an earlier run is never told it owes.
 
     Unanswered, the recipient is woken for the question once, whichever order
     the launches took: the test sees an owed wake when there is one.
     """
     from pptmstr import app
-    from pptmstr.intents import AgentSpawned, BoardRestored, SessionSettled
+    from pptmstr.intents import AgentSpawned, ChannelsRestored, SessionSettled
 
     monkeypatch.setattr(app, "WAKE_WINDOW_S", 3600.0)
     s, z = _asked_and_read(tmp_path, answered=answered)
@@ -2707,24 +3305,23 @@ def test_two_resumed_leads_are_each_restored_between_their_announce_and_anyone_e
         applied: list[Any] = list(second.applied)
         snap = _state(second).store.snapshot()
         woken = _peer_wakes_held(second, z)
+        left = len(_state(second).link_mail)
 
-    def at(kind: type[Any], sid: str) -> list[int]:
-        return [
-            n
-            for n, i in enumerate(applied)
-            if isinstance(i, kind)
-            and (i.node_id == (sid, None) if kind is AgentSpawned else i.session_id == sid)
-        ]
-
-    # ``z`` read the question and wrote nothing else, so unanswered it has no
-    # log to restore; ``s`` always has the question's.
-    restoring = (s, z) if answered else (s,)
-    for sid in (s, z):
-        [announce], [settle] = at(AgentSpawned, sid), at(SessionSettled, sid)
-        [restore] = at(BoardRestored, sid) if sid in restoring else [announce]
-        assert announce <= restore < settle
-        between = applied[announce + 1 : restore]
-        assert not any(isinstance(i, BoardRestored) for i in between), (sid, between)
+    handed = [n for n, i in enumerate(applied) if isinstance(i, ChannelsRestored) and i.messages]
+    assert len(handed) == 1 and left == 0, "the mail is handed over once, and all of it"
+    (at,) = handed
+    taker = next(
+        sid
+        for sid in (s, z)
+        if any(isinstance(i, AgentSpawned) and i.node_id == (sid, None) for i in applied[:at])
+        and not any(isinstance(i, SessionSettled) and i.session_id == sid for i in applied[:at])
+    )
+    settle = next(
+        n for n, i in enumerate(applied) if isinstance(i, SessionSettled) and i.session_id == taker
+    )
+    assert at < settle
+    ids = {m.id for m in applied[at].messages}
+    assert _QUESTION in ids and (len(ids) == 2) is answered
     assert _QUESTION in snap.concerns
     k1 = snap.channels["k1"]
     if answered:
@@ -2734,74 +3331,45 @@ def test_two_resumed_leads_are_each_restored_between_their_announce_and_anyone_e
         assert len(woken) == 1 and snap.peer_owing(z, k1) == (_QUESTION,)
 
 
-def test_were_the_askers_restore_applied_inside_the_recipients_it_would_wake_it_once_for_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_question_and_its_answer_reach_the_store_in_one_hand_over() -> None:
     """
-    Why the order above matters, and how far a break in it reaches. The
-    recipient's restore is held back until the asker's is in, so the asker's
-    restore meets the recipient announced and wakeable but without its
-    answer: it is woken for a question it answered. Its own restore then lets
-    the wake go (``store.waking._still_owed``), and the shell, which waits while the
-    session is still starting, drops it unsent (``app._still_to_read``).
+    What made the board-log restores' order matter is gone: the asker's and
+    the recipient's halves of an exchange were in two logs, so one could be
+    applied without the other. A link's mail is one log, folded and handed
+    over whole (``app._read_conversations``, ``app.LinkMail.take``): whichever
+    lead takes it takes the answer with the question.
     """
-    import asyncio
-
     from pptmstr import app
-    from pptmstr.effects import SessionWoken, WakeReason
-    from pptmstr.intents import AgentSpawned, BoardRestored
+    from pptmstr.model import Concern, ConcernState
 
-    monkeypatch.setattr(app, "WAKE_WINDOW_S", 3600.0)
-    s, z = _asked_and_read(tmp_path, answered=True)
-    real = app._open_board_log
-    done = threading.Event()
-    gates: dict[str, asyncio.Event] = {}
-
-    def gate(sid: str) -> asyncio.Event:
-        return gates.setdefault(sid, asyncio.Event())
-
-    def reordered(state: Any, sid: str, logged: Any) -> None:
-        # ``z`` is announced; ``s`` restores only after that, and ``z`` only
-        # after ``s``. Each launch reaches here straight after its announce.
-        async def later() -> None:
-            if sid == s:
-                await gate("z announced").wait()
-                real(state, sid, logged)
-                gate("s restored").set()
-            else:
-                gate("z announced").set()
-                await gate("s restored").wait()
-                real(state, sid, logged)
-                done.set()
-
-        asyncio.get_running_loop().create_task(later())
-
-    monkeypatch.setattr(app, "_open_board_log", reordered)
-    with _Process(tmp_path) as second:
-        _second_start(second, s, z)
-        _resume_together(second, s, z)
-        assert done.wait(timeout=5.0)
-        second.bridge.submit(_nothing()).result(timeout=5.0)
-        # Applied as far as the asker's restore, and no further.
-        queued = second.bridge.drain()
-        cut = next(
-            n + 1
-            for n, i in enumerate(queued)
-            if isinstance(i, BoardRestored) and i.session_id == s
-        )
-        _state(second).store.apply_all(queued[:cut], now=time.monotonic())
-        snap = _state(second).store.snapshot()
-        k1 = snap.channels["k1"]
-        announced = any(
-            isinstance(i, AgentSpawned) and i.node_id == (z, None) for i in queued[:cut]
-        )
-        false_owe = snap.peer_owing(z, k1)
-        _state(second).store.apply_all(queued[cut:], now=time.monotonic())
-        after = _state(second).store.snapshot()
-
-    assert announced and false_owe == (_QUESTION,)
-    assert after.owed_answers(z, k1) == () and after.peer_owing(z, k1) == ()
-    assert not app._still_to_read(after, SessionWoken(z, WakeReason.PEER_MESSAGE, "k1"))
+    question = Concern(
+        _QUESTION,
+        ("s", None),
+        ("z", None),
+        "q",
+        "b",
+        posted_at=1.0,
+        state=ConcernState.DELIVERED,
+        delivered_at=2.0,
+        channel="brand",
+        link="k1",
+        needs_answer=True,
+    )
+    answer = Concern(
+        "c-00000000000b",
+        ("z", None),
+        ("s", None),
+        "a",
+        "b",
+        posted_at=3.0,
+        channel="brand",
+        link="k1",
+        re=_QUESTION,
+    )
+    for first in ("s", "z"):
+        mail = app.LinkMail((question, answer))
+        assert {m.id for m in mail.take(first)} == {_QUESTION, answer.id}
+        assert mail.take("z" if first == "s" else "s") == ()
 
 
 def test_what_a_resumed_session_does_next_is_appended_behind_the_log_it_restored(
@@ -3312,6 +3880,130 @@ def test_a_writer_is_built_only_when_the_switch_is_on_and_never_under_fake() -> 
     assert app._start(_args(), off, list_sessions=tuple).board_writer is None  # type: ignore[arg-type]
 
 
+# -- the operator's config files exist before any contained launch (gate-config2) -----
+
+
+def test_a_start_makes_the_absent_config_files_before_any_session_can_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A contained session's sandbox denies writes to the settings, the session
+    list and the templates directory; made by the start, each is a real file or
+    directory it binds over, made as nothing set and read back as the defaults.
+    """
+    from pptmstr import app, configfiles
+    from pptmstr import settings as settings_mod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    directory = settings_mod.config_dir()
+    assert not directory.exists()
+
+    state = app._start(_args(), settings_mod.read(), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        assert (directory / "templates").is_dir()
+        for name in configfiles.FILES:
+            assert (directory / name).read_bytes() == configfiles.EMPTY
+        read = settings_mod.read()
+        assert read.board_log_unread is None and read.settings == Settings()
+        assert state.not_done == []
+    finally:
+        app._close_board_log(state)
+
+
+def test_a_start_never_writes_over_what_the_operator_has_and_says_a_templates_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr import app
+    from pptmstr import settings as settings_mod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    directory = settings_mod.config_dir()
+    directory.mkdir(parents=True)
+    kept = {"settings.json": '{"theme": "dark"}', "sessions.json": '{"marks": 1}'}
+    for name, text in kept.items():
+        (directory / name).write_text(text)
+    (directory / "templates").write_text("not a directory")
+
+    state = app._start(_args(), settings_mod.read(), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        for name, text in kept.items():
+            assert (directory / name).read_text() == text
+        assert (directory / "templates").read_text() == "not a directory"
+        (said,) = state.not_done
+        assert said.startswith("pptmstr's configuration: ")
+        assert str(directory / "templates") in said and "not a directory" in said
+    finally:
+        app._close_board_log(state)
+
+
+def test_a_start_hands_the_store_each_links_pause_charter_lift_and_check_in_from_its_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    pause-3e, through ``app._start``: what a link's logs beside it hold reaches
+    the store on the first frame. #brand's pause was lifted, its charter
+    edited, and only ``s`` was told of the lift; #ops's operator-owned check-in
+    was told to the operator. The lift is still owed to ``z`` alone, the
+    check-in's mark is back, and the shell does not say the check-in again.
+    (The row the mark raises needs a lead's card; tests/test_peer_wakes.py
+    has it.)
+    """
+    from pptmstr import app
+    from pptmstr import settings as settings_mod
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels import log as channel_log
+    from pptmstr.intents import LinkCheckInDue
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    log = channel_log.FileChannels()
+    brand, ops = channel_facts.LinkKey("brand", "k1"), channel_facts.LinkKey("ops", "k2")
+    s, z, y = ("session", "s"), ("session", "z"), ("operator",)
+    for link, fact in (
+        (brand, channel_facts.LinkCreated(1.0, "k1", ("s", "z"), "the brand work")),
+        (brand, channel_facts.PauseSet(10.0, "k1", "z", "the PR merges", s, 3e9, "", s)),
+        (brand, channel_facts.PauseLifted(12.0, "k1", z)),
+        (brand, channel_facts.CharterEdited(13.0, "k1", "the brand work, revised")),
+        (brand, channel_facts.LinkLiftUntold(12.0, "k1", 10.0, ("s", "z"))),
+        (brand, channel_facts.LinkLiftTold(14.0, "k1", "s")),
+        (ops, channel_facts.LinkCreated(1.0, "k2", ("s", "y"), "the ops work")),
+        (ops, channel_facts.PauseSet(10.0, "k2", "y", "the deploy lands", y, 20.0, "", y)),
+        (ops, channel_facts.LinkCheckInTold(21.0, "k2", 10.0, 20.0, True)),
+    ):
+        assert log.append(link, fact) == channel_log.Appended()
+
+    state = app._start(_args(), settings_mod.read(), list_sessions=tuple)  # type: ignore[arg-type]
+    with _Process(None, None, state=state) as process:
+        process.frame()
+        snap = state.store.snapshot()
+        state.frame_snap = snap
+        said: list[object] = []
+        emit = state.bridge.emit
+        state.bridge.emit = said.append  # type: ignore[method-assign]
+        app._check_for_due_check_ins(state, now=30.0)
+        state.bridge.emit = emit  # type: ignore[method-assign]
+
+    paused = snap.pauses["k1"]
+    assert paused.set_at == 10.0 and paused.lifted is not None, "_read_pauses reached the store"
+    assert snap.channels["k1"].charter == "the brand work, revised", "_read_charters did"
+    assert dict(snap.lift_untold) == {"k1": frozenset({"z"})}
+    told = snap.peer_wakes["k2"].check_in
+    assert told is not None and told.to_operator and told.pause == snap.pause_on("k2")
+    assert not [i for i in said if isinstance(i, LinkCheckInDue)]
+
+
+def test_a_start_under_the_fake_driver_makes_no_config_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr import app
+    from pptmstr import settings as settings_mod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    app._start(_args(fake=True), settings_mod.read())  # type: ignore[arg-type]
+
+    assert not settings_mod.config_dir().exists()
+
+
 def test_main_starts_from_what_read_found_and_not_from_the_values_alone() -> None:
     """
     Read off ``main``'s source, which opens a window and cannot be run here. The
@@ -3368,7 +4060,13 @@ def test_a_settings_file_that_could_not_be_read_is_said_in_alarm_and_never_writt
     app._switch_wrap(state, not state.settings.wrap_inputs)
 
     assert file.read_text() == text
-    assert [p.name for p in file.parent.iterdir()] == [file.name]
+    # Beside it only what the start makes where absent (``_ensure_config_files``),
+    # which left the unreadable file as it was.
+    assert sorted(p.name for p in file.parent.iterdir()) == [
+        "sessions.json",
+        file.name,
+        "templates",
+    ]
     errors = [said for level, said in _settings_log_since(mark) if level is Level.ERROR]
     assert len(errors) == 1
     assert str(file) in errors[0] and reason in errors[0]
@@ -4466,6 +5164,12 @@ def test_a_session_run_here_comes_back_after_a_restart_as_a_closed_card_and_noth
     board = sessionfile.board_dir(session_id)
     assert file is not None and board is not None
     assert len(list(board.iterdir())) >= 6
+    # What any start makes first (``app._ensure_config_files``), made here so the
+    # tree compared is the session's alone; the start then finds them there.
+    from pptmstr import configfiles
+    from pptmstr import settings as settings_mod
+
+    assert configfiles.ensure_config_files(settings_mod.config_dir()) == ()
     before = _tree(tmp_path)
 
     def unread(*a: object, **k: object) -> object:
@@ -4974,14 +5678,19 @@ def test_a_message_sent_to_a_live_session_is_the_files_last_message_and_no_other
     form prefilled with any of those would offer a message the session never had.
     """
     from pptmstr import app, sessionfile
+    from pptmstr.driver import Sent
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     sent: list[tuple[object, str]] = []
     taken = {"while it was live"}
 
-    async def send(node: object, text: str) -> bool:
+    async def send(node: object, text: str, on_handed: Callable[[], None] | None = None) -> Sent:
         sent.append((node, text))
-        return text in taken
+        if text not in taken:
+            return Sent.DROPPED
+        assert on_handed is not None
+        on_handed()
+        return Sent.HANDED
 
     def typed(run: _Process, text: str) -> str | None:
         run.state.frame_snap = run.state.store.snapshot()
@@ -5020,6 +5729,57 @@ def test_a_message_sent_to_a_live_session_is_the_files_last_message_and_no_other
     panels = __import__("inspect").getsource(app._panels)
     assert panels.count("_send(state, ") == 2
     assert "p.send(" not in panels
+
+
+def test_a_message_the_outbox_holds_is_noted_when_it_is_handed_over_and_never_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    sb-6: a message held behind a notice of pptmstr's (``Sent.HELD``) is not
+    the file's last message while it waits. Handed over, it is, once; one still
+    held when its run ends is never noted, as its transcript says it was not
+    sent.
+    """
+    from pptmstr import app, sessionfile
+    from pptmstr.driver import Sent
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    waiting: dict[str, Callable[[], None]] = {}
+
+    async def send(node: object, text: str, on_handed: Callable[[], None] | None = None) -> Sent:
+        assert on_handed is not None
+        waiting[text] = on_handed
+        return Sent.HELD
+
+    async def hand_over(text: str) -> None:
+        waiting.pop(text)()
+
+    def noted(run: _Process) -> str | None:
+        run.frame()
+        found = sessionfile.read(run.session_id)
+        return found.last_message if isinstance(found, sessionfile.SessionFile) else None
+
+    with _Process(None, None) as run:
+        run.state.pool.send = send  # type: ignore[union-attr,method-assign]
+        run.launch()
+        run.frame()
+        _goes_live(run)
+        opening = noted(run)
+        node = (run.session_id, None)
+
+        app._send(run.state, node, "held, then handed")
+        run.bridge.submit(_nothing()).result(timeout=5.0)
+        assert noted(run) == opening and run.state.last_sent[run.session_id] == opening
+
+        run.bridge.submit(hand_over("held, then handed")).result(timeout=5.0)
+        assert noted(run) == "held, then handed"
+        assert run.state.last_sent[run.session_id] == "held, then handed"
+
+        app._send(run.state, node, "held when the run ended")
+        run.bridge.submit(_nothing()).result(timeout=5.0)
+        _ends(run)
+        assert noted(run) == "held, then handed"
+        assert run.state.last_sent[run.session_id] == "held, then handed"
 
 
 def test_quitting_says_which_sessions_were_live_and_closes_the_fleet_writer_before_the_pool(
@@ -5135,9 +5895,77 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     ]
     # And the menu's New Task, for the fleet's own line (tests/test_fleet_empty.py).
     assert all(callable(kw["new_task"]) for kw in handed["rail"])
-    assert handed["health"] == [{"now_wall": 2.0}]
+    assert handed["health"] == [{"now_wall": 2.0, "pending": None}]
     assert [a[3] for a in handed["transcript"]] == ["/projects/key/s-closed.jsonl"] * 2  # type: ignore[index]
     assert "state.frame_wall = time.time()" in inspect.getsource(app.begin_frame)
+    state.fleet_writer.close()
+
+
+def test_a_reconnect_refusal_reaches_the_health_pane_through_the_apps_one_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The wiring of conn-6b's acknowledgement: ``_reconnect`` writes a refusal
+    onto ``AppState.reconnect_asks``, and the HEALTH pane hands that same record
+    to ``health.draw``. Either end unwired leaves a press refused with nothing
+    drawn, while every unit test of ``ReconnectAsks`` still passes. A node no
+    session holds is refused too, never left at "asked".
+    """
+    import asyncio
+
+    from imgui_bundle import imgui
+
+    from pptmstr import app
+    from pptmstr.model import NodeId
+    from pptmstr.ui import compose, health, rail, transcript_pane
+    from pptmstr.ui.focus import Scope
+
+    class _Session:
+        async def reconnect_connector(self, name: str) -> str | None:
+            return f"{name}: the session is not running"
+
+    class _Pool:
+        def session_for(self, node: NodeId) -> _Session | None:
+            return _Session() if node == ("s-live", None) else None
+
+    class _Inline:
+        def submit(self, coro):  # type: ignore[no-untyped-def]
+            asyncio.run(coro)
+
+    store = _fleet_store()
+    state = app.AppState(store=store, bridge=_Inline(), settings=Settings())  # type: ignore[arg-type]
+    state.pool = _Pool()  # type: ignore[assignment]
+    held, unheld = ("s-live", None), ("s-gone", None)
+    state.reconnect_asks.asked(held, "slack", 1.0, None)
+    state.reconnect_asks.asked(unheld, "slack", 1.0, None)
+
+    app._reconnect(state, held, "slack")
+    app._reconnect(state, unheld, "slack")
+
+    refused = state.reconnect_asks.get(held, "slack")
+    assert refused is not None and refused.refusal == "slack: the session is not running"
+    assert refused.refused_at is not None and refused.refused_at > 1.0
+    nobody = state.reconnect_asks.get(unheld, "slack")
+    assert nobody is not None and nobody.refusal == "no session holds it"
+
+    state.frame_snap = store.snapshot()
+    state.frame_now, state.frame_wall = 1.0, 2.0
+    state.focus.to_node(state.frame_snap, ("s-closed", None), scope=Scope.SESSION)
+    handed: list[health.HealthActions] = []
+    monkeypatch.setattr(
+        health, "draw", lambda snap, node, actions, *a, **kw: handed.append(actions)
+    )
+    monkeypatch.setattr(rail, "draw", lambda *a, **kw: None)
+    monkeypatch.setattr(transcript_pane, "draw", lambda *a, **kw: None)
+    monkeypatch.setattr(compose, "draw_conversation", lambda *a, **kw: None)
+    monkeypatch.setattr(app.imgui, "begin_child", lambda *a, **kw: True)
+    monkeypatch.setattr(app.imgui, "end_child", lambda: None)
+    monkeypatch.setattr(app.imgui, "separator", lambda: None)
+    monkeypatch.setattr(app.imgui, "get_content_region_avail", lambda: imgui.ImVec2(400.0, 400.0))
+
+    app._panels(state)["HEALTH"]()
+
+    assert len(handed) == 1 and handed[0].asks is state.reconnect_asks
     state.fleet_writer.close()
 
 
@@ -5296,15 +6124,17 @@ def test_a_removal_that_did_not_reach_the_file_is_an_error_line_and_a_missed_tim
 
 
 @pytest.mark.parametrize(
-    ("settings_string", "contained"), [("  ", False), ('{"sandbox": {}}', True)]
+    ("settings_string", "contained"),
+    [("  ", False), ('{"sandbox": {}}', False), (CONTAINMENT, True)],
 )
 def test_the_file_says_contained_as_the_drivers_guard_judges_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings_string: str, contained: bool
 ) -> None:
     """
-    A blank settings string is no containment: the CLI is started with nothing
-    of it. "A string was given" would write ``contained: true`` for a session
-    with no sandbox, and the gate menu reads that key when the card comes back.
+    A blank settings string is no containment, and neither is one that does not
+    enable a sandbox. "A string was given" would write ``contained: true`` for a
+    session with no sandbox, and the gate menu reads that key when the card comes
+    back.
     """
     from pptmstr import sessionfile
 
@@ -5424,11 +6254,13 @@ def test_the_cards_menu_is_handed_every_lever_and_the_three_things_no_record_say
                 session_menu.Action.SET_GATE,
                 session_menu.Action.LINK,
                 session_menu.Action.CLOSE_CHANNEL,
+                session_menu.Action.PAUSE_LINK,
+                session_menu.Action.LIFT_PAUSE,
+                session_menu.Action.EDIT_CHARTER,
             }
         )
         assert wiring.state is run.state.cards
         facts = wiring.facts(node)
-        assert facts.recording == run.app._recording(run.state)
         assert facts.snap is run.state.frame_snap
         assert facts.run_held is True and facts.contained is False
         assert wiring.gate(node) is Policy.STRICT
@@ -5859,75 +6691,82 @@ def _contained_launch(run: _Process, monkeypatch: pytest.MonkeyPatch, cwd: str) 
     return run.sessions[(run.session_id, None)]
 
 
-def test_a_live_widen_the_driver_admits_moves_the_gate_and_the_file_follows_every_move(
+def _restart_settled(run: _Process) -> None:
+    """
+    Every launch a gate move asked for has its outcome, its successor's announce
+    is applied, and a refusal is on the "Not done" notice.
+    """
+    for entry in list(run.state.launches):
+        entry.future.exception(timeout=5.0)
+    run.bridge.submit(_nothing()).result(timeout=5.0)
+    run.frame()
+    run.app._reap_launches(run.state)
+
+
+def test_a_gate_move_restarts_the_session_at_the_level_and_the_file_follows_every_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    F2. The gate in a session's file is what its closed card says it last ran
-    under. Every move the driver takes is written: the widen, a narrow by the
-    menu, and the narrow to strict that HEALTH also has.
+    F2, under a mode change being a restart. Each move ends the run and resumes
+    the same id at the new level, sandboxed exactly when the level needs it, and
+    the file's gate is the one the new run started under.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     work = tmp_path / "work"
     work.mkdir()
     with _Process(None, None) as run:
-        session = _contained_launch(run, monkeypatch, str(work))
-        node = session.node_id
+        first = _contained_launch(run, monkeypatch, str(work))
+        node = first.node_id
         _goes_live(run)
-        assert _file(session.session_id).policy is Policy.STRICT
+        assert _file(first.session_id).policy is Policy.STRICT
         set_policy = run.app._card_actions(run.state).set_policy
         assert set_policy is not None
 
+        before = first
         for rung in (Policy.AUTONOMOUS, Policy.PERMISSIVE):
             set_policy(node, rung)
-            run.frame()
-            assert session.policy is rung and run.state.not_done == []
-            assert _file(session.session_id).policy is rung
+            _restart_settled(run)
+            now = run.sessions[node]
+            assert now is not before and run.state.not_done == []
+            assert now.session_id == first.session_id and now.policy is rung
+            assert now.contained is requires_containment(rung)
+            _goes_live(run)
+            assert _file(first.session_id).policy is rung
+            before = now
 
         run.app._revoke_policy(run.state, node)
-        run.frame()
-        assert session.policy is Policy.STRICT
-        assert _file(session.session_id).policy is Policy.STRICT
+        assert before.policy is Policy.STRICT, "narrowed live before the press returned"
+        _restart_settled(run)
+        assert run.sessions[node].policy is Policy.STRICT
+        assert _file(first.session_id).policy is Policy.STRICT
 
 
-def test_a_live_widen_the_drivers_guard_refuses_changes_nothing_and_says_why(
+def test_an_unsandboxed_session_moved_to_autonomous_is_restarted_sandboxed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    A session started with no containment, asked for the rung that needs it. The
-    menu offers that as a resume, so this is the menu drawn before the facts
-    moved; the raise is caught here and shown, and the file is not told.
+    The move the driver's guard refuses live (``UncontainedAutonomy``) is a
+    restart, and the restart carries the sandbox the level requires. The
+    running process is never moved.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(cli_version, "check_installed_cli", lambda *a, **k: _MEETS)
     with _Process(None, None) as run:
         run.launch()
         run.frame()
         _goes_live(run)
-        session = run.sessions[(run.session_id, None)]
-        told: list[object] = []
-        submit = run.state.fleet_writer.submit
+        node = (run.session_id, None)
+        first = run.sessions[node]
+        assert not first.contained
 
-        def noting(change: object) -> int:
-            told.append(change)
-            return submit(change)  # type: ignore[arg-type]
+        run.app._set_policy(run.state, node, Policy.AUTONOMOUS)
+        assert first.policy is Policy.STRICT, "a widening moves nothing live"
+        _restart_settled(run)
 
-        run.state.fleet_writer.submit = noting  # type: ignore[method-assign]
-        run.app._set_policy(run.state, session.node_id, Policy.AUTONOMOUS)
-        run.frame()
-
-        assert session.policy is Policy.STRICT
-        assert told == [], "a move that was not made is not written, even as no change"
-        (said,) = run.state.not_done
-        assert said.startswith("the gate was not moved to autonomous: ")
-        assert "no containment" in said
-        assert _file(run.session_id).policy is Policy.STRICT
-
-        # The rung below needs none, and is taken.
-        run.state.not_done.clear()
-        run.app._set_policy(run.state, session.node_id, Policy.PERMISSIVE)
-        run.frame()
-        assert session.policy is Policy.PERMISSIVE and run.state.not_done == []
-        assert _file(run.session_id).policy is Policy.PERMISSIVE
+        now = run.sessions[node]
+        assert now is not first and run.state.not_done == []
+        assert now.policy is Policy.AUTONOMOUS and now.contained
+        assert first.policy is Policy.STRICT
 
 
 def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is_refused_there(
@@ -5935,10 +6774,9 @@ def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is
 ) -> None:
     """
     F5. ``AgentSession.set_policy`` asks only whether the session has
-    containment, and the menu is the first thing that can widen a live session.
-    The directory here was somewhere else when the session started and leads
-    into the checkout now -- the case each start asks about again for the same
-    reason. The driver would take the move; the shell does not make it.
+    containment. The directory here was somewhere else when the session started
+    and leads into the checkout now -- the case each start asks about again for
+    the same reason. Refused at the press, so nothing is restarted.
     """
     import os
 
@@ -5954,20 +6792,20 @@ def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is
         os.symlink(launcher.OWN_CHECKOUT, work)
 
         run.app._set_policy(run.state, session.node_id, Policy.AUTONOMOUS)
-        run.frame()
-        assert session.policy is Policy.STRICT
+        _restart_settled(run)
+        assert run.sessions[session.node_id] is session and session.policy is Policy.STRICT
         (said,) = run.state.not_done
         assert said.startswith("the gate was not moved to autonomous: ")
         assert "this session's directory" in said
         assert _file(session.session_id).policy is Policy.STRICT
+        assert run.state.launches == [], "nothing was asked of the pool"
 
-        # The guard itself has no objection: it is the shell's question.
-        session.set_policy(Policy.AUTONOMOUS)
-        session.set_policy(Policy.STRICT)
-        # A rung that needs no containment is not held to the directory.
+        # A rung that needs no sandbox is not held to the directory.
         run.state.not_done.clear()
         run.app._set_policy(run.state, session.node_id, Policy.PERMISSIVE)
-        assert session.policy is Policy.PERMISSIVE and run.state.not_done == []
+        _restart_settled(run)
+        assert run.sessions[session.node_id].policy is Policy.PERMISSIVE
+        assert run.state.not_done == []
 
 
 def test_a_gate_move_on_a_card_no_session_is_held_for_is_said_and_writes_nothing() -> None:
@@ -6109,6 +6947,72 @@ def test_a_closed_card_opens_its_form_with_what_its_file_said(
     assert (facts.last_message, facts.subagent_cap) == ("and then the tests", 3)
     assert form.message == "and then the tests" and form.subagent_cap == 3
     assert form.policy is Policy.PERMISSIVE, "the rung the menu's row named, not the file's"
+
+
+@pytest.mark.parametrize("recorded", ["high", None])
+def test_a_closed_cards_resume_runs_at_the_effort_its_file_recorded(
+    recorded: Effort | None,
+) -> None:
+    """
+    The effort record's R3: a session is sent its effort on every launch of it.
+    The recall carries the file's level onto the card, the form opens at it,
+    and the resume sends it; a file that names none opens and resumes at the
+    model's default.
+    """
+    from pptmstr import app
+    from pptmstr.intents import SessionRecalled
+    from pptmstr.model import Recalled
+
+    store = Store()
+    store.apply_all(
+        [
+            SessionRecalled(
+                "s-1",
+                "build it",
+                "claude-opus-5",
+                Recalled(task_recorded=True),
+                cwd="/tmp",
+                effort=recorded,
+            )
+        ],
+        now=1.0,
+    )
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    rec = store.snapshot().nodes[("s-1", None)]
+    assert rec.effort == recorded
+
+    app._open_resume(state, rec)
+
+    assert state.resume.form is not None and state.resume.form.effort == recorded
+    assert _press(state, "s-1", "go on").spec.effort == recorded
+
+
+def test_a_live_cards_resume_runs_at_its_effort_unless_the_operator_picks_another() -> None:
+    """
+    A card this window ran resumes at the level its record says it was asked
+    for. The operator's pick in the form is what goes, "default" included:
+    a resume whose spec carries no effort is sent none.
+    """
+    from pptmstr import app
+    from pptmstr.intents import AgentSpawned
+
+    store = Store()
+    store.apply_all(
+        [
+            AgentSpawned(
+                ("s-2", None), None, "lead", "claude-opus-5", 0.0, cwd="/tmp", effort="xhigh"
+            )
+        ],
+        now=1.0,
+    )
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    rec = store.snapshot().nodes[("s-2", None)]
+
+    app._open_resume(state, rec)
+
+    assert _press(state, "s-2", "go on").spec.effort == "xhigh"
+    state.resume.form.effort = None
+    assert _press(state, "s-2", "go on").spec.effort is None
 
 
 def test_a_session_that_ran_here_opens_its_form_with_the_last_thing_this_window_sent_it(
@@ -6616,7 +7520,8 @@ def test_a_resume_titled_by_a_label_is_given_the_task_its_file_recorded(
     A session removed from the fleet in an earlier run: no record, a transcript and
     a session file. New Task knows it by the CLI's label; the file knows its task,
     and that is what the session is announced under. The read is off the asyncio
-    loop, and only a resume that has nothing but a label pays for it.
+    loop, once per resume: the same read gives the gate and containment the last
+    run was under (``driver.mode_change_notice``). A new session reads nothing.
     """
     import dataclasses
 
@@ -6652,13 +7557,15 @@ def test_a_resume_titled_by_a_label_is_given_the_task_its_file_recorded(
     session = resume("s-blank", task="the CLI's label", task_is_label=True)
     assert (session.task, session.task_is_label) == ("the CLI's label", True)
 
-    # A title that is a task is not second-guessed, and a new session reads nothing.
+    # A title that is a task is not second-guessed, though its resume still reads
+    # the file once; a new session reads nothing.
     before = len(read_on)
     session = resume("s-removed", task="what its card says")
     assert (session.task, session.task_is_label) == ("what its card says", False)
+    assert len(read_on) == before + 1
     out = _run_launch(_spec(task_is_label=True), monkeypatch)
     assert [s.task for s in out.sessions] == ["do a thing"]
-    assert len(read_on) == before
+    assert len(read_on) == before + 1
 
 
 def test_a_resume_from_new_task_that_starts_nothing_comes_back_to_new_task_as_that_resume(
@@ -6944,6 +7851,66 @@ def test_resuming_a_card_with_no_recorded_task_keeps_its_title_and_fork_and_retr
     _shut(again)
 
 
+def test_a_fork_handed_a_spec_with_grants_starts_nothing_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    ``from_record`` leaves grants out, but ``_fork`` is what every surface is
+    handed, and a spec built some other way could carry them. Nothing is
+    launched from one, so no grant is armed, and the operator is told. The same
+    spec without its grants is launched, so the refusal is the grants' alone.
+    """
+    import dataclasses
+
+    from pptmstr import app, grant
+
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template), template
+    armed = (grant.Grant(template=template, program="/usr/bin/gh"),)
+    launched: list[LaunchSpec] = []
+    monkeypatch.setattr(app, "_launch", lambda state, spec, **k: launched.append(spec))
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    spec = LaunchSpec(task="audit the parser", model="m", cwd="/src/api", grants=armed)
+
+    app._fork(state, spec)
+    assert launched == []
+    assert state.not_done == [app.FORK_GRANTS_REFUSED]
+
+    app._fork(state, dataclasses.replace(spec, grants=()))
+    assert [each.grants for each in launched] == [()]
+
+
+def test_a_relaunch_handed_a_spec_with_grants_starts_nothing_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Grants are re-reviewed before they are armed again, so a Retry arms none:
+    ``_relaunch`` launches nothing from a spec carrying them, so no grant is
+    armed and nothing reaches the bridge, and the operator is told. The same
+    spec without its grants is launched, so the refusal is the grants' alone.
+    """
+    import dataclasses
+
+    from pptmstr import app, grant
+
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template), template
+    armed = (grant.Grant(template=template, program="/usr/bin/gh"),)
+    launched: list[LaunchSpec] = []
+    monkeypatch.setattr(app, "_launch", lambda state, spec, **k: launched.append(spec))
+    emitted: list[object] = []
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    monkeypatch.setattr(state.bridge, "emit", emitted.append)
+    spec = LaunchSpec(task="audit the parser", model="m", cwd="/src/api", grants=armed)
+
+    app._relaunch(state, spec)
+    assert launched == [] and emitted == []
+    assert state.not_done == [app.RELAUNCH_GRANTS_REFUSED]
+
+    app._relaunch(state, dataclasses.replace(spec, grants=()))
+    assert [each.grants for each in launched] == [()]
+
+
 _UP = ("nothing", "new task", "details", "not done", "another form")
 
 
@@ -7224,8 +8191,10 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
     writer keeps the later value, which is then the older rung, under a session
     running on the newer one.
 
-    The move is made here at exactly that point -- after the gate has been read
-    for the launch write, before the write is queued -- from another thread.
+    The one move that still lands live is a narrowing (``_restart_as``, R4a),
+    so that is the move made here, at exactly that point -- after the gate has
+    been read for the launch write, before the write is queued -- from another
+    thread.
     """
     import threading
 
@@ -7233,20 +8202,27 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     with _Process(None, None) as run:
-        run.launch()
-        run.frame()
+        run.app._launch(
+            run.state,
+            LaunchSpec(
+                task="build the thing",
+                model="claude-sonnet-5",
+                cwd="/tmp",
+                template="feature",
+                policy=Policy.PERMISSIVE,
+            ),
+        )
+        _restart_settled(run)
         node = (run.session_id, None)
         session = run.sessions[node]
-        assert session.policy is Policy.STRICT
+        assert session.policy is Policy.PERMISSIVE
         movers: list[threading.Thread] = []
         real = fleetsync.launched
 
         def launched(spec, session_id, policy_granted, *args, **kwargs):  # type: ignore[no-untyped-def]
             # ``policy_granted`` has been read. The move either cannot begin
             # until this write is queued, or it is made right here.
-            mover = threading.Thread(
-                target=lambda: run.app._set_policy(run.state, node, Policy.PERMISSIVE)
-            )
+            mover = threading.Thread(target=lambda: run.app._revoke_policy(run.state, node))
             movers.append(mover)
             mover.start()
             mover.join(0.2)
@@ -7257,8 +8233,9 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
         for mover in movers:
             mover.join(5.0)
         run.frame()
-        assert len(movers) == 1 and session.policy is Policy.PERMISSIVE
-        assert _file(run.session_id).policy is Policy.PERMISSIVE
+        assert len(movers) == 1 and session.policy is Policy.STRICT
+        assert _file(run.session_id).policy is Policy.STRICT
+        _restart_settled(run)
 
 
 def test_a_gate_moved_on_a_session_whose_run_is_over_is_not_written_to_its_file(
@@ -7277,13 +8254,16 @@ def test_a_gate_moved_on_a_session_whose_run_is_over_is_not_written_to_its_file(
         _goes_live(run)
         node = (run.session_id, None)
         run.app._set_policy(run.state, node, Policy.PERMISSIVE)
-        run.frame()
+        _restart_settled(run)
+        _goes_live(run)
         assert _file(run.session_id).policy is Policy.PERMISSIVE, "a running session's move is"
 
         _ends(run)
+        ended = run.sessions[node]
         run.app._revoke_policy(run.state, node)
         run.frame()
-        assert run.sessions[node].policy is Policy.STRICT, "the object was narrowed"
+        assert run.state.launches == [], "an ended session is not resumed by a narrow"
+        assert run.sessions[node] is ended and ended.policy is Policy.STRICT, "it was narrowed"
         assert _file(run.session_id).policy is Policy.PERMISSIVE
 
 
@@ -8366,6 +9346,7 @@ def test_a_command_record_that_cannot_be_queued_is_said_once_and_the_batch_is_ke
 # commands are not marked as read back (``AppState.command_restored``).
 _COMMAND_ARMS = {
     "CommandRequested": "adds one asked in this window",
+    "CommandGrantedRun": "adds one an agent ran under a grant in this window",
     "CommandsRestored": "adds those read from a session's files",
     "CommandApproved": "changes one held",
     "CommandRefused": "changes one held",
@@ -8373,6 +9354,7 @@ _COMMAND_ARMS = {
     "CommandStopAsked": "changes one held",
     "CommandEnded": "changes one held",
     "CommandsRead": "changes one held",
+    "CommandReviewed": "changes one held",
 }
 _FROM_FILES = "adds those read from a session's files"
 
@@ -8820,6 +9802,184 @@ def _owed_rows(commands: _Commands) -> list:  # type: ignore[type-arg]
     return [o for o in commands.state.store.snapshot().needs_you if isinstance(o, _owed())]
 
 
+def test_a_granted_run_is_recorded_as_granted_and_restored_so(
+    tmp_path: Path, command_mark: str
+) -> None:
+    """
+    R4 of planning/2026-11-20-commands-are-granted-and-say-what-they-write.md,
+    through the window: a granted run is never asked, so the observer owes it
+    no request, and the runner's ``commandfile.write_run`` writes the request
+    and a granted-format ``run.json`` with no ``text`` and no ``shell``. A later
+    window reads it back as granted, and says so.
+    """
+    import json
+    import time
+
+    from pptmstr import commandbus, commandfile, commandrun, grant
+    from pptmstr.command import DEFAULT_TIMEOUT_S, Command, Exited, Granted, Run
+    from pptmstr.intents import CommandGrantedRun, GrantsArmed
+    from tests.test_commandrun import _program
+
+    program = _program(tmp_path)
+    template = grant.parse(f"{program} pr view {{number}}")
+    assert isinstance(template, grant.Template)
+    armed = grant.Grant(template=template, program=str(program))
+    commands = _Commands(
+        tmp_path,
+        command_mark,
+        writable=lambda session_id: commandrun.SessionWritable(str(tmp_path / "work tree")),
+    )
+    try:
+        commands.state.bridge.emit(GrantsArmed(_CS, (armed,), time.time()))
+        commands.frame()
+        approval = Granted(grant=armed, values=(("number", "15109"),))
+        command_id = "cmd-20261013T101500Z-0000000000aa"
+        where = commandrun.granted_cwd(_CS, command_id, commands.root)
+        assert where is not None
+        at = time.time()
+        run = Run(
+            text=approval.text,
+            shell="",
+            cwd=str(where),
+            timeout_s=DEFAULT_TIMEOUT_S,
+            started_at=at,
+            approval=approval,
+        )
+        handed = Command(
+            id=command_id,
+            asker=_CROOT,
+            asked=approval.text,
+            reason="",
+            expects="",
+            asked_at=at,
+            run=run,
+        )
+        commands.state.bridge.emit(CommandGrantedRun(_CROOT, handed, None, at))
+        commands.frame()
+        assert command_id not in commands.state.command_pending
+
+        end = commands.ended(command_id)
+        assert end.outcome == Exited(0), end
+        assert commands.files(command_id) == [
+            "end.json",
+            "output.log",
+            "request.json",
+            "run.json",
+            "started.json",
+        ]
+        on_disk = json.loads((commands.directory(command_id) / commandfile.RUN_NAME).read_text())
+        assert on_disk["format"] == commandfile.GRANTED_FORMAT
+        assert "text" not in on_disk and "shell" not in on_disk
+        assert commands.state.not_done == [] and commands.state.command_unrecorded == {}
+    finally:
+        commands.close()
+
+    later = _later_window(commands, command_mark)
+    try:
+        later.app._restore_commands(later.state, _CS)
+        later.until(lambda: command_id in later.state.store.snapshot().commands)
+        restored = later.held(command_id)
+        assert command_id in later.state.command_restored
+        assert restored.run is not None and restored.run.approval == approval
+        assert restored.run.shell == "" and restored.edited is False
+        said = "\n".join(commandbus._command_whole(restored, time.time(), None, None))
+        assert commandbus.RAN_UNDER_GRANT in said
+    finally:
+        later.close()
+
+
+def test_a_grant_armed_at_launch_runs_from_the_agents_call_to_a_real_start(
+    tmp_path: Path, command_mark: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The whole hop the test above starts halfway along: the ``Command`` here is
+    the one ``commandbus.run_granted`` builds, called as the bus registers it
+    (``bus._armed_with``, no ``root``), and not one the test assembled. The
+    grant is read and resolved as the launch dialog does it, against the same
+    writable set the runner is handed, and runs a real ``true``.
+
+    The handler finds its run's directory under the default sessions root and
+    the window's runner under ``FleetWriter``'s, also the default: the two are
+    the same root only because neither names one, which is what this pins.
+
+    The writable set is the session's directory alone, not
+    ``launcher.launch_writable``'s: that one holds ``/tmp`` and ``$TMPDIR``,
+    where this test's sessions root is, and the runner rightly refuses a
+    granted run whose directory a session can write.
+    """
+    import json
+    import shutil
+
+    from pptmstr import bus, commandbus, commandfile, commandrun, sessionfile, settings
+    from pptmstr.command import Exited, Granted
+    from pptmstr.intents import GrantsArmed
+    from pptmstr.ui import command_view, launcher
+
+    # Both roots are the default, and the default is this test's sessions root.
+    monkeypatch.setattr(settings, "config_dir", lambda: tmp_path)
+    session_writable: dict[str, commandrun.SessionWritable] = {}
+    commands = _Commands(tmp_path, command_mark, writable=session_writable.get)
+    bridge = commands.state.bridge
+    bridge.start()
+    try:
+        assert sessionfile.root() == commands.root
+        # What _launch does: the set the grants were resolved against is the
+        # set the runner is given for that session.
+        writable = commandrun.SessionWritable(str(commands.cwd))
+        armed = launcher.read_grants(
+            "true pr view {number}",
+            writable,
+            home=str(Path.home()),
+            which=shutil.which,
+            realpath=os.path.realpath,
+        )
+        assert isinstance(armed, tuple) and len(armed) == 1, armed
+        session_writable[_CS] = writable
+        bridge.emit(GrantsArmed(_CS, armed, time.time()))
+        commands.frame()
+
+        class _Roles:
+            def role_of(self, node: object) -> str | None:
+                return "lead" if node == _CROOT else None
+
+        # Any: the bus types its session as Team, of which a reply reads only role_of.
+        handler: Any = bus._armed_with(commandbus.RUN_GRANTED, armed).handler
+        pending = bridge.submit(
+            handler(_Roles(), bridge, _CROOT, {"grant": 1, "values": {"number": "15109"}})
+        )
+        commands.until(pending.done)
+        said = pending.result(timeout=5.0)
+        assert commandbus.RAN_UNDER_GRANT in said, said
+        (command_id,) = commands.state.store.snapshot().commands
+        assert said.startswith(f"Command {command_id} was started under grant 1, "), said
+
+        end = commands.ended(command_id)
+        assert end.outcome == Exited(0), end
+        assert commands.state.not_done == [] and commands.state.command_unrecorded == {}
+
+        on_disk = json.loads((commands.directory(command_id) / commandfile.RUN_NAME).read_text())
+        assert on_disk["format"] == commandfile.GRANTED_FORMAT
+        assert on_disk[commandfile.APPROVAL_KEY]["kind"] == "granted"
+        assert on_disk[commandfile.APPROVAL_KEY]["argv"] == [
+            armed[0].program,
+            "pr",
+            "view",
+            "15109",
+        ]
+        assert "text" not in on_disk and "shell" not in on_disk
+
+        ran = commands.held(command_id)
+        assert ran.run is not None and isinstance(ran.run.approval, Granted)
+        assert ran.run.approval.grant == armed[0]
+        detail = command_view.command_text(ran, "lead")
+        assert command_view.GRANTED in detail
+        assert command_view.NOT_EDITED not in detail
+        assert command_view.row_state(ran, time.time()).text.endswith(command_view.GRANTED)
+    finally:
+        commands.close()
+        bridge.stop()
+
+
 def test_processes_left_without_their_shell_are_reported_and_given_no_kill_line(
     commands: _Commands, command_mark: str
 ) -> None:
@@ -9231,6 +10391,7 @@ def test_every_frame_looks_for_an_approval_that_started_nothing_and_reads_the_lo
 # same Event with its lock held, and set() then waits for that lock for ever.
 _SIGNALLED = """
 import os, sys, time
+from collections.abc import Iterator
 from pathlib import Path
 from pptmstr import app, commandfile, commandrun
 from pptmstr.command import Command, Run
@@ -9765,6 +10926,75 @@ def _running_and_recorded(state: Any, *sessions: str) -> None:
     app.apply_intents(state)
 
 
+@pytest.mark.parametrize("fake", [False, True], ids=["board_log off", "fake"])
+def test_a_link_where_nothing_records_is_made_and_the_operator_told_it_lasts_this_run(
+    fake: bool,
+) -> None:
+    """
+    No channel writer: the link is made, not refused, and the operator is told
+    it and its conversation are this run's alone.
+    """
+    from pptmstr import app
+    from pptmstr.channels import log as channel_log
+    from pptmstr.settings import Loaded
+    from pptmstr.ui import session_menu
+
+    settings = Settings() if fake else Settings(board_log=False)
+    state = app._start(_args(fake=fake), Loaded(settings), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        assert state.channel_writer is None
+        state.bridge.drain()
+        _running_and_recorded(state, "lead-c", "lead-d")
+        state.not_done.clear()
+        linked = app.link_leads(state, "ops", frozenset({"lead-c", "lead-d"}), "")
+        assert not isinstance(linked, channel_log.Refused)
+        app.apply_intents(state)
+        assert state.store.snapshot().channels[linked.channel_id].live
+        assert state.not_done == [f"#ops: {session_menu.LINK_UNRECORDED}"]
+    finally:
+        app._close_channel_log(state)
+        app._close_board_log(state)
+
+
+def test_a_link_where_a_writer_records_is_made_without_the_unrecorded_notice() -> None:
+    from pptmstr import app
+    from pptmstr.channels import log as channel_log
+    from pptmstr.settings import Loaded
+
+    state = app._start(_args(), Loaded(Settings()), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        assert state.channel_writer is not None
+        _running_and_recorded(state, "lead-c", "lead-d")
+        state.not_done.clear()
+        linked = app.link_leads(state, "ops", frozenset({"lead-c", "lead-d"}), "")
+        assert not isinstance(linked, channel_log.Refused)
+        app.apply_intents(state)
+        assert state.store.snapshot().channels[linked.channel_id].live
+        assert state.not_done == []
+    finally:
+        app._close_channel_log(state)
+        app._close_board_log(state)
+
+
+def test_a_link_the_store_refuses_where_nothing_records_is_not_told_it_lasts() -> None:
+    """A refused link where nothing records is said as refused, and only that."""
+    from pptmstr import app
+    from pptmstr.settings import Loaded
+    from pptmstr.ui import session_menu
+
+    state = app._start(_args(), Loaded(Settings(board_log=False)), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        state.not_done.clear()
+        app.link_leads(state, "ops", frozenset({"x", "y"}), "")
+        app.apply_intents(state)
+        assert state.store.snapshot().channels == {}
+        assert len(state.not_done) == 1
+        assert session_menu.LINK_UNRECORDED not in state.not_done[0]
+    finally:
+        app._close_channel_log(state)
+        app._close_board_log(state)
+
+
 def test_a_link_whose_log_is_short_restores_not_live_and_its_name_links_afresh() -> None:
     """
     A link, a damaged record, then a close the damage hides: the link is said
@@ -9790,7 +11020,12 @@ def test_a_link_whose_log_is_short_restores_not_live_and_its_name_links_afresh()
         log.append(old, channel_facts.LinkClosed(at=3.0, channel_id="k1")) == channel_log.Appended()
     )
     written = log.read(old)
-    before = {f.name: f.read_bytes() for f in (log.root / "brand" / "k1").iterdir()}
+    # Every record the link holds, its conversation's included (``messages/``).
+    before = {
+        str(f.relative_to(log.root)): f.read_bytes()
+        for f in (log.root / "brand" / "k1").rglob("*")
+        if f.is_file()
+    }
 
     mark = LOG.snapshot()[1]
     state = app._start(_args(), Loaded(Settings()), list_sessions=tuple)  # type: ignore[arg-type]
@@ -9814,7 +11049,11 @@ def test_a_link_whose_log_is_short_restores_not_live_and_its_name_links_afresh()
         app._close_channel_log(state)
         app._close_board_log(state)
     # The earlier log is as it was written: the relink appended nothing.
-    assert {f.name: f.read_bytes() for f in (log.root / "brand" / "k1").iterdir()} == before
+    assert {
+        str(f.relative_to(log.root)): f.read_bytes()
+        for f in (log.root / "brand" / "k1").rglob("*")
+        if f.is_file()
+    } == before
     assert log.read(old) == written
 
     fresh = channel_facts.LinkKey("brand", linked.channel_id)
@@ -9898,10 +11137,12 @@ def test_a_charter_over_the_limit_is_refused_and_says_the_limit() -> None:
         app._close_board_log(state)
 
 
-def test_a_close_on_a_channel_whose_recording_stopped_is_said_and_returned() -> None:
+def test_a_link_whose_log_is_behind_is_told_once_and_its_close_queues_behind_it() -> None:
     """
-    The link's own fact did not land, so the channel stopped being recorded;
-    the operator's close then holds for this run only, and is said to.
+    R2: a fact that does not land is held and tried again, never a stop. The
+    operator is told the link fell behind, once, with why; the close is
+    emitted and queued behind the creation, not refused; and nothing says the
+    link caught up while the writer still holds its facts.
     """
     from pptmstr import app
     from pptmstr.channels import facts as channel_facts
@@ -9921,13 +11162,14 @@ def test_a_close_on_a_channel_whose_recording_stopped_is_said_and_returned() -> 
         ) -> tuple[channel_facts.LinkKey, ...] | channel_log.Unlisted:
             return self.inner.links(name)
 
-        def append(
-            self, link: channel_facts.LinkKey, fact: channel_facts.Fact
-        ) -> channel_log.NotAppended:
+        def append(self, link: channel_facts.LinkKey, fact: Any) -> channel_log.NotAppended:
             return channel_log.NotAppended("no space left on device")
 
         def read(self, link: channel_facts.LinkKey) -> channel_facts.Read:
             return self.inner.read(link)
+
+        def conversation(self, link: channel_facts.LinkKey) -> channel_facts.Conversation:
+            return self.inner.conversation(link)
 
         def state(self, link: channel_facts.LinkKey) -> channel_facts.ChannelState:
             return self.inner.state(link)
@@ -9945,29 +11187,23 @@ def test_a_close_on_a_channel_whose_recording_stopped_is_said_and_returned() -> 
         linked = app.link_leads(state, "brand", frozenset({a, b}), "")
         assert not isinstance(linked, channel_log.Refused)
         app.apply_intents(state)
-        deadline = time.monotonic() + 5.0
+        _settle_channel_writer(state)
         link = channel_facts.LinkKey("brand", linked.channel_id)
-        while state.channel_writer.refusal(link) is None:
-            assert time.monotonic() < deadline, "the failed link never stopped the channel"
-            time.sleep(0.01)
-        mark = LOG.snapshot()[1]
+        assert state.channel_writer.behind(link) is not None
+        assert state.not_done == [_behind("brand", "no space left on device")]
 
-        reason = app.close_channel(state, linked.channel_id)
-
-        assert reason is not None and "no space left on device" in reason
-        said = _channel_lines(mark)
-        assert len(said) == 1 and "closed for this run only" in said[0] and reason in said[0]
+        app.close_channel(state, linked.channel_id)
         app.apply_intents(state)
+        _settle_channel_writer(state)
+
         assert not state.store.snapshot().channels[linked.channel_id].live
+        held = state.channel_writer.behind(link)
+        assert held is not None and held.waiting == 2
+        assert state.not_done == [_behind("brand", "no space left on device")]
+        assert link in state.links_behind
     finally:
-        mark = LOG.snapshot()[1]
         app._close_channel_log(state)
         app._close_board_log(state)
-    # The writer's own report of the close it refused is said as well.
-    assert any("LinkClosed did not reach" in line for line in _channel_lines(mark))
-
-
-# -- the link form and Close channel, through the shell ------------------------------
 
 
 class _FailingCloses:
@@ -9991,6 +11227,9 @@ class _FailingCloses:
 
     def read(self, link: Any) -> Any:
         return self.inner.read(link)
+
+    def conversation(self, link: Any) -> Any:
+        return self.inner.conversation(link)
 
     def state(self, link: Any) -> Any:
         return self.inner.state(link)
@@ -10022,7 +11261,6 @@ def _submit(state: Any, *, name: str = "brand", charter: str = "") -> tuple[bool
     linked = link_form.press(
         form,
         state.store.snapshot(),
-        app._recording(state),
         lambda n, members, c: app._link_pressed(state, n, members, c),
     )
     return linked, form
@@ -10057,7 +11295,6 @@ def test_a_submitted_link_form_emits_exactly_one_link() -> None:
     links = [i for i in queued if isinstance(i, ChannelLinked)]
     assert len(links) == 1 and len(queued) == 1
     assert links[0].members == frozenset({"lead-a", "lead-b"})
-    assert links[0].recording == links[0].members
     held = state.store.snapshot().channels[links[0].channel_id]
     assert held.live and held.name == "brand" and held.charter == "the brand work"
 
@@ -10119,16 +11356,16 @@ def test_a_card_opens_the_link_form_and_the_menu_is_told_which_boards_are_record
         app._close_channel_log(state)
         app._close_board_log(state)
 
-    assert facts.recording == frozenset({"lead-a", "lead-b"})
     assert state.link.form is not None and state.link.form.session_id == "lead-a"
     assert state.link.open_requested and state.bridge.drain() == []
     assert app._form_up(state)
 
 
-def test_a_close_refused_at_once_is_put_in_front_of_the_operator() -> None:
+def test_a_link_that_stays_behind_is_said_again_with_how_much_and_why() -> None:
     """
-    The link's own fact failed, so the link stopped being recorded; Close
-    channel then holds for this run only, and the notice says so with why.
+    A failure that never clears (here every append refuses) is not silent for
+    the run: past ``app.BEHIND_RETOLD_S`` the operator is told again, with how
+    many facts wait and the last failure's words.
     """
     from pptmstr import app
     from pptmstr.channels import log as channel_log
@@ -10143,33 +11380,149 @@ def test_a_close_refused_at_once_is_put_in_front_of_the_operator() -> None:
         assert linked
         app.apply_intents(state)
         _settle_channel_writer(state)
-        held = next(iter(state.store.snapshot().channels.values()))
-        # The link's own failure is said first: it holds for this run only.
-        assert len(state.not_done) == 1 and "linked for this run only" in state.not_done[0]
-        state.not_done.clear()
+        assert state.not_done == [_behind("brand", "no space left on device")]
+        (link,) = state.links_behind
+        writer = state.channel_writer
 
-        app._card_actions(state).close_channel(held.id)  # type: ignore[misc]
+        app._watch_links_behind(state, writer, time.monotonic() + 1.0)
+        assert len(state.not_done) == 1, "said again before the bound"
 
-        assert len(state.not_done) == 1
-        said = state.not_done[0]
-        assert said.startswith("#brand: closed for this run only")
-        assert "no space left on device" in said
-        app.apply_intents(state)
-        _settle_channel_writer(state)
-        # The writer's report of the close it refused says the same sentence,
-        # and it is not said twice.
-        assert state.not_done == [said]
-        assert not state.store.snapshot().channels[held.id].live
+        app._watch_links_behind(state, writer, time.monotonic() + app.BEHIND_RETOLD_S + 1.0)
+        assert state.not_done[1:] == [_behind("brand", "no space left on device", 1)]
     finally:
         app._close_channel_log(state)
         app._close_board_log(state)
 
 
-def test_a_close_the_writer_fails_later_is_put_in_front_of_the_operator() -> None:
+def test_a_link_that_catches_up_is_said_to_and_one_given_up_on_never_is() -> None:
     """
-    The close was good when it was asked -- the link is recorded -- and its
-    append failed on the writer's thread. ``close_channel`` cannot know that
-    when it returns; the frame that drains the writer's report says it.
+    Caught up is said only when the writer holds nothing for the link; a link
+    whose held fact was given up on is told that, and never that it caught up.
+    """
+    from pptmstr import app
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels import log as channel_log
+
+    state = _linking_state()
+    try:
+        link = channel_facts.LinkKey("brand", "k9")
+        fact = channel_facts.LinkClosed(at=1.0, channel_id="k9")
+
+        class Writer:
+            held: channel_log.Behind | None = channel_log.Behind(1, 0.0, "disk full")
+
+            def behind(self, key: Any) -> Any:
+                return self.held
+
+        writer = Writer()
+        app._read_channel_reports(
+            (channel_log.Outcome(link, fact, channel_log.Deferred("disk full")),), state
+        )
+        app._watch_links_behind(state, writer, time.monotonic())  # type: ignore[arg-type]
+        assert state.not_done == [_behind("brand", "disk full")]
+        writer.held = None
+        app._watch_links_behind(state, writer, time.monotonic())  # type: ignore[arg-type]
+        assert state.not_done[1:] == ["#brand: its log has caught up; every fact for it is written"]
+        assert state.links_behind == {}
+
+        state.not_done.clear()
+        writer.held = channel_log.Behind(1, 0.0, "disk full")
+        app._read_channel_reports(
+            (
+                channel_log.Outcome(link, fact, channel_log.Deferred("disk full")),
+                channel_log.Outcome(
+                    link, fact, channel_log.NotAppended("held when the writer closed")
+                ),
+            ),
+            state,
+        )
+        writer.held = None
+        app._watch_links_behind(state, writer, time.monotonic())  # type: ignore[arg-type]
+        assert not any("caught up" in n for n in state.not_done)
+        assert state.not_done[-2].startswith("#brand: closed for this run only")
+        assert state.not_done[-1] == _NOTHING_HELD
+        assert state.links_behind == {} and state.links_lost == set()
+    finally:
+        app._close_channel_log(state)
+        app._close_board_log(state)
+
+
+_NOTHING_HELD = (
+    "#brand: nothing is held for its log any more; every fact for it is written except what"
+    " was said not to be"
+)
+
+
+def test_a_link_still_holding_facts_after_one_is_given_up_on_stays_watched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The writer goes on past a held fact no try can land and keeps holding the
+    ones behind it. The link stays watched while any is held, and when they
+    land the operator is told nothing more is held -- not that every fact is
+    written. Driven through the real ``ChannelWriter`` and the frame's apply.
+    """
+    from pptmstr import app
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels import log as channel_log
+
+    monkeypatch.setattr(channel_log, "RETRY_SECONDS", 0.0)
+
+    class Flaky(_FailingCloses):
+        mode = "full"
+
+        def append(self, link: Any, fact: Any) -> Any:
+            if not isinstance(fact, channel_facts.LinkClosed):
+                return self.inner.append(link, fact)
+            if self.mode == "lose_next":
+                self.mode = "full"
+                return channel_log.NotAppended("over the size a record may be", retry=False)
+            if self.mode == "full":
+                return channel_log.NotAppended("no space left on device")
+            return channel_log.Appended()
+
+    log = Flaky()
+    state = _linking_state(log)
+    try:
+        assert _submit(state)[0]
+        app.apply_intents(state)
+        _settle_channel_writer(state)
+        (held,) = state.store.snapshot().channels.values()
+        link = channel_facts.LinkKey("brand", held.id)
+        writer = state.channel_writer
+        for at in (1.0, 2.0):
+            writer.submit(link, channel_facts.LinkClosed(at=at, channel_id=held.id))
+        _settle_channel_writer(state)
+        assert state.not_done == [_behind("brand", "no space left on device")]
+        assert writer.behind(link).waiting == 2
+
+        log.mode = "lose_next"
+        deadline = time.monotonic() + 5.0
+        while writer.behind(link).waiting != 1:
+            assert time.monotonic() < deadline, "the held fact was never given up on"
+            _settle_channel_writer(state)
+        _settle_channel_writer(state)
+        assert link in state.links_behind and link in state.links_lost
+        assert len(state.not_done) == 2
+        assert state.not_done[1].startswith("#brand: closed for this run only")
+
+        log.mode = "ok"
+        while writer.behind(link) is not None:
+            assert time.monotonic() < deadline, "the held fact never landed"
+            _settle_channel_writer(state)
+        _settle_channel_writer(state)
+        assert state.not_done[2:] == [_NOTHING_HELD]
+        assert state.links_behind == {} and state.links_lost == set()
+    finally:
+        app._close_channel_log(state)
+        app._close_board_log(state)
+
+
+def test_a_close_the_writer_cannot_append_is_said_as_its_link_falling_behind() -> None:
+    """
+    The close was good when it was asked and its append failed on the
+    writer's thread. ``close_channel`` cannot know that when it returns; the
+    frame that drains the writer's report says the link fell behind.
     """
     from pptmstr import app
 
@@ -10182,15 +11535,12 @@ def test_a_close_the_writer_fails_later_is_put_in_front_of_the_operator() -> Non
         assert state.not_done == []
         held = next(iter(state.store.snapshot().channels.values()))
 
-        assert app.close_channel(state, held.id) is None
+        assert app.close_channel(state, held.id) is None  # type: ignore[func-returns-value]
         assert state.not_done == []
         app.apply_intents(state)
         _settle_channel_writer(state)
 
-        assert len(state.not_done) == 1
-        said = state.not_done[0]
-        assert said.startswith("#brand: closed for this run only")
-        assert "no space left on device" in said
+        assert state.not_done == [_behind("brand", "no space left on device")]
         assert not state.store.snapshot().channels[held.id].live
     finally:
         app._close_channel_log(state)
@@ -10243,12 +11593,20 @@ UNLISTED_EIO = (
 )
 
 
-def _unmarked(when: str) -> str:
+def _left_live(when: str) -> str:
     return (
         f"an earlier link under #brand (made {when}, not the one just linked) could not be"
-        " closed: no space left on device; nor could it be marked as stopped, so until #brand"
-        " is linked again, it may read live at the next start, and if the link just made"
-        " reads live then too, the next start withholds every live link under #brand"
+        " closed: no space left on device; until #brand is linked again, it may read live at"
+        " the next start, and if the link just made reads live then too, the next start"
+        " withholds every live link under #brand"
+    )
+
+
+def _behind(link: str, reason: str, waiting: int | None = None) -> str:
+    held = "" if waiting is None else f"{waiting} fact(s) "
+    return (
+        f"#{link}: its log is behind -- {held}not yet written ({reason}); pptmstr keeps"
+        " trying, and until they land a restart reads the link as its log stands"
     )
 
 
@@ -10266,10 +11624,10 @@ def test_a_close_not_written_is_worded_by_whose_close_it_was() -> None:
       linked and that the earlier links could not be listed -- not that any
       exist, not that the new link is still linked, and not that its close
       failed;
-    - a sweep close of an earlier link names it by when it was made and as not
-      the one just linked, and says it may read live at the next start when
-      its stop marker did not land either, and not when it did. One that
-      landed is not put in front of the operator.
+    - a sweep close of an earlier link given up on names it by when it was
+      made and as not the one just linked, and says it may read live at the
+      next start; one held to be tried again says that link's log is behind.
+      One that landed is not put in front of the operator.
     """
     from pptmstr import app
     from pptmstr.channels import facts as channel_facts
@@ -10294,28 +11652,19 @@ def test_a_close_not_written_is_worded_by_whose_close_it_was() -> None:
                 made,
                 (
                     channel_log.SweptClose(
-                        channel_facts.LinkKey("brand", "e1"),
-                        1_700_000_000.0,
-                        full,
-                        channel_log.NotAppended("disk full"),
+                        channel_facts.LinkKey("brand", "e1"), 1_700_000_000.0, full
                     ),
                     channel_log.SweptClose(
                         channel_facts.LinkKey("brand", "e2"),
                         1_700_000_000.0,
-                        full,
-                        channel_log.Appended(),
+                        channel_log.Deferred("no space left on device"),
                     ),
                     channel_log.SweptClose(
                         channel_facts.LinkKey("brand", "e4"),
                         1_700_000_000.0,
                         channel_log.Appended(),
                     ),
-                    channel_log.SweptClose(
-                        channel_facts.LinkKey("brand", "e3"),
-                        None,
-                        full,
-                        channel_log.NotAppended("disk full"),
-                    ),
+                    channel_log.SweptClose(channel_facts.LinkKey("brand", "e3"), None, full),
                 ),
             ),
         )
@@ -10325,14 +11674,11 @@ def test_a_close_not_written_is_worded_by_whose_close_it_was() -> None:
         app._close_channel_log(state)
         app._close_board_log(state)
 
-    own, unlisted, unmarked, marked, uncreated = notices
+    own, unlisted, given_up, uncreated, behind = notices
     assert own.startswith("#brand: closed for this run only") and "no space left" in own
     assert unlisted == UNLISTED_EIO
-    assert unmarked == _unmarked(when)
-    assert marked == (
-        f"an earlier link under #brand (made {when}, not the one just linked) could not be"
-        " closed: no space left on device"
-    )
+    assert given_up == _left_live(when)
+    assert behind == _behind("brand", "no space left on device")
     assert uncreated.startswith(
         "an earlier link under #brand (its creation unreadable, not the one just linked)"
     )
@@ -10363,9 +11709,7 @@ def test_a_sweep_is_logged_as_the_sweeps_and_never_as_the_new_links_close() -> N
                     channel_log.SweptClose(
                         channel_facts.LinkKey("brand", "e1"), 1.0, channel_log.Appended()
                     ),
-                    channel_log.SweptClose(
-                        channel_facts.LinkKey("brand", "e2"), 1.0, full, channel_log.Appended()
-                    ),
+                    channel_log.SweptClose(channel_facts.LinkKey("brand", "e2"), 1.0, full),
                     channel_log.SweptClose(
                         channel_facts.LinkKey("brand", "e3"), None, channel_log.Appended()
                     ),
@@ -10381,7 +11725,7 @@ def test_a_sweep_is_logged_as_the_sweeps_and_never_as_the_new_links_close() -> N
         "#brand (new): was linked, and closed the earlier links under #brand that could read"
         " live again: #brand (e1), #brand (e3)",
         "#brand (e2): the close owed it when #brand (new) was linked did not reach its log:"
-        " no space left on device; its log says recording stopped",
+        " no space left on device",
         "#brand (new): was linked, and no earlier link under #brand was checked or closed:"
         " the links under #brand could not be listed (EIO)",
     ]
@@ -10471,41 +11815,32 @@ def test_a_link_never_written_and_a_sweep_that_listed_nothing_are_told_alike() -
         app._close_channel_log(state)
         app._close_board_log(state)
 
-    unlisted, unwritten = notices
+    unlisted, behind = notices
     assert unlisted == UNLISTED_EIO.replace("(EIO)", "(OSError: permission denied)")
-    assert unwritten == (
-        "#brand: linked for this run only; the link did not reach its log (read-only file"
-        " system), and the next start does not restore it"
-    )
+    assert behind == _behind("brand", "read-only file system")
     assert not any("may withhold" in n or "is linked for" in n for n in notices)
 
 
-def test_an_earlier_link_the_sweep_cannot_close_is_named_apart_from_the_new_one() -> None:
+def test_an_earlier_link_whose_close_is_held_stays_watched_across_a_relink() -> None:
     """
-    #brand is linked as E, and E's close and its stop marker both fail, so
-    E's log still reads live. #brand is linked again as N; its sweep owes E a
-    close and that fails too. The notice is about E, says so by when E was
-    made, and says it may read live at the next start.
+    #brand is linked as E, and E's close does not land: E's log is behind,
+    and the operator is told so. #brand is linked again as N. N is the live
+    link; E is still watched as behind -- nothing says it caught up while its
+    close is held -- so a failure that never clears is said again at the bound.
     """
     from pptmstr import app
-    from pptmstr.channels import log as channel_log
-    from pptmstr.journal import codec
+    from pptmstr.channels import facts as channel_facts
 
-    class Unmarkable(_FailingCloses):
-        def append(self, link: Any, fact: Any) -> Any:
-            if isinstance(fact, codec.RecordingStopped):
-                return channel_log.NotAppended("read-only file system")
-            return super().append(link, fact)
-
-    state = _linking_state(Unmarkable())
+    state = _linking_state(_FailingCloses())
     try:
         assert _submit(state)[0]
         app.apply_intents(state)
         _settle_channel_writer(state)
         (earlier,) = state.store.snapshot().channels.values()
-        assert app.close_channel(state, earlier.id) is None
+        app.close_channel(state, earlier.id)
         app.apply_intents(state)
         _settle_channel_writer(state)
+        assert state.not_done == [_behind("brand", "no space left on device")]
         state.not_done.clear()
 
         assert _submit(state)[0]
@@ -10513,13 +11848,14 @@ def test_an_earlier_link_the_sweep_cannot_close_is_named_apart_from_the_new_one(
         _settle_channel_writer(state)
         live = [c for c in state.store.snapshot().channels.values() if c.live]
         notices = list(state.not_done)
+        watched = dict(state.links_behind)
     finally:
         app._close_channel_log(state)
         app._close_board_log(state)
 
-    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(earlier.created_at))
     assert [c.name for c in live] == ["brand"] and live[0].id != earlier.id
-    assert notices == [_unmarked(when)]
+    assert not any("caught up" in n for n in notices)
+    assert channel_facts.LinkKey("brand", earlier.id) in watched
 
 
 def test_a_link_whose_earlier_links_cannot_be_listed_does_not_read_as_closed() -> None:
@@ -10603,6 +11939,28 @@ def test_the_rail_is_handed_the_thread_pane_as_what_a_channel_line_opens(
     handed["link_opened"]()
 
     assert state.pending_pane == "DETAIL"
+
+
+def test_the_rail_is_told_links_are_unrecorded_exactly_when_no_channel_writer_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from pptmstr import app
+
+    store = Store()
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    state.frame_snap = store.snapshot()
+    handed: dict[str, Any] = {}
+    monkeypatch.setattr("pptmstr.app.rail.draw", lambda *_a, **kw: handed.update(kw))
+
+    assert state.channel_writer is None
+    app._panels(state)["FLEET"]()
+    assert handed["links_unrecorded"] is True
+
+    state.channel_writer = MagicMock()
+    app._panels(state)["FLEET"]()
+    assert handed["links_unrecorded"] is False
 
 
 def test_focus_docks_the_conversation_alone_in_its_main_space() -> None:
@@ -10722,3 +12080,259 @@ def test_each_layout_declares_its_windows_under_the_titles_the_ini_keys_on(
     panels = {title: (lambda: None) for title in _TITLES}
     windows = getattr(app, layout)(panels).dockable_windows
     assert tuple(window.label for window in windows) == titles
+
+
+# -- tpl-T3: user templates load at startup ---------------------------------------------
+
+_GOOD_TEMPLATE = """description = "A design note."
+lead_prompt = "Lead it."
+
+[[role]]
+name = "writer"
+description = "Writes it."
+prompt = "Write it."
+"""
+
+
+@pytest.fixture
+def no_user_templates() -> Iterator[None]:
+    from pptmstr import templates
+
+    yield
+    templates.use_loaded(())
+
+
+def test_each_template_file_loads_or_is_logged_on_its_own(
+    tmp_path: Path, no_user_templates: None
+) -> None:
+    from pptmstr import app, templates
+
+    (tmp_path / "design.toml").write_text(_GOOD_TEMPLATE)
+    (tmp_path / "broken.toml").write_text("policy = 'autonomous'\n" + _GOOD_TEMPLATE)
+    mark = LOG.snapshot()[1]
+
+    refused = app._load_user_templates(tmp_path)
+
+    assert templates.by_name("design") is not None
+    assert templates.names()[: len(templates.BUILT_IN)] == tuple(t.name for t in templates.BUILT_IN)
+    assert [r.path.name for r in refused] == ["broken.toml"]
+    entries, revision = LOG.snapshot()
+    said = [e.text for e in entries[len(entries) - (revision - mark) :]]
+    assert len([s for s in said if s.startswith("template broken.toml was not loaded: ")]) == 1
+
+
+def test_a_loader_that_raises_leaves_the_built_ins_and_the_start_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_user_templates: None
+) -> None:
+    """The property tpl-T3 may not break: nothing in a template file stops the start."""
+    from pptmstr import app, template_files, templates
+
+    def boom(directory: Path | None = None) -> Any:
+        raise RuntimeError("the loader fell over")
+
+    monkeypatch.setattr(template_files, "load_user_templates", boom)
+
+    (refused,) = app._load_user_templates(tmp_path)
+
+    assert "the loader fell over" in refused.reason
+    assert templates.names() == tuple(t.name for t in templates.BUILT_IN)
+
+
+def test_a_template_flag_naming_a_refused_file_says_that_files_reason(
+    tmp_path: Path, no_user_templates: None
+) -> None:
+    from pptmstr import app
+
+    (tmp_path / "design.toml").write_text(_GOOD_TEMPLATE)
+    (tmp_path / "broken.toml").write_text("policy = 'autonomous'\n" + _GOOD_TEMPLATE)
+    refused = app._load_user_templates(tmp_path)
+
+    assert app._template_refusal("design", refused) is None
+    assert app._template_refusal("solo", refused) is None
+    said = app._template_refusal("broken", refused)
+    assert said is not None and said.startswith("template 'broken' was not loaded from ")
+    assert "unknown key 'policy'" in said
+    unknown = app._template_refusal("nowhere", refused)
+    assert unknown is not None and "the templates are solo, feature, research, design" in unknown
+
+
+def test_main_exits_before_any_window_with_the_refused_files_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pptmstr import app
+    from pptmstr.template_files import TemplateRefused
+
+    refused = (TemplateRefused(tmp_path / "broken.toml", "unknown key 'policy'"),)
+    monkeypatch.setattr(app, "_load_user_templates", lambda directory=None: refused)
+    monkeypatch.setattr(app, "_start", lambda *a, **k: pytest.fail("a window was started"))
+
+    with pytest.raises(SystemExit) as exited:
+        app.main(["--template", "broken"])
+
+    assert exited.value.code == 2
+    assert "template 'broken' was not loaded from" in capsys.readouterr().err
+
+
+def test_a_card_whose_team_this_run_lacks_opens_its_resume_asking_for_one() -> None:
+    from pptmstr import app
+    from pptmstr.intents import SessionRecalled
+    from pptmstr.model import Recalled
+    from pptmstr.ui import resume_form
+
+    store = Store()
+    store.apply_all(
+        [SessionRecalled("s-old", "a task", "m", Recalled(), cwd="/tmp", template="gone-team")],
+        now=1.0,
+    )
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    state.frame_snap = store.snapshot()
+
+    app._open_resume(state, state.frame_snap.nodes[("s-old", None)])
+
+    form = state.resume.form
+    assert form is not None and not form.team_known
+    assert form.facts.template == resume_form.UnknownTeam(recorded="gone-team")
+
+
+@pytest.mark.parametrize("origin", ["launch", "relaunch", "fork"])
+def test_a_launch_from_a_surface_with_a_team_this_run_lacks_is_refused_with_why(
+    origin: str,
+) -> None:
+    from pptmstr import app
+
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    state.pool = object()  # type: ignore[assignment]
+
+    app._launch(state, _spec(template="gone-team"), origin=origin)
+
+    (entry,) = state.launches
+    reason = app._why_not_started(entry.future)
+    assert reason is not None and "ran as 'gone-team', which this run does not have" in reason
+
+
+# -- a charter edit: each running member lead told, and a restart restores it -----------
+
+
+def _charter_linked(z_state: Any = None, starting: str | None = None) -> Any:
+    """
+    Two leads linked as #brand, each running but ``starting``, which is still
+    starting; ``z``'s root then in ``z_state``, when given.
+    """
+    from pptmstr.intents import AgentFinished, AgentSpawned, ChannelLinked, StateChanged
+    from pptmstr.model import AgentState, Snapshot
+    from pptmstr.store import _apply
+
+    snap = Snapshot.empty()
+    for sid in ("s", "z"):
+        snap, _ = _apply(snap, AgentSpawned((sid, None), None, "lead", "m", 0.0), 0.0)
+        if sid != starting:
+            snap, _ = _apply(snap, StateChanged((sid, None), AgentState.AWAITING_INPUT), 0.5)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({"s", "z"}), "first", 1.0), 1.0)
+    if z_state is not None:
+        snap, _ = _apply(snap, AgentFinished(("z", None), z_state, 2.0), 2.0)
+    return snap
+
+
+def _told_of(monkeypatch: pytest.MonkeyPatch, before: Any, intent: Any) -> list[tuple[Any, str]]:
+    """Who ``app._tell_charter`` hands a message to for ``intent``, and what."""
+    from pptmstr import app
+    from pptmstr.store import _apply
+
+    after, _ = _apply(before, intent, 3.0)
+    handed: list[Any] = []
+    monkeypatch.setattr(app, "_wake", lambda pool, *, root, text: (root, text))
+    state = types.SimpleNamespace(pool=object(), bridge=types.SimpleNamespace(submit=handed.append))
+    app._tell_charter(state, before, intent, after)  # type: ignore[arg-type]
+    return handed
+
+
+def test_a_charter_edit_tells_each_running_member_lead_the_operators_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr import waketext
+    from pptmstr.intents import LinkCharterEdited
+
+    handed = _told_of(
+        monkeypatch, _charter_linked(), LinkCharterEdited("k1", "posts\nvia hub", 3.0)
+    )
+
+    assert [root for root, _ in handed] == [("s", None), ("z", None)]
+    text = handed[0][1]
+    assert text.startswith(f"{waketext.WAKE_HEADING}\n- The operator edited the charter of #brand.")
+    assert "as the operator typed it" in text
+    assert "\n    > posts\n    > via hub\n" in text
+    assert handed[0][1] == handed[1][1]
+
+
+def test_a_charter_edit_tells_no_lead_that_is_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pptmstr.intents import LinkCharterEdited
+    from pptmstr.model import AgentState
+
+    for ended in (AgentState.DONE, AgentState.CANCELLED):
+        handed = _told_of(
+            monkeypatch, _charter_linked(ended), LinkCharterEdited("k1", "second", 3.0)
+        )
+        assert [root for root, _ in handed] == [("s", None)]
+    # A lead still starting is not sent it: its client may not be connected.
+    starting = _charter_linked(starting="z")
+    assert starting.nodes[("z", None)].state is AgentState.SPAWNING
+    handed = _told_of(monkeypatch, starting, LinkCharterEdited("k1", "second", 3.0))
+    assert [root for root, _ in handed] == [("s", None)]
+
+
+def test_an_edit_the_store_refused_tells_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pptmstr.intents import LinkCharterEdited
+
+    snap = _charter_linked()
+    for refused in (
+        LinkCharterEdited("k1", "first", 3.0),
+        LinkCharterEdited("k1", "mine", 3.0, node_id=("s", None)),
+    ):
+        assert _told_of(monkeypatch, snap, refused) == []
+
+
+def test_a_charter_cleared_is_said_as_none() -> None:
+    from pptmstr import app
+
+    said = app.charter_notice("brand", "  ")
+    assert "#brand. It has no charter now." in said and "> " not in said
+
+
+def test_startup_restores_each_links_latest_charter_and_its_pause() -> None:
+    """
+    The real start path (``app._start``) reads a link's charter edits and its
+    pause from disk and hands both to the store on ``ChannelsRestored``, before
+    any session can start: the calls to ``_read_charters`` and ``_read_pauses``,
+    and not only the helpers.
+    """
+    from pptmstr import app
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels import log as channel_log
+    from pptmstr.channels.records import THE_OPERATOR, Pause
+    from pptmstr.intents import ChannelsRestored
+    from pptmstr.settings import Loaded
+
+    log = channel_log.FileChannels(channel_log.root())
+    key = channel_facts.LinkKey("brand", "k1")
+    made = channel_facts.LinkCreated(at=1.0, channel_id="k1", members=("s", "z"), charter="first")
+    edit = channel_facts.CharterEdited(at=2.0, channel_id="k1", charter="second")
+    pause = Pause(
+        paused="z",
+        trigger="the PR merges",
+        owner=THE_OPERATOR,
+        check_in=4_000_000_000.0,
+        left_behind="",
+        set_by=THE_OPERATOR,
+        set_at=3.0,
+    )
+    for fact in (made, edit, channel_facts.pause_set("k1", pause)):
+        assert log.append(key, fact) == channel_log.Appended()
+
+    state = app._start(_args(), Loaded(Settings()), list_sessions=tuple)  # type: ignore[arg-type]
+    try:
+        (restored,) = [i for i in state.bridge.drain() if isinstance(i, ChannelsRestored)]
+    finally:
+        app._close_board_log(state)
+    (link,) = restored.channels
+    assert (link.id, link.charter, link.charter_edits) == ("k1", "second", (2.0,))
+    assert [(cid, p.trigger) for cid, p in restored.pauses] == [("k1", "the PR merges")]

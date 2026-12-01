@@ -1,6 +1,11 @@
 # The board's read side and the gate become packages, and the store imports only the gate's pure half
 
-**Dated:** 2026-11-07 · **Status:** design only. Nothing is built. This is B5 of
+**Dated:** 2026-11-07 · **Status:** built, all four steps of "Order": `board/` (`5ee8517`), `addresses.py`
+(`8b03cde`), the gate's leaves (`5a547fb`), and the rest of `gate/` with `approval.py` deleted
+(`e2cbf78`). Not built are the two follow-ups §2 names as outside the move: one table of the
+records roots (still spelled in `gate/reach.py` and `gate/sandbox.py`), and
+`WITHDRAW_PEER_TOOL` importing `gate.tools` rather than spelling the name again (now in
+`channels/records.py`). This is B5 of
 [the refactor plan](2026-11-06-modules-are-named-for-what-they-require.md), round 3 (board task
 `r3-b5`). It also finishes A1. · **Asked by:** the operator, through the round-3 build rounds
 (premises `001-build-rounds.md`). · **Evidence:** all at **66af79e**, run 2026-11-07 with

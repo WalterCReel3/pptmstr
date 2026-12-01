@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import os
+import shutil
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,13 +22,14 @@ import pytest
 from imgui_bundle import imgui as real_imgui
 
 from pptmstr import brief as brief_mod
-from pptmstr import cli_version, templates
+from pptmstr import cli_version, grant, grantfile, grantpresets, templates
 from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy
 from pptmstr.model_catalog import DEFAULT_MODEL
 from pptmstr.sessionfile import UnknownPolicy
 from pptmstr.ui import gate_menu, launcher, resume_form, widgets
 from pptmstr.ui.resume_form import Hold, Launch, ResumeForm, ResumeForms, UnknownTeam, press
+from tests.conftest import draw_through
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 OTHER = "99999999-8888-7777-6666-555555555555"
@@ -650,7 +652,7 @@ def test_the_form_does_what_the_gate_menu_says_continue_as_does(work: Path, own:
     The menu's row says the form opens under the rung and that nothing starts until
     it is sent from. Opening is all ``open_for`` does: no launch, no close.
     """
-    rows = gate_menu.rows(Policy.STRICT, False, True, adds=widgets.gate_adds)
+    rows = gate_menu.rows(Policy.STRICT, False, False, adds=widgets.gate_adds)
     row = next(r for r in rows if r.kind is gate_menu.Kind.CONTINUE_AS)
     assert "Opens the resume form" in row.consequence
     forms = ResumeForms()
@@ -708,7 +710,7 @@ class _Frames:
                 placed[label] = (low.y, high.y)
                 return bool(pressed)
 
-        self._monkeypatch.setattr(resume_form, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -1073,3 +1075,428 @@ def test_a_fact_is_one_line_of_text_whether_or_not_it_ends_in_a_mark(
         return {"taller": row - plain}
 
     assert _buttons._lines(draw) == {"taller": 0.0}
+
+
+# -- reasoning effort -----------------------------------------------------------------
+
+
+def test_the_form_opens_at_the_sessions_effort_and_the_resume_sends_it(
+    work: Path, own: str
+) -> None:
+    form = _shown(_open(ResumeForms(), work, effort="high"), own)
+    assert form.effort == "high" and form.facts.effort == "high"
+    assert form.cache_note is None
+
+    outcome = press(form, _answered(), checkout=own)
+    assert isinstance(outcome, Launch) and outcome.spec.effort == "high"
+
+
+def test_a_session_that_recorded_no_effort_opens_at_the_default(work: Path) -> None:
+    form = _open(ResumeForms(), work)
+    assert form.effort is None and form.cache_note is None
+
+
+def test_a_different_effort_says_the_first_turn_may_miss_the_cache(work: Path, own: str) -> None:
+    form = _shown(_open(ResumeForms(), work, effort="medium"), own)
+    form.effort = "max"
+    assert form.cache_note == widgets.Notice(resume_form.EFFORT_CACHE_NOTE)
+    form.effort = None
+    assert form.cache_note is not None
+
+    outcome = press(form, _answered(), checkout=own)
+    assert isinstance(outcome, Launch) and outcome.spec.effort is None
+
+
+def test_a_chosen_effort_survives_a_reopen_and_comes_back_with_a_failed_draft(
+    work: Path, own: str
+) -> None:
+    forms = ResumeForms()
+    form = _shown(_open(forms, work, effort="low"), own)
+    form.effort = "xhigh"
+    form = _shown(_open(forms, work, effort="low"), own)
+    assert form.effort == "xhigh"
+
+    outcome = press(form, _answered(), checkout=own)
+    assert isinstance(outcome, Launch) and outcome.draft.effort == "xhigh"
+    form.launched()
+    form.effort = None
+    forms.report_failure(SESSION, outcome.draft, "the CLI refused")
+    assert form.effort == "xhigh"
+
+
+def test_a_team_this_run_does_not_have_is_named_and_offered_as_a_choice(
+    work: Path, own: str
+) -> None:
+    """R10: the reason says the recorded name; the resume runs as what the combo shows."""
+    form = _shown(_open(ResumeForms(), work, template=UnknownTeam(recorded="gone-team")), own)
+    assert not form.team_known
+    assert form.unknown_team == UnknownTeam(recorded="gone-team")
+    assert (
+        form.unknown_team.reason == "this session ran as 'gone-team', which this run does not have"
+    )
+    form.template_index = 1
+    outcome = press(form, launcher.VersionGate(), checkout=own)
+    assert isinstance(outcome, Launch) and outcome.spec.template == templates.names()[1]
+
+
+# -- the grants kept from the launch (O1: "They need a re-review") ---------------------
+
+ECHO = "/usr/bin/echo hello {name}"
+PRINTF = "/usr/bin/printf %s {word}"
+
+
+def _kept(*entries: str | grantfile.PresetEntry) -> None:
+    """The grants ``SESSION`` was launched with, as ``app._launch`` keeps them."""
+    assert isinstance(grantfile.write(SESSION, entries), grantfile.Written)
+
+
+def _contained(work: Path, own: str) -> ResumeForm:
+    """The form for ``SESSION``, at the contained rung, after one frame."""
+    form = _shown(_open(ResumeForms(), work, as_policy=Policy.AUTONOMOUS), own)
+    assert form.shown is not None
+    return form
+
+
+def _confirm_what_is_shown(form: ResumeForm) -> resume_form.Review:
+    assert form.shown is not None
+    shown = form.shown_grants(form.shown)
+    assert shown is not None
+    form.confirm_grants(shown)
+    return shown
+
+
+def _grants_of(outcome: Launch | Hold) -> tuple[object, ...]:
+    assert isinstance(outcome, Launch), outcome
+    return outcome.spec.grants
+
+
+def test_kept_grants_are_shown_resolved_and_none_is_armed_until_confirmed(
+    work: Path, own: str
+) -> None:
+    _kept(ECHO, PRINTF)
+    form = _contained(work, own)
+    assert form.shown is not None
+    shown = form.shown_grants(form.shown)
+    assert shown is not None
+    assert [each.line for each in shown] == [ECHO, PRINTF]
+    assert [each.read.program for each in shown] == [  # type: ignore[union-attr]
+        os.path.realpath("/usr/bin/echo"),
+        os.path.realpath("/usr/bin/printf"),
+    ]
+    # In New Task's words: the program that runs, the vector, each hole's pattern.
+    lines = [n.line for n in resume_form.kept_grant_notices(1, shown[0])]
+    assert lines[0] == f"1. runs {shown[0].read.program}"  # type: ignore[union-attr]
+    assert any("{name}: one argument matching" in line for line in lines)
+
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+
+def test_a_confirmed_review_arms_exactly_what_was_shown(work: Path, own: str) -> None:
+    _kept(ECHO, PRINTF)
+    form = _contained(work, own)
+    shown = _confirm_what_is_shown(form)
+    assert _grants_of(press(form, _answered(), checkout=own)) == tuple(each.read for each in shown)
+
+
+def test_a_dropped_grant_is_not_armed_and_dropping_takes_the_confirmation_back(
+    work: Path, own: str
+) -> None:
+    _kept(ECHO, PRINTF)
+    form = _contained(work, own)
+    shown = _confirm_what_is_shown(form)
+    form.drop(0, True)
+    assert not form.grants_confirmed
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+    form = _contained(work, own)
+    form.drop(0, True)
+    _confirm_what_is_shown(form)
+    assert _grants_of(press(form, _answered(), checkout=own)) == (shown[1].read,)
+
+
+def test_a_grant_refused_now_is_shown_refused_and_the_others_stay_armable(
+    work: Path, own: str
+) -> None:
+    """
+    Re-refused per R2 at resume: a program inside the session's directory -- as
+    it may have become since launch -- cannot be armed, and says why.
+    """
+    inside = work / "tool"
+    inside.write_text("#!/bin/sh\n")
+    inside.chmod(0o755)
+    _kept(f"{inside} run {{x}}", ECHO)
+    form = _contained(work, own)
+    shown = _confirm_what_is_shown(form)
+    assert isinstance(shown[0].read, launcher.grant.Refused)
+    said = [n.line for n in resume_form.kept_grant_notices(1, shown[0])]
+    assert said[1].startswith("    refused now, and not armable:")
+    assert "which the session can write" in said[1]
+    assert _grants_of(press(form, _answered(), checkout=own)) == (shown[1].read,)
+
+
+def test_every_kept_grant_refused_says_so_and_offers_no_confirmation(work: Path, own: str) -> None:
+    _kept("relative/tool {x}")
+    form = _contained(work, own)
+    assert form.shown is not None
+    shown = form.shown_grants(form.shown)
+    said = resume_form.kept_notice(form.kept, shown)
+    assert said is not None and said.line == resume_form.GRANTS_NONE_ARMABLE
+
+
+def test_a_confirmation_belongs_to_one_window(work: Path, own: str) -> None:
+    """
+    Neither a reopen nor the next resume inherits it: each is confirmed in the
+    window it starts from.
+    """
+    _kept(ECHO)
+    forms = ResumeForms()
+    form = _shown(_open(forms, work, as_policy=Policy.AUTONOMOUS), own)
+    _confirm_what_is_shown(form)
+    form = _shown(_open(forms, work, as_policy=Policy.AUTONOMOUS), own)
+    assert not form.grants_confirmed
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+    _confirm_what_is_shown(form)
+    outcome = press(form, _answered(), checkout=own)
+    assert len(_grants_of(outcome)) == 1
+    assert isinstance(outcome, Launch)
+    form.launched()
+    assert not form.grants_confirmed
+    # A failed resume comes back to the form unconfirmed.
+    forms.report_failure(SESSION, outcome.draft, "the pool is shut")
+    form.message = "again"
+    _shown(form, own)
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+
+def test_a_resume_that_is_not_contained_is_offered_no_grants(work: Path, own: str) -> None:
+    _kept(ECHO)
+    form = _contained(work, own)
+    _confirm_what_is_shown(form)
+    form.policy = Policy.PERMISSIVE
+    assert form.shown is not None
+    assert form.shown_grants(form.shown) is None
+    assert not form.grants_confirmed
+    said = resume_form.kept_notice(form.kept, None)
+    assert said is not None and resume_form.GRANTS_NOT_CONTAINED in said.line
+    outcome = press(form, launcher.VersionGate(), checkout=own)
+    assert isinstance(outcome, Launch) and outcome.spec.containment is None
+    assert outcome.spec.grants == ()
+
+
+def test_a_review_that_resolves_differently_at_the_press_holds_and_is_drawn_unconfirmed(
+    work: Path, own: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The confirmation is of what was on screen. A program that moved between the
+    frame and the press is not armed under a confirmation of where it was.
+    """
+    _kept(ECHO)
+    form = _contained(work, own)
+    _confirm_what_is_shown(form)
+    real = resume_form.review_now
+
+    def moved(lines: tuple[str, ...], writable: object) -> resume_form.Review:
+        found = real(lines, writable)  # type: ignore[arg-type]
+        return tuple(
+            dataclasses.replace(
+                each, read=dataclasses.replace(each.read, program="/opt/elsewhere/echo")
+            )
+            for each in found
+        )
+
+    monkeypatch.setattr(resume_form, "review_now", moved)
+    outcome = press(form, _answered(), checkout=own)
+    assert outcome == Hold(resume_form.HOLD_GRANTS_MOVED)
+    assert not form.grants_confirmed
+    assert form.shown is not None
+    drawn = form.shown_grants(form.shown)
+    assert drawn is not None
+    assert drawn[0].read.program == "/opt/elsewhere/echo"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "data", [b"not json", b'{"format": 99, "grants": ["/usr/bin/echo hello {name}"]}']
+)
+def test_an_unreadable_or_newer_grants_file_arms_nothing_and_says_so(
+    work: Path, own: str, data: bytes
+) -> None:
+    from pptmstr import grantfile
+
+    where = grantfile.path(SESSION)
+    assert where is not None
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_bytes(data)
+    form = _contained(work, own)
+    assert isinstance(form.kept, grantfile.Unreadable)
+    assert form.shown is not None
+    assert form.shown_grants(form.shown) is None
+    said = resume_form.kept_notice(form.kept, None)
+    assert said is not None and said.line.startswith("no kept grant is armed")
+    form.confirm_grants(())
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+
+@pytest.mark.parametrize("key", [preset.key for preset in grantpresets.PRESETS])
+def test_a_preset_picked_at_launch_is_offered_at_resume_and_arms_as_launched(
+    work: Path, own: str, key: str
+) -> None:
+    """
+    Kept as ``app._launch`` keeps it (``grantfile.entry_of``): the resume
+    offers it, arms nothing unconfirmed, and arms the grant the launch armed
+    once confirmed. The dependency check is the one kept by key.
+    """
+    launched, _ = launcher.read_launch_grants_now(
+        "", frozenset({key}), "acme/api", launcher.launch_writable(str(work))
+    )
+    if isinstance(launched, grant.Refused):
+        pytest.skip(f"preset {key!r} cannot be granted on this machine: {launched.reason}")
+    (armed,) = launched
+    entry = grantfile.entry_of(armed.template)
+    assert isinstance(entry, grantfile.PresetEntry) == (key == grantpresets.INTERPRETER_KEY)
+    _kept(entry)
+
+    form = _contained(work, own)
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+    shown = _confirm_what_is_shown(form)
+    assert [each.read for each in shown] == [armed]
+    assert _grants_of(press(form, _answered(), checkout=own)) == (armed,)
+
+
+def _kept_interpreter() -> grantfile.PresetEntry:
+    found = grantpresets.system_interpreter(
+        which=lambda name, path: shutil.which(name, path=path),
+        realpath=os.path.realpath,
+        exists=os.path.exists,
+    )
+    if isinstance(found, grant.Refused):
+        pytest.skip(f"no system interpreter here: {found.reason}")
+    return grantfile.PresetEntry(grantpresets.INTERPRETER_KEY, found)
+
+
+def test_the_kept_dependency_check_is_shown_as_the_built_in_preset(work: Path, own: str) -> None:
+    _kept(_kept_interpreter())
+    form = _contained(work, own)
+    assert form.shown is not None
+    shown = form.shown_grants(form.shown)
+    assert shown is not None
+    (only,) = shown
+    assert isinstance(only.read, grant.Grant) and grantpresets.is_builtin(only.read.template)
+    said = resume_form.kept_grant_notices(1, only)
+    assert any(
+        n.line == f"    {launcher.BUILTIN_LINE}" and n.tone == resume_form.Tone.WARN for n in said
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        (
+            grantfile.PresetEntry("later-preset", "/usr/bin/python3"),
+            "this build keeps no built-in preset 'later-preset' by key",
+        ),
+        (
+            grantfile.PresetEntry("gh-pr-view", "/usr/bin/gh"),
+            "this build keeps no built-in preset 'gh-pr-view' by key",
+        ),
+        (
+            grantfile.PresetEntry(grantpresets.INTERPRETER_KEY, "/opt/elsewhere/python3"),
+            "the system interpreter is now",
+        ),
+    ],
+)
+def test_a_preset_entry_this_build_cannot_rebuild_arms_nothing_and_says_so(
+    work: Path, own: str, entry: grantfile.PresetEntry, reason: str
+) -> None:
+    """
+    Refused alone: an unknown key, a key that is kept by line, or an interpreter
+    that is no longer the one a launch would pick. The line beside it stays
+    armable.
+    """
+    if entry.key == grantpresets.INTERPRETER_KEY:
+        _kept_interpreter()
+    _kept(entry, ECHO)
+    form = _contained(work, own)
+    shown = _confirm_what_is_shown(form)
+    assert isinstance(shown[0].read, grant.Refused)
+    assert shown[0].read.reason.startswith(reason)
+    said = [n.line for n in resume_form.kept_grant_notices(1, shown[0])]
+    assert said[0] == f"1. {grantfile.shown(entry)}"
+    assert said[1].startswith(f"    refused now, and not armable: {reason}")
+    assert _grants_of(press(form, _answered(), checkout=own)) == (shown[1].read,)
+
+    _kept_alone = grantfile.path(SESSION)
+    assert _kept_alone is not None
+    _kept_alone.unlink()
+    _kept(entry)
+    form = _contained(work, own)
+    assert form.shown is not None
+    said_whole = resume_form.kept_notice(form.kept, form.shown_grants(form.shown))
+    assert said_whole is not None and said_whole.line == resume_form.GRANTS_NONE_ARMABLE
+    _confirm_what_is_shown(form)
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+
+
+def test_the_dependency_checks_display_line_kept_as_a_line_is_refused(work: Path, own: str) -> None:
+    """
+    The leading-option exemption comes from pptmstr's source by key, never from
+    a line in the file that reads like the preset.
+    """
+    entry = _kept_interpreter()
+    built = grantpresets.template(
+        grantpresets.BY_KEY[entry.key], repo="", interpreter=entry.program
+    )
+    assert isinstance(built, grant.Template)
+    _kept(built.line)
+    form = _contained(work, own)
+    assert form.shown is not None
+    shown = form.shown_grants(form.shown)
+    assert shown is not None and isinstance(shown[0].read, grant.Refused)
+
+
+def test_a_session_with_no_kept_grants_shows_no_section(work: Path, own: str) -> None:
+    form = _contained(work, own)
+    assert form.shown is not None
+    assert form.shown_grants(form.shown) is None
+    assert resume_form.kept_notice(form.kept, None) is None
+
+
+def test_in_dear_imgui_the_confirmation_box_is_what_arms_the_kept_grants(
+    monkeypatch: pytest.MonkeyPatch, work: Path, own: str
+) -> None:
+    """
+    Through the drawn form: the section is drawn under the gate, a press before
+    the box is ticked arms nothing, and a tick then a press arms what is drawn.
+    """
+    _kept(ECHO)
+    forms = ResumeForms()
+    _open(forms, work, as_policy=Policy.AUTONOMOUS)
+    ticks: dict[str, bool] = {}
+    with _Frames(monkeypatch, forms, own) as frames:
+        real_checkbox = real_imgui.checkbox
+
+        def checkbox(label: str, value: bool) -> tuple[bool, bool]:
+            if label in ticks:
+                return True, ticks.pop(label)
+            return real_checkbox(label, value)  # type: ignore[no-any-return]
+
+        # On the stand-in ``_Frames`` puts in front of imgui, which hands every
+        # other name through: the box is ticked as a click on it would tick it.
+        monkeypatch.setattr(
+            type(resume_form.imgui), "checkbox", staticmethod(checkbox), raising=False
+        )
+        forms.version_gate = _answered()
+        frames.frame(3)
+        frames.click("resume")
+        assert len(frames.launched) == 1 and frames.launched[0].spec.grants == ()
+
+        _open(forms, work, as_policy=Policy.AUTONOMOUS)
+        forms.version_gate = _answered()
+        frames.frame(3)
+        ticks[resume_form.GRANTS_CONFIRM] = True
+        frames.frame(3)
+        assert forms.forms[SESSION].grants_confirmed
+        frames.click("resume")
+        assert len(frames.launched) == 2
+        (armed,) = frames.launched[1].spec.grants
+        assert armed.program == os.path.realpath("/usr/bin/echo")

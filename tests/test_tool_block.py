@@ -1522,8 +1522,10 @@ def test_the_turn_a_reply_waited_for_runs_its_own_calls_and_not_the_last_ones(
     transcript = Transcript()
     transcript.append(SegmentKind.SYSTEM, "\n> build it\n")
     transcript.append_tool_call("slow", "Bash", {"command": "make"})
-    transcript.append(SegmentKind.SYSTEM, "\n> and then the docs\n")
+    held = transcript.append(SegmentKind.SYSTEM, "\n> and then the docs\n")
+    transcript.hold_prompt(held)
     transcript.end_turn()
+    transcript.hand_prompt(held)
     transcript.append_tool_call("docs", "Bash", {"command": "make docs"})
     frames(imgui, session(transcript, AgentState.RUNNING_TOOL), TranscriptState(), 1)
     states = {b.head[0][0][2]: b.state for b, _, _ in drawn_blocks}

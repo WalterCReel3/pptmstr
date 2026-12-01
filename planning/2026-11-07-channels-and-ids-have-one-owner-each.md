@@ -1,9 +1,15 @@
 # Inter-lead channels have one owning package, and every minted id has one owner
 
-**Dated:** 2026-11-07 · **Status:** design only (B6 of
+**Dated:** 2026-11-07 · **Status:** built except step 5 and the rest of step 6; written as
+the design for B6 of
 [2026-11-06-modules-are-named-for-what-they-require.md](2026-11-06-modules-are-named-for-what-they-require.md),
-Round 3). Nothing is built. One choice is left to the lead: the layout B9 proposes for the store's
-peer helpers contradicts this one (see "Against B9 and B7"). · **Asked by:** the lead, as board
+Round 3. Built: step 1 and step 8, `ids.py` holding every mint
+(`ea6c821`); steps 2 and 3, `channels/log.py` and `channels/records.py` (`513f947`); step 7,
+`channels/facts.py` (`daa199a`); step 6 in part, the bus's `peertext` group as `channels/text.py`
+(`ae8b1d0`), with `effects.peer_text` / `peer_forms` and `waketext.peer_wake_line` left where they
+were. The B9 conflict was settled B9's way: step 4's reducer helpers are `store/peers.py` and
+`store/waking.py` (`870423b`), not `channels/reducer.py`. Not built: step 5, `channels/projections.py`;
+the channel projections are still `Snapshot` methods, as `channels/__init__.py` says · **Asked by:** the lead, as board
 task r3-b6, under the build-rounds premise (001-build-rounds.md). · **Evidence:** HEAD **66af79e**,
 exported with `git archive` into `$TMPDIR/b6/head`, because r3-a4 is editing `store.py` in the
 worktree. Every `file:line` below is at that commit. Four AST scans were run over the export

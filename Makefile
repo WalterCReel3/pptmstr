@@ -171,7 +171,7 @@ ifeq ($(HEADLESS),1)
 	  exit 1; }
 endif
 
-bootstrap:         ## probe, create .venv, install (from the release lock when there is one), smoke test
+bootstrap:         ## probe, create .venv, install (from the release lock when there is one), try merman, smoke test
 	./bootstrap.sh
 
 # The release lock, requirements-dev.lock and requirements.lock (scripts/lock.py

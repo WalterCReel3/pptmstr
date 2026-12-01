@@ -15,15 +15,16 @@ import pathlib
 import random
 import re
 import typing
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from types import MappingProxyType
 from typing import Any
 
 import pytest
 
-from pptmstr import boardlog
+from pptmstr import boardlog, drawable
 from pptmstr.board.rows import board_concerns, board_tasks
 from pptmstr.boardlog import Clock, RestoredConcern, RestoredTask
+from pptmstr.channels.records import Channel
 from pptmstr.command import (
     MAX_COMMAND_CHARS,
     MAX_EXPECTS_CHARS,
@@ -64,6 +65,7 @@ from pptmstr.effects import (
 )
 from pptmstr.gate.policy import Policy
 from pptmstr.intents import (
+    MAX_PAUSE_TEXT_CHARS,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -84,16 +86,26 @@ from pptmstr.intents import (
     CommandWithdrawn,
     CompactionObserved,
     ConcernPosted,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
     DecisionsRead,
     DecisionWakeSent,
     DecisionWithdrawn,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     Intent,
+    LinkCharterEdited,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
     PeerSent,
     SessionDetached,
     SessionRecalled,
@@ -121,6 +133,7 @@ from pptmstr.model import (
     MAX_COMMAND_REFUSAL_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_OPEN_SUBAGENT_DECISIONS,
+    NOT_REPORTED,
     AgentState,
     Answered,
     ApprovalNeeded,
@@ -129,6 +142,10 @@ from pptmstr.model import (
     ClaimRefusal,
     CommandRefusal,
     Concern,
+    ConcernState,
+    ConnectorCall,
+    ConnectorHealth,
+    ConnectorReading,
     ContextPressure,
     ContextSnapshot,
     Decision,
@@ -138,6 +155,7 @@ from pptmstr.model import (
     EndedHow,
     NodeId,
     NotPlaced,
+    PeerWakes,
     PendingApproval,
     Recalled,
     SessionFailed,
@@ -1116,26 +1134,61 @@ def test_every_parked_call_is_stamped_from_the_monotonic_clock() -> None:
     one case the age is being read for. So the clock has to be right where it is
     taken, and this is the only place that can say so. ``time.time()`` here is not a
     loud failure: it renders as "0s" and sorts last.
+
+    One other stamp is allowed, at one site: ``_restored_calls`` in
+    ``fleetsync.py``, which translates the wall time a call was parked at, read
+    back from its session's file, onto this process's monotonic clock
+    (``clock.monotonic_at(entry["at"] - entry["waited"])``). That call was parked
+    by an earlier process, so ``time.monotonic()`` would age it from the
+    restart. The site, its function and the expression are all pinned: the
+    translation anywhere else, or of anything but the file's own times --
+    ``clock.monotonic_at(time.monotonic())`` -- is as wrong as ``time.time()``.
     """
     root = pathlib.Path(__file__).resolve().parent.parent / "pptmstr"
     wrong: list[str] = []
     sites = 0
+    translated: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
-        for call in ast.walk(tree):
-            if not isinstance(call, ast.Call):
-                continue
+        for name, call in _calls_by_function(tree, "<module>"):
             if not (isinstance(call.func, ast.Name) and call.func.id == "PendingApproval"):
                 continue
             stamp = next((k.value for k in call.keywords if k.arg == "requested_at"), None)
             if stamp is None:
                 continue
             sites += 1
-            if ast.unparse(stamp) != "time.monotonic()":
-                wrong.append(f"{path.name}:{call.lineno} requested_at={ast.unparse(stamp)}")
+            said = ast.unparse(stamp)
+            if said == "time.monotonic()":
+                continue
+            if _RESTORED_STAMP == (path.name, name, said):
+                translated.append(f"{path.name}:{name}")
+                continue
+            wrong.append(f"{path.name}:{call.lineno} in {name}: requested_at={said}")
 
     assert sites, "no PendingApproval construction found -- this pin has gone blind"
     assert not wrong, "requested_at must be time.monotonic(): " + "; ".join(wrong)
+    assert translated == ["fleetsync.py:_restored_calls"], translated
+
+
+def _calls_by_function(node: ast.AST, name: str) -> Iterator[tuple[str, ast.Call]]:
+    """Every call under ``node``, with the name of the innermost function holding it."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield from _calls_by_function(child, child.name)
+            continue
+        if isinstance(child, ast.Call):
+            yield name, child
+        yield from _calls_by_function(child, name)
+
+
+# The one stamp ``test_every_parked_call_is_stamped_from_the_monotonic_clock``
+# allows besides ``time.monotonic()``: file, function, and the expression as
+# ``ast.unparse`` writes it.
+_RESTORED_STAMP = (
+    "fleetsync.py",
+    "_restored_calls",
+    "clock.monotonic_at(entry['at'] - entry['waited'])",
+)
 
 
 # -- a lead waiting on its workers -----------------------------------------------
@@ -6274,6 +6327,10 @@ _RUN_REPORTS_ABOUT_A_NODE: tuple[Intent, ...] = (
     TopicChanged(CLOSED_ROOT, "reading"),
     UsageAccrued(CLOSED_ROOT, UsageRollup(input_tokens=10, total_cost_usd=0.5)),
     ContextPolled(CLOSED_ROOT, ctx(10)),
+    ConnectorsPolled(CLOSED_ROOT, (ConnectorReading("slack", "connected", None, 3.0),), 3.0),
+    ConnectorCallEnded(CLOSED_ROOT, ConnectorCall("slack", False, "upstream 503", 3.0)),
+    EffortApplied(CLOSED_ROOT, "high"),
+    ModelReported(CLOSED_ROOT, "claude-opus-5-5"),
     CompactionObserved(CLOSED_ROOT, 3.0, "auto"),
     AgentFinished(CLOSED_ROOT, AgentState.FAILED, ended_at=3.0, error="died"),
     AgentFinished(CLOSED_ROOT, AgentState.CANCELLED, ended_at=3.0),
@@ -7638,6 +7695,27 @@ def test_a_restore_holding_anything_a_file_cannot_say_places_nothing(stray: Comm
         assert after is before and effects == ()
 
 
+@pytest.mark.parametrize(
+    "why", ["request.json: 'writes' is 3", "request.json: 'writes' holds 'a\x00b'"]
+)
+def test_a_restored_command_keeps_the_mark_that_its_writes_were_unreadable(why: str) -> None:
+    """
+    A command whose file held a ``writes`` this build could not read is restored
+    with that said, so after a restart it reads as unreadable in its file and
+    never as not stated. A reason holding what no text call takes is kept,
+    written out drawable, and not dropped.
+    """
+    marked = _on_disk(1, C_ASKER, Exited(code=0), unreadable=(("writes", why),))
+    assert marked.writes is None
+
+    snap, _ = step(command_world(), CommandsRestored(CS, (marked,)))
+
+    held = snap.commands[cid(1)]
+    assert held.writes is None
+    assert held.unreadable_reason("writes") == drawable.text(why)
+    assert held.unreadable_reason("undo") is None
+
+
 def test_a_restore_never_replaces_a_command_the_store_holds() -> None:
     asked = asked_by(command_world(), C_ASKER, 1)
     from_file = _on_disk(1, C_ASKER, Exited(code=0))
@@ -8205,13 +8283,11 @@ def _link(
     channel_id: str = "k1",
     name: str = "brand",
     members: frozenset[str] = frozenset({_LA, _LB}),
-    recording: frozenset[str] | None = None,
     charter: str = "the brand work",
 ) -> Any:
     from pptmstr.intents import ChannelLinked
 
-    held = members if recording is None else recording
-    return ChannelLinked(channel_id, name, members, charter, 10.0, held)
+    return ChannelLinked(channel_id, name, members, charter, 10.0)
 
 
 def _two_leads() -> Store:
@@ -8254,11 +8330,6 @@ def _ended(store: Store, sid: str) -> Store:
             "NOT_RUNNING",
         ),
         (
-            "a member not recorded",
-            lambda s: _link(recording=frozenset({_LA})),
-            "NOT_RECORDING",
-        ),
-        (
             "a name already live",
             lambda s: s.apply(_link()) or _link("k2", members=frozenset({_LA, _LC})),
             "NAME_LIVE",
@@ -8278,8 +8349,7 @@ def test_a_link_is_refused_and_changes_nothing(given: str, make: Any, why: str) 
     before = store.snapshot()
 
     assert (
-        before.link_refusal(intent.channel_id, intent.name, intent.members, intent.recording)
-        is LinkRefusal[why]
+        before.link_refusal(intent.channel_id, intent.name, intent.members) is LinkRefusal[why]
     ), given
     assert store.apply(intent) == ()
     assert store.snapshot().channels == before.channels
@@ -8419,6 +8489,13 @@ _EARLY_RETURNS: dict[str, tuple[Any, Intent]] = {
     "TopicChanged": (_one_node, TopicChanged(OTHER, "reading")),
     "UsageAccrued": (_one_node, UsageAccrued(OTHER, UsageRollup(input_tokens=1))),
     "ContextPolled": (_one_node, ContextPolled(OTHER, ctx(1))),
+    "ConnectorsPolled": (_one_node, ConnectorsPolled(OTHER, (), 1.0)),
+    "EffortApplied": (_one_node, EffortApplied(OTHER, "high")),
+    "ModelReported": (_one_node, ModelReported(OTHER, "claude-opus-5-5")),
+    "ConnectorCallEnded": (
+        _one_node,
+        ConnectorCallEnded(OTHER, ConnectorCall("slack", True, None, 1.0)),
+    ),
     "CompactionObserved": (_one_node, CompactionObserved(ROOT, 1.0, "auto")),
     "ApprovalResolved": (_one_node, ApprovalResolved(ROOT, "no-such-approval", True)),
     "AgentFinished": (_one_node, AgentFinished(OTHER, AgentState.DONE, 1.0)),
@@ -8458,6 +8535,8 @@ _EARLY_RETURNS: dict[str, tuple[Any, Intent]] = {
         CommandApproved(cid(1), "make", "/bin/sh", "/w", TIMEOUT_CHOICES_S[0], 1.0),
     ),
     "CommandRefused": (_one_node, CommandRefused(cid(1), "no", 1.0)),
+    # A session with no root record has nowhere to hold what is armed.
+    "GrantsArmed": (_one_node, GrantsArmed("sess-2", (), 1.0)),
     "CommandStopAsked": (_one_node, CommandStopAsked(cid(1), 1.0)),
     "CommandEnded": (_one_node, CommandEnded(cid(1), End(Exited(0), 1.0))),
     "CommandsRestored": (_one_node, CommandsRestored("sess-1", ())),
@@ -8469,10 +8548,25 @@ _EARLY_RETURNS: dict[str, tuple[Any, Intent]] = {
     "FailedSessionClosed": (_one_node, FailedSessionClosed(ROOT, run_held=True)),
     "ChannelLinked": (
         _one_node,
-        ChannelLinked("k1", "brand", frozenset({"sess-1"}), "c", 1.0, frozenset({"sess-1"})),
+        ChannelLinked("k1", "brand", frozenset({"sess-1"}), "c", 1.0),
     ),
     "ChannelClosed": (_one_node, ChannelClosed("k-none", 1.0)),
     "ChannelsRestored": (_one_node, ChannelsRestored(())),
+    # A sweep's link is closed; a live one, or one the store holds, is not taken.
+    "LinkSwept": (
+        _one_node,
+        LinkSwept(Channel("k-live", "brand", frozenset({"a", "b"}), "c", 1.0), frozenset()),
+    ),
+    # A link the store does not hold has no contracts to place.
+    "ContractsRead": (_one_node, ContractsRead("k-none", ())),
+    # A link the store does not hold has no party to set or lift its pause.
+    "LinkPaused": (
+        _one_node,
+        LinkPaused("k-none", OTHER[0], "the PR merges", ROOT[0], 2_000_000_000.0, "", 1.0),
+    ),
+    "LinkPauseLifted": (_one_node, LinkPauseLifted("k-none", 1.0)),
+    # A link the store does not hold has no charter to edit.
+    "LinkCharterEdited": (_one_node, LinkCharterEdited("k-none", "c", 1.0)),
 }
 
 
@@ -8660,3 +8754,594 @@ def test_every_citation_of_a_store_name_names_one_that_exists() -> None:
         if (where, dotted) not in _CITED_AS_ABSENT and not _resolves(dotted)
     ]
     assert not stale, "\n".join(stale)
+
+
+# -- link mail handed over at a launch (ChannelsRestored.messages) ---------------------
+
+
+def _link_message(cid: str, sender: str = "s", recipient: str = "z", **fields: Any) -> Concern:
+    return Concern(
+        cid,
+        (sender, None),
+        (recipient, None),
+        "subject",
+        fields.pop("body", "body"),
+        posted_at=1.0,
+        channel="brand",
+        link="k1",
+        **fields,
+    )
+
+
+def _with_cards(*sessions: str) -> Snapshot:
+    snap = Snapshot.empty()
+    for session in sessions:
+        snap, _ = _apply(
+            snap,
+            AgentSpawned(
+                node_id=(session, None), parent=None, task="t", model="m", started_at=0.0, cwd="/w"
+            ),
+            0.0,
+        )
+    return snap
+
+
+def test_link_mail_is_placed_beside_a_card_of_either_party_and_nowhere_else() -> None:
+    """
+    R5 (planning/2026-11-20-a-link-owns-its-conversation.md): a message whose
+    sender or recipient has a card is placed, whichever it is (D3); one between
+    two sessions with no card is not, so the store holds no id for them.
+    """
+    to_z, from_z, between = (
+        _link_message("c-1"),
+        _link_message("c-2", "z", "s"),
+        _link_message("c-3", "x", "y"),
+    )
+    snap, effects = _apply(
+        _with_cards("z"), ChannelsRestored((), messages=(to_z, from_z, between)), 1.0
+    )
+
+    assert effects == ()
+    assert set(snap.concerns) == {"c-1", "c-2"}
+    assert snap.concerns["c-1"] is to_z
+    assert ("x", None) not in snap.nodes and ("s", None) not in snap.nodes
+
+
+def test_link_mail_the_store_holds_or_could_not_have_filed_is_left_out() -> None:
+    held = _link_message("c-1")
+    snap, _ = _apply(_with_cards("s"), ChannelsRestored((), messages=(held,)), 1.0)
+
+    again = ChannelsRestored(
+        (),
+        messages=(
+            dataclasses.replace(held, body="other"),  # an id the store holds
+            Concern(
+                "c-2", ("s", "a1"), ("z", None), "x", "y", posted_at=1.0, channel="brand", link="k1"
+            ),
+            _link_message("c-3", "s", "s"),  # within one session
+            _link_message("c-5", re="not an id"),  # not a field send_to_peer files
+            Concern("c-6", ("s", None), ("z", None), "x", "y", posted_at=1.0, channel=None),
+        ),
+    )
+    after, _ = _apply(snap, again, 2.0)
+
+    assert after is snap
+
+
+def test_link_mail_naming_a_party_off_its_link_is_left_out() -> None:
+    """
+    On a link the store holds -- one it already had, or one the same step
+    restores -- a message is placed only between the link's two members, and a
+    sender or recipient off the link keeps it out, whichever side it is on.
+    """
+    held = Channel("k1", "brand", frozenset({"s", "z"}), "c", 1.0)
+    restored = Channel("k2", "ops", frozenset({"s", "z"}), "c", 1.0)
+    snap, _ = _apply(_with_cards("s", "z", "x"), ChannelsRestored((held,)), 1.0)
+
+    def on(link: Channel, cid: str, sender: str, recipient: str) -> Concern:
+        return dataclasses.replace(
+            _link_message(cid, sender, recipient), channel=link.name, link=link.id
+        )
+
+    after, _ = _apply(
+        snap,
+        ChannelsRestored(
+            (restored,),
+            messages=(
+                on(held, "c-1", "s", "z"),
+                on(held, "c-2", "x", "z"),
+                on(held, "c-3", "s", "x"),
+                on(restored, "c-4", "z", "s"),
+                on(restored, "c-5", "x", "s"),
+            ),
+        ),
+        2.0,
+    )
+
+    assert set(after.concerns) == {"c-1", "c-4"}
+
+
+def test_a_board_restore_brings_back_no_question_owed_over_a_link() -> None:
+    """
+    ``store.waking``'s ``BoardRestored`` arm asks each peer on the restored
+    session's links to be woken as owing nothing: a question in a board log is
+    read past (``store.restore``), so none arrives that a lead could owe.
+    """
+    link = Channel("k1", "brand", frozenset({"s", "z"}), "c", 1.0)
+    snap, _ = _apply(_with_cards("s", "z"), ChannelsRestored((link,)), 1.0)
+    question = RestoredConcern(
+        id="c-0123456789ab",
+        sender=("s", None),
+        recipient=("z", None),
+        subject="s",
+        body="b",
+        posted_at=_CLOCK.wall - 10.0,
+        state=ConcernState.DELIVERED,
+        delivered_at=_CLOCK.wall - 5.0,
+        channel="brand",
+        needs_answer=True,
+        link="k1",
+    )
+
+    after, _ = _apply(
+        snap, BoardRestored("s", boardlog.Board(tasks=(), concerns=(question,)), _CLOCK), 2.0
+    )
+
+    assert after.concerns == {}
+    assert after.owed_answers("z", link) == ()
+    assert "z" not in after.peer_wakes.get("k1", PeerWakes()).owing
+
+
+def test_link_mail_is_made_drawable_as_every_intent_is() -> None:
+    snap, _ = _apply(
+        _with_cards("s"), ChannelsRestored((), messages=(_link_message("c-1", body="a\x00b"),)), 1.0
+    )
+    assert "\x00" not in snap.concerns["c-1"].body
+
+
+def test_a_roots_announce_keeps_the_effort_it_asked_for_and_a_sub_agent_none() -> None:
+    root = AgentSpawned(("s", None), None, "t", "m", 0.0, effort="low")
+    worker = AgentSpawned(("s", "a1"), ("s", None), "w", "m", 0.0, agent_type="builder")
+    snap, _ = _apply(Snapshot.empty(), root, 0.0)
+    snap, _ = _apply(snap, worker, 0.0)
+    assert snap.nodes[("s", None)].effort == "low"
+    assert snap.nodes[("s", "a1")].effort is None
+
+
+# -- connector health ---------------------------------------------------------------
+
+
+def _health_store() -> Store:
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(CHILD, ROOT), now=0.0)
+    return store
+
+
+def _reading(name: str, connection: str | None, at: float, error: str | None = None) -> Any:
+    return ConnectorReading(name, connection, error, at)
+
+
+def _health(store: Store) -> dict[str, ConnectorHealth]:
+    return {h.name: h for h in store.snapshot().nodes[ROOT].connectors}
+
+
+def test_down_since_is_the_first_unconnected_reading_and_a_connected_one_clears_it() -> None:
+    store = _health_store()
+    for at, word in ((1.0, "connected"), (2.0, "failed"), (3.0, "needs-auth"), (4.0, "failed")):
+        store.apply(ConnectorsPolled(ROOT, (_reading("slack", word, at, "boom"),), at), now=at)
+        if at == 1.0:
+            assert _health(store)["slack"].down_since is None
+        else:
+            assert _health(store)["slack"].down_since == 2.0
+    assert _health(store)["slack"].reading == _reading("slack", "failed", 4.0, "boom")
+
+    store.apply(ConnectorsPolled(ROOT, (_reading("slack", "connected", 5.0),), 5.0), now=5.0)
+    assert _health(store)["slack"].down_since is None and _health(store)["slack"].connected
+
+
+def test_a_poll_that_failed_never_leaves_the_last_connected_and_keeps_down_since() -> None:
+    """
+    The property: a read that did not happen is unknown since its time, never the
+    last good value, and a run of failed reads keeps the stamp of the first.
+    """
+    store = _health_store()
+    readings = (_reading("slack", "connected", 1.0), _reading("jira", "connected", 1.0))
+    store.apply(ConnectorsPolled(ROOT, readings, 1.0), now=1.0)
+
+    store.apply(
+        ConnectorsPolled(ROOT, readings, 2.0, failure="Control request timeout: mcp_status"),
+        now=2.0,
+    )
+    for health in _health(store).values():
+        assert not health.connected
+        assert health.reading == _reading(
+            health.name, None, 2.0, "Control request timeout: mcp_status"
+        )
+        assert health.down_since == 2.0
+
+    store.apply(ConnectorsPolled(ROOT, (), 3.0, failure="Exception: gone"), now=3.0)
+    assert {h.down_since for h in _health(store).values()} == {2.0}
+    assert {h.reading.read_at for h in _health(store).values() if h.reading} == {3.0}
+
+
+def test_a_read_that_does_not_name_a_held_connector_makes_it_unknown() -> None:
+    store = _health_store()
+    store.apply(
+        ConnectorsPolled(
+            ROOT, (_reading("slack", "connected", 1.0), _reading("jira", "connected", 1.0)), 1.0
+        ),
+        now=1.0,
+    )
+    store.apply(ConnectorsPolled(ROOT, (_reading("jira", "connected", 2.0),), 2.0), now=2.0)
+
+    slack = _health(store)["slack"]
+    assert slack.reading == _reading("slack", None, 2.0, NOT_REPORTED)
+    assert slack.down_since == 2.0 and _health(store)["jira"].connected
+
+
+def test_health_is_the_roots_whichever_node_reports_it_and_keeps_first_reported_order() -> None:
+    store = _health_store()
+    store.apply(ConnectorsPolled(CHILD, (_reading("slack", "connected", 1.0),), 1.0), now=1.0)
+    store.apply(
+        ConnectorsPolled(
+            ROOT, (_reading("zeta", "pending", 2.0), _reading("slack", "connected", 2.0)), 2.0
+        ),
+        now=2.0,
+    )
+
+    snap = store.snapshot()
+    assert snap.nodes[CHILD].connectors == ()
+    assert [h.name for h in snap.nodes[ROOT].connectors] == ["slack", "zeta"]
+
+
+def test_a_call_outcome_is_the_connectors_last_call_and_touches_no_reading() -> None:
+    store = _health_store()
+    store.apply(ConnectorsPolled(ROOT, (_reading("slack", "connected", 1.0),), 1.0), now=1.0)
+    failed = ConnectorCall("slack", False, "upstream 503", 2.0)
+
+    store.apply(ConnectorCallEnded(CHILD, failed), now=2.0)
+
+    slack = _health(store)["slack"]
+    assert slack.last_call == failed and slack.connected and slack.down_since is None
+    # The two signals never touch: a later reading keeps the call.
+    store.apply(ConnectorsPolled(ROOT, (_reading("slack", "failed", 3.0),), 3.0), now=3.0)
+    assert _health(store)["slack"].last_call == failed
+    # A call to a connector no read has named yet is held with no reading.
+    other = ConnectorCall("jira", True, None, 4.0)
+    store.apply(ConnectorCallEnded(ROOT, other), now=4.0)
+    assert _health(store)["jira"] == ConnectorHealth("jira", last_call=other)
+
+
+def test_health_for_a_session_the_store_does_not_hold_changes_nothing() -> None:
+    store = _health_store()
+    before = store.snapshot()
+    store.apply(ConnectorsPolled(OTHER, (_reading("slack", "connected", 1.0),), 1.0), now=1.0)
+    store.apply(ConnectorCallEnded(OTHER, ConnectorCall("slack", True, None, 1.0)), now=1.0)
+    assert store.snapshot().nodes == before.nodes
+
+
+# -- the effort a node's calls ran at -----------------------------------------------
+
+
+def test_an_applied_effort_lands_on_its_node_and_a_repeat_changes_nothing() -> None:
+    store = _health_store()
+    store.apply(EffortApplied(CHILD, "medium"), now=1.0)
+    snap = store.snapshot()
+    assert snap.nodes[CHILD].effort_applied == "medium"
+    assert snap.nodes[ROOT].effort_applied is None
+    # What was asked is not touched: the two are different statements.
+    assert snap.nodes[CHILD].effort is None
+
+    store.apply(EffortApplied(CHILD, "medium"), now=2.0)
+    assert store.snapshot() is snap
+    store.apply(EffortApplied(OTHER, "high"), now=3.0)
+    assert store.snapshot() is snap
+
+
+# -- the model a node's messages were reported under (eff-6b) -------------------------
+
+
+def test_a_reported_model_lands_on_its_node_beside_the_one_asked_and_a_repeat_changes_nothing() -> (
+    None
+):
+    store = _health_store()
+    asked = store.snapshot().nodes[CHILD].model
+    store.apply(ModelReported(CHILD, "claude-opus-5-5"), now=1.0)
+    snap = store.snapshot()
+    assert snap.nodes[CHILD].model_reported == "claude-opus-5-5"
+    assert snap.nodes[ROOT].model_reported is None
+    # What was asked is not touched: the two are different statements.
+    assert snap.nodes[CHILD].model == asked
+
+    store.apply(ModelReported(CHILD, "claude-opus-5-5"), now=2.0)
+    assert store.snapshot() is snap
+    store.apply(ModelReported(CHILD, ""), now=2.0)
+    assert store.snapshot() is snap
+    store.apply(ModelReported(OTHER, "claude-opus-5-5"), now=3.0)
+    assert store.snapshot() is snap
+
+    store.apply(ModelReported(CHILD, "claude-sonnet-5"), now=4.0)
+    assert store.snapshot().nodes[CHILD].model_reported == "claude-sonnet-5"
+
+
+# -- a command's reviews ------------------------------------------------------------
+
+
+def test_a_review_is_kept_on_its_command_once_per_reviewer_and_changes_nothing_else() -> None:
+    from pptmstr.command import Command
+    from pptmstr.effects import CommandSettled
+    from pptmstr.intents import CommandReviewed
+    from pptmstr.model import CommandRefusal
+
+    cid = "cmd-20261120T120000Z-0123456789ab"
+    asked = Command(id=cid, asker=CHILD, asked="make", reason="r", expects="e", asked_at=1.0)
+    snap = dataclasses.replace(_one_node(), commands={cid: asked})
+
+    def review(node: NodeId, finding: str = "it runs make") -> tuple[Snapshot, object]:
+        after, effects = _apply(snap, CommandReviewed(node, cid, "lead", finding, "rq", 2.0), 2.0)
+        (settled,) = [e for e in effects if isinstance(e, CommandSettled)]
+        return after, settled.refusal
+
+    after, refusal = review(ROOT)
+    assert refusal is None
+    held = after.commands[cid]
+    assert [(r.reviewer, r.finding) for r in held.reviews] == [(ROOT, "it runs make")]
+    assert dataclasses.replace(held, reviews=()) == asked
+
+    assert review(CHILD)[1] is CommandRefusal.OWN_COMMAND
+    assert review(OTHER)[1] is CommandRefusal.NOT_IN_SESSION
+    assert review(ROOT, " ")[1] is not None
+    snap = after
+    assert review(ROOT, "again")[1] is CommandRefusal.ALREADY_REVIEWED
+
+
+# -- a pause's refusals the store makes alone ------------------------------------------
+#
+# The pause arms' other refusals are tested where pause-2 built them
+# (tests/test_peer_tools.py: a worker, a lead not on the link, an unheld or closed
+# link, a blank or overlong trigger, an endless check-in, each way a pause does not
+# fit its link, a lift by nobody on it and one with no pause in force). These are
+# the conditions no test reached.
+
+
+def _paused_store_link() -> Snapshot:
+    from pptmstr.intents import ChannelLinked
+
+    snap = Snapshot.empty()
+    for intent in (
+        spawn(ROOT),
+        spawn(OTHER),
+        ChannelLinked("k1", "brand", frozenset({ROOT[0], OTHER[0]}), "c", 1.0),
+    ):
+        snap, _ = _apply(snap, intent, 1.0)
+    assert snap.channels["k1"].live
+    return snap
+
+
+def _pause_of(**changed: Any) -> LinkPaused:
+    made = LinkPaused("k1", OTHER[0], "the PR merges", ROOT[0], 2_000_000_000.0, "", 2.0, ROOT)
+    return dataclasses.replace(made, **changed)
+
+
+def test_a_pause_as_the_store_takes_it() -> None:
+    """The baseline the refusals below differ from by one field each."""
+    after, effects = _apply(_paused_store_link(), _pause_of(), 2.0)
+    assert effects == () and after.pause_on("k1") is not None
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"left_behind": "x" * (MAX_PAUSE_TEXT_CHARS + 1)},
+        {"at": float("inf")},
+        {"at": float("nan")},
+        {"check_in": float("nan")},
+    ],
+    ids=["left-behind-too-long", "endless-at", "nan-at", "nan-check-in"],
+)
+def test_a_pause_the_store_refuses_alone_changes_nothing(changed: dict[str, Any]) -> None:
+    before = _paused_store_link()
+    after, effects = _apply(before, _pause_of(**changed), 2.0)
+    assert after is before and effects == ()
+
+
+def test_a_left_behind_at_the_bound_is_taken() -> None:
+    held = _pause_of(left_behind="x" * MAX_PAUSE_TEXT_CHARS)
+    after, _ = _apply(_paused_store_link(), held, 2.0)
+    pause = after.pause_on("k1")
+    assert pause is not None and len(pause.left_behind) == MAX_PAUSE_TEXT_CHARS
+
+
+@pytest.mark.parametrize(
+    "lift",
+    [
+        LinkPauseLifted("k1", float("inf"), OTHER),
+        LinkPauseLifted("k1", float("nan")),
+        LinkPauseLifted("k-none", 3.0, ROOT),
+    ],
+    ids=["endless-at", "nan-at-by-the-operator", "unheld-link"],
+)
+def test_a_lift_the_store_refuses_alone_changes_nothing(lift: LinkPauseLifted) -> None:
+    paused, _ = _apply(_paused_store_link(), _pause_of(), 2.0)
+    assert paused.pause_on("k1") is not None
+    after, effects = _apply(paused, lift, 3.0)
+    assert after is paused and effects == ()
+
+
+# -- a parked call's row against the link that is made after it parks -------------------
+
+
+@pytest.mark.parametrize(
+    ("in_force_from", "refused"),
+    [(1.0, False), (None, True)],
+    ids=["launch-link-in-force-before-the-call", "link-form-link-dated-now"],
+)
+def test_a_parked_send_row_says_what_peer_sent_will_do_on_a_new_link(
+    in_force_from: float | None, refused: bool
+) -> None:
+    """
+    A send parked at 2.0 and a link applied at 3.0. A launch's link is dated
+    from ``in_force_from`` (1.0), before the call, so ``PeerSent`` delivers it
+    and the row names the lead; a link-form link is dated from its apply, after
+    the call, so ``PeerSent`` refuses it and the row says so. The row and the
+    settlement are read off the same snapshot, so they agree.
+    """
+    from pptmstr.channels.records import PeerRefusal
+    from pptmstr.effects import PeerSettled
+
+    call = PendingApproval(
+        id="p1",
+        node=ROOT,
+        tool_name="mcp__pptmstr__send_to_peer",
+        tool_use_id="tu1",
+        raw_args={"channel": "brand", "subject": "the hero image"},
+        summary="as the driver had it",
+        requested_at=2.0,
+    )
+    snap = Snapshot.empty()
+    for intent in (spawn(ROOT), spawn(OTHER)):
+        snap, _ = _apply(snap, intent, 0.0)
+    snap, _ = _apply(snap, ApprovalRequested(ROOT, call), 2.0)
+    members = frozenset({ROOT[0], OTHER[0]})
+    snap, _ = _apply(
+        snap, ChannelLinked("k1", "brand", members, "c", 3.0, in_force_from=in_force_from), 3.0
+    )
+
+    row = snap.nodes[ROOT].pending[0].summary
+    assert ("will be refused: the link is newer than this call" in row) is refused
+    assert ("session sess-2" in row) is not refused
+    send = PeerSent(ROOT, "rq", "c-000000000002", "brand", "s", "b", 4.0, called_at=2.0)
+    _, effects = _apply(snap, send, 4.0)
+    settled, *_ = effects
+    assert isinstance(settled, PeerSettled)
+    assert settled.refusal is (PeerRefusal.LINKED_AFTER if refused else None)
+
+
+_PEERS = frozenset({ROOT[0], OTHER[0]})
+
+
+def _launch_link(at: float = 3.0) -> ChannelLinked:
+    return ChannelLinked("k1", "brand", _PEERS, "c", at, in_force_from=1.0)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        (_launch_link(),),
+        (ChannelLinked("k1", "brand", _PEERS, "c", 3.0),),
+        (_launch_link(), ChannelClosed("k1", 4.0)),
+        (LinkSwept(Channel("k0", "brand", _PEERS, "c", 0.5, closed_at=1.0), frozenset()),),
+        (
+            ChannelsRestored(
+                (Channel("k1", "brand", _PEERS, "c", 0.5),),
+                messages=(_link_message("c-000000000001", ROOT[0], OTHER[0]),),
+            ),
+        ),
+        (
+            _launch_link(),
+            PeerSent(ROOT, "rq", "c-000000000001", "brand", "s", "b", 4.0, called_at=3.5),
+        ),
+    ],
+    ids=[
+        "launch-link",
+        "link-form-link",
+        "closed",
+        "swept",
+        "restored-with-its-mail",
+        "its-message-sent-after",
+    ],
+)
+def test_every_parked_peer_row_is_what_the_snapshot_its_step_returns_composes(
+    steps: tuple[Any, ...],
+) -> None:
+    """
+    peer-rows-snap: whichever step changes a link or the messages, each parked
+    row reads the same as one composed afresh against the snapshot that step
+    returns -- its links, when each went live, its messages and its records.
+    A row left as an earlier step composed it, or composed
+    against a half-updated snapshot (a link's ``channel_since`` not yet on it,
+    so ``linked_after`` reads it as never) differs from the fresh one.
+    """
+    from pptmstr.store.approvals import _peer_rows
+
+    def parked(pid: str, tool: str, args: dict[str, Any]) -> PendingApproval:
+        return PendingApproval(
+            id=pid,
+            node=ROOT,
+            tool_name=f"mcp__pptmstr__{tool}",
+            tool_use_id=f"tu-{pid}",
+            raw_args=args,
+            summary="as the driver had it",
+            requested_at=2.0,
+        )
+
+    snap = Snapshot.empty()
+    for intent in (spawn(ROOT), spawn(OTHER)):
+        snap, _ = _apply(snap, intent, 0.0)
+    for call in (
+        parked("p1", "send_to_peer", {"channel": "brand", "subject": "the hero image"}),
+        parked("p2", "withdraw_peer_message", {"message_id": "c-000000000001"}),
+    ):
+        snap, _ = _apply(snap, ApprovalRequested(ROOT, call), 2.0)
+    for n, step in enumerate(steps):
+        snap, _ = _apply(snap, step, 3.0 + n)
+
+    rows = snap.nodes[ROOT].pending
+    assert [p.summary for p in rows] != ["as the driver had it"] * 2
+    fresh = _peer_rows(snap, dict(snap.nodes))[ROOT].pending
+    assert [(p.summary, p.summary_peer) for p in rows] == [
+        (p.summary, p.summary_peer) for p in fresh
+    ]
+
+
+def test_a_parked_withdrawal_stops_saying_no_such_message_once_the_message_is_sent() -> None:
+    """
+    rows-concerns: a withdrawal parked before the message it names is filed
+    says it will be refused; the ``PeerSent`` that files the message changes
+    no link, and the row then names the lead the message went to.
+    """
+    withdraw = PendingApproval(
+        id="p1",
+        node=ROOT,
+        tool_name="mcp__pptmstr__withdraw_peer_message",
+        tool_use_id="tu1",
+        raw_args={"message_id": "c-000000000001"},
+        summary="as the driver had it",
+        requested_at=2.0,
+    )
+    snap = Snapshot.empty()
+    for intent in (spawn(ROOT), spawn(OTHER)):
+        snap, _ = _apply(snap, intent, 0.0)
+    snap, _ = _apply(snap, _launch_link(1.0), 1.0)
+    snap, _ = _apply(snap, ApprovalRequested(ROOT, withdraw), 2.0)
+    refused = "will be refused: this lead sent no such message"
+    assert refused in snap.nodes[ROOT].pending[0].summary
+
+    send = PeerSent(ROOT, "rq", "c-000000000001", "brand", "s", "b", 3.0, called_at=3.0)
+    snap, _ = _apply(snap, send, 3.0)
+    assert "c-000000000001" in snap.concerns
+    row = snap.nodes[ROOT].pending[0].summary
+    assert refused not in row
+    assert "session sess-2" in row
+
+
+def test_a_message_filed_while_nothing_is_parked_composes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The recompose a message change asks for is skipped while nothing is
+    parked, so a send costs no pass over the records then.
+    """
+    import pptmstr.store as store
+
+    snap = Snapshot.empty()
+    for intent in (spawn(ROOT), spawn(OTHER)):
+        snap, _ = _apply(snap, intent, 0.0)
+    snap, _ = _apply(snap, _launch_link(1.0), 1.0)
+    calls: list[object] = []
+    monkeypatch.setattr(store, "_peer_rows", lambda s, nodes: calls.append(s) or nodes)
+    send = PeerSent(ROOT, "rq", "c-000000000001", "brand", "s", "b", 3.0, called_at=3.0)
+    after, _ = _apply(snap, send, 3.0)
+    assert "c-000000000001" in after.concerns
+    assert calls == []

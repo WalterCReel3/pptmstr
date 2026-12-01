@@ -23,29 +23,59 @@ from __future__ import annotations
 
 import os
 import queue
-import string
+import shlex
+import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
 from pathlib import Path
 from typing import assert_never
 
 from imgui_bundle import imgui
 
 from .. import brief as brief_mod
-from .. import cli_version, drawable, sessionfile, templates, tree
+from .. import (
+    cli_version,
+    drawable,
+    grant,
+    grantpresets,
+    sessionfile,
+    template_files,
+    templates,
+    tree,
+)
 from .. import sessions as sessions_mod
 from .. import worktree as worktree_mod
+from ..commandrun import SessionWritable
 from ..gate import sandbox
 from ..gate.classify import classify
 from ..gate.policy import Disposition, Policy, requires_containment
-from ..model import LaunchSpec, NewWorktree
+from ..model import (
+    EFFORT_LEVELS,
+    Effort,
+    LaunchSpec,
+    LinkAsked,
+    NewWorktree,
+    Restart,
+    Snapshot,
+    stated_effort,
+)
 from ..model_catalog import DEFAULT_MODEL, FALLBACK_MODELS
 from ..sessions import Overlay, SessionRow
 from ..theme import P, hint_colour
-from . import widgets
+from . import link_form, widgets
+from .launch_facts import WORKTREE_UNSET as WORKTREE_UNSET
+from .launch_facts import WORKTREE_UNSET_HELP as WORKTREE_UNSET_HELP
+from .launch_facts import GitLayout as GitLayout
+from .launch_facts import LinkedWorktree as LinkedWorktree
+from .launch_facts import OutsideGit as OutsideGit
+from .launch_facts import UnreadGit as UnreadGit
+from .launch_facts import WorktreeKind as WorktreeKind
+from .launch_facts import git_layout as git_layout
+from .launch_facts import gitdir_pointer as gitdir_pointer
+from .launch_facts import modal_origin as modal_origin
+from .launch_facts import shared_git_dir as shared_git_dir
 from .widgets import Help, Notice, Tone
 
 TITLE = "New Task"
@@ -300,18 +330,85 @@ def resolved_directory(directory: LaunchDirectory) -> str:
             assert_never(directory)
 
 
+# -- reasoning effort --------------------------------------------------------------
+# planning/2026-11-20-effort-is-chosen-per-session-and-role.md, R2 and R6. Shared by
+# New Task and the resume form, which each draw it under their model combo.
+
+# "reasoning", because the plain word invites "how much work", which is wrong in the
+# expensive direction (2026-08-22, D6).
+EFFORT_LABEL = "reasoning effort"
+# The first option: no level is sent, and the model's own default or the operator's
+# Claude Code setting decides.
+EFFORT_DEFAULT = "default"
+# Every level for every model (O2 unanswered): the CLI runs a level the model lacks
+# as the nearest one below it.
+EFFORT_OPTIONS: tuple[str, ...] = (EFFORT_DEFAULT, *EFFORT_LEVELS)
+EFFORT_TOOLTIP = (
+    "How deeply the model reasons on each turn, not how much it writes. 'default' "
+    "sends no level: the model's own, or your Claude Code setting. A level the "
+    "model lacks runs as the nearest one below it."
+)
+# The operator's environment variable that beats every level a launch or a role
+# sets. Said when it is set; never stripped, and never pptmstr's mechanism.
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+
+
+def effort_index(effort: Effort | None) -> int:
+    """Where ``effort`` stands in ``EFFORT_OPTIONS``: 0 for None, the default."""
+    return 0 if effort is None else EFFORT_OPTIONS.index(effort)
+
+
+def effort_at(index: int) -> Effort | None:
+    """The level at ``index`` of ``EFFORT_OPTIONS``, or None for the default."""
+    return stated_effort(EFFORT_OPTIONS[index]) if 0 < index < len(EFFORT_OPTIONS) else None
+
+
+def effort_fixed(environ: Mapping[str, str]) -> Notice | None:
+    """
+    The line under the combo when ``CLAUDE_CODE_EFFORT_LEVEL`` is set in pptmstr's
+    environment, or None. The CLI ranks that variable above ``--effort`` and above
+    every role's level, so the combo's choice does not apply while it is set.
+    """
+    value = environ.get(EFFORT_ENV)
+    if not value:
+        return None
+    return Notice(
+        f"effort fixed by {EFFORT_ENV}={widgets.one_line(value)}: it overrides this "
+        "choice and every role's",
+        Tone.WARN,
+    )
+
+
+def effort_combo(effort: Effort | None, environ: Mapping[str, str]) -> Effort | None:
+    """
+    The effort combo, its tooltip and ``effort_fixed``'s line, and the level now
+    chosen. Draws; for a dialog's model group.
+    """
+    imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)
+    changed, chosen = imgui.combo(EFFORT_LABEL, effort_index(effort), list(EFFORT_OPTIONS))
+    imgui.set_item_tooltip(EFFORT_TOOLTIP)
+    fixed = effort_fixed(environ)
+    if fixed is not None:
+        widgets.dialog_caption()
+        widgets.notice(fixed)
+    return effort_at(chosen) if changed else effort
+
+
 @dataclass(frozen=True, slots=True)
 class Recorded:
     """
-    What a session's own file says it ran as, for the three things New Task would
+    What a session's own file says it ran as, for the things New Task would
     otherwise choose for it. Each is as the file has it: an empty ``model``, a
-    ``template`` of None and a ``subagent_cap`` of None are a file that does not
-    say, and are not solo, the default model or the setting.
+    ``template`` of None, a ``subagent_cap`` of None and an ``effort`` of None are
+    a file that does not say, and are not solo, the default model, the setting or
+    the model's own effort. A file that launched at the model's own effort says
+    null, which reads the same: the default the combo already offers.
     """
 
     model: str
     template: str | None
     subagent_cap: int | None
+    effort: Effort | None = None
 
 
 # Reading a session's record by its id, as a click on its row calls it. A
@@ -332,7 +429,41 @@ def read_recorded(session_id: str) -> Recorded | None:
     found = sessionfile.read(session_id)
     if not isinstance(found, sessionfile.SessionFile):
         return None
-    return Recorded(found.model, found.template, found.subagent_cap)
+    return Recorded(found.model, found.template, found.subagent_cap, found.effort)
+
+
+def recorded_from_request(session_id: str) -> bool:
+    """
+    Whether the session's file says it was started from a request, read now.
+
+    For ``resume_spec``'s ``from_request``, at the press that builds it, and not
+    from anything remembered since the pick: the mark bounds requests to one
+    deep, and ``fleetsync.launched`` only ever sets it. A session with no file
+    is the operator's own launch, as one an older build left is.
+
+    **A file that cannot be read is True**: whether a request started the
+    session is unknown, and reading it as the operator's own would let a
+    requested session request again. Its resume gets the requested session's
+    refusal and no way to request, and says so (``UNREADABLE_LINE``).
+    """
+    found = sessionfile.read(session_id)
+    if isinstance(found, sessionfile.Unreadable):
+        return True
+    return isinstance(found, sessionfile.SessionFile) and found.from_request
+
+
+def recorded_unreadable(session_id: str) -> bool:
+    """
+    Whether the session has a file and it cannot be read, read now: what the
+    line under the dial says (``UNREADABLE_LINE``), read at the click that
+    picks the row as ``recorded`` is.
+
+    For display only. What it changes about the resume is
+    ``recorded_from_request``'s, which reads the file again at the press, so a
+    file that stops being readable between the two cannot request either way.
+    The sandbox is the rung's alone (``resume_spec``).
+    """
+    return isinstance(sessionfile.read(session_id), sessionfile.Unreadable)
 
 
 # What a worker hands back: rows and overlay, or the message from the failure that
@@ -408,6 +539,10 @@ class SessionPicker:
     # the original session that does come back -- `task`, `model` and `template` do
     # not, because there is no `AgentRecord` on the far side of the CLI.
     recovered_brief: str | None = None
+    # Whether the picked session's file is there and cannot be read, read at the
+    # click (``recorded_unreadable``) for the line under the dial. False with
+    # nothing picked.
+    recorded_unreadable: bool = False
     _inbox: queue.SimpleQueue[_ScanResult] = field(default_factory=queue.SimpleQueue, repr=False)
 
     def request_scan(
@@ -582,8 +717,11 @@ class SessionPicker:
         """
         self.picked = None if row is None or self.is_picked(row) else row
         self.recovered_brief = None
+        self.recorded_unreadable = False
         if self.picked is None:
             return
+        # One small file, as ``recorded`` reads at the same click.
+        self.recorded_unreadable = recorded_unreadable(self.picked.session_id)
         # Two stats at most, at the click. Offering a path to a directory that does
         # not exist would be the same lie as pre-filling the task.
         directory = brief_mod.existing_dir(
@@ -603,285 +741,6 @@ class SessionPicker:
 # ---------------------------------------------------------------------------
 # The dangerously autonomous mode, as the launcher sees it
 # ---------------------------------------------------------------------------
-
-
-def gitdir_pointer(text: str) -> str | None:
-    """
-    The path a ``.git`` *file* points at, or None when the text is not such a pointer.
-
-    Pure. The file is one line, ``gitdir: <path>``, and the path may be relative to
-    the directory holding the file -- a submodule's is.
-    """
-    first = text.split("\n", 1)[0]
-    if not first.startswith("gitdir:"):
-        return None
-    return first[len("gitdir:") :].strip() or None
-
-
-def _git_file(directory: str) -> tuple[str, str | None] | None:
-    """
-    What the ``.git`` *file* in ``directory`` says: the directory it points at,
-    resolved, and the shared git directory that one's ``commondir`` names, resolved,
-    or None for the second when it has no ``commondir``. None altogether when there
-    is no such file or it is not a readable pointer.
-
-    Total. ``ValueError`` is caught beside ``OSError`` because a pointer is bytes off
-    a disk: one with a NUL in it is refused by ``open`` with a ``ValueError``, and the
-    caller is a draw call.
-    """
-    dot_git = os.path.join(directory, ".git")
-    try:
-        if not os.path.isfile(dot_git):
-            return None
-        with open(dot_git, encoding="utf-8", errors="replace") as handle:
-            pointer = gitdir_pointer(handle.read(4096))
-        if pointer is None:
-            return None
-        # ``join`` discards ``directory`` for an absolute pointer, which is the usual
-        # kind for a worktree.
-        admin = os.path.join(directory, pointer)
-        try:
-            with open(
-                os.path.join(admin, "commondir"), encoding="utf-8", errors="replace"
-            ) as handle:
-                common = handle.read(4096).strip()
-        except OSError:
-            common = ""
-        shared = os.path.realpath(os.path.join(admin, common)) if common else None
-        return os.path.realpath(admin), shared
-    except (OSError, ValueError):
-        return None
-
-
-def shared_git_dir(directory: str) -> str | None:
-    """
-    The git directory a linked worktree at ``directory`` shares with its main
-    repository, resolved, or None when ``directory`` is not the root of one.
-
-    **Decided by the ``commondir`` file, not by the shape of the pointer.** A linked
-    worktree's ``.git`` is a file pointing at ``<git dir>/worktrees/<name>``, and so,
-    by shape, is a submodule checked out at ``worktrees/<name>`` -- its pointer ends
-    ``modules/worktrees/<name>``. What git itself keys on is that a worktree's admin
-    directory holds a ``commondir`` file naming the shared directory and nothing else's
-    does: a submodule's and a ``--separate-git-dir`` repository's have none. Measured
-    on git 2.39.5 for a worktree of an ordinary repository, of a bare one and of a
-    submodule (present, ``../..``), and for a submodule, a submodule at ``worktrees/x``
-    and a separate git dir (absent).
-
-    Blocking, and small: one ``stat`` and at most two reads of a line each, with no
-    subprocess. ``worktree.detect`` asks git and is the answer for a caller that is
-    off the draw thread; this is for the one that is on it, behind a memo.
-
-    Only the directory itself is asked about, and None is not "an ordinary
-    directory": a subdirectory of a worktree has no ``.git`` of its own and answers
-    None, and so does a pointer that cannot be read. ``git_layout`` is what says
-    which of those a launch directory is.
-    """
-    read = _git_file(directory)
-    return None if read is None else read[1]
-
-
-def _reads_as_git_dir(path: str) -> bool:
-    """
-    Whether git would take the directory ``path`` as a repository's git directory.
-
-    git asks three things of one and passes over a ``.git`` that fails any of them,
-    carrying on to the parent without a word: an ``objects`` directory, a ``refs``
-    directory, and a ``HEAD`` that is either ``ref:`` naming something under
-    ``refs/`` or a full object id. Measured on git 2.39.5, each of the three removed
-    in turn, and pinned by
-    ``test_git_passes_over_a_git_directory_the_read_passes_over``.
-
-    **Stricter than git where the two can differ, never looser.** A ``HEAD`` that is
-    a symlink is one git still accepts and this does not. Answering no for a
-    directory git would use sends the walk upward, where nothing it can find is told
-    "only"; answering yes for one git passes over is what would be.
-
-    Total, for the reason ``_git_file`` is.
-    """
-    try:
-        if not os.path.isdir(os.path.join(path, "objects")):
-            return False
-        if not os.path.isdir(os.path.join(path, "refs")):
-            return False
-        with open(os.path.join(path, "HEAD"), encoding="utf-8", errors="replace") as handle:
-            head = handle.read(4096).strip()
-    except (OSError, ValueError):
-        return False
-    if head.startswith("ref:"):
-        return head[len("ref:") :].lstrip().startswith("refs/")
-    return len(head) in (40, 64) and all(c in string.hexdigits for c in head)
-
-
-class WorktreeKind(Enum):
-    """
-    Which linked worktree a ``LinkedWorktree`` is, by where it sits and what it is a
-    worktree of. One of the four was measured.
-    """
-
-    # Outside the main checkout of an ordinary repository: the worktree
-    # ``planning/2026-10-07-a-session-can-run-in-its-own-worktree.md`` D2 ran its
-    # contained sessions in, and the only one.
-    BESIDE = "beside"
-    # Inside the main checkout's own tree, which is where the CLI's ``--worktree``
-    # puts one. D2 lists it as not tested.
-    NESTED = "nested"
-    # The main checkout's tree is inside the worktree's: a worktree added at a
-    # directory above the repository it belongs to. Its root is not under the main
-    # checkout, which is all ``NESTED`` asks, and it is not beside it either: the
-    # checkout whose files D2 saw refused from outside lies within the session's
-    # own directory here, and so does the shared git directory. No fixture.
-    AROUND = "around"
-    # The shared git directory is not a checkout's ``.git``: a worktree of a bare
-    # repository, of a submodule or of a ``--separate-git-dir`` repository. D2 had no
-    # fixture for any of them, and none of them has the main checkout its sentences
-    # are about.
-    UNORDINARY = "unordinary"
-
-
-@dataclass(frozen=True, slots=True)
-class LinkedWorktree:
-    """
-    The launch directory is a linked git worktree's root, or lies under one.
-
-    ``root`` is the worktree's root and ``shared`` the git directory it shares with
-    its main repository, both resolved. ``at_root`` is whether the launch directory
-    is ``root`` itself. A contained session was measured in one place only: at the
-    root of a worktree whose ``kind`` is ``BESIDE``.
-    """
-
-    shared: str
-    root: str
-    at_root: bool
-
-    @property
-    def main_checkout(self) -> str | None:
-        """
-        The main checkout this worktree belongs to, or None when the shared git
-        directory is not a checkout's ``.git`` and there is none to name.
-        """
-        if os.path.basename(self.shared) != ".git":
-            return None
-        return os.path.dirname(self.shared)
-
-    @property
-    def kind(self) -> WorktreeKind:
-        """
-        Derived from the two paths, which are already resolved, so it costs no read.
-
-        A bare repository that is itself a directory named ``.git`` reads as an
-        ordinary one here. What that worktree is then told is D2's wide statement,
-        which claims more reach for ``Bash`` than the unmeasured wording does and not
-        less.
-        """
-        main = self.main_checkout
-        if main is None:
-            return WorktreeKind.UNORDINARY
-        if self.root == main or self.root.startswith(main.rstrip(os.sep) + os.sep):
-            return WorktreeKind.NESTED
-        if main.startswith(self.root.rstrip(os.sep) + os.sep):
-            return WorktreeKind.AROUND
-        return WorktreeKind.BESIDE
-
-
-@dataclass(frozen=True, slots=True)
-class OutsideGit:
-    """
-    The git directory governing the launch directory lies outside it, and the layout
-    is not a linked worktree: a submodule, a ``--separate-git-dir`` repository, a
-    subdirectory of a checkout, or a pointer whose target has no ``commondir``.
-
-    ``git_dir`` is that directory, resolved.
-    """
-
-    git_dir: str
-
-
-@dataclass(frozen=True, slots=True)
-class UnreadGit:
-    """
-    A ``.git`` entry stands at or above the launch directory that is neither a git
-    directory git would use nor a readable pointer to one, and nothing above it
-    answers instead. What governs the directory is not known from here.
-
-    ``entry`` is that ``.git`` path: a file that is not a ``gitdir:`` line, or the
-    nearest directory git passes over -- see ``_reads_as_git_dir``.
-    """
-
-    entry: str
-
-
-# How git governs a launch directory, as far as it bears on what the containment
-# section may say. None is the two layouts ``scripts/verify_sandbox_gate.py`` speaks
-# for: a directory under no git at all, and a checkout or clone launched at its root
-# with its ``.git`` directory inside it.
-GitLayout = LinkedWorktree | OutsideGit | UnreadGit | None
-
-
-def git_layout(directory: str) -> GitLayout:
-    """
-    Which git layout ``directory`` is in, found by walking up to the nearest ``.git``.
-
-    **The walk is what keeps "only" off a directory nothing was measured for.**
-    ``shared_git_dir`` answers for a directory that holds its own ``.git``; git
-    answers for every directory beneath one, and a session launched in a
-    subdirectory of a worktree is as much in that worktree as one launched at its
-    root. So the nearest ``.git`` at or above ``directory`` that git would use decides,
-    the way git's own discovery does, and anything but the two measured-narrow layouts
-    is told apart from them.
-
-    **A ``.git`` directory git would not use does not answer.** git passes over one
-    that is empty or has no valid ``HEAD`` and keeps walking, so a directory holding
-    such a thing is governed from above -- by a worktree or a checkout it is merely
-    a subdirectory of -- and taking its ``.git`` at its word would tell it "only".
-    The walk passes over it as git does. When nothing above answers either, the
-    entry is reported as ``UnreadGit`` rather than as no git at all: a directory
-    with a broken repository in it is not one the narrow measurement was taken for.
-
-    A ``.git`` *file* that is not a readable pointer stops the walk, as it stops
-    git's -- git refuses the directory outright rather than looking further up.
-
-    A ``.git`` directory reached through a symlink is outside the checkout it
-    governs and is reported as such. A bare repository's own directory and a
-    repository named only by ``GIT_DIR`` have no ``.git`` entry to find and read as
-    no git at all.
-
-    Blocking, and bounded by the depth of the path: two ``stat`` calls a level, the
-    reads ``_reads_as_git_dir`` makes at a level holding a ``.git`` directory and
-    the ones ``shared_git_dir`` makes at a level holding a file, with no subprocess.
-    For the draw thread behind a memo, as that is.
-
-    Total. A directory that cannot be resolved at all answers None; no session
-    starts in one, so nothing is claimed about it by the launch that would have.
-    """
-    try:
-        start = os.path.realpath(directory)
-    except (OSError, ValueError):
-        return None
-    here = start
-    passed_over: str | None = None
-    while True:
-        dot_git = os.path.join(here, ".git")
-        if os.path.isfile(dot_git):
-            read = _git_file(here)
-            if read is None:
-                return UnreadGit(dot_git)
-            admin, shared = read
-            if shared is None:
-                return OutsideGit(admin)
-            return LinkedWorktree(shared=shared, root=here, at_root=here == start)
-        if os.path.isdir(dot_git):
-            if _reads_as_git_dir(dot_git):
-                resolved = os.path.realpath(dot_git)
-                if here == start and resolved == dot_git:
-                    return None
-                return OutsideGit(resolved)
-            if passed_over is None:
-                passed_over = dot_git
-        parent = os.path.dirname(here)
-        if parent == here:
-            return None if passed_over is None else UnreadGit(passed_over)
-        here = parent
 
 
 @dataclass(frozen=True, slots=True)
@@ -1376,7 +1235,10 @@ def resume_gate_hold(policy: Policy, refusal: str | None, gate: VersionGate) -> 
 
     ``refusal`` is ``refusal_for``'s answer for the directory the resume is started
     in and ``gate`` the reading of this machine's CLI. Neither is consulted for a
-    rung that needs no containment.
+    resume that will not be contained, which is one whose rung does not require
+    it (``requires_containment``): the rung decides the sandbox for a resume as
+    for every launch, whatever the session's file says of earlier runs or of a
+    request that started it.
 
     **A rung the directory is refused for holds a resume and does not downgrade
     it**, which is where a resume departs from a new session. ``LauncherState.spec``
@@ -1419,6 +1281,8 @@ def resume_spec(
     template: str | None,
     brief: str | None,
     subagent_cap: int | None,
+    from_request: bool,
+    effort: Effort | None = None,
 ) -> LaunchSpec | ResumeHeld:
     """
     The spec that continues ``session_id`` in ``cwd`` under ``policy``, or why
@@ -1440,6 +1304,17 @@ def resume_spec(
     ``task_is_label`` saying when that is only the CLI's label for the
     conversation, and ``message`` is what the session is sent
     (``AgentSession.run``).
+
+    **``from_request`` has no default**, so no surface can resume a requested
+    session as the operator's own by leaving it out: a session started from a
+    request may not request, on every run of it (``recorded_from_request``).
+
+    **The spec is contained exactly when ``policy`` requires it**
+    (``requires_containment``), as a new launch's is: a resume is a launch at
+    the rung the operator chose, so a session once run sandboxed -- by a
+    request, an ``AUTONOMOUS`` run, or under a file that cannot be read --
+    resumes under ``STRICT`` or ``PERMISSIVE`` unsandboxed, and ``from_request``
+    alone is what a requested session keeps.
     """
     held = resume_gate_hold(policy, refusal, gate)
     if held is not None:
@@ -1457,6 +1332,88 @@ def resume_spec(
         policy=policy,
         subagent_cap=subagent_cap,
         message=message,
+        # Sent again on every resume: ``--effort`` is per process, and nothing
+        # read says a resumed CLI keeps the level of the run it continues.
+        effort=effort,
+        from_request=from_request,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Running:
+    """
+    What a running session is, as ``restart_spec`` takes it: the live
+    ``AgentSession``'s own values, and never New Task's fields or this
+    process's directory.
+
+    **Read before the restart moves anything.** ``policy`` and ``contained``
+    are the process's level and sandbox as they were when the operator asked
+    for the move. A narrowing sets the lower level live first (R4a), and facts
+    read after that would make the restart's notice say the mode did not move.
+
+    ``request_refusal_set`` is whether the live session's
+    ``request_refusal`` is set: whether this run of it is one a request
+    started.
+    """
+
+    session_id: str
+    task: str
+    task_is_label: bool
+    model: str
+    cwd: str
+    session_base: str | None
+    template: str | None
+    brief: str | None
+    effort: Effort | None
+    subagent_cap: int
+    policy: Policy
+    contained: bool
+    request_refusal_set: bool
+
+
+def restart_spec(running: Running, policy: Policy, *, recorded_from_request: bool) -> LaunchSpec:
+    """
+    The spec that ends ``running`` and resumes it under ``policy``
+    (planning/2026-11-25-a-mode-change-is-a-restart.md, R1). Pure: the caller
+    reads the session and its file.
+
+    **Everything a resume form would ask is the live session's**: its
+    directory and base, its template, model, effort, cap and brief, and its
+    title. Nothing comes from the launcher, so a restart cannot start in the
+    directory New Task has typed or pptmstr was started in.
+
+    **The sandbox is the level's** (``requires_containment``), as for every
+    launch and resume: a restart from ``AUTONOMOUS`` to a lower level drops
+    the sandbox, and one to ``AUTONOMOUS`` adds it, whatever the process had.
+
+    ``from_request`` is true when either the live session or its file says a
+    request started it (``recorded_from_request``, read by the caller at the
+    press). The live value is the stronger evidence and the file the weaker,
+    and either keeps a requested session from requesting.
+
+    **No grants**: a grant is armed after the operator reviews it, and a
+    restart is not a review (O5). **No opening**: ``Restart`` carries the
+    level and sandbox the session leaves, for its notice (R2).
+
+    The spec still goes through ``app._go``, so every launch check runs on
+    it: the CLI version for a sandboxed spec, ``refusal_for``, the worktree
+    and grant checks.
+    """
+    return LaunchSpec(
+        task=running.task,
+        task_is_label=running.task_is_label,
+        model=running.model,
+        cwd=running.cwd,
+        session_base=running.session_base,
+        template=running.template,
+        brief=running.brief,
+        resume=running.session_id,
+        containment=sandbox.containment_settings() if requires_containment(policy) else None,
+        policy=policy,
+        subagent_cap=running.subagent_cap,
+        message=Restart(was=running.policy, was_contained=running.contained),
+        effort=running.effort,
+        from_request=running.request_refusal_set or recorded_from_request,
     )
 
 
@@ -1498,7 +1455,7 @@ def _cap_line(subagent_cap: int | None) -> str:
 #
 # Every git call is off the draw thread: the checkout is read on a worker
 # (``CheckoutReading``, the arrangement ``VersionGate`` and ``SessionPicker`` use) and
-# the worktree is made in ``app._launch``'s ``go`` (``make_worktree``). What is decided
+# the worktree is made in ``app._start_launch`` (``make_worktree``). What is decided
 # from git's answers -- the hold, the path, the words for a refusal -- is pure.
 
 # What a worktree is based on (W1): the HEAD of the checkout the field names, as
@@ -1893,8 +1850,9 @@ UNFINISHED = UnfinishedWorktrees()
 def worktree_notices(plan: NewWorktree | WorktreeHeld, read: CheckoutRead | None) -> list[Notice]:
     """
     What the modal says under the branch field: where the session will run, or why
-    it cannot, and -- once a press was held on them and the operator pressed again
-    -- that the checkout's uncommitted changes are not carried.
+    it cannot; that the worktree is a fresh checkout that may need setting up
+    (``WORKTREE_UNSET``); and -- once a press was held on them and the operator
+    pressed again -- that the checkout's uncommitted changes are not carried.
     """
     if isinstance(plan, WorktreeHeld):
         tone = Tone.QUIET if plan.reason == _HOLD_READING else Tone.WARN
@@ -1928,7 +1886,12 @@ def worktree_notices(plan: NewWorktree | WorktreeHeld, read: CheckoutRead | None
                     "them.",
                 ),
             ),
-        )
+        ),
+        Notice(
+            f"a fresh checkout of committed files: {WORKTREE_UNSET}",
+            Tone.QUIET,
+            Help("worktree-unset", "what a new worktree does not have", WORKTREE_UNSET_HELP),
+        ),
     ]
     if plan.uncommitted_accepted:
         said.append(
@@ -2032,9 +1995,18 @@ _READ_AGAIN = "nothing was made, and the modal reads the checkout again"
 
 @dataclass(frozen=True, slots=True)
 class WorktreeRefused:
-    """``make_worktree`` made nothing a session may start in, and why."""
+    """
+    ``make_worktree`` made nothing a session may start in, and why. ``reason`` is
+    New Task's words. The rest says which refusal it is, for a surface that words
+    it otherwise (``app._make_requested``): ``moved_to`` is the checkout's ``HEAD``
+    when it is no longer the planned base (its short id, or why it could not be
+    read), and ``in_use`` is the placed path or the branch being taken by another
+    worktree, branch or directory since the read.
+    """
 
     reason: str
+    moved_to: str | None = None
+    in_use: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2046,6 +2018,8 @@ class UncommittedFound:
     """
 
     reason: str
+    # Why ``status`` could not say, in git's words; None when it said there are changes.
+    unread: str | None = None
 
 
 def make_worktree(
@@ -2100,16 +2074,16 @@ def make_worktree(
     )
     entries = worktree_mod.list_worktrees(plan.run_in)
     if isinstance(entries, worktree_mod.GitFailed):
-        return _refused(worktree_refusal(entries, plan.branch, plan.path))
+        return _refused(entries, plan)
     mark, known = record.begin(plan.path)
     there = _registered(entries, plan.path, plan.branch)
     if there is not None:
         if mark is not None:
             record.abandoned(plan.path, mark)
-        return WorktreeRefused(_already_there(there, known))
+        return WorktreeRefused(_already_there(there, known), in_use=True)
     if mark is None:
         # Not listed, and not finished either: whatever is at the path is not offered.
-        return WorktreeRefused(f"{plan.path}: {known[plan.path]} -- {_NOT_OFFERED}")
+        return WorktreeRefused(f"{plan.path}: {known[plan.path]} -- {_NOT_OFFERED}", in_use=True)
     created = False
     outcome: worktree_mod.CreateOutcome | None = None
     try:
@@ -2125,7 +2099,7 @@ def make_worktree(
             record.raised(plan.path, mark)
         else:
             record.abandoned(plan.path, mark)
-    return _refused(worktree_refusal(outcome, plan.branch, plan.path))
+    return _refused(outcome, plan)
 
 
 def _checked(
@@ -2134,20 +2108,22 @@ def _checked(
     """``make_worktree``'s checks before ``create``: why not to run it, or None."""
     cleared = worktree_mod.preflight(placement, plan.base)
     if not isinstance(cleared, worktree_mod.Cleared):
-        return _refused(worktree_refusal(cleared, plan.branch, plan.path))
+        return _refused(cleared, plan)
     head = worktree_mod.head_commit(plan.run_in)
     if head != plan.base:
         now = head[:_SHORT_OID] if isinstance(head, str) else worktree_refusal(head, "", "")
         return WorktreeRefused(
             f"the HEAD of {plan.run_in} is no longer {plan.base[:_SHORT_OID]}, the commit the "
-            f"modal showed (now: {now}) -- {_READ_AGAIN}"
+            f"modal showed (now: {now}) -- {_READ_AGAIN}",
+            moved_to=now,
         )
     if not plan.uncommitted_accepted:
         dirty = worktree_mod.uncommitted(plan.run_in)
         if isinstance(dirty, worktree_mod.GitFailed):
             return UncommittedFound(
                 f"whether {plan.run_in} has uncommitted changes could not be read: "
-                f"{dirty.detail} -- nothing was made; press launch again to launch anyway"
+                f"{dirty.detail} -- nothing was made; press launch again to launch anyway",
+                unread=dirty.detail,
             )
         if dirty:
             return UncommittedFound(
@@ -2157,8 +2133,26 @@ def _checked(
     return None
 
 
-def _refused(reason: str | None) -> WorktreeRefused | None:
-    return None if reason is None else WorktreeRefused(reason)
+# What ``worktree.create`` and ``preflight`` answer when the placed path or the
+# branch is taken: by a branch, a directory, a registered worktree, or another
+# worktree's transcript directory.
+_IN_USE = (
+    worktree_mod.BranchExists,
+    worktree_mod.PathExists,
+    worktree_mod.PathRegistered,
+    worktree_mod.SlugTaken,
+    worktree_mod.SlugUnjudged,
+)
+
+
+def _refused(outcome: worktree_mod.CreateOutcome, plan: NewWorktree) -> WorktreeRefused | None:
+    """
+    ``worktree_refusal`` of ``outcome`` as a ``WorktreeRefused``, or None.
+    """
+    reason = worktree_refusal(outcome, plan.branch, plan.path)
+    if reason is None:
+        return None
+    return WorktreeRefused(reason, in_use=isinstance(outcome, _IN_USE))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2185,6 +2179,11 @@ class Draft:
     None. ``report_failure`` puts it on the draft it hands back, so the next press
     of the same draft launches; a directory edited since is not the one accepted,
     and is asked about again.
+
+    ``links`` are the link rows as typed (``link_form.LaunchLink``), so a held or
+    failed launch hands them back with the rest. Never filled from a record: a
+    pick fills the model, effort, team and cap, and no link (the start-linked
+    record's R7).
     """
 
     task: str
@@ -2197,6 +2196,11 @@ class Draft:
     picked: SessionRow | None = None
     branch: str = ""
     uncommitted_accepted: str | None = None
+    effort: Effort | None = None
+    links: tuple[link_form.LaunchLink, ...] = ()
+    grants: str = ""
+    presets: frozenset[str] = frozenset()
+    preset_repo: str = ""
 
 
 def left_by_launch(draft: Draft) -> Draft:
@@ -2204,7 +2208,8 @@ def left_by_launch(draft: Draft) -> Draft:
     The fields as the press that launched ``draft`` left them.
 
     ``LauncherState.launched`` is the press and this is its result as a value: the
-    task, the rung, the cap, the picked session and the worktree branch go, and the
+    task, the rung, the cap, the picked session, the worktree branch, the link
+    rows and the grants go, and the
     directory, brief, model and team stay. A second spelling of those clears, pinned to the first by
     ``test_what_a_launch_leaves_is_what_the_press_actually_left``. It is a value so
     that "has anything been typed since that launch" is a comparison of the fields
@@ -2218,6 +2223,10 @@ def left_by_launch(draft: Draft) -> Draft:
         picked=None,
         branch="",
         uncommitted_accepted=None,
+        links=(),
+        grants="",
+        presets=frozenset(),
+        preset_repo="",
     )
 
 
@@ -2267,9 +2276,21 @@ class LauncherState:
     # falls back -- an index has no way to express a model the list does not contain,
     # and ``--model`` has always accepted one.
     model: str = DEFAULT_MODEL
+    # The reasoning effort this launch asks for, or None for the model's own (or
+    # the operator's Claude Code setting), which sends no ``--effort`` at all
+    # (``LaunchSpec.effort``). Chosen per launch and kept with the model by a
+    # launch, as the model is; never remembered in ``Settings``.
+    effort: Effort | None = None
     # Index into templates.names(). "solo" is first and is the default, so the
     # launcher behaves exactly as it did before teams existed unless asked otherwise.
     template_index: int = 0
+    # The operator's template files that did not load at this start, with why
+    # (``app._load_user_templates``): counted under the team combo while any
+    # exist, and each with its reason in the teams panel.
+    templates_refused: tuple[template_files.TemplateRefused, ...] = ()
+    # The team a picked session's file says it ran as, when this run has no
+    # template of that name: said under the combo, which keeps what it showed.
+    team_missing: str | None = None
     # The gate rung this launch asks for. The value and not an index into
     # ``POLICIES``, so reordering the enum cannot silently move the default off
     # ``STRICT`` -- the one default worth being unable to change by accident.
@@ -2312,6 +2333,35 @@ class LauncherState:
     # ``Draft.uncommitted_accepted``: the cwd field whose uncommitted changes a held
     # press of this draft was told of, or None.
     uncommitted_accepted: str | None = None
+    # The links to make between the session this starts and running leads, as
+    # typed, in order; empty for a launch that links nothing, which is every
+    # launch made before the section existed. Cleared by a launch: the same rows
+    # pressed again would meet their own names live.
+    links: list[link_form.LaunchLink] = field(default_factory=list)
+    # The grants as typed, one template per line (``grant``), for a new launch
+    # whose rung asks for containment; ignored by any other. Cleared by a launch,
+    # as the rung is: a permission outliving the session it was typed for is
+    # one the next launch did not choose.
+    grants: str = ""
+    # The built-in presets ticked (``grantpresets.Preset.key``), and the
+    # repository typed for the ``gh`` ones. Armed with the typed grants and
+    # under the same rule, and cleared by a launch for the same reason.
+    presets: frozenset[str] = frozenset()
+    preset_repo: str = ""
+    # What ``shown_grants`` last read, and what it was read for: the text, the
+    # presets ticked, the repository and the directories the session can
+    # write. Memoised for the reason the refusal is, and dropped by
+    # ``begin_open`` because a program can move under an unchanged key.
+    # ``_grants_drawn`` is the answer the screen last showed, which ``press``
+    # holds the press's own reading to.
+    _grants_for: tuple[str, frozenset[str], str, SessionWritable] | None = None
+    _grants_read: tuple[grant.Grant, ...] | grant.Refused = ()
+    _preset_rows: tuple[PresetRow, ...] = ()
+    _grants_drawn: tuple[grant.Grant, ...] | grant.Refused | None = None
+    # Whether a link row's peer list was dropped down on the last frame: the
+    # Escape that closes it is gone from it by the frame that reads it, and is
+    # not the modal's.
+    _links_dropped: bool = False
     # The cwd field's directory as git reads it, for a draft with a branch typed.
     checkout: CheckoutReading = field(default_factory=CheckoutReading)
     _open_requested: bool = False
@@ -2326,8 +2376,10 @@ class LauncherState:
     # **What the screen says, and never what a launch is granted.** The key is a
     # spelling and the answer is about the disk under it, so the answer can be stale
     # for as long as the key is unchanged. ``begin_open`` drops it, and ``spec`` does
-    # not read it: a press asks again and writes what it found here.
-    _refusal_for: LaunchDirectory | None = None
+    # not read it: a press asks again and writes what it found here. With the
+    # directory, whether a session is picked, which changes what the refusal says
+    # becomes of the launch.
+    _refusal_for: tuple[LaunchDirectory, bool] | None = None
     _refusal: str | None = None
     # ``git_layout`` of a launch directory, and the directory it was read for.
     # Memoised for the reason the refusal is: the read is a walk up the path and two
@@ -2361,10 +2413,14 @@ class LauncherState:
     # automatic one, and that one writes nothing to the other text fields that they
     # do not already hold.
     _reload_task: bool = False
+    # What Escape reverts the task box to after a reload into it while it was active.
+    _task_revert: widgets.Revert = field(default_factory=widgets.Revert)
     # How tall the buttons and the lines beside them were on the last frame they
     # were drawn, or zero before the first. The body above them is bounded to what
     # that leaves of the display; see ``_modal``.
     _footer_height: float = 0.0
+    # The same, for the teams panel's close button (``_teams_panel``).
+    _teams_footer: float = 0.0
     # Where the modal is put while it opens and after; see ``ModalPlacement``.
     _placement: ModalPlacement = field(default_factory=lambda: ModalPlacement())
 
@@ -2395,6 +2451,11 @@ class LauncherState:
             picked=self.picker.picked,
             branch=self.branch,
             uncommitted_accepted=self.uncommitted_accepted,
+            effort=self.effort,
+            links=tuple(self.links),
+            grants=self.grants,
+            presets=self.presets,
+            preset_repo=self.preset_repo,
         )
 
     def report_failure(
@@ -2457,6 +2518,7 @@ class LauncherState:
         self.cwd = draft.cwd
         self.brief = draft.brief
         self.model = draft.model
+        self.effort = draft.effort
         self.template_index = draft.template_index
         # As asked for, the top rung included. The comment at the launch's clear is
         # about a mode outliving the session it was set for; a draft loaded here
@@ -2466,6 +2528,10 @@ class LauncherState:
         self.subagent_cap = draft.subagent_cap
         self.branch = draft.branch
         self.uncommitted_accepted = draft.uncommitted_accepted
+        self.links = list(draft.links)
+        self.grants = draft.grants
+        self.presets = draft.presets
+        self.preset_repo = draft.preset_repo
         # Cleared first: ``pick`` of the row already picked is how a pick is undone.
         self.picker.pick(None, field_directory(draft.cwd))
         self.picker.pick(draft.picked, field_directory(draft.cwd))
@@ -2604,6 +2670,13 @@ class LauncherState:
         # Cleared with the branch: the operator accepted that launch's uncommitted
         # changes, not the next one's.
         self.uncommitted_accepted = None
+        # Cleared with the task: the links were made for that session, and the
+        # same rows pressed again would be refused, their names live.
+        self.links = []
+        # Cleared with the rung, for the rung's reason.
+        self.grants = ""
+        self.presets = frozenset()
+        self.preset_repo = ""
         # The launch is about to register a worktree, so the listing read before it
         # no longer says what git has.
         self.checkout.forget()
@@ -2644,6 +2717,7 @@ class LauncherState:
         self._placement.begin()
         self._git_layout_for = None
         self._refusal_for = None
+        self._grants_for = None
         self.checkout.forget()
         return self.picker.request_scan(field_directory(self.cwd), scanner=scanner)
 
@@ -2654,8 +2728,8 @@ class LauncherState:
     def pick_session(self, row: SessionRow, *, recorder: Recorder = read_recorded) -> None:
         """
         A click on ``row`` in the session list: ``SessionPicker.pick`` of it, and
-        on a pick the model, the team and the sub-agent cap are set to what the
-        session's own record says it ran as.
+        on a pick the model, the effort, the team and the sub-agent cap are set
+        to what the session's own record says it ran as.
 
         **So a resume from here continues the session as what it was**, unless
         the operator says otherwise: the three combos are New Task's, they start
@@ -2679,9 +2753,16 @@ class LauncherState:
             return
         if recorded.model:
             self.model = recorded.model
+        if recorded.effort is not None:
+            self.effort = recorded.effort
         names = templates.names()
+        self.team_missing = None
         if recorded.template in names:
             self.template_index = names.index(recorded.template)
+        elif recorded.template is not None:
+            # Asked about, never run as another team silently (the templates
+            # record's R10): the combo keeps what it shows, and says why.
+            self.team_missing = recorded.template
         if recorded.subagent_cap is not None:
             self.subagent_cap = recorded.subagent_cap
 
@@ -2768,7 +2849,7 @@ class LauncherState:
         ``spec`` does not read it.
         """
         directory = self.launch_directory()
-        if directory != self._refusal_for:
+        if (directory, self.picker.picked is not None) != self._refusal_for:
             try:
                 started_in = resolved_directory(directory)
             except ValueError:
@@ -2785,9 +2866,12 @@ class LauncherState:
         asked about as typed instead, which has no location and is refused.
 
         The answer says what a refusal does to the launch, and that follows from
-        whether a session is picked (``resume_gate_hold``). A pick changes the
-        directory's variant, so the memo's key already tells the two apart.
+        whether a session is picked (``resume_gate_hold``): a new launch is
+        downgraded and a resume is held. Whether one is picked is the key's second
+        half, so the memo tells the two apart.
         """
+        picked = self.picker.picked is not None
+        consequence = REFUSAL_HOLDS if picked else REFUSAL_DOWNGRADES
         # A field whose ``~`` named no user is asked about as typed, which has no
         # location and is refused: resolved, it is a relative path under this
         # process's directory that the operator may never have meant.
@@ -2800,10 +2884,19 @@ class LauncherState:
         self._refusal = refusal_for(
             directory.path if unexpanded else started_in,
             named=_region_phrase(directory),
-            consequence=REFUSAL_DOWNGRADES if self.picker.picked is None else REFUSAL_HOLDS,
+            consequence=consequence,
         )
-        self._refusal_for = directory
+        self._refusal_for = (directory, picked)
         return self._refusal
+
+    @property
+    def resume_contained(self) -> bool:
+        """
+        Whether the picked session's resume will be contained: by its rung alone,
+        as ``resume_spec`` decides it. False with nothing picked; a new launch's
+        is ``dangerous_engaged``.
+        """
+        return self.picker.picked is not None and requires_containment(self.policy)
 
     @property
     def dangerous_engaged(self) -> bool:
@@ -2930,6 +3023,85 @@ class LauncherState:
             return _HOLD_CHECKING
         return _HOLD_REFUSED if self.version_gate.refusal is not None else None
 
+    def links_hold(
+        self, snap: Snapshot | None, *, charter_cap: int | None, unlisted: str | None
+    ) -> str | None:
+        """
+        Why the link rows hold the launch, naming the row, or None; None for a
+        draft with no rows, whatever ``snap`` is (``link_form.launch_refusal``).
+        Asked of the frame's snapshot, as ``launch_hold`` asks of the fields.
+        """
+        if not self.links:
+            return None
+        if charter_cap is None:
+            return LINKS_UNCHECKED
+        picked = self.picker.picked
+        return link_form.launch_refusal(
+            self.links,
+            snap,
+            None if picked is None else picked.session_id,
+            charter_cap=charter_cap,
+            unlisted=unlisted,
+        )
+
+    def _links_asked(self) -> tuple[LinkAsked, ...]:
+        """
+        The rows as the spec carries them. ``ValueError`` for a row with no peer,
+        which ``links_hold`` holds a press on.
+        """
+        asked = []
+        for row in self.links:
+            if row.peer is None:
+                raise ValueError("a link row names no peer")
+            asked.append(LinkAsked(peer=row.peer, name=row.name, charter=row.charter))
+        return tuple(asked)
+
+    def _writable_for(self, cwd: str) -> SessionWritable:
+        """``session_writable`` of the launch directory, whose resolved path is ``cwd``."""
+        return session_writable(
+            cwd, self.git_layout(), home=str(Path.home()), tmpdir=os.environ.get("TMPDIR")
+        )
+
+    def shown_grants(self) -> tuple[grant.Grant, ...] | grant.Refused | None:
+        """
+        The grants as the screen shows them: None where none are offered (a
+        session is picked, or the launch is not contained), and otherwise the
+        box and the ticked presets read for the launch directory, the box's
+        lines first.
+
+        **For the screen**, memoised as ``containment_refusal`` is. What it
+        returns is also what ``press`` holds the press's own reading to, so a
+        grant is never armed in a form the operator was not shown.
+        """
+        if self.picker.picked is not None or not self.dangerous_engaged:
+            self._grants_drawn = None
+            self._preset_rows = ()
+            return None
+        plan = self.worktree_plan()
+        directory = self._launch_directory(plan)
+        cwd = plan.path if isinstance(plan, NewWorktree) else resolved_directory(directory)
+        key = (self.grants, self.presets, self.preset_repo, self._writable_for(cwd))
+        if key != self._grants_for:
+            self._grants_read, self._preset_rows = read_launch_grants_now(
+                self.grants, self.presets, self.preset_repo, key[3]
+            )
+            self._grants_for = key
+        self._grants_drawn = self._grants_read
+        return self._grants_read
+
+    def preset_rows(self) -> tuple[PresetRow, ...]:
+        """Each preset as the screen offers it, or none where no grant is offered."""
+        return () if self.shown_grants() is None else self._preset_rows
+
+    def toggle_preset(self, key: str) -> None:
+        """A tick or an untick of the preset ``key``: the one way one is armed."""
+        self.presets = self.presets ^ {key}
+
+    def grants_hold(self) -> str | None:
+        """Why the grants hold the launch, naming the line, or None."""
+        read = self.shown_grants()
+        return read.reason if isinstance(read, grant.Refused) else None
+
     def spec(self) -> LaunchSpec:
         """
         The draft as the value the driver is handed, for a draft that starts a new
@@ -2980,9 +3152,20 @@ class LauncherState:
             requires_containment(self.policy)
             and self._read_refusal(directory, resolved_cwd) is None
         )
+        # Read afresh, as the directory is, and only for a contained launch: a
+        # session that is not contained is offered no granted run.
+        grants: tuple[grant.Grant, ...] = ()
+        if engaged and (self.grants.strip() or self.presets):
+            read, _ = read_launch_grants_now(
+                self.grants, self.presets, self.preset_repo, self._writable_for(resolved_cwd)
+            )
+            if isinstance(read, grant.Refused):
+                raise ValueError(f"a grant is refused: {read.reason}")
+            grants = read
         return LaunchSpec(
             task=self.task.strip(),
             model=self.model,
+            effort=self.effort,
             # Resolved here, because a relative cwd reaches the store and the store
             # cannot resolve one: ``model.relative_write`` returns None for every
             # absolute write path unless the agent's cwd is itself absolute, so a
@@ -3015,6 +3198,8 @@ class LauncherState:
             subagent_cap=self.subagent_cap,
             # The path is ``cwd`` above; this is what ``app._launch`` needs to make it.
             worktree=plan,
+            links=self._links_asked(),
+            grants=grants,
         )
 
     def resumed(self) -> LaunchSpec | ResumeHeld:
@@ -3047,7 +3232,7 @@ class LauncherState:
         if isinstance(directory, GoneDirectory):
             return ResumeHeld(_HOLD_GONE)
         resolved_cwd = resolved_directory(directory)
-        return resume_spec(
+        resumed = resume_spec(
             session_id=row.session_id,
             cwd=resolved_cwd,
             policy=self.policy,
@@ -3060,7 +3245,15 @@ class LauncherState:
             template=templates.names()[self.template_index],
             brief=self.brief.strip() or None,
             subagent_cap=self.subagent_cap,
+            from_request=recorded_from_request(row.session_id),
+            effort=self.effort,
         )
+        # Added here and not by ``resume_spec``, which the resume form shares and
+        # which links nothing: a resume from New Task may link (the start-linked
+        # record's R8), at the resumed session's announce.
+        if isinstance(resumed, ResumeHeld) or not self.links:
+            return resumed
+        return replace(resumed, links=self._links_asked())
 
     def press(self) -> LaunchSpec | None:
         """
@@ -3086,7 +3279,13 @@ class LauncherState:
                 return None
             shown = self.granted_policy
             spec = self.spec()
-            return spec if spec.policy is shown else None
+            if spec.policy is not shown:
+                return None
+            # The grants as this press read them, against what was drawn: a grant
+            # resolved differently since, or never drawn, is not one the operator saw.
+            if spec.grants and spec.grants != self._grants_drawn:
+                return None
+            return spec
         remembered = (self._refusal_for, self._refusal)
         outcome = self.resumed()
         if isinstance(outcome, ResumeHeld):
@@ -3638,39 +3837,6 @@ class ModalPlacement:
         self.placed_size = seen
 
 
-def modal_origin(
-    pos: tuple[float, float],
-    size: tuple[float, float],
-    area_pos: tuple[float, float],
-    area_size: tuple[float, float],
-) -> tuple[float, float] | None:
-    """
-    Where to move a window at ``pos`` of ``size`` so that it lies inside the area,
-    or None when it already does.
-
-    The modal is centred when it appears and grows downward afterwards -- the top
-    rung adds a section, an opened session list adds rows -- and a window that grows from a fixed
-    origin grows off the bottom of the display, taking the launch button with it.
-    Scrolling does not bring that back: the body scrolls inside the window, and the
-    part of the window that is off the display stays off it.
-
-    On an axis where the window is larger than the area its start is put at the
-    area's, which is the end the title bar is at. ``draw`` bounds the height to the
-    area's so that case is a window being resized under it, for a frame.
-    """
-
-    def along(at: float, extent: float, low: float, room: float) -> float:
-        if extent >= room:
-            return low
-        return min(max(at, low), low + room - extent)
-
-    moved = (
-        along(pos[0], size[0], area_pos[0], area_size[0]),
-        along(pos[1], size[1], area_pos[1], area_size[1]),
-    )
-    return None if moved == pos else moved
-
-
 # The one line under the gate dial where the rung asked for is not the rung, or
 # not the launch, the operator gets. Each changes what a press does, so each is
 # on screen without being asked for; why is behind its question mark.
@@ -3680,6 +3846,18 @@ CLI_HOLDS = "this machine's CLI cannot contain {rung} — {what} is held"
 NO_BOUNDARY = "no boundary: the session's directory is gone — nothing starts"
 # The alarm: the one sentence under a dial that is on the top rung and granted.
 LOUD_LINE = "this session will write files and run commands without asking"
+# Under the dial of a resume whose session file is there and cannot be read
+# (``recorded_unreadable``), under a rung that does not require containment: it
+# may not request (``recorded_from_request``), because that it was not started
+# from a request is not known.
+UNREADABLE_LINE = "this session's file can't be read; it cannot request sessions"
+# Behind the mark of any resume whose file cannot be read, whatever its rung.
+UNREADABLE_PARAGRAPH = (
+    "this session's session.json is there and cannot be read, so whether a request "
+    "started it is unknown. It is resumed as though one did: any request it makes for "
+    "a session is refused. It is sandboxed exactly when the gate you choose requires "
+    "it, as every resume is. Repair its session.json to resume it as its record says."
+)
 
 _ON = (
     "on -- this session writes files, runs commands, spawns sub-agents, declares "
@@ -3704,6 +3882,7 @@ def gate_notice(
     gate: VersionGate,
     layout: Callable[[], GitLayout],
     subagent_cap: int | None,
+    unreadable: bool,
     launches: bool = True,
     also: tuple[str, ...] = (),
 ) -> Notice:
@@ -3711,6 +3890,13 @@ def gate_notice(
     The one line under the gate dial, and everything else there is to say about
     the rung behind its question mark. New Task's dial and the resume form's are
     both this.
+
+    **``unreadable`` is a resume whose session file is there and cannot be
+    read** (``recorded_unreadable``), False for a new launch; no default, so no
+    resume surface leaves it out. Under a rung that does not require
+    containment its line is ``UNREADABLE_LINE``, since it cannot request; under
+    the top rung the rung's lines stand. Either way ``UNREADABLE_PARAGRAPH`` is
+    behind the mark. It changes nothing about the sandbox, which is the rung's.
 
     **A rung that needs no containment gets what it adds**, quietly, and what it
     still parks behind the mark.
@@ -3741,11 +3927,14 @@ def gate_notice(
     """
     name = asked.value
     unstated = boundary_unstated(directory)
-    if not requires_containment(asked) or (unstated is None and not launches):
+    rung_contains = requires_containment(asked)
+    if unreadable:
+        also = (UNREADABLE_PARAGRAPH, *also)
+    if not rung_contains or (unstated is None and not launches):
         dial = dial_text(asked, asked)
         return Notice(
-            dial.adds,
-            Tone.QUIET,
+            UNREADABLE_LINE if unreadable and not rung_contains else dial.adds,
+            Tone.WARN if unreadable and not rung_contains else Tone.QUIET,
             Help(_GATE_MARK, f"the {name} gate", (dial.adds, dial.parks, *also)),
         )
     if unstated is not None:
@@ -3776,7 +3965,7 @@ def gate_notice(
             Help(_GATE_MARK, f"why {name} is held", (gate.refusal, *also)),
         )
     dial = dial_text(asked, asked)
-    contained = contained_text(directory, layout())
+    bounded = contained_text(directory, layout())
     return Notice(
         LOUD_LINE,
         Tone.LOUD,
@@ -3785,12 +3974,12 @@ def gate_notice(
             f"what {name} releases, and what bounds it",
             (
                 _ON,
-                contained.sandbox,
-                *(() if contained.wider is None else (contained.wider,)),
+                bounded.sandbox,
+                *(() if bounded.wider is None else (bounded.wider,)),
                 # Said apart from the sandbox paragraph because it is a different
                 # mechanism, and an operator reasoning about a failure needs to
                 # know which one refused them.
-                contained.gate,
+                bounded.gate,
                 _NOT_CONTAINED,
                 _cap_line(subagent_cap),
                 dial.adds,
@@ -3807,7 +3996,9 @@ def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | No
     ``gate_notice`` for this draft, and the one place the draw starts the read of
     the installed CLI's version.
 
-    **Started from the draw and only for a top rung the directory allows**, so an
+    **Started from the draw and only for a contained launch the directory
+    allows** -- the top rung, which ``resume_gate_hold`` would otherwise hold at
+    "checking" for a picked session -- so an
     uncontained launch never spawns the subprocess, and neither does one the
     directory already refused: that is not a contained launch, and reading the
     CLI's version for it would answer a question nothing asks. Both calls are
@@ -3828,6 +4019,7 @@ def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | No
         gate=gate,
         layout=state.git_layout,
         subagent_cap=subagent_cap,
+        unreadable=state.picker.picked is not None and state.picker.recorded_unreadable,
     )
 
 
@@ -3959,6 +4151,9 @@ def draw(
     live: frozenset[str] = frozenset(),
     recorder: Recorder = read_recorded,
     reader: CheckoutReader = read_checkout,
+    snap: Snapshot | None = None,
+    charter_cap: int | None = None,
+    links_unlisted: str | None = None,
 ) -> None:
     """
     Draw the modal if it has been asked for.
@@ -3993,6 +4188,13 @@ def draw(
 
     ``reader`` is what reads the cwd field's checkout for a typed worktree branch,
     on a worker (``CheckoutReading``); a parameter for the reason ``scanner`` is.
+
+    ``snap`` is the frame's snapshot, which the link rows offer their peers from
+    and are checked against before a press; ``charter_cap`` and
+    ``links_unlisted`` are the shell's two refusals of a link
+    (``link_form.shell_refusal``). A draft with no link rows reads none of them;
+    one with rows and no ``charter_cap`` -- a caller that cannot say what the
+    shell takes -- is held, since a press could not be checked.
 
     ``models`` is what the model combo offers -- ``model_catalog.Catalog.models``, which
     is the list in code until the startup probe replaces it. Defaulted rather than
@@ -4033,6 +4235,9 @@ def draw(
             live=live,
             recorder=recorder,
             reader=reader,
+            snap=snap,
+            charter_cap=charter_cap,
+            links_unlisted=links_unlisted,
         )
 
 
@@ -4108,6 +4313,9 @@ def _modal(
     live: frozenset[str],
     recorder: Recorder,
     reader: CheckoutReader,
+    snap: Snapshot | None,
+    charter_cap: int | None,
+    links_unlisted: str | None,
 ) -> None:
     """
     The open modal, begun and ended here. ``draw`` documents the arguments.
@@ -4174,19 +4382,13 @@ def _modal(
     # the moment the box is most likely focused -- a failure reported a frame or two
     # after the press, into a modal reopened with the cursor in it.
     #
-    # Only while it is the active item, and that half is as load-bearing as the
-    # first. An inactive box reads the caller's buffer by itself, and asking it to
-    # reload trips an assertion in the word-wrapped draw (``text_end_display <=
-    # text_end``), which arrives here as a ``RuntimeError`` on the draw thread. That
-    # is the state the box is in when a restore is pressed with the mouse: the
-    # button took the focus on the way down.
-    if state._reload_task:
-        state._reload_task = False
-        task_id = imgui.get_id(_TASK_ID)
-        if imgui.internal.get_active_id() == task_id:
-            held = imgui.internal.get_input_text_state(task_id)
-            if held is not None:
-                held.reload_user_buf_and_move_to_end()
+    # ``multiline_input`` reloads only while it is the active item, and that half is
+    # as load-bearing as the first. An inactive box reads the caller's buffer by
+    # itself, and asking it to reload trips an assertion in the word-wrapped draw
+    # (``text_end_display <= text_end``), which arrives here as a ``RuntimeError`` on
+    # the draw thread. That is the state the box is in when a restore is pressed with
+    # the mouse: the button took the focus on the way down.
+    reload, state._reload_task = state._reload_task, False
 
     # The same chord the reply boxes use: Ctrl+Enter launches, Enter breaks the
     # line. Sharing it is the point -- a task box and a reply box are both prompts,
@@ -4200,12 +4402,14 @@ def _modal(
         imgui.ImVec2(-1, _TASK_HEIGHT),
         wrap=wrap,
         flags=widgets.CTRL_ENTER_SUBMITS,
+        reload=reload,
+        revert=state._task_revert,
     )
     widgets.dialog_caption()
     widgets.notice(
         task_notice(
             resuming=state.picker.picked is not None,
-            team=bool(templates.BUILT_IN[state.template_index].roles),
+            team=bool(chosen_template(state.template_index).roles),
         )
     )
 
@@ -4259,13 +4463,25 @@ def _modal(
     changed, chosen = imgui.combo("model", options.index(state.model), options)
     if changed:
         state.model = options[chosen]
+    state.effort = effort_combo(state.effort, os.environ)
     imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)
     _, state.template_index = imgui.combo("team", state.template_index, list(templates.names()))
     # The shape is not obvious from a one-word name, and picking the wrong one is
-    # only visible several turns later when workers start appearing -- so the
-    # description is on screen rather than a tooltip away.
-    widgets.dialog_caption()
-    widgets.notice(Notice(templates.BUILT_IN[state.template_index].description))
+    # only visible several turns later when workers start appearing -- so every
+    # team's composition is a press away, all of them side by side, and nothing
+    # under the combo changes with what it holds.
+    imgui.same_line()
+    compare = widgets.small_button(COMPARE_TEAMS)
+    linking = _link_affordance(state)
+    # After the row, so a window begun over it is not between two of its items.
+    comparing = _teams_panel(state, opened=compare)
+    warned = team_warnings(state)
+    if warned:
+        widgets.dialog_caption()
+    for said in warned:
+        widgets.notice(said)
+
+    links_dropped = _links_section(state, snap, wrap=wrap, opened=linking)
 
     # The rung, above both of the controls below because each is read against it: the
     # cap bounds fan-out under every rung, and the containment block is the top rung's
@@ -4310,6 +4526,9 @@ def _modal(
         widgets.dialog_caption()
         widgets.notice(Notice("sub-agents one session may run at once, for this launch only"))
 
+    # Under the gate it depends on: only a contained session has grants.
+    _grants_section(state, wrap=wrap)
+
     imgui.pop_text_wrap_pos()
     imgui.end_child()
 
@@ -4322,12 +4541,20 @@ def _modal(
     # has something worth printing: an empty task box explains itself, and a mode the
     # machine cannot grant does not.
     hold = state.launch_hold()
-    enabled = state.ready and hold is None
     held_lines = (
         {hold: _HOLD_LINE_WORKTREE}
         if hold is not None and isinstance(state.worktree_plan(), WorktreeHeld)
         else None
     )
+    if hold is None:
+        hold = state.links_hold(snap, charter_cap=charter_cap, unlisted=links_unlisted)
+        if hold is not None:
+            held_lines = {hold: _HOLD_LINE_LINK}
+    if hold is None:
+        hold = state.grants_hold()
+        if hold is not None:
+            held_lines = {hold: _HOLD_LINE_GRANT}
+    enabled = state.ready and hold is None
     if not enabled:
         imgui.begin_disabled()
     clicked = imgui.button("launch", imgui.ImVec2(110.0, 0.0))
@@ -4358,7 +4585,12 @@ def _modal(
     # against the layout shortcuts is stated in one place instead of split between
     # this and NavUpdate's behaviour. Not while an explanation is up: that Escape
     # closes the explanation.
-    dismissed = cancelled or (not explaining and imgui.is_key_pressed(imgui.Key.escape))
+    # Nor with a link row's peer list down, or put up by it on the frame before:
+    # that Escape is the list's. Nor with the teams panel drawn this frame, the
+    # frame its Escape closes it included.
+    was_dropped, state._links_dropped = state._links_dropped, links_dropped
+    listening = not explaining and not comparing and not links_dropped and not was_dropped
+    dismissed = cancelled or (listening and imgui.is_key_pressed(imgui.Key.escape))
     reopen = False
     pressed = False
 
@@ -4393,3 +4625,689 @@ def _modal(
     imgui.pop_text_wrap_pos()
     state._footer_height = imgui.get_cursor_pos().y - footer_top
     imgui.end_popup()
+
+
+# -- the grants section ------------------------------------------------------------
+
+# planning/2026-11-20-commands-are-granted-and-say-what-they-write.md R3 and R6.
+GRANTS_ID = "##grants"
+_GRANTS_HEIGHT = 80.0
+GRANTS_CAPTION = (
+    "grants: commands an agent of this session may run with nobody reading the run," " one per line"
+)
+GRANTS_NOT_CONTAINED = (
+    "not armed: this launch is not contained, and only a contained one has grants"
+)
+PROFILE_LINE = "pptmstr does not check that this profile cannot write"
+# Under a grant whose vector is a built-in preset's: why it may begin with an
+# option that a typed line may not.
+BUILTIN_LINE = "built-in preset, fixed arguments"
+PRESETS_CAPTION = "presets built in to pptmstr: granted only when ticked"
+PRESET_REPO_ID = "##preset-repo"
+PRESET_REPO_HINT = "OWNER/REPO"
+PRESET_REPO_CAPTION = "the repository the ticked gh presets read"
+_HOLD_LINE_GRANT = "held: a grant is refused"
+
+
+def session_writable(
+    cwd: str, layout: GitLayout, *, home: str, tmpdir: str | None
+) -> SessionWritable:
+    """
+    Every directory a contained session launched in ``cwd`` can write, as
+    ``grant.resolve`` and the runner's ``writable`` lookup both take it, so the
+    two cannot disagree.
+
+    ``cwd`` is the session's own. The others are the main repository's git
+    directory when ``cwd`` is in a linked worktree (``layout``), ``tmpdir``,
+    ``/tmp``, ``~/.npm`` and ``~/.claude``.
+
+    **Wider than measured, on purpose.** Nothing in pptmstr states the CLI's
+    write region: ``gate.sandbox.containment_settings`` sets only ``denyWrite``,
+    and the rest is the CLI's own default. The measurement this list rests on
+    was read from the sandbox configuration of a harness session that builds
+    pptmstr, not of a session pptmstr launched: cwd, ``$TMPDIR``, ``/tmp/claude``,
+    ``~/.npm/_logs``, ``~/.claude/debug`` and, for a linked worktree, the main
+    repository's ``.git``. Each is widened to a parent here, so an error refuses
+    a grant or strips a search path rather than admitting one.
+    """
+    others: list[str] = []
+    if isinstance(layout, LinkedWorktree):
+        others.append(layout.shared)
+    if tmpdir:
+        others.append(tmpdir)
+    others += ["/tmp", os.path.join(home, ".npm"), os.path.join(home, ".claude")]
+    return SessionWritable(cwd, tuple(dict.fromkeys(others)))
+
+
+def launch_writable(cwd: str) -> SessionWritable:
+    """
+    ``session_writable`` of ``cwd`` as the disk and this process's environment
+    stand now. Reads the disk (``git_layout``).
+    """
+    return session_writable(
+        cwd, git_layout(cwd), home=str(Path.home()), tmpdir=os.environ.get("TMPDIR")
+    )
+
+
+def read_grants(
+    text: str,
+    writable: SessionWritable,
+    *,
+    home: str,
+    which: Callable[[str], str | None],
+    realpath: Callable[[str], str],
+) -> tuple[grant.Grant, ...] | grant.Refused:
+    """
+    The grants typed in ``text``, one per non-blank line, each resolved for a
+    session that writes ``writable``; or the first refusal, by line number.
+    Every line or none, as ``grant.parse_all`` takes them.
+    """
+    lines = text.splitlines()
+    parsed = grant.parse_all(lines)
+    if isinstance(parsed, grant.Refused):
+        return parsed
+    numbers = [number for number, line in enumerate(lines, start=1) if line.strip()]
+    resolved: list[grant.Grant] = []
+    for number, template in zip(numbers, parsed, strict=True):
+        found = grant.resolve(
+            template,
+            session_dir=writable.session_dir,
+            writable=writable.others,
+            home=home,
+            which=which,
+            realpath=realpath,
+        )
+        if isinstance(found, grant.Refused):
+            return grant.Refused(f"line {number}: {found.reason}")
+        resolved.append(found)
+    return tuple(resolved)
+
+
+def read_grants_now(
+    text: str, writable: SessionWritable
+) -> tuple[grant.Grant, ...] | grant.Refused:
+    """``read_grants`` against this process's ``PATH`` and the disk as it stands."""
+    return read_grants(
+        text, writable, home=str(Path.home()), which=shutil.which, realpath=os.path.realpath
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PresetRow:
+    """
+    One built-in preset as the dialog offers it. ``read`` is the preset
+    resolved for this launch when ticked; its refusal, ticked or not, so a
+    preset that cannot be granted here is shown refused rather than hidden; or
+    None for one not ticked whose program resolves.
+    """
+
+    preset: grantpresets.Preset
+    picked: bool
+    read: grant.Grant | grant.Refused | None
+
+
+def read_presets(
+    picked: frozenset[str],
+    repo: str,
+    writable: SessionWritable,
+    *,
+    home: str,
+    which: Callable[[str], str | None],
+    realpath: Callable[[str], str],
+    interpreter: str | grant.Refused,
+) -> tuple[PresetRow, ...]:
+    """
+    Every preset, each resolved by ``grant.resolve`` as a typed line is. One
+    not ticked is asked only whether its program may be granted here.
+    """
+
+    def resolved(template: grant.Template) -> grant.Grant | grant.Refused:
+        return grant.resolve(
+            template,
+            session_dir=writable.session_dir,
+            writable=writable.others,
+            home=home,
+            which=which,
+            realpath=realpath,
+        )
+
+    rows: list[PresetRow] = []
+    for preset in grantpresets.PRESETS:
+        if preset.key in picked:
+            built = grantpresets.template(preset, repo=repo, interpreter=interpreter)
+            read = built if isinstance(built, grant.Refused) else resolved(built)
+            rows.append(PresetRow(preset, True, read))
+            continue
+        program = grantpresets.program_of(preset, interpreter=interpreter)
+        if isinstance(program, grant.Refused):
+            rows.append(PresetRow(preset, False, program))
+            continue
+        found = resolved(grant.Template(program, (), program, ()))
+        rows.append(PresetRow(preset, False, found if isinstance(found, grant.Refused) else None))
+    return tuple(rows)
+
+
+def read_launch_grants(
+    text: str,
+    picked: frozenset[str],
+    repo: str,
+    writable: SessionWritable,
+    *,
+    home: str,
+    which: Callable[[str], str | None],
+    realpath: Callable[[str], str],
+    interpreter: str | grant.Refused,
+) -> tuple[tuple[grant.Grant, ...] | grant.Refused, tuple[PresetRow, ...]]:
+    """
+    What a launch arms: the lines typed in ``text`` and then the ticked
+    presets, in ``grantpresets.PRESETS``'s order, or the first refusal; and
+    each preset's row. All or none, as typed lines are, and at most
+    ``grant.MAX_TEMPLATES`` between them.
+    """
+    rows = read_presets(
+        picked,
+        repo,
+        writable,
+        home=home,
+        which=which,
+        realpath=realpath,
+        interpreter=interpreter,
+    )
+    typed = read_grants(text, writable, home=home, which=which, realpath=realpath)
+    if isinstance(typed, grant.Refused):
+        return typed, rows
+    presets: list[grant.Grant] = []
+    for row in rows:
+        if not row.picked:
+            continue
+        if not isinstance(row.read, grant.Grant):
+            reason = "not read" if row.read is None else row.read.reason
+            return grant.Refused(f"preset {row.preset.label!r}: {reason}"), rows
+        presets.append(row.read)
+    total = len(typed) + len(presets)
+    if total > grant.MAX_TEMPLATES:
+        return (
+            grant.Refused(f"{total} grants; a session takes at most {grant.MAX_TEMPLATES}"),
+            rows,
+        )
+    return (*typed, *presets), rows
+
+
+def read_launch_grants_now(
+    text: str, picked: frozenset[str], repo: str, writable: SessionWritable
+) -> tuple[tuple[grant.Grant, ...] | grant.Refused, tuple[PresetRow, ...]]:
+    """``read_launch_grants`` against this process's ``PATH`` and the disk as it stands."""
+    return read_launch_grants(
+        text,
+        picked,
+        repo,
+        writable,
+        home=str(Path.home()),
+        which=shutil.which,
+        realpath=os.path.realpath,
+        interpreter=grantpresets.system_interpreter(
+            which=lambda name, path: shutil.which(name, path=path),
+            realpath=os.path.realpath,
+            exists=os.path.exists,
+        ),
+    )
+
+
+def regrant_refusal(grants: tuple[grant.Grant, ...], writable: SessionWritable) -> str | None:
+    """
+    Why ``grants`` may not be armed for a session that writes ``writable``, or
+    None: a grant now refused, or one whose program now resolves elsewhere than
+    the path the operator was shown. Reads the disk.
+    """
+    for number, shown in enumerate(grants, start=1):
+        found = grant.resolve(
+            shown.template,
+            session_dir=writable.session_dir,
+            writable=writable.others,
+            home=str(Path.home()),
+            which=shutil.which,
+            realpath=os.path.realpath,
+        )
+        if isinstance(found, grant.Refused):
+            return f"grant {number} is now refused: {found.reason}"
+        if found != shown:
+            return f"grant {number} now runs {found.program}, not the {shown.program} shown"
+    return None
+
+
+def is_profile(template: grant.Template) -> bool:
+    """
+    Whether ``template`` is R6's delegated profile: it carries a credential
+    selection, in an environment entry or a fixed ``--profile`` argument.
+    """
+    fixed = (p.text for arg in template.args for p in arg if isinstance(p, grant.Fixed))
+    return bool(template.env) or any(t == "--profile" or t.startswith("--profile=") for t in fixed)
+
+
+def grant_lines(shown: grant.Grant) -> tuple[str, ...]:
+    """
+    One grant as the dialog shows it back: the program that runs, the argument
+    vector with each hole by name, the environment typed, each hole's pattern,
+    and, for a profile, that pptmstr does not check it cannot write. A built-in
+    preset's own vector (``grantpresets.is_builtin``) says so, since it holds
+    what a typed line is refused for; a fixed piece holding a space, which only
+    such a preset can have, is quoted so the vector reads as one.
+    """
+    args = (
+        "".join(
+            (
+                (shlex.quote(p.text) if any(c.isspace() for c in p.text) else p.text)
+                if isinstance(p, grant.Fixed)
+                else f"{{{p.name}}}"
+            )
+            for p in arg
+        )
+        for arg in shown.template.args
+    )
+    lines = [f"runs {shown.program}", "argv: " + " ".join((shown.program, *args))]
+    if grantpresets.is_builtin(shown.template):
+        lines.append(BUILTIN_LINE)
+    lines += [f"env: {name}={value}" for name, value in shown.template.env]
+    lines += [
+        f"{{{hole.name}}}: one argument matching {hole.pattern.source}"
+        for hole in shown.template.holes
+    ]
+    if is_profile(shown.template):
+        lines.append(PROFILE_LINE)
+    return tuple(lines)
+
+
+def grants_notices(
+    typed: str, read: tuple[grant.Grant, ...] | grant.Refused | None
+) -> tuple[Notice, ...]:
+    """
+    What the dialog says under the grants box and the presets: every grant
+    the launch arms, typed or ticked, numbered as ``run_granted`` names it, or
+    the refusal that holds them all. ``read`` is None where the launch is not
+    contained, and then a typed grant is said to be armed for nothing.
+    """
+    if read is None:
+        return (Notice(GRANTS_NOT_CONTAINED, Tone.WARN),) if typed.strip() else ()
+    if isinstance(read, grant.Refused):
+        return (Notice(read.reason, Tone.DANGER),)
+    out: list[Notice] = []
+    for number, shown in enumerate(read, start=1):
+        for at, line in enumerate(grant_lines(shown)):
+            said = f"{number}. {line}" if at == 0 else f"    {line}"
+            loud = line in (PROFILE_LINE, BUILTIN_LINE)
+            out.append(Notice(said, Tone.WARN if loud else Tone.QUIET))
+    return tuple(out)
+
+
+def preset_notices(row: PresetRow) -> tuple[Notice, ...]:
+    """
+    What is said under one preset's tick box: what it is and what of it was
+    not measured, and, for one not ticked, why it cannot be granted here. A
+    ticked preset's resolved form or refusal is said with the grants it joins.
+    """
+    out = [Notice(row.preset.description)]
+    if not row.picked and isinstance(row.read, grant.Refused):
+        out.append(Notice(f"refused here: {row.read.reason}", Tone.WARN))
+    return tuple(out)
+
+
+def _grants_section(state: LauncherState, *, wrap: bool) -> None:
+    """
+    The grants box, under the gate, for a new launch whose rung asks for
+    containment, then the built-in presets to tick; every grant armed is shown
+    back resolved under them.
+    """
+    if state.picker.picked is not None or not requires_containment(state.policy):
+        return
+    widgets.dialog_field()
+    _, state.grants = widgets.multiline_input(
+        GRANTS_ID, state.grants, imgui.ImVec2(-1.0, _GRANTS_HEIGHT), wrap=wrap
+    )
+    widgets.dialog_caption()
+    imgui.text_disabled(GRANTS_CAPTION)
+    rows = state.preset_rows()
+    if rows:
+        widgets.dialog_field()
+        imgui.text_disabled(PRESETS_CAPTION)
+    # Each row's lines are a caption under its own checkbox, and the next checkbox
+    # a field away: at an item's spacing on both sides, a description reads as
+    # the label of the row below it.
+    for index, row in enumerate(rows):
+        if index:
+            widgets.dialog_field()
+        changed, _ = imgui.checkbox(f"{row.preset.label}##preset-{row.preset.key}", row.picked)
+        if changed:
+            state.toggle_preset(row.preset.key)
+        widgets.dialog_caption()
+        for said in preset_notices(row):
+            widgets.notice(said)
+    if any(row.picked and row.preset.needs_repo for row in rows):
+        widgets.dialog_field()
+        imgui.set_next_item_width(-1)
+        with hint_colour(imgui, dialog=True):
+            _, state.preset_repo = imgui.input_text_with_hint(
+                PRESET_REPO_ID, PRESET_REPO_HINT, state.preset_repo
+            )
+        widgets.dialog_caption()
+        imgui.text_disabled(PRESET_REPO_CAPTION)
+    for said in grants_notices(state.grants, state.shown_grants()):
+        widgets.notice(said)
+
+
+# -- the links section -------------------------------------------------------------
+
+_HOLD_LINE_LINK = "held: a link cannot be made"
+LINKS_UNCHECKED = "this window cannot check a link before launch -- remove the link rows"
+_LINKS_ID = "###links"
+_LINK_CHARTER_HEIGHT = 60.0
+LINK_AFFORDANCE = "link…"
+
+
+def links_header(count: int) -> str:
+    """The section's header, with its count, under one id whatever the count."""
+    return f"links ({count}){_LINKS_ID}"
+
+
+def _link_affordance(state: LauncherState) -> bool:
+    """
+    With no link rows, a small button on the team row's own line that adds the
+    first one, and whether it was pressed. It takes no line of its own, so a
+    launch with no link is drawn at the height it had before links existed.
+    """
+    if state.links:
+        return False
+    imgui.same_line()
+    if not widgets.small_button(LINK_AFFORDANCE):
+        return False
+    state.links.append(link_form.LaunchLink())
+    return True
+
+
+def _links_section(
+    state: LauncherState, snap: Snapshot | None, *, wrap: bool, opened: bool
+) -> bool:
+    """
+    The link rows, under a header collapsed by default and headed with their
+    count, below the team row: whether a row's peer list is dropped down.
+    Nothing at all with no rows (``_link_affordance`` adds the first), and
+    ``opened`` -- the row was added this frame -- draws the header open, so the
+    press shows what it made.
+
+    Each row is one pair link, *peer, channel name, charter*, drawn with the
+    link form's own peer list (``link_form.peer_choice``), so the leads that
+    cannot be linked are greyed with why. A picked session's live links are
+    listed above the rows, so one it already has is not added again. What a
+    row cannot do is said beside the launch button, as a hold, and not here.
+    """
+    if not state.links:
+        return False
+    widgets.dialog_group()
+    if opened:
+        imgui.set_next_item_open(True)
+    if not imgui.collapsing_header(links_header(len(state.links))):
+        return False
+    picked = state.picker.picked
+    own = None if picked is None else picked.session_id
+    if snap is not None and own is not None:
+        for channel in snap.channels_of(own):
+            if channel.live:
+                imgui.text_disabled(drawable.text(f"already linked as #{channel.name}"))
+    dropped = False
+    removed: int | None = None
+    for at, row in enumerate(state.links):
+        imgui.push_id(f"link-{at}")
+        try:
+            if at:
+                widgets.dialog_field()
+            imgui.text_disabled(f"link {at + 1}")
+            imgui.same_line()
+            if widgets.small_button("remove"):
+                removed = at
+            peer = row.peer
+            if snap is not None:
+                down, peer = link_form.peer_choice(row.peer, own, snap)
+                dropped = dropped or down
+            imgui.set_next_item_width(widgets.DIALOG_FIELD_WIDTH)
+            _, name = imgui.input_text("channel name", row.name)
+            _, charter = widgets.multiline_input(
+                "##charter", row.charter, imgui.ImVec2(-1.0, _LINK_CHARTER_HEIGHT), wrap=wrap
+            )
+            imgui.text_disabled("charter")
+            state.links[at] = link_form.LaunchLink(peer=peer, name=name, charter=charter)
+        finally:
+            imgui.pop_id()
+    if removed is not None:
+        del state.links[removed]
+    if widgets.small_button("add a link"):
+        state.links.append(link_form.LaunchLink())
+    widgets.dialog_caption()
+    imgui.text_disabled(link_form.NAME_HINT)
+    return dropped
+
+
+# -- the team combo ---------------------------------------------------------------
+
+
+def chosen_template(index: int) -> templates.WorkTemplate:
+    """
+    The template at ``index`` of ``templates.names()`` -- the built-ins, then the
+    operator's in file-name order -- or solo for an index past the end.
+    """
+    names = templates.names()
+    if not 0 <= index < len(names):
+        return templates.SOLO
+    return templates.by_name(names[index]) or templates.SOLO
+
+
+def template_file(template: templates.WorkTemplate) -> Path | None:
+    """Where an operator's template was read from, or None for a built-in."""
+    if any(template is built for built in templates.BUILT_IN):
+        return None
+    return template_files.templates_dir() / f"{template.name}{template_files.SUFFIX}"
+
+
+# The names ``AgentDefinition.model`` takes for "the current model of this family",
+# which the CLI resolves when it spawns the worker. Anything else a role names is
+# shown as written.
+MODEL_ALIASES = frozenset({"sonnet", "opus", "haiku"})
+
+
+def role_runs_on(role: templates.Role) -> str:
+    """
+    What ``role`` runs on, its model and then its effort
+    (planning/2026-11-20-effort-is-chosen-per-session-and-role.md, R7). Once a
+    role names its own model, the session's model no longer moves the whole
+    team, and the teams panel is where that is on screen.
+
+    A role that names neither, or names ``inherit``, follows the session. An
+    alias is said to be one: no worker exists yet, so the id it resolves to is
+    not known here, and the alias alone would read as a model.
+    """
+    if role.model is None or role.model == "inherit":
+        model = "session model"
+    elif role.model in MODEL_ALIASES:
+        model = f"{role.model} (an alias: the CLI runs its latest model)"
+    else:
+        model = drawable.text(role.model)
+    effort = "session effort" if role.effort is None else role.effort
+    return f"{model}, {effort}"
+
+
+def role_reach(role: templates.Role) -> str:
+    """
+    What ``role`` can do to the tree: ``can edit`` with every tool the session
+    has, ``read-only`` with ``templates.READ_ONLY_TOOLS``, and any other list
+    named as it is -- which tools of a list an operator wrote can edit is not
+    decided here, so the list itself is what is said.
+    """
+    if role.tools is None:
+        return "can edit"
+    if role.tools == templates.READ_ONLY_TOOLS:
+        return "read-only"
+    return "only " + ", ".join(drawable.text(tool) for tool in role.tools)
+
+
+@dataclass(frozen=True, slots=True)
+class RoleShown:
+    """One role of a team as the teams panel says it, every text drawable."""
+
+    # The role's name and what it is for.
+    said: str
+    # ``role_runs_on`` and ``role_reach``.
+    runs: str
+
+
+@dataclass(frozen=True, slots=True)
+class TeamShown:
+    """One team as the teams panel says it, every text drawable."""
+
+    heading: str
+    summary: str
+    # Where an operator's template was read from (R9); None for a built-in.
+    source: str | None
+    members: tuple[RoleShown, ...]
+
+
+def teams_shown() -> tuple[TeamShown, ...]:
+    """
+    Every team the combo offers, in its order -- the built-ins, then the
+    operator's -- each as ``chosen_template`` reads the combo's index, so the
+    panel and the combo cannot list different teams.
+    """
+    shown = []
+    for index in range(len(templates.names())):
+        team = chosen_template(index)
+        path = template_file(team)
+        shown.append(
+            TeamShown(
+                heading=drawable.text(team.name),
+                summary=drawable.text(team.description),
+                source=None if path is None else f"from {drawable.text(str(path))}",
+                members=tuple(
+                    RoleShown(
+                        said=f"{drawable.text(role.name)} — {drawable.text(role.description)}",
+                        runs=f"{role_runs_on(role)} · {role_reach(role)}",
+                    )
+                    for role in team.roles
+                ),
+            )
+        )
+    return tuple(shown)
+
+
+def refused_shown(refused: tuple[template_files.TemplateRefused, ...]) -> tuple[str, ...]:
+    """Each file that did not load, by its whole path, with why (R7)."""
+    return tuple(f"{drawable.text(str(r.path))}: {drawable.text(r.reason)}" for r in refused)
+
+
+COMPARE_TEAMS = "compare teams…"
+# The panel's title, and its id after the ``###``.
+TEAMS_TITLE = "teams###compare-teams"
+_TEAMS_BODY_ID = "##teams"
+# The least the panel's scrolling body is given, on a display too short for it.
+_TEAMS_FLOOR = 120.0
+_REFUSED_HEADING = "not loaded"
+_TEAM_MISSING_HELP = (
+    "A picked session resumes as the team chosen in this combo. The team its record "
+    "names was not loaded at this start -- its file is gone, renamed, or refused -- so "
+    "it resumes as the one chosen here unless you choose another."
+)
+
+
+def _teams_panel(state: LauncherState, *, opened: bool) -> bool:
+    """
+    The panel behind ``COMPARE_TEAMS``: every team side by side -- its name,
+    what it is for, where an operator's was read from, and each role's purpose,
+    model, effort and reach -- then the files that did not load, with why.
+    True while it is up, the frame its own Escape or close button takes it down
+    included, so New Task does not read that Escape as its own.
+
+    Read-only: a team is chosen in the combo, which the panel is opened beside.
+    Opened from inside New Task's popup, so Dear ImGui stacks it over New Task
+    and closing it returns there with every field as it was, as an explanation
+    behind a question mark does (``widgets.help_mark``).
+    """
+    if opened:
+        imgui.open_popup(TEAMS_TITLE)
+    if not imgui.is_popup_open(TEAMS_TITLE):
+        return False
+    viewport = imgui.get_main_viewport()
+    width = min(_WIDTH, viewport.work_size.x)
+    # Centred on every frame, and no taller than the work area, for the reason an
+    # explanation is: it is fitted to its text a frame after it appears.
+    imgui.set_next_window_pos(
+        imgui.ImVec2(
+            viewport.work_pos.x + viewport.work_size.x / 2.0,
+            viewport.work_pos.y + viewport.work_size.y / 2.0,
+        ),
+        imgui.Cond_.always,
+        imgui.ImVec2(0.5, 0.5),
+    )
+    imgui.set_next_window_size_constraints(
+        imgui.ImVec2(width, 0.0), imgui.ImVec2(width, viewport.work_size.y)
+    )
+    shown, _ = imgui.begin_popup_modal(
+        TEAMS_TITLE, None, imgui.WindowFlags_.always_auto_resize | imgui.WindowFlags_.no_move
+    )
+    if not shown:
+        return False
+    widgets.begin_dialog_body(_TEAMS_BODY_ID, state._teams_footer, _TEAMS_FLOOR)
+    imgui.push_text_wrap_pos(0.0)
+    for at, team in enumerate(teams_shown()):
+        if at:
+            widgets.dialog_group()
+        imgui.text(team.heading)
+        widgets.dialog_caption()
+        imgui.text_disabled(team.summary)
+        if team.source is not None:
+            imgui.text_disabled(team.source)
+        for member in team.members:
+            widgets.dialog_field()
+            imgui.text(member.said)
+            widgets.dialog_caption()
+            imgui.text_disabled(member.runs)
+    refused = refused_shown(state.templates_refused)
+    if refused:
+        widgets.dialog_group()
+        imgui.text_colored(P.warn.vec4, _REFUSED_HEADING)
+        for line in refused:
+            widgets.dialog_caption()
+            imgui.text_colored(P.warn.vec4, line)
+    imgui.pop_text_wrap_pos()
+    imgui.end_child()
+    footer_top = imgui.get_cursor_pos().y
+    widgets.dialog_group()
+    closed = imgui.button("close", imgui.ImVec2(90.0, 0.0))
+    if closed or imgui.is_key_pressed(imgui.Key.escape, False):
+        imgui.close_current_popup()
+    state._teams_footer = imgui.get_cursor_pos().y - footer_top
+    imgui.end_popup()
+    return True
+
+
+def team_warnings(state: LauncherState) -> tuple[Notice, ...]:
+    """
+    What is said under the team combo, none of it about the team the combo
+    holds: a picked session's team this run does not have (R10), and how many
+    of the operator's files did not load (R7), whose reasons are in the teams
+    panel. Nothing in the common case, and nothing that changes with the combo.
+    """
+    said = []
+    if state.team_missing is not None:
+        said.append(
+            Notice(
+                f"this session ran as {drawable.text(state.team_missing)!r}, "
+                "a team this run does not have",
+                Tone.WARN,
+                Help("team-missing", "a team this run does not have", (_TEAM_MISSING_HELP,)),
+            )
+        )
+    if state.templates_refused:
+        said.append(
+            Notice(
+                f"{len(state.templates_refused)} team file(s) not loaded -- "
+                f"{COMPARE_TEAMS} says why",
+                Tone.WARN,
+            )
+        )
+    return tuple(said)

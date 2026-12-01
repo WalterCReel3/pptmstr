@@ -205,7 +205,7 @@ def test_the_modal_says_where_and_from_which_commit_before_the_launch(
     state = _drafted(repo, "feat-x")
     plan = state.worktree_plan()
     assert isinstance(plan, NewWorktree)
-    (where,) = launcher.worktree_notices(plan, state.checkout.answer_for(str(repo)))
+    where = launcher.worktree_notices(plan, state.checkout.answer_for(str(repo)))[0]
     assert where.line == f"runs in a new worktree at {plan.path}, from {_head(repo)[:12]}"
 
     fake, _ = _run_draw(monkeypatch, state)
@@ -225,7 +225,7 @@ def test_a_subdirectory_launches_at_the_new_worktrees_root_and_the_modal_says_so
     assert spec.cwd == str(_home() / ".pptmstr" / "worktrees" / "repo" / "feat")
     plan = state.worktree_plan()
     assert isinstance(plan, NewWorktree)
-    (where,) = launcher.worktree_notices(plan, state.checkout.answer_for(state.cwd))
+    where = launcher.worktree_notices(plan, state.checkout.answer_for(state.cwd))[0]
     assert where.line.endswith(f"-- at its root, not at {os.path.join('sub', 'deeper')} below it")
 
 
@@ -310,8 +310,6 @@ def test_the_read_before_the_press_asks_no_status_of_any_checkout(
 def _dirty(repo: Path, change: str) -> None:
     if change == "modified":
         (repo / "tracked.txt").write_text("changed\n")
-    elif change == "untracked":
-        (repo / "new.txt").write_text("new\n")
     else:
         (repo / "staged.txt").write_text("s\n")
         git(repo, "add", "staged.txt")
@@ -323,7 +321,7 @@ def test_a_clean_checkout_is_made_with_no_hold(repo: Path) -> None:
     assert Path(plan.path).is_dir()
 
 
-@pytest.mark.parametrize("change", ["modified", "untracked", "staged"])
+@pytest.mark.parametrize("change", ["modified", "staged"])
 def test_a_checkout_with_changes_holds_the_press_and_makes_nothing(repo: Path, change: str) -> None:
     _dirty(repo, change)
     plan = _plan(repo)
@@ -338,7 +336,7 @@ def test_a_checkout_with_changes_holds_the_press_and_makes_nothing(repo: Path, c
 
 def test_a_branch_that_appeared_is_refused_before_the_changes_are_asked(repo: Path) -> None:
     """One press per cause: a refusal the pre-flight makes is not preceded by the hold."""
-    _dirty(repo, "untracked")
+    _dirty(repo, "modified")
     plan = _plan(repo)
     git(repo, "branch", "feat")
 
@@ -351,7 +349,7 @@ def test_a_branch_that_appeared_is_refused_before_the_changes_are_asked(repo: Pa
 def test_a_press_that_accepted_the_changes_asks_no_status(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
-    _dirty(repo, "untracked")
+    _dirty(repo, "modified")
     plan = dataclasses.replace(_plan(repo), uncommitted_accepted=True)
 
     def refuses(*a: object, **k: object) -> object:
@@ -375,7 +373,7 @@ def test_a_status_that_cannot_be_read_holds_the_press_once_too(
     monkeypatch: pytest.MonkeyPatch, bridge: Bridge, repo: Path
 ) -> None:
     """
-    Held as changes are, and once: through ``go``, the draft comes back accepting
+    Held as changes are, and once: through ``app._go``, the draft comes back accepting
     it, and its next press makes the worktree and starts the session.
     """
     asked: list[str] = []
@@ -408,11 +406,11 @@ def test_a_held_draft_comes_back_accepting_the_changes_and_the_next_press_launch
     bridge: Bridge, repo: Path
 ) -> None:
     """
-    Through ``go``: the hold arrives as ``LaunchHeldOnChanges``, the draft comes back
+    Through ``app._go``: the hold arrives as ``LaunchHeldOnChanges``, the draft comes back
     with the changes accepted for its directory, the modal says so, and pressing
     it again makes the worktree and starts the session.
     """
-    _dirty(repo, "untracked")
+    _dirty(repo, "modified")
     state = _app(bridge)
     state.launcher = _drafted(repo, "feat")
     draft = _press(state, state.launcher)
@@ -457,7 +455,7 @@ def test_a_launch_and_its_draft_clear_the_acceptance() -> None:
 
 
 def _held_on_changes(state: LauncherState) -> None:
-    """A press of ``state``'s draft held on its checkout's changes, reported as ``go`` does."""
+    """A press of ``state``'s draft held on its checkout's changes, reported as ``app._go`` does."""
     draft = state.draft()
     state.launched()
     state.report_failure(draft, "it has changes", accept_uncommitted=True)
@@ -808,7 +806,7 @@ def test_a_head_that_moved_since_the_read_makes_nothing(repo: Path) -> None:
 
 def test_a_refused_launch_has_the_modal_read_the_checkout_again(bridge: Bridge, repo: Path) -> None:
     """
-    Through ``go``: the stale draft comes back, the read it was planned from is
+    Through ``app._go``: the stale draft comes back, the read it was planned from is
     dropped, and the next read shows the commit ``HEAD`` names now.
     """
     launcher_state = _drafted(repo, "feat")
@@ -1043,7 +1041,7 @@ def test_the_draw_reads_the_checkout_on_a_worker_and_never_on_its_own_thread(
 
 
 # ---------------------------------------------------------------------------
-# Through app._launch: go() makes it, or the launcher gets the draft back
+# Through app._launch: app._go makes it, or the launcher gets the draft back
 # ---------------------------------------------------------------------------
 
 
@@ -1418,7 +1416,7 @@ def test_no_hold_names_a_command_to_run_in_the_tree() -> None:
 def test_a_press_refused_by_its_checks_leaves_no_mark(repo: Path) -> None:
     """Nothing was made, so nothing is recorded, and the next press is asked again."""
     plan = _plan(repo)
-    _dirty(repo, "untracked")
+    _dirty(repo, "modified")
 
     said = launcher.make_worktree(plan)
 

@@ -569,12 +569,15 @@ def draw_rail(
     after_group: Callable[[str], None] | None = None,
 ) -> None:
     """
-    ``rail.draw``'s own body, with a hook after each project's group: the
-    headers and cards are ``rail._project_header`` and ``rail._group``, in the
-    order ``rail.draw`` calls them (pinned in tests/test_fleet_empty_probe.py).
-    With no sessions it is ``rail.draw`` itself.
+    ``rail.draw``'s own body, with a hook after each project's group: the find
+    row (``fleet_find.handle_key`` and ``fleet_find.draw``) over the headers and
+    cards, which are ``rail._project_header`` and ``rail._group``, in the order
+    ``rail.draw`` calls them, with the arguments ``rail.draw`` passes when called
+    as the no-hook branch below calls it (pinned in
+    tests/test_fleet_empty_probe.py). With no sessions, or no hook, it is
+    ``rail.draw`` itself.
     """
-    from pptmstr.ui import projects, rail
+    from pptmstr.ui import fleet_find, projects, rail
     from pptmstr.ui.focus import FocusState
 
     focus = FocusState()
@@ -584,7 +587,22 @@ def draw_rail(
         rail.draw(snap, focus, state, MONOTONIC, None, now_wall=WALL)
         return
     state.prune(snap)
+    fleet_find.handle_key(state.find, imgui)
+    fleet_find.draw(
+        snap,
+        focus,
+        state.find,
+        MONOTONIC,
+        WALL,
+        state.expanded,
+        None,
+        imgui,
+        history_opened=None,
+        link_opened=None,
+        obligation_opened=None,
+    )
     owed = rail._by_session(snap)
+    peers = snap.peer_index()
     cursor = focus.node(snap)
     state.arm_scroll(cursor)
     for project, roots in fleet:
@@ -599,7 +617,12 @@ def draw_rail(
                 cursor=cursor,
                 now=MONOTONIC,
                 menu=None,
+                hide_ended=False,
                 now_wall=WALL,
+                link_opened=None,
+                obligation_opened=None,
+                peers=peers,
+                links_unrecorded=False,
             )
         after_group(project)
 

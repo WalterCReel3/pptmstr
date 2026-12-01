@@ -102,6 +102,7 @@ that value enters the store belongs to whoever wires this.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar, assert_never, get_args
@@ -171,6 +172,12 @@ class Declared:
     # its board (``model.Task.after_all_writers``). The word itself is not in
     # ``depends_on``. False is what a record written before the field reads as.
     after_all_writers: bool = False
+    # Of such a task declared with the scoped word only
+    # (``model.ALL_WRITERS_UNDER``): the prefixes its writers are under
+    # (``model.Task.writers_under``). Empty is every writer, which is what a
+    # record written before the field, or a build that ignores the key, reads,
+    # so the task waits on more writers and never on fewer.
+    writers_under: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,6 +531,26 @@ class Raised:
     # The id of the link ``channel`` named when it was raised
     # (``model.Decision.link``), or None.
     link: str | None = None
+    # The asker's way back (``model.Decision.undo``), or None for none given --
+    # which is what a record written before the field reads as. A field and not a
+    # kind: a build older than it ignores the key and restores the decision
+    # without its undo, which loses a statement and nothing of the decision.
+    undo: str | None = None
+    # The asker's account of what is going on (``model.Decision.situation``); ""
+    # is a record written before the field.
+    situation: str = ""
+    # ``model.Decision.options`` as two lists in step, the n-th consequence
+    # belonging to the n-th choice: the codec carries lists of text and no
+    # nested record. Empty in a record written before the field.
+    choices: tuple[str, ...] = ()
+    consequences: tuple[str, ...] = ()
+    # ``model.Decision.sources``, and beside it whether the asker stated them.
+    # Two fields and not an optional list, which the codec does not carry: an
+    # empty list stated is "rests on nothing the operator did not see", and a
+    # record with no ``sources_stated`` key -- one written before the field --
+    # reads as not stated.
+    sources: tuple[str, ...] = ()
+    sources_stated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,6 +615,44 @@ class AnswerDelivered:
     decision_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class Seen:
+    """
+    The operator approved a connector call on its own row with its whole body on
+    screen: planning/2026-11-20-a-lead-that-writes-outward.md, R6. "The operator
+    saw this text at T" as a record pptmstr writes, never a token an agent holds.
+
+    **Nothing here comes from the call's arguments but ``digest``**, the SHA-256
+    of the arguments as they ran (``boardfacts.args_digest``): the operator's
+    edit where there was one. ``pending_id`` is the host's, ``tool`` the CLI's
+    hook input, ``caller_id`` the node the gate parked it for, ``seen_at`` the
+    wall clock at the press (``ui.review.resolve``). The text itself is not
+    kept: the record says what was approved by its digest, not what it said.
+
+    **It proves on screen, not read.** Every pane showing the call had all of
+    its body on screen when it last drew it, before the press; nothing measures
+    reading, and nothing here is a guess at it.
+
+    ``at`` is when the store applied the resolution, as for every record;
+    ``seen_at`` is the press, which came first. Filed in the caller's session's
+    log. A seen record is about no task, concern or decision, so it restores into
+    ``Board.seen`` and changes no other part of the board. A build older than
+    this kind reads it as ``Unrecognised`` and its board is ``short``, so that
+    build does not adopt the log (``model.Restore.adoptable``) and appends
+    nothing more to a session's board once it holds a seen record.
+    """
+
+    KIND: ClassVar[str] = "call-seen"
+
+    at: float
+    pending_id: str
+    tool: str
+    digest: str
+    edited: bool
+    seen_at: float
+    caller_id: tuple[str, ...] = ()
+
+
 # The closed vocabulary of board facts: what a reducer step can yield. A reference
 # to an inter-session request joins here when the task that defines it lands.
 Known = (
@@ -612,6 +677,7 @@ Known = (
     | Dismissed
     | Retracted
     | AnswerDelivered
+    | Seen
 )
 Record = Known | codec.RecordingStopped | codec.Unrecognised
 
@@ -669,6 +735,7 @@ def _named(record: Record) -> tuple[tuple[str | None, tuple[str, ...]], ...]:
             | Dismissed()
             | Retracted()
             | AnswerDelivered()
+            | Seen()
             | codec.RecordingStopped()
             | codec.Unrecognised()
         ):
@@ -764,6 +831,9 @@ class RestoredTask:
     withdrawal_edited: bool = False
     # It waits on every writer on its board. ``model.Task.after_all_writers``.
     after_all_writers: bool = False
+    # The prefixes those writers are under, empty for every writer.
+    # ``model.Task.writers_under``.
+    writers_under: tuple[str, ...] = ()
     # The log holds a record about this task that one reducer could not have
     # appended after the ones before it. The task is as the records before that
     # one left it; that record and every later one about it are in
@@ -862,6 +932,10 @@ class RestoredDecision:
     link: str | None = None
     # As on ``RestoredTask``.
     contested: bool = False
+    undo: str | None = None
+    situation: str = ""
+    options: tuple[model.DecisionOption, ...] = ()
+    sources: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -922,6 +996,9 @@ class Board:
     damage: codec.Damage | None = None
     addresses: tuple[tuple[NodeId, str], ...] = ()
     stopped: tuple[codec.RecordingStopped, ...] = ()
+    # The connector calls the operator approved with their body on screen, in log
+    # order. Not part of ``short``: a seen record is never contested or stray.
+    seen: tuple[Seen, ...] = ()
 
     @property
     def short(self) -> bool:
@@ -998,6 +1075,7 @@ def restore(records: Iterable[Record]) -> Board:
     unrecognised: list[codec.Unrecognised] = []
     contested: list[Record] = []
     stopped: list[codec.RecordingStopped] = []
+    seen: list[Seen] = []
     addresses: dict[NodeId, str] = {}
 
     for record in records:
@@ -1032,6 +1110,7 @@ def restore(records: Iterable[Record]) -> Board:
                     re=record.re,
                     inside_charter=record.inside_charter,
                     after_all_writers=record.after_all_writers,
+                    writers_under=record.writers_under,
                 )
             case (
                 Claimed()
@@ -1147,6 +1226,8 @@ def restore(records: Iterable[Record]) -> Board:
                 decisions[record.decision_id] = _decision_after(decision, record)
             case codec.RecordingStopped():
                 stopped.append(record)
+            case Seen():
+                seen.append(record)
             case codec.Unrecognised():
                 unrecognised.append(record)
             case _:
@@ -1161,6 +1242,7 @@ def restore(records: Iterable[Record]) -> Board:
         contested=tuple(contested),
         addresses=tuple(addresses.items()),
         stopped=tuple(stopped),
+        seen=tuple(seen),
     )
 
 
@@ -1279,9 +1361,27 @@ def _raised(record: Raised) -> RestoredDecision:
         recommendation=record.recommendation,
         standing=record.standing,
         reversible=record.reversible,
+        undo=record.undo,
         raised_at=record.at,
         channel=record.channel,
         link=record.link,
+        situation=record.situation,
+        options=_options(record.choices, record.consequences),
+        sources=record.sources if record.sources_stated else None,
+    )
+
+
+def _options(
+    choices: tuple[str, ...], consequences: tuple[str, ...]
+) -> tuple[model.DecisionOption, ...]:
+    """
+    ``Raised``'s two lists as the options they were written from. Lists of
+    unequal length are no writer's; the shorter is filled with "", so no text
+    the record holds is dropped.
+    """
+    return tuple(
+        model.DecisionOption(choice, consequence)
+        for choice, consequence in itertools.zip_longest(choices, consequences, fillvalue="")
     )
 
 

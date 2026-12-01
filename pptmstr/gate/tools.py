@@ -30,12 +30,30 @@ _BUS_PEER = f"mcp__{_BUS_SERVER}__send_to_peer"
 _BUS_DECIDE = f"mcp__{_BUS_SERVER}__raise_decision"
 _BUS_WITHDRAW = f"mcp__{_BUS_SERVER}__withdraw_task"
 _BUS_WITHDRAW_PEER = f"mcp__{_BUS_SERVER}__withdraw_peer_message"
+_BUS_PUBLISH_CONTRACT = f"mcp__{_BUS_SERVER}__publish_contract"
+_BUS_FORWARD_CONTRACT = f"mcp__{_BUS_SERVER}__forward_contract"
+_BUS_PAUSE = f"mcp__{_BUS_SERVER}__pause_link"
+_BUS_READ_CONTRACT = f"mcp__{_BUS_SERVER}__read_contract"
 
-# The two calls across a link that name their channel (``peer_channel``), by
-# the names the gate is handed, for a reader that says which a parked call is.
-# The third, a withdrawal, names none: ``records.WITHDRAW_PEER_TOOL``.
+# A session asking the operator to start another (``launchrequest``). **In no
+# table here, on purpose, and never to be added to one.** Not ``BUS_AUTO``, which
+# would release it unseen on every rung, and not ``REVIEW``, because
+# ``AUTONOMOUS_AUTO`` *is* ``REVIEW``: a name there launches unseen under
+# ``AUTONOMOUS``. ``classify`` answers ``REQUIRE_APPROVAL`` for it by name ahead
+# of every table and rung, so the call parks wherever an operator can answer and
+# is refused where none can (``driver.AgentSession._no_reviewer_reason``). The
+# handler refuses a call the operator did not approve on its own row as well
+# (``launchrequest.UNSEEN``), so this arm is not the only thing standing.
+SESSION_REQUEST_TOOL = f"mcp__{_BUS_SERVER}__request_session"
+
+# The calls across a link that name their channel (``peer_channel``), by the
+# names the gate is handed, for a reader that says which a parked call is. A
+# withdrawal names none: ``records.WITHDRAW_PEER_TOOL``.
 PEER_MESSAGE_TOOL = _BUS_PEER
 PEER_DECISION_TOOL = _BUS_DECIDE
+PEER_PUBLISH_TOOL = _BUS_PUBLISH_CONTRACT
+PEER_FORWARD_TOOL = _BUS_FORWARD_CONTRACT
+PEER_PAUSE_TOOL = _BUS_PAUSE
 
 # Reads, searches and listings. Cheap, reversible, and they do not leave the box.
 # The four that name a path are admitted by name and then measured by
@@ -137,6 +155,23 @@ REVIEW = frozenset(
         # a reviewed rung parks its send here whatever rung the other lead is on,
         # and work it asks for parks again at the other board's ``declare_task``.
         _BUS_PEER,
+        # A contract version is a message to another team's lead too (its plan's
+        # R7: publishing appends one to the link) and its files are bytes that
+        # lead builds against, so it is gated as ``_BUS_PEER`` is, by the
+        # publisher's rung (R11). pptmstr copies them from outside the sandbox,
+        # which is the second reason the operator sees it on a reviewed rung:
+        # the handler's refusals bound what may be copied, and this is where the
+        # operator sees what was. A forward puts a version on a link it was not
+        # published on, so it is the same send made by the forwarder (R10).
+        _BUS_PUBLISH_CONTRACT,
+        _BUS_FORWARD_CONTRACT,
+        # A pause is put on a link and read by the lead at its other end: its
+        # trigger and what was left behind are text that lead reads as this
+        # lead's, and it names who waits and who says the wait is over. So it is
+        # gated as ``_BUS_PEER`` is, by the caller's rung, and released under
+        # ``AUTONOMOUS`` with it, where an unlisted tool would park for an
+        # operator that rung says is absent.
+        _BUS_PAUSE,
         # A withdrawal undoes a declaration: it ends work the operator approved
         # when it was declared, lets go of every task waiting on it, and turns
         # away the holder's result. So it meets what a declaration meets, and
@@ -159,7 +194,8 @@ REVIEW = frozenset(
 # would go quietly false the first time a tool joins ``REVIEW`` -- which is the
 # moment the mode would start parking again with nothing in the repository
 # disagreeing. The identity is asserted through ``classify`` in
-# tests/test_approval.py, so the branch order in ``classify`` is covered with it.
+# tests/test_gate.py::test_every_review_tool_is_released_under_autonomous, so the
+# branch order in ``classify`` is covered with it.
 AUTONOMOUS_AUTO = REVIEW
 
 # Coordination that reads or reserves, but does not reach another agent or the
@@ -192,6 +228,35 @@ AUTONOMOUS_AUTO = REVIEW
 # acts -- and the text is quoted as the peer's and never as an instruction
 # (`channels.text._peer_messages_text`), so it moves nothing onto the reader's board but
 # through a `declare_task` the reader's own rung parks.
+#
+# `read_peer_history` and `read_links` are here on `read_peer_messages`' grounds:
+# they read the same messages -- each reviewed at its send, on its sender's rung --
+# and the links they travel on, quoted the same way, and only for links the
+# caller's own session is a member of (`channels.text.peer_history_text`,
+# `channels.text.links_text`), which is the only way a session reads a link's
+# conversation (the link record's R9). Neither marks anything read nor changes
+# anything.
+#
+# `read_pending` is here on the same grounds: it counts what those reads would
+# hand over, and names ids, for the caller's own session and links only
+# (`pending.pending`), shows no body, answer or command, and marks nothing.
+#
+# `read_contract` is here on `read_peer_messages`' grounds: a version's manifest
+# and files were reviewed at their publish or forward, on the sender's rung
+# (``REVIEW``), and only a member of the link reads them.
+#
+# **Except a read that names `into`, which this set does not admit.** pptmstr
+# then copies the version's files into the caller's tree, which is a write, and
+# on a reviewed rung the caller's own `Write` there would park. So it is gated as
+# `Write` is: parked on ``STRICT`` and ``PERMISSIVE``, released under
+# ``AUTONOMOUS`` (`_reviewed_by_arguments`). The handler bounds what it writes
+# as well -- inside the caller's own directory, never pptmstr's records, briefs
+# or a link's directory, never over a file that exists (`bus.read_contract`) --
+# but a bound is not the operator seeing where the files land.
+#
+# `confirm_contract` is the publisher's act on its own version, as
+# `withdraw_decision` is the asker's on its own row. It carries no text and sends
+# no message; the other lead learns of it only by reading the version.
 #
 # `read_task` is `read_board` for one row, with the texts a board read cuts, and
 # is here on `read_board`'s grounds exactly: it returns a specification approved
@@ -294,9 +359,26 @@ AUTONOMOUS_AUTO = REVIEW
 # store: `command.MAX_OPEN_PER_ASKER` open for an agent and
 # `command.MAX_OPEN_SUBAGENTS` across a session's sub-agents.
 #
+# `review_command` files an agent's read of a command beside it, on the row. It
+# moves nothing: Run is offered with or without one, and the row says a review
+# is advisory (`ui.command_view`). Parking it would put an agent's finding about
+# a row in front of the operator as a row of its own, ahead of the row it is
+# about.
+#
 # Named here for every session and offered to a contained one alone: the server
-# of a session with no containment does not have the three (`bus.build_server`),
+# of a session with no containment does not have the four (`bus.build_server`),
 # so on it these names admit a call that reaches no tool.
+#
+# **`run_granted` is here because the run it asks for is the operator's already
+# decided read.** The operator typed each grant at launch, or confirmed it again
+# at resume, and that is the review; parking the call would put a run nobody is
+# meant to read in front of the operator, and nobody answers a park in an
+# unattended session. Admitting the call releases no run: the store starts one
+# only when the grant equals one armed for the asker's own session
+# (`store.commands._granted_run`), and refuses everything else, so what this
+# admits is a call the store may still turn away and never a run it would not
+# start. A session with nothing armed has no such tool on its server
+# (`bus.build_server`), so there the name admits a call that reaches nothing.
 #
 # **`withdraw_peer_message` is here on `withdraw_decision`'s grounds, without a
 # reason.** It takes back a message the caller's own lead sent, which only that
@@ -326,17 +408,31 @@ AUTONOMOUS_AUTO = REVIEW
 # taken, and a board row already says a dependency is "held elsewhere"
 # (`board.foreign_wait_label`) -- and nothing but the id's existence is said: no
 # title, specification, holder or state of that task.
+#
+# `read_connectors` reads pptmstr's own record of the session's connectors -- the
+# readings the driver's poll left on the root's record -- and nothing else. It
+# sends the CLI no control request and calls no connector (`bus.read_connectors`),
+# so admitting it on every rung, unattended included, reaches no connector:
+# connector calls stay refused where nobody attends (`dq-9db2baeaa1e5`). What it
+# hands over is the CLI's status word and the connector's own error text, which
+# no agent wrote, quoted as not the tool's words.
 
 BUS_AUTO = frozenset(
     {
         f"mcp__{_BUS_SERVER}__read_inbox",
         f"mcp__{_BUS_SERVER}__read_peer_messages",
+        f"mcp__{_BUS_SERVER}__read_peer_history",
+        f"mcp__{_BUS_SERVER}__read_links",
+        f"mcp__{_BUS_SERVER}__read_pending",
+        _BUS_READ_CONTRACT,
+        f"mcp__{_BUS_SERVER}__confirm_contract",
         _BUS_WITHDRAW_PEER,
         f"mcp__{_BUS_SERVER}__read_board",
         f"mcp__{_BUS_SERVER}__read_task",
         f"mcp__{_BUS_SERVER}__read_digest",
         f"mcp__{_BUS_SERVER}__why_blocked",
         f"mcp__{_BUS_SERVER}__ready",
+        f"mcp__{_BUS_SERVER}__read_connectors",
         f"mcp__{_BUS_SERVER}__claim_task",
         f"mcp__{_BUS_SERVER}__complete_task",
         f"mcp__{_BUS_SERVER}__release_task",
@@ -346,6 +442,8 @@ BUS_AUTO = frozenset(
         f"mcp__{_BUS_SERVER}__request_command",
         f"mcp__{_BUS_SERVER}__read_commands",
         f"mcp__{_BUS_SERVER}__withdraw_command",
+        f"mcp__{_BUS_SERVER}__review_command",
+        f"mcp__{_BUS_SERVER}__run_granted",
     }
 )
 
@@ -363,35 +461,46 @@ def _reviewed_by_arguments(tool_name: str, tool_input: Mapping[str, Any]) -> boo
     Whether a call whose name is in ``BUS_AUTO`` is reviewed anyway, for what its
     arguments make it: a ``raise_decision`` that names a channel, or a
     ``withdraw_peer_message`` that gives a reason, either of which hands text to
-    another team's lead (see ``BUS_AUTO``'s comment). Such a call is classified
-    as ``_BUS_PEER`` is, on every rung.
+    another team's lead, or a ``read_contract`` that names ``into``, which writes
+    files into the caller's tree (see ``BUS_AUTO``'s comment). Such a call is
+    classified as ``_BUS_PEER`` and ``Write`` are, which is one disposition on
+    every rung: parked on the reviewed ones, released under ``AUTONOMOUS``.
 
     "Names a channel" and "gives a reason" are the handlers' own readings of
     the argument (``bus.raise_decision``, ``bus.withdraw_peer_message``):
-    anything but absent, None or blank. A value the handler then refuses parks
-    too, which costs a review of a call that does nothing; reading it any
-    narrower here would let a value the two read differently through unparked.
+    anything but absent, None or blank. "Names ``into``" is anything but absent
+    or None, which is what ``bus.read_contract`` tests before it places the
+    path. A value the handler then refuses parks too, which costs a review of a
+    call that does nothing; reading it any narrower here would let a value the
+    two read differently through unparked.
     """
     if tool_name == _BUS_DECIDE:
         return bool(str(tool_input.get("channel") or "").strip())
     if tool_name == _BUS_WITHDRAW_PEER:
         return bool(str(tool_input.get("reason") or "").strip())
+    if tool_name == _BUS_READ_CONTRACT:
+        return tool_input.get("into") is not None
     return False
 
 
 def peer_channel(tool_name: str, tool_input: Mapping[str, Any]) -> str | None:
     """
     The channel a call names to reach another team's lead on, or None for a
-    call that names none: ``send_to_peer``'s, and a ``raise_decision`` that
-    names one (``_reviewed_by_arguments``). Read as the handler reads it,
-    stripped. The store asks it of a parked call to name, on its row, the
-    session the call would reach (``summarize``'s ``reaches``).
+    call that names none: ``send_to_peer``'s, a ``raise_decision`` that names
+    one (``_reviewed_by_arguments``), ``publish_contract``'s and
+    ``pause_link``'s, and ``forward_contract``'s ``to_link`` -- the link it puts
+    a version on, where ``from_link`` is only where the version is read from.
+    Read as the handler reads it, stripped. The store asks it of a parked call
+    to name, on its row, the session the call would reach (``summarize``'s
+    ``reaches``), and to put the call on that link (``Snapshot.parked_link``).
 
     None for a ``withdraw_peer_message``, which reaches another team's lead
     too but names no channel: it acts on the link of the message it names,
     which only the store holds (``model.Snapshot.parked_link``).
     """
-    if tool_name == _BUS_PEER or (
+    if tool_name == _BUS_FORWARD_CONTRACT:
+        return str(tool_input.get("to_link") or "?").strip() or "?"
+    if tool_name in (_BUS_PEER, _BUS_PUBLISH_CONTRACT, _BUS_PAUSE) or (
         tool_name == _BUS_DECIDE and _reviewed_by_arguments(tool_name, tool_input)
     ):
         return str(tool_input.get("channel") or "?").strip() or "?"
@@ -425,6 +534,47 @@ def _dry_run(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     the other task but its id and its session's is said.
     """
     return tool_name == _BUS_DECLARE and tool_input.get("dry_run") is True
+
+
+def connector(tool_name: str) -> bool:
+    """
+    Whether ``tool_name`` is a connector's: an MCP tool of any server but
+    pptmstr's own bus. Such a call can carry free text to a person outside the
+    tree (a Slack post, a ticket comment), so the batch approves pass over it
+    and it is approved on its own row (``ui.review._approve_batch``).
+
+    Every connector tool, reads included: the name does not say whether a call
+    writes -- ``search`` versus ``post`` is the server's naming, not a contract.
+    """
+    return tool_name.startswith("mcp__") and not tool_name.startswith(f"mcp__{_BUS_SERVER}__")
+
+
+# Characters that make a name a pattern to a reader, or to a later build that
+# matched by pattern. A marking names one tool, so none of them is in one.
+_PATTERN_CHARS = frozenset("*?[]{}")
+
+
+def markable(tool_name: str) -> bool:
+    """
+    Whether the operator may mark ``tool_name`` read-only: the whole name of one
+    connector tool, ``mcp__<server>__<tool>``, with a server and a tool both
+    named, and nothing in it that reads as a pattern or a prefix -- no wildcard,
+    no whitespace. A server alone (``mcp__slack``, ``mcp__slack__``) is not a
+    tool. pptmstr's own bus is not a connector (``connector``) and is not
+    markable.
+
+    A marking is the operator's statement that this tool reads and does not write,
+    and what it buys is a place in the batch approves of an attended session
+    (``ui.review.batch_split``). The gate never reads one: ``classify`` and the
+    unattended refusal are the same for a marked tool as for any other, so a
+    marking cannot make a connector call run where nobody attends.
+    """
+    if not connector(tool_name):
+        return False
+    server, sep, tool = tool_name.removeprefix("mcp__").partition("__")
+    if not (server and sep and tool):
+        return False
+    return not (_PATTERN_CHARS & set(tool_name)) and not any(c.isspace() for c in tool_name)
 
 
 def states_provenance(tool_name: str) -> bool:

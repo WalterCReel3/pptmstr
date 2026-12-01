@@ -513,11 +513,13 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     A park that ends in a cancellation nobody asked for is the host failing, and the
     row it clears must not read like the operator's session ending.
 
-    Those are the only two ways the gate coroutine is cancelled: the CLI aborting
-    the hook at its timeout (measured, scripts/verify_hook_timeout.py) or a teardown.
-    ``teardown_requested`` is the caller's own statement that it asked, and it is the
-    only thing that can tell them apart -- a bare "cancelled" makes an expected close
-    and the 7f0b40c2 failure the same word.
+    The gate coroutine is cancelled by the CLI aborting the hook (at its timeout,
+    measured, scripts/verify_hook_timeout.py, or short of it), by the run ending
+    under it, or by a teardown. ``teardown_requested`` is the caller's own statement
+    that it asked, and it is the only thing that tells a teardown from the rest -- a
+    bare "cancelled" makes an expected close and the 7f0b40c2 failure the same word.
+    Cancelled here at once, the wait is short of the timeout, so it is said as the
+    CLI's cancel and not as its timeout (``model.AbandonCause``).
 
     This is the operator's surface. The model gets nothing distinguishing on this
     path, because the CLI has aborted the hook the answer would travel back through.
@@ -533,7 +535,7 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     reason = _resolution_of(bridge, task.cancel)
 
     assert "no answer" in reason
-    assert "CLI aborted" in reason
+    assert "the CLI cancelled this hook short of its timeout" in reason
     assert "closed" not in reason
     # And the cancellation propagates rather than being answered. Deliberate, and
     # pinned so that turning it into a returned denial is a decision somebody makes
@@ -1782,7 +1784,8 @@ def test_the_probes_do_not_depend_on_where_pptmstr_was_started(
 ) -> None:
     """
     Started in the home directory, this process's directory contains the
-    records, and an admitted shell read run there is a read of them.
+    records and the links' conversations, and an admitted shell read run there
+    is a read of them: refused outright, because no session reads a link by path.
     """
     from pptmstr.ui import widgets
 
@@ -1791,9 +1794,7 @@ def test_the_probes_do_not_depend_on_where_pptmstr_was_started(
     monkeypatch.chdir(tmp_path)
     widgets._gate_answers.cache_clear()
 
-    assert classify("Bash", {"command": "git status"}, Policy.PERMISSIVE) is (
-        Disposition.REQUIRE_APPROVAL
-    )
+    assert classify("Bash", {"command": "git status"}, Policy.PERMISSIVE) is Disposition.DENY
     assert widgets.gate_adds(Policy.PERMISSIVE) == ("shell reads",)
     widgets._gate_answers.cache_clear()
 
@@ -1840,3 +1841,406 @@ def test_a_refused_write_into_the_records_names_them_and_not_an_unrecognised_too
     assert decision_of(out) == "deny"
     assert "pptmstr's own records" in reason and nobody in reason and own in reason
     assert "does not recognise" not in reason
+
+
+def test_every_review_tool_is_released_under_autonomous() -> None:
+    """
+    ``classify``'s docstring says that under ``AUTONOMOUS`` every call but the
+    listed ``REQUIRE_APPROVAL`` and ``DENY`` arms auto-approves. That is true only
+    while ``REVIEW`` is a subset of ``AUTONOMOUS_AUTO``: a tool added to the one
+    and not the other would park under the mode with the docstring still saying
+    it cannot.
+    """
+    from pptmstr.gate.tools import AUTONOMOUS_AUTO, REVIEW
+
+    missing = sorted(REVIEW - AUTONOMOUS_AUTO)
+    assert not missing, (
+        f"{missing} are in REVIEW and not AUTONOMOUS_AUTO, so classify's docstring"
+        " (pptmstr/gate/classify.py, 'every other call auto-approves') is false"
+    )
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_contract_sent_to_another_lead_parks_where_a_peer_message_does(policy: Policy) -> None:
+    """
+    The contract plan's R11: publishing is gated like ``send_to_peer``, by the
+    sender's rung, and a forward is the same send made by the forwarder (R10).
+    Reading and confirming are classified as ``read_peer_messages`` is. Held per
+    rung against the tool each is gated like, so neither can drift from it, and
+    against the dispositions themselves, so a change to ``send_to_peer`` cannot
+    carry the contract tools with it unseen.
+    """
+    from pptmstr.bus import qualified
+
+    def disposition(name: str) -> Disposition:
+        return classify(qualified(name), {}, policy)
+
+    sent = Disposition.AUTO_APPROVE if policy is Policy.AUTONOMOUS else Disposition.REQUIRE_APPROVAL
+    assert disposition("send_to_peer") is sent
+    assert disposition("publish_contract") is sent
+    assert disposition("forward_contract") is sent
+    assert disposition("read_peer_messages") is Disposition.AUTO_APPROVE
+    assert disposition("read_contract") is Disposition.AUTO_APPROVE
+    assert disposition("confirm_contract") is Disposition.AUTO_APPROVE
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize(
+    ("into", "writes"),
+    [(None, False), ("vendor/api", True), ("", True), (7, True)],
+    ids=["absent", "path", "blank", "not-text"],
+)
+def test_a_contract_read_that_copies_files_parks_where_a_write_does(
+    policy: Policy, into: object, writes: bool
+) -> None:
+    """
+    ``read_contract`` with ``into`` copies a version's files into the caller's
+    tree, so on every rung it meets what the caller's own ``Write`` there
+    meets: parked on ``STRICT`` and ``PERMISSIVE``, released under
+    ``AUTONOMOUS``. Without ``into`` it hands text only and is automatic.
+    "Names ``into``" is the handler's reading -- anything but absent or None
+    -- so a value the handler then refuses parks too.
+    """
+    from pptmstr.bus import qualified
+
+    args: dict[str, object] = {"channel": "brand", "name": "api"}
+    if into is not None:
+        args["into"] = into
+    write = classify("Write", {"file_path": "/w/vendor/api/x", "content": "x"}, policy, cwd="/w")
+    got = classify(qualified("read_contract"), args, policy, cwd="/w")
+    if writes:
+        assert got is write
+        assert got is (
+            Disposition.AUTO_APPROVE
+            if policy is Policy.AUTONOMOUS
+            else Disposition.REQUIRE_APPROVAL
+        )
+    else:
+        assert got is Disposition.AUTO_APPROVE
+    # An explicit None is what absent is to the handler.
+    assert classify(qualified("read_contract"), {**args, "into": None}, policy) is (
+        Disposition.AUTO_APPROVE
+    )
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_pause_parks_where_a_peer_message_does(policy: Policy) -> None:
+    """
+    ``pause_link`` puts text on a link that the other lead reads, so it is
+    gated as ``send_to_peer`` is: seen on a reviewed rung, and released under
+    ``AUTONOMOUS``, where an unlisted tool would park for an absent operator.
+    Held against ``send_to_peer`` and against the dispositions themselves, for
+    a set and a lift alike.
+    """
+    from pptmstr.bus import qualified
+
+    sent = Disposition.AUTO_APPROVE if policy is Policy.AUTONOMOUS else Disposition.REQUIRE_APPROVAL
+    assert classify(qualified("send_to_peer"), {}, policy) is sent
+    for args in (
+        {"channel": "brand", "paused": "me", "trigger": "t"},
+        {"channel": "brand", "lift": True},
+    ):
+        assert classify(qualified("pause_link"), args, policy) is sent
+
+
+# -- run_granted --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+def test_a_granted_run_is_let_through_on_every_rung_for_the_store_to_judge(
+    policy: Policy,
+) -> None:
+    """
+    The operator's read of a granted run is the grant they typed at launch, so the
+    call is not parked for a second one, on any rung: parked, it would wait on a
+    person nobody expects, and an unattended session has none. What it lets
+    through is a call and not a run -- the store starts one only against a grant
+    armed for the asker's session (``tests/test_commandbus.py``) -- whatever the
+    call says it names.
+    """
+    for tool_input in ({"grant": 1, "values": {"number": "1"}}, {"grant": "anything"}, {}):
+        assert classify("mcp__pptmstr__run_granted", tool_input, policy) is Disposition.AUTO_APPROVE
+
+
+def test_only_the_bus_run_granted_is_let_through() -> None:
+    """A connector's tool of the same name is reviewed as any connector's is."""
+    assert classify("mcp__other__run_granted", {}) is Disposition.REQUIRE_APPROVAL
+
+
+# -- a publish's file sizes ---------------------------------------------------------
+
+
+def test_a_publishs_sizes_are_measured_where_the_handler_places_each_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``gate.park.contract_sizes`` places each path as ``bus._given_path`` does:
+    relative to the session's directory, ``~`` expanded, symlinks followed by
+    the stat. Anything it cannot size as a regular file is None, which the row
+    says cannot be read. Keyed by the path exactly as given.
+    """
+    from pptmstr.gate.park import contract_sizes
+    from pptmstr.gate.tools import PEER_PUBLISH_TOOL
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "h.txt").write_bytes(b"h" * 7)
+    (tmp_path / "a.yaml").write_bytes(b"x" * 5000)
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "a.yaml")
+    (tmp_path / "dangling").symlink_to(tmp_path / "gone")
+    files = [
+        "a.yaml",
+        str(tmp_path / "a.yaml"),
+        "~/h.txt",
+        "link",
+        "missing",
+        "dir",
+        "dangling",
+        "nul\x00",
+        3,
+    ]
+    sizes = contract_sizes(PEER_PUBLISH_TOOL, {"files": files}, cwd=str(tmp_path))
+    assert sizes == {
+        "a.yaml": 5000,
+        str(tmp_path / "a.yaml"): 5000,
+        "~/h.txt": 7,
+        "link": 5000,
+        "missing": None,
+        "dir": None,
+        "dangling": None,
+        "nul\x00": None,
+    }
+    # Only a publish is measured, and only a list of files.
+    assert contract_sizes("Write", {"files": ["a.yaml"]}, cwd=str(tmp_path)) is None
+    assert contract_sizes(PEER_PUBLISH_TOOL, {"files": "a.yaml"}, cwd=str(tmp_path)) is None
+
+
+def test_a_parked_publish_shows_its_sizes_at_park_and_after_the_store_composes_it_again(
+    bridge: Bridge, tmp_path: Path
+) -> None:
+    """
+    The driver measures once at park and holds the reading on the record
+    (``PendingApproval.measured``); the store composes a publish's row again
+    from the call whenever a link changes (``store.approvals._peer_row``), and
+    the sizes must survive that, or the row the operator approves from loses
+    what it sends and how big under their eye. The call itself carries no
+    sizes: ``raw_args`` is what the agent sent.
+    """
+    from pptmstr.gate.tools import PEER_PUBLISH_TOOL
+    from pptmstr.intents import AgentSpawned, ChannelClosed, ChannelLinked
+    from pptmstr.store import _apply
+
+    (tmp_path / "a").write_bytes(b"x" * 5000)
+    store = Store()
+    session = AgentSession(bridge, "task", policy=Policy.STRICT, cwd=str(tmp_path))
+    session.announce()
+    pump(store, bridge, lambda: session.node_id in store.snapshot().nodes)
+    store.apply_all(
+        [
+            AgentSpawned(
+                node_id=("z", None), parent=None, task="t", model="m", started_at=0.0, cwd="/w"
+            ),
+            ChannelLinked("k1", "brand", frozenset({session.session_id, "z"}), "c", 1.0),
+        ]
+    )
+    files = ["a", "gone"]
+    assert classify(PEER_PUBLISH_TOOL, {"files": files}, Policy.STRICT) is (
+        Disposition.REQUIRE_APPROVAL
+    )
+
+    task = bridge.submit(
+        session._pre_tool_use(
+            hook_input(PEER_PUBLISH_TOOL, channel="brand", name="api", files=files), None, {}
+        )
+    )
+    pump(store, bridge, lambda: bool(store.snapshot().approvals))
+    pending = store.snapshot().approvals[0]
+
+    sized = ': 2 file(s) "a" 4.9 KB, "gone" cannot be read'
+    assert pending.measured == {"a": 5000, "gone": None}
+    # The store composed the row again on the call's arrival, naming the lead.
+    assert pending.summary.startswith("publish api to the lead on #brand (session z")
+    assert pending.summary.endswith(sized), pending.summary
+    assert pending.raw_args["files"] == files
+    assert "measured" not in pending.raw_args and "sizes" not in pending.raw_args
+
+    # A link that changes rewrites the row, and the sizes are still on it as far
+    # as the row's width holds them. The file changing after the park does not
+    # change them: they are the park's.
+    (tmp_path / "a").write_bytes(b"x")
+    snap, _ = _apply(store.snapshot(), ChannelClosed("k1", 2.0), 2.0)
+    closed = snap.nodes[session.node_id].pending[0]
+    assert closed.summary.startswith(
+        'publish api to the lead on #brand (it reaches no lead now): 2 file(s) "a" 4.9 KB, '
+    ), closed.summary
+    assert closed.measured is pending.measured
+    assert closed.raw_args is pending.raw_args
+
+    assert bridge.resolve(pending.id, Decision(approved=False, reason="no"))
+    task.result(timeout=TIMEOUT)
+
+
+def test_a_publish_row_says_an_unreadable_file_cannot_be_read(tmp_path: Path) -> None:
+    """
+    What ``contract_sizes`` could not size is on the row as such, and a size
+    the park measured is on it beside its file; the row the driver composes
+    with the reading is the one ``compose`` gives with it, so the store's
+    re-compose cannot say otherwise.
+    """
+    from pptmstr.gate.park import contract_sizes, summary_of
+    from pptmstr.gate.rows import compose
+    from pptmstr.gate.tools import PEER_PUBLISH_TOOL
+
+    (tmp_path / "small").write_bytes(b"x" * 12)
+    (tmp_path / "dir").mkdir()
+    args = {"channel": "brand", "name": "api", "files": ["small", "dir", "gone"]}
+    measured = contract_sizes(PEER_PUBLISH_TOOL, args, cwd=str(tmp_path))
+    row = summary_of(PEER_PUBLISH_TOOL, args, 300, cwd=str(tmp_path), measured=measured)
+    assert row.text == (
+        'publish api to the lead on #brand: 3 file(s) "small" 12 B, '
+        '"dir" cannot be read, "gone" cannot be read'
+    )
+    assert row == compose(PEER_PUBLISH_TOOL, args, 300, sizes=measured)
+    # With no reading, the row names the files and claims no size.
+    assert summary_of(PEER_PUBLISH_TOOL, args, 300, cwd=str(tmp_path)).text == (
+        'publish api to the lead on #brand: 3 file(s) "small", "dir", "gone"'
+    )
+
+
+# -- a request for a session (S4, S5) ----------------------------------------------
+
+_ASKED = {
+    "branch": "feat-x",
+    "task": "Build X.\nEverything it needs to know.",
+    "reason": "independent work",
+}
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize(
+    "args",
+    [
+        _ASKED,
+        {},
+        {**_ASKED, "dry_run": True, "channel": "brand", "into": "x", "reason": "r"},
+    ],
+)
+def test_a_request_for_a_session_needs_approval_on_every_rung(
+    policy: Policy, args: dict[str, object]
+) -> None:
+    """
+    S5: in no table, so no rung releases it -- ``AUTONOMOUS`` included, which
+    releases the whole of ``REVIEW``. The arguments that turn other bus calls
+    into reads or dry runs change nothing here.
+    """
+    from pptmstr.gate.tools import AUTO, AUTONOMOUS_AUTO, BUS_AUTO, REVIEW, SESSION_REQUEST_TOOL
+
+    assert classify(SESSION_REQUEST_TOOL, args, policy) is Disposition.REQUIRE_APPROVAL
+    assert SESSION_REQUEST_TOOL not in AUTO | BUS_AUTO | REVIEW | AUTONOMOUS_AUTO
+
+
+@pytest.mark.parametrize(
+    ("policy", "interactive", "why"),
+    [
+        (Policy.AUTONOMOUS, True, "running unattended by choice"),
+        (Policy.STRICT, False, "no operator is attached"),
+        (Policy.AUTONOMOUS, False, "running unattended by choice"),
+    ],
+)
+def test_a_request_nobody_can_approve_is_refused_in_its_own_words(
+    bridge: Bridge, policy: Policy, interactive: bool, why: str
+) -> None:
+    """
+    Not the generic sentence, which says the calls still needing approval under
+    ``AUTONOMOUS`` are ones this build does not recognise: this one it knows.
+    """
+    from pptmstr.launchrequest import QUALIFIED
+
+    session = AgentSession(bridge, "task", policy=policy, interactive=interactive, containment="{}")
+    out = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **_ASKED), None, {})).result(
+        timeout=TIMEOUT
+    )
+    said = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decision_of(out) == "deny"
+    assert bridge.parked_count == 0
+    assert "request_session is refused: a new session is started only by the operator" in said
+    assert why in said
+    assert "does not recognise" not in said
+    assert "Say in your result what session you would have asked for" in said
+
+
+def _released(
+    bridge: Bridge, decision: Callable[[str], Decision], args: dict[str, object]
+) -> tuple[dict[str, object], str, dict[str, object]]:
+    """
+    Park a request for a session on an attended ``STRICT`` session, answer it
+    with ``decision(pending_id)``, and return what the gate released, the
+    park's id and the arguments the model sent.
+    """
+    from pptmstr.launchrequest import QUALIFIED
+
+    store = Store()
+    session = AgentSession(bridge, "task")
+    session.announce()
+    pump(store, bridge, lambda: bool(store.snapshot().nodes))
+    task = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **args), None, {}))
+    pump(store, bridge, lambda: bool(store.snapshot().approvals))
+    pending = store.snapshot().approvals[0]
+    assert bridge.resolve(pending.id, decision(pending.id))
+    out = task.result(timeout=TIMEOUT)
+    assert decision_of(out) == "allow"
+    return dict(out["hookSpecificOutput"]["updatedInput"]), pending.id, args
+
+
+def test_the_single_approve_stamps_its_seen_instant_and_the_park_into_the_release(
+    bridge: Bridge,
+) -> None:
+    """
+    A model that wrote the three stamps itself gains nothing: each is
+    overwritten with what the gate knows. ``_asked`` is the model's own
+    arguments, its forged stamps left out, and the release is the operator's edit.
+    """
+    from pptmstr.launchrequest import ASKED_KEY, REQUEST_KEY, SEEN_AT_KEY
+
+    forged = {**_ASKED, SEEN_AT_KEY: 1.0, REQUEST_KEY: "s-forged", ASKED_KEY: {"x": 1}}
+    edit = {**_ASKED, "policy": "permissive"}
+    released, pending_id, sent = _released(
+        bridge, lambda _: Decision(approved=True, edited_args=edit, seen_at=99.5), forged
+    )
+
+    assert released[SEEN_AT_KEY] == 99.5
+    assert released[REQUEST_KEY] == pending_id != "s-forged"
+    assert released[ASKED_KEY] == _ASKED
+    assert released["policy"] == "permissive"
+    assert released["_edited"] is True
+
+
+def test_an_approve_that_saw_nothing_releases_a_request_with_no_seen_instant(
+    bridge: Bridge,
+) -> None:
+    """
+    A batch approve, or anything else that resolves the park without the row's
+    single approve, carries no seen instant; a forged one does not survive it.
+    """
+    from pptmstr.launchrequest import SEEN_AT_KEY
+
+    released, _, _ = _released(
+        bridge, lambda _: Decision(approved=True), {**_ASKED, SEEN_AT_KEY: 12345.0}
+    )
+    assert released[SEEN_AT_KEY] is False
+
+
+def test_the_auto_path_would_stamp_a_request_unseen(bridge: Bridge) -> None:
+    """
+    No rung admits the call today; were one to, the stamp it went out with says
+    nobody saw it, over whatever the model wrote.
+    """
+    from pptmstr.launchrequest import QUALIFIED, REQUEST_KEY, SEEN_AT_KEY
+
+    session = AgentSession(bridge, "task")
+    stamped = session._stamp_bus_call(
+        QUALIFIED, {**_ASKED, SEEN_AT_KEY: 5.0, REQUEST_KEY: "r-1"}, ("s1", None)
+    )
+    assert stamped is not None
+    assert stamped[SEEN_AT_KEY] is False and stamped[REQUEST_KEY] is None

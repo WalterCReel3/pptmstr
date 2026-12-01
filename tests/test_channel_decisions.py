@@ -70,7 +70,7 @@ def _spawns() -> tuple[AgentSpawned, ...]:
 
 
 def link(cid: str, name: str, *members: str) -> ChannelLinked:
-    return ChannelLinked(cid, name, frozenset(members), "charter", 1.0, frozenset(members))
+    return ChannelLinked(cid, name, frozenset(members), "charter", 1.0)
 
 
 def run(snap: Snapshot, *intents: Intent) -> tuple[Snapshot, tuple[Any, ...]]:
@@ -466,7 +466,17 @@ def _linked_store() -> Store:
     return store
 
 
-_RAISE = {"question": "ship it?", "standing": "operators", "if_unanswered": "I ship it"}
+_RAISE = {
+    "situation": "the brand assets are ready",
+    "question": "ship it?",
+    "standing": "operators",
+    "if_unanswered": "I ship it",
+    "options": [
+        {"choice": "ship it", "consequence": "it is live today"},
+        {"choice": "hold it", "consequence": "nothing ships"},
+    ],
+    "sources": [],
+}
 
 
 def test_a_lead_raises_on_a_channel_and_the_peer_reads_it_through_the_tools() -> None:

@@ -71,7 +71,6 @@ from pptmstr.settings import Settings
 from pptmstr.store import Store
 from pptmstr.theme import OBLIGATION_GLYPH, STATE_GLYPH
 from pptmstr.ui import (
-    board_pane,
     command_view,
     detail,
     digest_pane,
@@ -83,6 +82,7 @@ from pptmstr.ui import (
 )
 from pptmstr.ui.command_view import Actions, CommandViewState, FrozenRun
 from pptmstr.ui.focus import FocusState, OnObligation, Scope
+from tests.conftest import draw_through
 from tests.test_inbox_rail import _collect, _row_text, _stub_imgui, _stub_row_imgui, approval
 
 S = "s-1"
@@ -171,6 +171,47 @@ def rows(
         now=WALL + 50.0,
         wired=wired,
     )
+
+
+IMGUI_ERROR = "[imgui-error]"
+
+
+def imgui_errors() -> list[str]:
+    """
+    What ImGui's error recovery has reported in the current context since this was
+    last called, and clears it. Recovery that does not log -- its error event
+    switched off in the debug log -- is counted instead, and the count is read too.
+    """
+    context = real_imgui.get_current_context()
+    said = [line for line in context.debug_log_buf.c_str().splitlines() if IMGUI_ERROR in line]
+    if context.debug_log_skipped_errors:
+        said.append(f"{IMGUI_ERROR} {context.debug_log_skipped_errors} not logged")
+    context.debug_log_buf.clear()
+    context.debug_log_index.clear()
+    context.debug_log_skipped_errors = 0
+    return said
+
+
+@pytest.fixture(autouse=True)
+def balanced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Every frame a test here ends has its ImGui stack balanced: a child, window or
+    ID left open fails the test at the frame that left it.
+
+    Error recovery repairs such a frame and logs what it repaired, and with its
+    assert off -- as ``app.run`` sets it, and as a test of a raising draw needs it
+    -- nothing else would fail. A test that provokes recovery on purpose reads
+    ``imgui_errors`` before the frame ends and asserts what it finds.
+    """
+    end_frame = real_imgui.end_frame
+
+    def checked() -> None:
+        end_frame()
+        said = imgui_errors()
+        if said:
+            pytest.fail("ImGui recovered an unbalanced frame:\n" + "\n".join(said))
+
+    monkeypatch.setattr(real_imgui, "end_frame", checked)
 
 
 # -- the store: which commands owe a row ------------------------------------------------
@@ -656,7 +697,7 @@ def test_the_inbox_attends_the_command_state_once_a_frame_with_the_row_under_the
         monkeypatch.setattr(inbox, name, MagicMock())
     fake = MagicMock()
     fake.get_frame_count.return_value = 7
-    monkeypatch.setattr(inbox, "imgui", fake)
+    draw_through(monkeypatch, fake)
     seen: list[str | None] = []
     frames: list[int] = []
     attend = state.attend
@@ -733,7 +774,7 @@ def test_the_approval_keys_do_nothing_on_a_command_row(
         real_imgui.Key.space,
     }
     fake.is_key_pressed.side_effect = lambda key: key in pressed
-    monkeypatch.setattr(review, "imgui", fake)
+    draw_through(monkeypatch, fake)
     bridge = MagicMock()
     state = review.ReviewState()
 
@@ -798,13 +839,13 @@ class Frames:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
-            def button(self, label: str) -> bool:
-                pressed = imgui.button(label)
+            def button(self, label: str, *size: object) -> bool:
+                pressed = imgui.button(label, *size)  # type: ignore[arg-type]
                 low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
                 at[label] = ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
                 return bool(pressed)
 
-        self._monkeypatch.setattr(command_view, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -926,9 +967,8 @@ def _detail(
     # A title line is cut to the room it is given (``detail._title_line``).
     fake.get_content_region_avail.return_value.x = 4000.0
     fake.calc_text_size.side_effect = lambda text: MagicMock(x=8.0 * len(text))
-    monkeypatch.setattr(detail, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
-    monkeypatch.setattr(inbox, "imgui", fake)
     monkeypatch.setattr(detail, "_header", MagicMock())
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
     monkeypatch.setattr(detail, "_narration", MagicMock())
@@ -977,8 +1017,7 @@ def _digest(
     reached: list[tuple[Any, ...]] = []
     fake = _fake(opened=True)
     fake.small_button.return_value = False
-    for module in (digest_pane, board_pane, widgets):
-        monkeypatch.setattr(module, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(digest_pane.decision_view, "draw_closed", MagicMock())
     monkeypatch.setattr(
@@ -1454,22 +1493,26 @@ def test_an_ended_command_whose_end_is_not_on_disk_says_so_in_the_ended_list(
     assert "not recorded on disk - how it ended is not recorded: EIO" in dict(reached[-2:])["text"]
 
 
-def test_a_command_read_back_from_a_file_is_not_said_to_be_unread_by_its_asker(
+def test_a_command_read_back_from_files_that_do_not_record_reads_is_not_said_to_be_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    No file holds whether the asker read a result, so every restored command
-    would be "not yet read" for good. The warning above the list leaves it out,
-    and its body says what the line under it does and does not mean.
+    A build before reads were recorded left files that do not say whether the
+    asker read a result (``Command.delivery_kept`` False), so such a command
+    would be "not yet read" for good. The warning above the list leaves it
+    out, and its body says what the line under it does and does not mean. One
+    from files that do record reads is unread when they say so, restored or not.
     """
     store = _history()
-    snap = store.snapshot()
+    before = store.snapshot()
+    old = dataclasses.replace(before.commands[cid(2)], delivery_kept=False)
+    snap = dataclasses.replace(before, commands={**before.commands, cid(2): old})
     given = dataclasses.replace(rows(), restored=frozenset({cid(2)}))
 
-    assert digest_pane.unread_command_lines(snap, S, given.restored) == (
+    assert digest_pane.unread_command_lines(snap, S) == (
         f"ended, not yet read by builder-2: {cid(3)}",
     )
-    assert len(digest_pane.unread_command_lines(snap, S)) == 2
+    assert len(digest_pane.unread_command_lines(before, S)) == 2
 
     # The body is told which commands came from a file, and the clipboard is too.
     (row,) = owed_commands(snap)
@@ -1482,15 +1525,17 @@ def test_a_command_read_back_from_a_file_is_not_said_to_be_unread_by_its_asker(
     fake = MagicMock()
     fake.tree_node_ex.return_value = True
     fake.small_button.return_value = False
-    monkeypatch.setattr(digest_pane, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     digest_pane.draw_ended_commands(snap, given, S)
     assert told[cid(2)] is True and told[cid(3)] is False
 
     copied = command_view.command_text(snap.commands[cid(2)], "builder", restored=True)
     assert any("from before pptmstr restarted" in line for line in copied)
+    assert any("no record says whether" in line for line in copied)
     assert "not yet read by builder" not in copied
-    assert "not yet read by builder" in command_view.command_text(snap.commands[cid(2)], "builder")
+    kept = command_view.command_text(before.commands[cid(2)], "builder", restored=True)
+    assert "not yet read by builder" in kept
     text = [str(c.args[-1]) for c in fake.text_colored.call_args_list]
     assert not any(line.startswith("ended, not yet read by builder:") for line in text)
 
@@ -1507,7 +1552,7 @@ def test_the_copy_of_a_command_left_running_does_not_say_its_asker_has_not_read_
     untold = detail.plain_text(snap, row)
 
     assert "from before pptmstr restarted" in told and "not yet read by builder" not in told
-    assert "not yet read by builder" in untold
+    assert "no record says whether" in untold and "not yet read by builder" not in untold
     assert "STILL RUNNING, UNSUPERVISED" in told
 
 
@@ -1532,21 +1577,22 @@ def test_in_dear_imgui_the_queue_detail_and_digest_draw_open_and_ended_commands_
     snap = store.snapshot()
     opened: list[str] = []
     in_detail: list[str] = []
+    # The pane being drawn, whichever module draws its tree nodes: DETAIL's and
+    # DIGEST's are forced open and kept apart, the queue's are left to ImGui.
+    pane: list[list[str] | None] = [None]
 
     class Open:
-        def __init__(self, into: list[str]) -> None:
-            self.into = into
-
         def __getattr__(self, name: str) -> object:
             return getattr(real_imgui, name)
 
         def tree_node_ex(self, label: str, flags: int = 0) -> bool:
-            real_imgui.set_next_item_open(True)
-            self.into.append(label)
+            into = pane[0]
+            if into is not None:
+                real_imgui.set_next_item_open(True)
+                into.append(label)
             return bool(real_imgui.tree_node_ex(label, flags))
 
-    monkeypatch.setattr(detail, "imgui", Open(in_detail))
-    monkeypatch.setattr(digest_pane, "imgui", Open(opened))
+    draw_through(monkeypatch, Open())
     context = real_imgui.create_context()
     try:
         io = real_imgui.get_io()
@@ -1563,6 +1609,7 @@ def test_in_dear_imgui_the_queue_detail_and_digest_draw_open_and_ended_commands_
                         given.state.open(row.command.id, at=0.0)
                     real_imgui.new_frame()
                     real_imgui.begin("needs you")
+                    pane[0] = None
                     inbox.draw(
                         snap,
                         focus,
@@ -1576,6 +1623,7 @@ def test_in_dear_imgui_the_queue_detail_and_digest_draw_open_and_ended_commands_
                     )
                     real_imgui.end()
                     real_imgui.begin("detail")
+                    pane[0] = in_detail
                     detail.draw(
                         snap,
                         focus,
@@ -1587,6 +1635,7 @@ def test_in_dear_imgui_the_queue_detail_and_digest_draw_open_and_ended_commands_
                     )
                     real_imgui.end()
                     real_imgui.begin("digest")
+                    pane[0] = opened
                     digest_pane.draw(snap, focus, 100.0, decision_view.DecisionState(), given)
                     real_imgui.end()
                     real_imgui.end_frame()
@@ -1609,7 +1658,10 @@ def _left_running() -> Snapshot:
     store = team()
     run = Run(text=ASKED, shell="/bin/bash", cwd="/work/tree", timeout_s=600, started_at=WALL)
     left = dataclasses.replace(
-        asked(1), run=run, end=End(outcome=EndUnknown(survivor=_LEFT), at=WALL)
+        asked(1),
+        run=run,
+        end=End(outcome=EndUnknown(survivor=_LEFT), at=WALL),
+        delivery_kept=False,
     )
     store.apply(CommandsRestored(S, (left,)), now=7.0)
     return store.snapshot()
@@ -1689,8 +1741,8 @@ class _Survivors:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
-            def button(self, label: str) -> bool:
-                pressed = imgui.button(label)
+            def button(self, label: str, *size: object) -> bool:
+                pressed = imgui.button(label, *size)  # type: ignore[arg-type]
                 low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
                 at[label] = ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
                 return bool(pressed)
@@ -1706,8 +1758,7 @@ class _Survivors:
                 texts.append(text)
                 imgui.text_unformatted(text)
 
-        monkeypatch.setattr(inbox, "imgui", Noting())
-        monkeypatch.setattr(command_view, "imgui", Noting())
+        draw_through(monkeypatch, Noting())
         real_small_button = widgets.small_button
 
         def small_button(label: str) -> bool:
@@ -1862,8 +1913,7 @@ def test_what_the_operators_profile_may_read_is_said_once_behind_the_question_ma
         fake.get_time.return_value = 100.0
         fake.button.return_value = False
         fake.radio_button.return_value = False
-        monkeypatch.setattr(inbox, "imgui", fake)
-        monkeypatch.setattr(command_view, "imgui", fake)
+        draw_through(monkeypatch, fake)
         monkeypatch.setattr(widgets, "small_button", fake.small_button)
         monkeypatch.setattr(widgets, "small_button_line", fake.small_button_line)
         fake.input_text_with_hint.side_effect = lambda label, hint, value: (False, value)
@@ -1934,7 +1984,7 @@ def _queue_drawn(
     fake.text_colored.side_effect = lambda colour, text: drawn.append(("text", str(text)))
     fake.get_item_rect_min.return_value = real_imgui.ImVec2(0.0, 0.0)
     fake.get_item_rect_max.return_value = real_imgui.ImVec2(0.0, 0.0)
-    monkeypatch.setattr(inbox, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(inbox, "_header", MagicMock())
     monkeypatch.setattr(inbox, "_batch_controls", MagicMock())
     monkeypatch.setattr(inbox, "_zero_state", lambda snap, now: drawn.append(("zero", "")))
@@ -2101,7 +2151,7 @@ def test_each_command_is_counted_among_its_askers_and_the_count_reaches_the_row(
 
     handed: dict[str, Any] = {}
     monkeypatch.setattr(command_view, "draw_row", lambda state, command, **kw: handed.update(kw))
-    monkeypatch.setattr(inbox, "imgui", MagicMock())
+    draw_through(monkeypatch, MagicMock())
     inbox.draw_command(snap, given, snap.commands[cid(4)])
     assert handed["among"] == among(4) and handed["restored"] is False
 
@@ -2205,7 +2255,7 @@ def test_a_click_on_a_row_above_the_mark_takes_the_mark_with_it_in_the_same_fram
     drawn: list[str] = []
     fake = MagicMock()
     fake.text_colored.side_effect = lambda colour, text: drawn.append(str(text))
-    monkeypatch.setattr(inbox, "imgui", fake)
+    draw_through(monkeypatch, fake)
     for name in ("_header", "_batch_controls"):
         monkeypatch.setattr(inbox, name, MagicMock())
 
@@ -2362,21 +2412,20 @@ class Queue:
             low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
             return (low.x + high.x) / 2.0, (low.y + high.y) / 2.0
 
-        class Rows:
+        class Noting:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
             def invisible_button(self, label: str, size: object) -> bool:
                 pressed = imgui.invisible_button(label, size)  # type: ignore[arg-type]
-                headers.append(centre())
+                # The queue's rows only: other modules' invisible buttons would
+                # shift the index ``click_row`` clicks by.
+                if label == "##row":
+                    headers.append(centre())
                 return bool(pressed)
 
-        class Buttons:
-            def __getattr__(self, name: str) -> object:
-                return getattr(imgui, name)
-
-            def button(self, label: str) -> bool:
-                pressed = imgui.button(label)
+            def button(self, label: str, *size: object) -> bool:
+                pressed = imgui.button(label, *size)  # type: ignore[arg-type]
                 # The queue is drawn first and DETAIL's dead copy after it:
                 # the first of a label in a frame is the one that can act.
                 at.setdefault(label, centre())
@@ -2386,8 +2435,7 @@ class Queue:
             blocks.append(text)
             block(text, **kwargs)
 
-        monkeypatch.setattr(inbox, "imgui", Rows())
-        monkeypatch.setattr(command_view, "imgui", Buttons())
+        draw_through(monkeypatch, Noting())
         monkeypatch.setattr(command_view, "command_block", noted)
 
     def close(self) -> None:
@@ -2634,6 +2682,10 @@ def test_run_it_sends_nothing_on_a_frame_the_row_could_not_draw_the_string_it_ru
     io.config_error_recovery = True
     io.config_error_recovery_enable_assert = False
     io.config_error_recovery_enable_tooltip = False
+    # What recovery repairs here is provoked and asserted below; it is kept off the
+    # terminal, where it would read as the unbalanced frame ``balanced`` refuses.
+    context = real_imgui.get_current_context()
+    context.debug_log_flags &= ~int(real_imgui.internal.DebugLogFlags_.output_to_tty)
     shown = command_view.command_block
     raised: list[str] = []
 
@@ -2651,6 +2703,10 @@ def test_run_it_sends_nothing_on_a_frame_the_row_could_not_draw_the_string_it_ru
         real_imgui.set_next_window_pos(real_imgui.ImVec2(0.0, 0.0))
         real_imgui.set_next_window_size(real_imgui.ImVec2(1000.0, 1900.0))
         real_imgui.begin("needs you")
+        # The raise leaves the row's child and IDs open. They are closed where it
+        # is caught, so the window's ``end`` ends the window and not the child.
+        entered = real_imgui.internal.ErrorRecoveryState()
+        real_imgui.internal.error_recovery_store_state(entered)
         try:
             inbox.draw(
                 snap,
@@ -2664,7 +2720,11 @@ def test_run_it_sends_nothing_on_a_frame_the_row_could_not_draw_the_string_it_ru
                 commands=queue.rows,
             )
         except RuntimeError:
-            pass
+            real_imgui.internal.error_recovery_try_to_recover_state(entered)
+            recovered = [line for line in imgui_errors() if "current settings" not in line]
+            assert recovered and all(
+                line.endswith(("Missing EndChild()", "Missing PopID()")) for line in recovered
+            ), recovered
         real_imgui.end()
         real_imgui.end_frame()
 
@@ -2740,7 +2800,7 @@ def test_the_open_key_is_read_only_when_nothing_else_has_the_keyboard(
     monkeypatch: pytest.MonkeyPatch, io: dict[str, bool], opens: bool
 ) -> None:
     fake, state = _open_key_with(**io)
-    monkeypatch.setattr(inbox, "imgui", fake)
+    draw_through(monkeypatch, fake)
 
     assert inbox._open_key(state) is opens
     if io.get("popup"):
@@ -2771,7 +2831,7 @@ def test_the_open_key_opens_the_row_under_the_cursor_and_no_other(
     fake, held = _open_key_with()
     fake.get_frame_count.return_value = 3
     fake.get_time.return_value = 41.5
-    monkeypatch.setattr(inbox, "imgui", fake)
+    draw_through(monkeypatch, fake)
     for name in ("_header", "_row", "_batch_controls"):
         monkeypatch.setattr(inbox, name, MagicMock())
 
@@ -2805,8 +2865,7 @@ def test_the_survivor_block_is_part_of_the_open_row_and_the_closed_one_still_say
     fake.text_colored.side_effect = lambda colour, text: said.append(str(text))
     fake.text_unformatted.side_effect = said.append
     fake.small_button.return_value = False
-    monkeypatch.setattr(inbox, "imgui", fake)
-    monkeypatch.setattr(command_view, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(command_view, "_ended", MagicMock())
 
@@ -2926,8 +2985,7 @@ def test_the_row_notes_the_sessions_directory_written_out_in_full(
     fake.get_time.return_value = 100.0
     fake.button.return_value = False
     fake.radio_button.return_value = False
-    monkeypatch.setattr(inbox, "imgui", fake)
-    monkeypatch.setattr(command_view, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(widgets, "small_button_line", fake.small_button_line)
     fake.input_text_with_hint.side_effect = lambda label, hint, value: (False, value)

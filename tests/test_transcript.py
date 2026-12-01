@@ -337,19 +337,23 @@ def test_a_prompt_sent_mid_turn_leaves_the_turn_where_it_began() -> None:
     assert t.turn_prose() == "building. \n\nbuilt."
 
 
-def test_the_prompt_sent_mid_turn_opens_its_turn_where_that_one_ends() -> None:
+def test_the_prompt_sent_mid_turn_joins_that_turn_and_ends_with_it() -> None:
+    """
+    On CLI 2.1.300 a prompt handed mid-turn is attached beside the next tool
+    result and gets no turn of its own (``PROMPT_KINDS``): the one result ends
+    the one turn, and nothing opens behind it.
+    """
     t = Transcript()
     t.append(SegmentKind.SYSTEM, "\n> build it\n")
+    began = t.published_length
     t.append(SegmentKind.OUTPUT, "building.")
     t.append(SegmentKind.SYSTEM, "\n> and then the docs\n")
     t.append(SegmentKind.OUTPUT, " built.")
     t.end_turn()
-    ended = t.published_length
-    assert (t.turn_start(), t.turn_open(), t.turn_prose()) == (ended, True, "")
+    assert (t.turn_start(), t.turn_open()) == (began, False)
     t.append(SegmentKind.OUTPUT, "the docs")
-    assert t.turn_prose() == "the docs"
     t.end_turn()
-    assert (t.turn_start(), t.turn_open(), t.turn_prose()) == (ended, False, "the docs")
+    assert (t.turn_start(), t.turn_open()) == (began, False), "a second end opens nothing"
 
 
 def test_the_turn_ends_at_the_result_and_stays_the_last_one_until_a_prompt() -> None:
@@ -370,20 +374,18 @@ def test_the_turn_ends_at_the_result_and_stays_the_last_one_until_a_prompt() -> 
     assert (t.turn_start(), t.turn_open(), t.turn_prose()) == (t.published_length, True, "")
 
 
-def test_each_prompt_sent_during_a_turn_opens_one_turn_in_the_order_sent() -> None:
+def test_every_prompt_sent_during_a_turn_joins_it_and_none_opens_a_turn() -> None:
     t = Transcript()
-    t.append(SegmentKind.SYSTEM, "\n> one\n")
+    one = t.append(SegmentKind.SYSTEM, "\n> one\n")
     t.append(SegmentKind.SYSTEM, "\n> two\n")
     t.append(SegmentKind.OUTPUT, "x")
     t.append(SegmentKind.SYSTEM, "\n> three\n")
     starts = []
     for _ in range(3):
         t.end_turn()
-        starts.append((t.turn_start(), t.turn_open()))
+        starts.append(t.turn())
         t.append(SegmentKind.OUTPUT, "y")
-    lengths = [s for s, _ in starts]
-    assert [o for _, o in starts] == [True, True, False]
-    assert lengths[0] < lengths[1] and lengths[2] == lengths[1], "the third end opened nothing"
+    assert starts == [(one, False)] * 3
 
 
 def test_the_turn_is_read_as_it_stood_at_a_pinned_length() -> None:
@@ -393,10 +395,13 @@ def test_the_turn_is_read_as_it_stood_at_a_pinned_length() -> None:
     first = t.published_length
     t.append(SegmentKind.OUTPUT, "a")
     said = t.published_length
-    t.append(SegmentKind.SYSTEM, "\n> two\n")
+    two = t.append(SegmentKind.SYSTEM, "\n> two\n")
+    t.hold_prompt(two)
     t.end_turn()
-    # No bytes between the second prompt and the end: a length read there is
-    # already past the end, which is what the next frame will read.
+    t.hand_prompt(two)
+    # No bytes between the held prompt's hand-over and the end before it: a
+    # length read there is already past the end, which is what the next frame
+    # will read.
     ended = t.published_length
     t.append(SegmentKind.OUTPUT, "b")
     t.end_turn()
@@ -660,8 +665,8 @@ class _EndsBetweenReads(Transcript):
 
 def test_a_frame_reads_a_turns_start_and_whether_it_is_open_at_one_moment() -> None:
     """
-    A prompt queued behind the open turn opens its own when that one ends, and
-    ``end_turn`` writes no bytes, so the frame's pinned length does not move. The
+    The writer can end the open turn, and open a held prompt's (``hand_prompt``),
+    without writing a byte, so the frame's pinned length does not move. The
     frame reads the turn in one call, so whatever the writer does between two of
     the frame's reads, its start and its open state are of one moment.
     """
@@ -708,14 +713,18 @@ def test_a_withdrawn_prompt_that_opened_a_turn_leaves_the_turns_as_they_were() -
     assert t.turn() == before
 
 
-def test_a_withdrawn_prompt_queued_behind_a_turn_gives_up_its_place() -> None:
+def test_a_withdrawn_prompt_that_joined_a_turn_gives_up_its_place() -> None:
+    """
+    It is no longer in the turn it joined, so the opener's withdrawal does not
+    hand that turn to it.
+    """
     t = Transcript()
-    t.append(SegmentKind.SYSTEM, "\n> one\n")
+    one = t.append(SegmentKind.SYSTEM, "\n> one\n")
     lost = t.append(SegmentKind.SYSTEM, "\n> lost\n")
     kept = t.append(SegmentKind.SYSTEM, "\n> kept\n")
     t.withdraw_prompt(lost)
-    t.end_turn()
-    assert t.turn() == (t.published_length, True), "kept's turn, opened where one ended"
+    t.withdraw_prompt(one)
+    assert t.turn() == (kept, True), "kept takes the turn, not lost"
     t.append(SegmentKind.OUTPUT, "for kept")
     t.end_turn()
     assert t.turn_prose() == "for kept" and t.turn() == (kept, False)

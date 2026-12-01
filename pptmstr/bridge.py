@@ -57,6 +57,11 @@ class Decision:
     # therefore not read alike, which is the be4cc53 property applied to the gate's
     # own failure rather than to the tool's.
     from_operator: bool = True
+    # The wall-clock time (``time.time()``) of an approve the operator gave on the
+    # call's own row with its body whole on screen (``ui.review.resolve``), and
+    # None for every other decision: a refusal, a batch, the host's. It is the
+    # one input a seen record is made from (``boardfacts``, ``boardlog.Seen``).
+    seen_at: float | None = None
 
 
 class Bridge:
@@ -245,6 +250,21 @@ class Bridge:
         # cancelled by the time the callback lands.
         self.loop.call_soon_threadsafe(_settle, fut, decision)
         return True
+
+    def unpark(self, pending_id: str, fut: asyncio.Future[Decision]) -> None:
+        """
+        Forget a park whose waiter was cancelled. Called from the asyncio thread.
+
+        Answers nothing (I8: a cancel is re-raised by the gate, never answered).
+        It only takes the entry out of ``parked_count``, which the lost-approval
+        watchdog, the status bar and the drain watchdog's reset compare with the
+        queue: a cancelled park left here reads as an approval the operator can
+        never reach, for good. Only ``fut`` itself is removed, so a later park
+        registered under the same id stays.
+        """
+        with self._pending_lock:
+            if self._pending.get(pending_id) is fut:
+                del self._pending[pending_id]
 
     # -- bus plumbing ------------------------------------------------------------
     #

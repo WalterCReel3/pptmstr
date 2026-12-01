@@ -13,7 +13,7 @@ import importlib.util
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import imgui_bundle
@@ -23,7 +23,7 @@ from imgui_bundle import imgui
 from pptmstr import drawable, theme
 from pptmstr.intents import AgentSpawned
 from pptmstr.store import Store
-from pptmstr.ui import projects, rail
+from pptmstr.ui import fleet_find, projects, rail
 from pptmstr.ui.focus import FocusState
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -139,8 +139,38 @@ def test_every_string_an_invitation_holds_is_drawable() -> None:
 
 
 def test_the_probes_rail_calls_what_rail_draw_calls(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Header and group, in order, with the same arguments, for every state."""
+    """
+    The find row, then header and group, in order, with the same arguments,
+    every keyword of a group's included, for every state.
+
+    The find row's two calls are recorded and then run for real. There is no
+    ImGui context here, so the reads ``fleet_find.handle_key`` makes are
+    answered as a frame with no key down and nothing active would answer them;
+    the row then stays closed, and a closed row calls nothing on ``gui``.
+    """
     calls: list[tuple[Any, ...]] = []
+    handle_key, draw_find = fleet_find.handle_key, fleet_find.draw
+
+    def recorded_key(find: Any, gui: Any) -> None:
+        calls.append(("k", gui))
+        handle_key(find, gui)
+
+    def recorded_find(snap: Any, focus: Any, find: Any, *rest: Any, **kw: Any) -> None:
+        calls.append(("f", snap, *rest, kw))
+        draw_find(snap, focus, find, *rest, **kw)
+
+    monkeypatch.setattr(fleet_find, "handle_key", recorded_key)
+    monkeypatch.setattr(fleet_find, "draw", recorded_find)
+    monkeypatch.setattr(
+        imgui,
+        "get_io",
+        lambda: SimpleNamespace(
+            key_ctrl=False, key_alt=False, key_super=False, want_capture_keyboard=False
+        ),
+    )
+    monkeypatch.setattr(imgui, "is_key_pressed", lambda *_: False)
+    monkeypatch.setattr(imgui, "is_any_item_active", lambda: False)
+    monkeypatch.setattr(imgui, "is_popup_open", lambda *_: False)
     monkeypatch.setattr(
         rail, "_project_header", lambda snap, project, roots, owed: calls.append(("h", project))
     )
@@ -148,7 +178,7 @@ def test_the_probes_rail_calls_what_rail_draw_calls(monkeypatch: pytest.MonkeyPa
         rail,
         "_group",
         lambda snap, focus, state, **kw: calls.append(
-            ("g", kw["rec"].node_id, len(kw["owed"]), kw["now"], kw["now_wall"])
+            ("g", kw["rec"].node_id, {k: v for k, v in kw.items() if k != "rec"})
         ),
     )
     monkeypatch.setattr(imgui, "text_disabled", lambda *_: None)
@@ -156,20 +186,25 @@ def test_the_probes_rail_calls_what_rail_draw_calls(monkeypatch: pytest.MonkeyPa
     for state in probe.State:
         snap = probe.snapshot(state)
         calls.clear()
+        state_of_rail = rail.RailState()
         rail.draw(
             snap,
             FocusState(),
-            rail.RailState(),
+            state_of_rail,
             probe.MONOTONIC,
             None,
             now_wall=probe.WALL,
         )
+        assert not state_of_rail.find.open
         by_rail = list(calls)
         calls.clear()
         hooked: list[str] = []
         probe.draw_rail(snap, hooked.append)
         assert calls == by_rail
         assert hooked == [p for p, _ in projects.group_roots(snap)]
+        if projects.group_roots(snap):
+            assert [c[0] for c in by_rail[:2]] == ["k", "f"]
+            assert any(c[0] == "g" for c in by_rail)
 
 
 @pytest.fixture

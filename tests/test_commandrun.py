@@ -172,6 +172,12 @@ class Harness:
         self._ids = uuid.uuid4().hex[:8]
         self._serial = 0
         self.environ = {**os.environ, MARK: mark, "ARGV_OUT": str(self.argv_out)}
+        # What the session writes, for a granted run: its directory and those
+        # a test adds. Read when a granted run starts.
+        self.others: list[str] = []
+        options.setdefault(
+            "writable", lambda sid: commandrun.SessionWritable(str(self.cwd), tuple(self.others))
+        )
         self.runner = Runner(self._on_end, root=self.root, environ=self.environ, **options)
 
     def _on_end(self, ended: Ended) -> None:
@@ -181,12 +187,18 @@ class Harness:
             self._cond.notify_all()
 
     def command(
-        self, text: str, *, session: str = "s1", timeout_s: float = 30.0, request: bool = True
+        self,
+        text: str,
+        *,
+        session: str = "s1",
+        agent: str | None = None,
+        timeout_s: float = 30.0,
+        request: bool = True,
     ) -> Command:
         self._serial += 1
         asked = Command(
             id=f"cmd-20261013T101500Z-{self._ids}{self._serial:04x}",
-            asker=(session, None),
+            asker=(session, agent),
             # Never the string that runs: the operator's edit is what the shell gets.
             asked=f"asked, not run: {text}"[:50],
             reason="",
@@ -829,14 +841,14 @@ def test_the_two_ways_a_wind_down_can_be_cut_short_are_not_the_shell_being_gone(
     ended = h.wait(command)
     assert 0.4 <= time.monotonic() - began < 5
     assert cleaned.exists() and _gone(pids)
-    assert _end(ended).unconfirmed == commandrun.UNCOUNTED
+    assert _end(ended).unconfirmed == commandrun.HOST_UNCOUNTED
 
     command = h.start("sleep 1000 & echo held $!; echo done", session="s2")
     held = h.pids(command, "held")
     ended = h.wait(command)
     assert _outcome(ended) == Exited(0) and _end(ended).leftover is None
     assert 0.4 <= _end(ended).duration_s < 5 and _gone(held, within=0.0)
-    assert _end(ended).unconfirmed == commandrun.UNCOUNTED
+    assert _end(ended).unconfirmed == commandrun.HOST_UNCOUNTED
 
 
 @pytest.mark.parametrize("failure", ["no /proc", "unreadable"])
@@ -861,10 +873,152 @@ def test_where_the_session_cannot_be_counted_only_the_shells_group_is_ended_and_
     try:
         assert _outcome(ended) == Cancelled(CancelledBy.OPERATOR) and _gone([shell])
         assert _alive(inner), "it was reached, and the module says it cannot be"
-        assert _end(ended).unconfirmed == commandrun.UNCOUNTED
+        assert _end(ended).unconfirmed == (
+            commandrun.HOST_UNCOUNTED
+            if failure == "no /proc"
+            else commandrun.uncounted("OSError: [Errno 24] Too many open files")
+        )
         assert any("NOT CONFIRMED DEAD" in remark for remark in _end(ended).remarks)
     finally:
         os.killpg(os.getpgid(inner), signal.SIGKILL)
+
+
+def test_a_host_with_no_proc_is_said_once_to_each_asker_and_on_every_kill(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The first end of an asker's on a host with no /proc says the host cannot
+    count. A later one of that asker's that exited by itself is not marked,
+    and records nothing that says its processes were seen to go: no
+    ``unconfirmed``, and a ``leftover`` of None, "not counted". A kill is that
+    command's own risk and is said whenever it happens. Another session is
+    told on its own first end, and so is a sub-agent of the same session:
+    it reads its own ends and not its sibling's or its lead's.
+    """
+    monkeypatch.setattr(commandrun, "_session", lambda sid: None)
+    first = _end(h.run("echo one"))
+    later = _end(h.run("echo two"))
+    killed = h.start("echo shell $$; sleep 1000")
+    h.pids(killed, "shell")
+    h.runner.stop(killed.id)
+    after_kill = _end(h.wait(killed))
+    after_that = _end(h.run("echo three"))
+    elsewhere = _end(h.run("echo four", session="s2"))
+    sub_agent = _end(h.run("echo five", agent="agent-1"))
+    sub_agent_later = _end(h.run("echo six", agent="agent-1"))
+    sibling = _end(h.run("echo seven", agent="agent-2"))
+
+    assert first.unconfirmed == commandrun.HOST_UNCOUNTED
+    assert any(r.startswith("NOT CONFIRMED DEAD: this host has no /proc") for r in first.remarks)
+    for quiet in (later, after_that, sub_agent_later):
+        assert quiet.outcome == Exited(0)
+        assert quiet.unconfirmed is None and quiet.leftover is None
+        assert not any("CONFIRMED" in remark for remark in quiet.remarks)
+    assert after_kill.unconfirmed == commandrun.HOST_UNCOUNTED
+    assert elsewhere.unconfirmed == commandrun.HOST_UNCOUNTED
+    assert sub_agent.unconfirmed == commandrun.HOST_UNCOUNTED
+    assert sibling.unconfirmed == commandrun.HOST_UNCOUNTED
+
+
+def _unstattable_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """
+    A /proc that is there and refuses the stat of ``self/stat``: its ``self``
+    may not be searched. The caller restores the mode.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root is not refused a stat by a directory's mode")
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    (proc / "self" / "stat").write_text("1 (self) S\n")
+    (proc / "self").chmod(0)
+    monkeypatch.setattr(commandrun, "_PROC", str(proc))
+    return proc
+
+
+def test_a_proc_that_is_there_and_cannot_be_statted_is_a_failed_read_and_not_no_proc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``os.path.exists`` answers False for a refused stat as for a missing
+    file. A refused one is a read that failed, and is said with its error;
+    only a missing one is a host with no /proc.
+    """
+    proc = _unstattable_proc(tmp_path, monkeypatch)
+    try:
+        assert not os.path.exists(proc / "self" / "stat")
+        with pytest.raises(PermissionError):
+            commandrun._alive()
+        why = commandrun._counted(1)
+        assert why != commandrun.NO_PROC
+        assert isinstance(why, str) and why.startswith("PermissionError: [Errno 13]")
+        assert commandrun.session_members(1) is None
+        found = commandrun.survivor(_recorded(4242, 7))
+        assert isinstance(found, NotLooked) and found.reason != commandrun.NO_PROC
+        assert found.reason.startswith("/proc could not be read: PermissionError")
+    finally:
+        (proc / "self").chmod(0o755)
+    (proc / "self").rename(proc / "gone")
+    assert commandrun._alive() is None and commandrun._counted(1) == commandrun.NO_PROC
+
+
+def test_a_proc_that_cannot_be_statted_is_said_on_every_command_of_an_asker(
+    h: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    End to end: the host is not told it has no /proc, and the note is not
+    dropped after the first command, as it would be for a host with none.
+    """
+    proc = _unstattable_proc(tmp_path, monkeypatch)
+    try:
+        for text in ("echo one", "echo two"):
+            end = _end(h.run(text))
+            assert end.outcome == Exited(0) and end.leftover is None
+            assert end.unconfirmed is not None
+            assert end.unconfirmed != commandrun.HOST_UNCOUNTED
+            assert "PermissionError" in end.unconfirmed
+            assert any(r.startswith("NOT CONFIRMED DEAD: ") for r in end.remarks)
+    finally:
+        (proc / "self").chmod(0o755)
+
+
+def test_a_read_that_failed_on_a_host_with_proc_is_said_on_every_command_with_its_error(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A failed read is a fact about that command's look and not about the host,
+    so it is not said once and dropped; and the error is in it, so the
+    operator can tell one cause from another.
+    """
+
+    def unreadable(sid: int) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", "/proc/4242/stat")
+
+    monkeypatch.setattr(commandrun, "_session", unreadable)
+    said = commandrun.uncounted("PermissionError: [Errno 13] Permission denied: '/proc/4242/stat'")
+    for text in ("echo one", "echo two"):
+        end = _end(h.run(text))
+        assert end.unconfirmed == said and end.leftover is None
+        assert f"NOT CONFIRMED DEAD: {said}" in end.remarks
+
+
+def test_what_cannot_be_counted_is_said_whole_where_a_reply_cuts_a_remark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr import commandbus
+
+    room = commandbus._MAX_REMARK_CHARS - len("NOT CONFIRMED DEAD: ")
+    assert len(commandrun.HOST_UNCOUNTED) <= room
+
+    def failing(sid: int) -> None:
+        raise OSError("x" * 1000)
+
+    monkeypatch.setattr(commandrun, "_session", failing)
+    why = commandrun._counted(1)
+    assert isinstance(why, str) and why.endswith("...")
+    assert len(commandrun.uncounted(why)) <= room
+    monkeypatch.setattr(commandrun, "_session", lambda sid: None)
+    assert commandrun._counted(1) == commandrun.NO_PROC
+    assert commandrun.session_members(1) is None
 
 
 def test_a_group_not_seen_to_go_after_kill_is_not_recorded_as_plainly_ended(
@@ -875,7 +1029,7 @@ def test_a_group_not_seen_to_go_after_kill_is_not_recorded_as_plainly_ended(
     what is faked: the group is reported as one process that never goes.
     """
     monkeypatch.setattr(commandrun, "REAP_S", 0.3)
-    monkeypatch.setattr(commandrun, "session_members", lambda sid: (sid,))
+    monkeypatch.setattr(commandrun, "_counted", lambda sid: (sid,))
     command = h.start("echo shell $$; sleep 1000", timeout_s=0.2)
     (shell,) = h.pids(command, "shell")
     ended = h.wait(command)
@@ -3519,3 +3673,317 @@ class _Reads:
 
     def __exit__(self, *exc: object) -> None:
         self._handle.close()
+
+
+# -- a granted run ------------------------------------------------------------------
+
+
+# Writes what it was given and where, then prints a line the log is read for.
+# Its own words are a shell's; what runs it is not one: the kernel reads the
+# ``#!`` line, and what pptmstr gives it is an argument vector.
+GRANTED_PROGRAM = """#!/bin/sh
+printf '%s\\0' "$0" "$@" > "$ARGV_OUT"
+ls -A > "$ARGV_OUT.ls"
+pwd -P > "$ARGV_OUT.pwd"
+env > "$ARGV_OUT.env"
+echo "shell $$"
+if [ "$1" = "hold" ]; then exec sleep 1000; fi
+echo ran
+"""
+
+
+def _program(tmp_path: Path) -> Path:
+    program = tmp_path / "bin" / "stub"
+    program.parent.mkdir(exist_ok=True)
+    program.write_text(GRANTED_PROGRAM)
+    program.chmod(0o755)
+    return program
+
+
+def _granted_command(
+    h: Harness,
+    program: Path,
+    args: str,
+    values: dict[str, str],
+    *,
+    env: str = "",
+    cwd: str | None = None,
+) -> Command:
+    from pptmstr import grant
+    from pptmstr.command import Granted
+
+    template = grant.parse(f"{env} {program} {args}".strip())
+    assert isinstance(template, grant.Template), template
+    granted = Granted(
+        grant=grant.Grant(template=template, program=str(program)),
+        values=tuple(values.items()),
+    )
+    asked = dataclasses.replace(h.command("unused", request=False), asked=granted.text, run=None)
+    assert isinstance(commandfile.write_request(asked, h.root), commandfile.Written)
+    where = commandrun.granted_cwd(asked.session_id, asked.id, h.root)
+    assert where is not None
+    run = Run(
+        text=granted.text,
+        shell="",
+        cwd=str(where) if cwd is None else cwd,
+        timeout_s=30.0,
+        started_at=101.0,
+        approval=granted,
+    )
+    return dataclasses.replace(asked, run=run)
+
+
+def _ran(h: Harness, command: Command) -> Ended:
+    h.runner.start(command)
+    return h.wait(command)
+
+
+def _given(h: Harness) -> list[str]:
+    return h.argv_out.read_bytes().decode().split("\0")[:-1]
+
+
+def test_a_granted_run_is_its_vector_exactly_from_an_empty_directory_with_no_shell(
+    h: Harness, tmp_path: Path
+) -> None:
+    """
+    Each hole is one argument whatever is in it: what a shell would expand,
+    split, glob or run reaches the program as it was given. The directory is
+    the one made for this run, and was empty when it started. The template's
+    own entries are in the environment, and what pptmstr takes out of every
+    command's is taken out of this one's.
+    """
+    program = _program(tmp_path)
+    hostile = "`id`;$(x)|y&z*'\"<>"
+    h.environ.update({"VIRTUAL_ENV": str(tmp_path / "venv"), "BASH_ENV": "/etc/x"})
+    command = _granted_command(
+        h,
+        program,
+        "pr view {number} --repo acme/api {v:[a-z`;$()|&*'\"<>]{1,40}}",
+        {"number": "15109", "v": hostile},
+        env="STUB_PROFILE=ro-infra",
+    )
+    ended = _ran(h, command)
+
+    assert _outcome(ended) == Exited(0)
+    assert _given(h) == [str(program), "pr", "view", "15109", "--repo", "acme/api", hostile]
+    where = commandrun.granted_cwd(command.session_id, command.id, h.root)
+    assert where is not None and where.is_dir()
+    assert Path(str(h.argv_out) + ".pwd").read_text().strip() == str(where.resolve())
+    assert Path(str(h.argv_out) + ".ls").read_text() == ""
+    env = dict(
+        line.split("=", 1)
+        for line in Path(str(h.argv_out) + ".env").read_text().splitlines()
+        if "=" in line
+    )
+    assert env["STUB_PROFILE"] == "ro-infra"
+    assert "VIRTUAL_ENV" not in env and "BASH_ENV" not in env
+    assert (
+        env[commandrun.COMMAND_TAG] and env[commandrun.COMMAND_TAG] not in h.log(command).decode()
+    )
+    assert b"ran\n" in h.log(command)
+    # Recorded as granted, at the granted format, and read back so.
+    on_disk = json.loads((h.directory(command) / commandfile.RUN_NAME).read_text())
+    assert on_disk["format"] == commandfile.GRANTED_FORMAT
+    read = commandfile.read_command(command.session_id, command.id, h.root)
+    assert isinstance(read, Command) and read.run == command.run
+
+
+def test_a_template_entry_cannot_set_the_tag(h: Harness, tmp_path: Path) -> None:
+    command = _granted_command(
+        h, _program(tmp_path), "x", {}, env=f"{commandrun.COMMAND_TAG}=chosen-by-the-template"
+    )
+    assert _outcome(_ran(h, command)) == Exited(0)
+    env = Path(str(h.argv_out) + ".env").read_text()
+    assert f"{commandrun.COMMAND_TAG}=chosen-by-the-template" not in env
+
+
+def test_a_granted_run_given_another_directory_is_not_started(h: Harness, tmp_path: Path) -> None:
+    command = _granted_command(h, _program(tmp_path), "x", {}, cwd=str(h.cwd))
+    outcome = _outcome(_ran(h, command))
+    assert isinstance(outcome, NotStarted) and "empty directory made for it" in outcome.reason
+    assert not h.argv_out.exists()
+
+
+def test_a_granted_run_whose_directory_is_already_there_is_not_started(
+    h: Harness, tmp_path: Path
+) -> None:
+    command = _granted_command(h, _program(tmp_path), "x", {})
+    assert command.run is not None
+    planted = Path(command.run.cwd)
+    planted.mkdir(parents=True)
+    (planted / ".git").mkdir()
+    outcome = _outcome(_ran(h, command))
+    assert isinstance(outcome, NotStarted) and "is there already" in outcome.reason
+    assert not h.argv_out.exists()
+
+
+def test_a_granted_run_whose_program_is_gone_is_not_started(h: Harness, tmp_path: Path) -> None:
+    program = _program(tmp_path)
+    command = _granted_command(h, program, "x", {})
+    program.unlink()
+    outcome = _outcome(_ran(h, command))
+    assert isinstance(outcome, NotStarted) and str(program) in outcome.reason
+
+
+def test_a_granted_run_is_stopped_and_its_session_ended_like_any_other(
+    h: Harness, tmp_path: Path
+) -> None:
+    command = _granted_command(h, _program(tmp_path), "hold", {})
+    h.runner.start(command)
+    (leader,) = h.pids(command, "shell")
+    h.runner.stop(command.id)
+    ended = h.wait(command)
+    assert _outcome(ended) == Cancelled(CancelledBy.OPERATOR)
+    assert _gone([leader]) and _end(ended).leftover is None
+
+
+# Run by name from a granted program: records that it ran, and where from.
+PLANTED = """#!/bin/sh
+echo "$0" > "$PLANTED_OUT"
+"""
+
+# A granted program that looks another up by name, as gh looks up git.
+LOOKS_UP = """#!/bin/sh
+env > "$ARGV_OUT.env"
+planted-tool
+echo "looked up: $?"
+"""
+
+
+def _plant(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    planted = directory / "planted-tool"
+    planted.write_text(PLANTED)
+    planted.chmod(0o755)
+    return directory
+
+
+@pytest.mark.parametrize("where", ["session", "allowlist", "linked"])
+def test_a_granted_run_does_not_find_a_program_the_session_could_have_written(
+    h: Harness, tmp_path: Path, where: str
+) -> None:
+    """
+    A ``bin`` the session writes on pptmstr's own ``PATH`` -- a virtualenv's in
+    the project, one direnv put there, one in the sandbox's allowlist, one
+    reached through a link -- is not searched by what a grant runs, although
+    the run's own directory is none of them. Every other entry is kept.
+    """
+    if where == "session":
+        planted = _plant(h.cwd / ".venv" / "bin")
+    elif where == "allowlist":
+        allowed = tmp_path / "scratch"
+        h.others.append(str(allowed))
+        planted = _plant(allowed / "bin")
+    else:
+        planted = tmp_path / "link-to-bin"
+        planted.symlink_to(_plant(h.cwd / "tools"))
+    program = tmp_path / "bin" / "looks-up"
+    program.parent.mkdir()
+    program.write_text(LOOKS_UP)
+    program.chmod(0o755)
+    out = tmp_path / "planted-ran"
+    h.environ.update({"PATH": f"{planted}:/usr/bin:/bin", "PLANTED_OUT": str(out)})
+    command = _granted_command(h, program, "x", {})
+
+    assert _outcome(_ran(h, command)) == Exited(0)
+    assert not out.exists()
+    assert b"looked up: 127" in h.log(command)
+    env = dict(
+        line.split("=", 1)
+        for line in Path(str(h.argv_out) + ".env").read_text().splitlines()
+        if "=" in line
+    )
+    assert env["PATH"] == "/usr/bin:/bin"
+
+
+def test_the_operators_run_keeps_a_session_writable_entry_outside_its_directory(
+    h: Harness, tmp_path: Path
+) -> None:
+    """
+    The operator read the string they approved, and their run is not a
+    granted one: only what is inside its own directory is taken off.
+    """
+    allowed = tmp_path / "scratch" / "bin"
+    allowed.mkdir(parents=True)
+    h.others.append(str(allowed.parent))
+    h.environ["PATH"] = f"{allowed}:/usr/bin:/bin"
+    ended = _ran(h, h.command("true"))
+    assert _outcome(ended) == Exited(0)
+    assert not any("can write" in line for line in ended.taken_out)
+
+
+def test_a_granted_run_whose_session_writes_are_unknown_is_not_started(
+    tmp_path: Path, mark: str
+) -> None:
+    for writable in (None, lambda sid: None):
+        here = tmp_path / str(writable is None)
+        here.mkdir()
+        h = Harness(here, mark, writable=writable)
+        command = _granted_command(h, _program(here), "x", {})
+        outcome = _outcome(_ran(h, command))
+        assert outcome == NotStarted(commandrun.WRITABLE_UNKNOWN)
+        assert not h.argv_out.exists()
+        assert h.runner.close(10.0) == ()
+
+
+@pytest.mark.parametrize("how", ["inside", "linked"])
+def test_a_granted_program_the_session_could_have_written_is_not_started(
+    h: Harness, tmp_path: Path, how: str
+) -> None:
+    """
+    Checked again when it runs, as found and with its links followed: a link
+    in the session's tree that leads out is still the session's to re-point.
+    """
+    if how == "inside":
+        program = _program(h.cwd)
+    else:
+        program = h.cwd / "stub"
+        program.symlink_to(_program(tmp_path))
+    command = _granted_command(h, program, "x", {})
+    outcome = _outcome(_ran(h, command))
+    assert isinstance(outcome, NotStarted)
+    assert "which the session can write" in outcome.reason and str(h.cwd) in outcome.reason
+    assert not h.argv_out.exists()
+
+
+def test_a_granted_run_in_a_directory_the_session_writes_is_not_started(
+    h: Harness, tmp_path: Path
+) -> None:
+    """
+    ``grant.refuse_workdir``: the records are not the session's to write, and a
+    sandbox that allowed them would hand it the run's directory.
+    """
+    h.others.append(str(h.root))
+    command = _granted_command(h, _program(tmp_path), "x", {})
+    outcome = _outcome(_ran(h, command))
+    assert isinstance(outcome, NotStarted)
+    assert outcome.reason.startswith("working directory ") and str(h.root) in outcome.reason
+    assert not h.argv_out.exists()
+
+
+def test_environment_takes_off_entries_inside_a_writable_directory(tmp_path: Path) -> None:
+    writes = tmp_path / "writes"
+    (writes / "bin").mkdir(parents=True)
+    (tmp_path / "out").symlink_to(writes / "bin")
+    given = {
+        "PATH": f"{writes}/bin:/usr/bin:{tmp_path}/out:{tmp_path}/writes2/bin",
+        "PYTHONPATH": f"{writes}/lib",
+    }
+    got = commandrun.environment(given, None, writable=(str(writes),))
+    assert got == {"PATH": f"/usr/bin:{tmp_path}/writes2/bin"}
+    lines = commandrun.environment_changes(given, None, writable=(str(writes),))
+    assert lines[:2] == (
+        f"2 PATH entries inside a directory this session can write ('{writes}/bin',"
+        f" '{tmp_path}/out') are taken off: the session could have put the program there",
+        f"1 PYTHONPATH entry inside a directory this session can write ('{writes}/lib') is"
+        " taken off: the session could have put the program there",
+    )
+    assert commandrun.environment(given) == given
+
+
+def test_granted_cwd_is_under_the_sessions_records_and_none_for_a_bad_id(tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    cid = "cmd-20261013T101500Z-0123456789ab"
+    assert commandrun.granted_cwd("s1", cid, root) == root / "s1" / "granted" / cid
+    assert commandrun.granted_cwd("s1", "../x", root) is None
+    assert commandrun.granted_cwd("../s1", cid, root) is None

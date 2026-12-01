@@ -845,7 +845,7 @@ def _linked() -> Store:
 
     store = loaded()
     pair = frozenset({ROOT[0], OTHER[0]})
-    store.apply(ChannelLinked("k1", "brand", pair, "", 2.0, pair), now=4.0)
+    store.apply(ChannelLinked("k1", "brand", pair, "", 2.0), now=4.0)
     return store
 
 
@@ -934,7 +934,7 @@ def test_a_link_read_from_a_card_since_removed_names_no_node() -> None:
     store.apply(spawn(ROOT), now=0.0)
     store.apply(spawn(OTHER), now=0.0)
     pair = frozenset({ROOT[0], OTHER[0]})
-    store.apply(ChannelLinked("k1", "brand", pair, "", 2.0, pair), now=4.0)
+    store.apply(ChannelLinked("k1", "brand", pair, "", 2.0), now=4.0)
     focus = FocusState()
     focus.to_link(store.snapshot().channels["k1"], OTHER)
     store.apply(AgentFinished(OTHER, AgentState.DONE, ended_at=7.0), now=7.0)
@@ -946,3 +946,226 @@ def test_a_link_read_from_a_card_since_removed_names_no_node() -> None:
     assert snap.off_fleet(OTHER[0])
     assert focus.node(snap) is None
     assert focus.link(snap) is snap.channels["k1"]
+
+
+# -- FOCUS holds the session ------------------------------------------------------
+#
+# planning/2026-11-20-focus-keeps-the-operator-on-one-session.md. In FOCUS the
+# operator acts through DETAIL on one session; ``keep_session`` is how the frame
+# loop says so. Each test pairs the FOCUS reading with TRIAGE's, which must not move.
+
+
+def _two_sessions() -> Store:
+    """s1 owes p1 (oldest) and p3; s2 owes p2 between them."""
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(OTHER), now=0.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p1", at=1.0)), now=1.0)
+    store.apply(ApprovalRequested(OTHER, pending(OTHER, "p2", at=2.0)), now=2.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p3", at=3.0)), now=3.0)
+    return store
+
+
+def _resolve(store: Store, node: NodeId, pid: str) -> None:
+    store.apply(ApprovalResolved(node, pid, approved=True), now=9.0)
+
+
+def test_in_focus_a_resolve_passes_over_another_sessions_next_row() -> None:
+    """
+    The defect: p2, another session's, takes p1's position, and TRIAGE lands there.
+    In FOCUS the cursor goes to p3, the same session's next row, further down.
+    """
+    for keep, expected in ((True, "p3"), (False, "p2")):
+        store = _two_sessions()
+        focus = FocusState()
+        focus.settle(store.snapshot(), keep_session=keep)
+        assert focus.target == OnObligation("approval:p1")
+
+        _resolve(store, ROOT, "p1")
+        snap = store.snapshot()
+        focus.settle(snap, keep_session=keep)
+
+        assert focus.obligation(snap).approval.id == expected  # type: ignore[union-attr]
+
+
+def test_in_focus_a_session_that_owes_nothing_more_is_stayed_on() -> None:
+    """Another session's row is waiting, and the cursor stays where it was."""
+    store = _two_sessions()
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    focus.move(store.snapshot(), 2)  # p3, s1's last
+    _resolve(store, ROOT, "p1")
+    focus.settle(store.snapshot(), keep_session=True)
+    _resolve(store, ROOT, "p3")
+
+    for _ in range(3):  # every later frame too: the unpinned node must not yield
+        snap = store.snapshot()
+        focus.settle(snap, keep_session=True)
+        assert focus.target == OnNode(ROOT)
+        assert focus.node(snap) == ROOT
+    assert [o.key for o in snap.needs_you] == ["approval:p2"]
+
+
+def test_in_focus_the_same_sessions_row_above_is_taken_when_none_is_below() -> None:
+    store = _two_sessions()
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    focus.move(store.snapshot(), 2)  # p3, below s2's p2
+    _resolve(store, ROOT, "p3")
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+
+    assert focus.obligation(snap).approval.id == "p1"  # type: ignore[union-attr]
+
+
+def test_in_focus_a_sub_agents_resolve_stays_in_its_session() -> None:
+    """A sibling's row is the same session; another session's is not."""
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(CHILD, ROOT), now=0.0)
+    store.apply(spawn(OTHER), now=0.0)
+    store.apply(ApprovalRequested(CHILD, pending(CHILD, "p1", at=1.0)), now=1.0)
+    store.apply(ApprovalRequested(OTHER, pending(OTHER, "p2", at=2.0)), now=2.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p3", at=3.0)), now=3.0)
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    _resolve(store, CHILD, "p1")
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+
+    assert focus.node(snap) == ROOT
+    assert focus.obligation(snap).approval.id == "p3"  # type: ignore[union-attr]
+
+
+def test_in_focus_an_unchosen_cursor_does_not_yield_to_another_session() -> None:
+    """The TRIAGE counterpart is test_an_unchosen_cursor_yields_to_a_queue_in_another_session."""
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(OTHER), now=0.0)
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    assert focus.target == OnNode(ROOT, pinned=False)
+
+    store.apply(ApprovalRequested(OTHER, pending(OTHER, "p1", at=3.0)), now=3.0)
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+    assert focus.target == OnNode(ROOT, pinned=False)
+
+    # Its own session's work it does take.
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p2", at=4.0)), now=4.0)
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+    assert focus.target == OnObligation("approval:p2")
+
+
+def test_in_focus_a_sub_agent_rested_on_takes_its_sessions_work_and_no_other() -> None:
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(CHILD, ROOT), now=0.0)
+    store.apply(spawn(OTHER), now=0.0)
+    focus = FocusState()
+    focus.target = OnNode(CHILD, pinned=False)
+    store.apply(ApprovalRequested(OTHER, pending(OTHER, "p1", at=1.0)), now=1.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p2", at=2.0)), now=2.0)
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+
+    assert focus.target == OnObligation("approval:p2")
+
+
+def test_leaving_focus_hands_a_held_session_back_to_the_queue() -> None:
+    """
+    The hold is FOCUS's and is not a pin: back in TRIAGE, the cursor that FOCUS
+    kept on an empty session yields to the queue as it would have there.
+    """
+    store = _two_sessions()
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    _resolve(store, ROOT, "p1")
+    focus.settle(store.snapshot(), keep_session=True)
+    _resolve(store, ROOT, "p3")
+    focus.settle(store.snapshot(), keep_session=True)
+    assert focus.target == OnNode(ROOT)
+
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=False)
+    assert focus.target == OnObligation("approval:p2")
+
+
+def test_in_focus_a_command_leaving_is_still_marked_where_it_was() -> None:
+    """``OnDeparted`` names the same session, so FOCUS keeps it as TRIAGE does."""
+    store = _team()
+    _ask(store, 1, "first", now=1.0)
+    _ask(store, 2, "second", node=OTHER, now=2.0)
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    store.apply(CommandWithdrawn(CHILD, _cid(1), None, WALL + 3.0), now=3.0)
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+
+    assert isinstance(focus.target, OnDeparted)
+    assert focus.node(snap) == CHILD
+
+
+# -- a badge: the oldest of one kind --------------------------------------------------
+
+
+def test_to_kind_takes_the_oldest_of_that_kind_not_the_oldest_of_any() -> None:
+    from pptmstr.model import ObligationKind
+
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(CHILD, ROOT), now=0.0)
+    store.apply(StateChanged(ROOT, AgentState.AWAITING_INPUT), now=1.0)
+    store.apply(ApprovalRequested(CHILD, pending(CHILD, "p2", at=2.0)), now=2.0)
+    snap = store.snapshot()
+    focus = FocusState()
+
+    assert focus.to_kind(snap, ROOT, ObligationKind.APPROVAL, scope=Scope.SESSION)
+    assert focus.target == OnObligation("approval:p2")
+    # The card body's choice, for contrast: the question is older.
+    assert focus.owed_by(snap, ROOT, Scope.SESSION).kind is ObligationKind.QUESTION  # type: ignore[union-attr]
+
+
+def test_to_kind_respects_the_cards_scope() -> None:
+    """An open lead's card is the lead alone: its sub-agent's call is not its badge's."""
+    from pptmstr.model import ObligationKind
+
+    store = Store()
+    store.apply(spawn(ROOT), now=0.0)
+    store.apply(spawn(CHILD, ROOT), now=0.0)
+    store.apply(ApprovalRequested(CHILD, pending(CHILD, "p1", at=1.0)), now=1.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p2", at=2.0)), now=2.0)
+    snap = store.snapshot()
+    focus = FocusState()
+
+    assert focus.to_kind(snap, ROOT, ObligationKind.APPROVAL, scope=Scope.AGENT)
+    assert focus.target == OnObligation("approval:p2")
+
+
+def test_to_kind_with_nothing_of_that_kind_leaves_the_cursor() -> None:
+    from pptmstr.model import ObligationKind
+
+    store = loaded()
+    snap = store.snapshot()
+    focus = FocusState()
+    focus.settle(snap)
+    before = focus.target
+
+    assert not focus.to_kind(snap, ROOT, ObligationKind.DECISION, scope=Scope.SESSION)
+    assert focus.target == before
+
+
+def test_a_badge_in_focus_may_change_session_and_the_session_is_then_held() -> None:
+    """An operator act moves across sessions in FOCUS; settle then keeps the new one."""
+    from pptmstr.model import ObligationKind
+
+    store = loaded()
+    focus = FocusState()
+    focus.settle(store.snapshot(), keep_session=True)
+    assert focus.node(store.snapshot()) == ROOT
+
+    assert focus.to_kind(store.snapshot(), OTHER, ObligationKind.APPROVAL, scope=Scope.SESSION)
+    snap = store.snapshot()
+    focus.settle(snap, keep_session=True)
+    assert focus.node(snap) == OTHER

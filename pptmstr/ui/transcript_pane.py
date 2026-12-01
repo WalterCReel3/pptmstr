@@ -48,6 +48,25 @@ prompt**: pptmstr writes it (``AgentSession.wake``) to tell the session that
 something it waited on has arrived, and it is drawn as the literal it is, in its
 own ink and with no ``>``, so it never reads as the operator's.
 
+**Receipts.** Under a prompt's run, every mode draws the receipt of each prompt
+in it (``Transcript.receipts``, ``receipt_mark``): what pptmstr saw become of it,
+in the dim ink, and in the danger ink for one not delivered. A receipt moves
+after its line is written, so it is read from the transcript every frame and
+never cached with the run's text; a run holding more than one prompt names each
+by how it opens. RAW draws them on the run's last row, which keeps its rows
+uniform for the clipper. A receipt is not copied with the run, and find does
+not search it.
+
+**Ids glossed** (R6, A.3 of
+``planning/2026-11-30-decisions-reach-the-operator.md``). In TYPESET, under each
+OUTPUT or REASONING run that names an id the store resolves, a link per id says
+what it names and opens it (``fleet_find.draw_glosses``). It is drawn apart from
+the run and never parsed with it: a closed run's parse is kept, and a task's
+title changes after it. So a closed run's gloss is a part its generation's host
+draws (``_GlossPart``, read from the snapshot each frame), and the open run's is
+drawn under its stream. A gloss is not copied and find does not search it. RAW
+and WRAP are the log as written, and literal text is not glossed.
+
 **Typesetting.** ``RenderMode.TYPESET`` sets the log through ``typeset`` (the seam
 over the layout library). OUTPUT and REASONING runs are read as markdown and set
 by the library, wrapped, selectable and culled; a prompt is set as above; every
@@ -127,9 +146,9 @@ from imgui_bundle import imgui
 
 from ..model import AgentState, NodeId, Snapshot
 from ..theme import P, hint_colour
-from ..transcript import SegmentKind, ToolEntry, Transcript
-from . import tool_block, typeset, widgets
-from .typeset.views import Hosted
+from ..transcript import SegmentKind, ToolEntry, Transcript, receipt_line
+from . import fleet_find, tool_block, typeset, widgets
+from .typeset.views import Hosted, HostOnly
 
 # How many lines to draw when wrapping is on and the clipper cannot be used.
 # Without a bound, turning wrap on over a large transcript stalls the frame.
@@ -358,6 +377,11 @@ class OpenRun:
     _literal: tuple[str, str] = ("", "")
     _prompt: tuple[str, tuple[typeset.Part, ...]] = ("", ())
     _hosted: tuple[str, tuple[typeset.Part, ...]] = ("", ())
+    _marked: tuple[tuple[typeset.Part, ...], tuple[Mark, ...], tuple[typeset.Part, ...]] = (
+        (),
+        (),
+        (),
+    )
 
     def add(self, text: str) -> None:
         self.pieces.append(text)
@@ -394,6 +418,18 @@ class OpenRun:
             self._prompt = (text, _prompt(text))
         return self._prompt[1]
 
+    def marked(self, marks: tuple[Mark, ...]) -> tuple[typeset.Part, ...]:
+        """
+        The prompt's parts with ``marks`` under them; the same tuple until
+        either moves, as ``prompt`` is.
+        """
+        prompt = self.prompt
+        if not marks:
+            return prompt
+        if self._marked[0] is not prompt or self._marked[1] != marks:
+            self._marked = (prompt, marks, prompt + _mark_parts(marks))
+        return self._marked[2]
+
     @property
     def hosted(self) -> tuple[typeset.Part, ...]:
         """
@@ -429,10 +465,35 @@ class Generation:
     _parts: tuple[typeset.Part, ...] = ()
     _owners: tuple[ClosedRun, ...] = ()
     _parts_for: tuple[int, bool] | None = None
+    # The receipts under each prompt run, by run (``_run_marks``), as the last
+    # draw read them.
+    _marks: dict[int, tuple[Mark, ...]] = field(default_factory=dict)
+    # The prose runs that name an id the store resolves, as the last draw in
+    # sight read them (``gloss``).
+    _glossed: frozenset[int] = frozenset()
 
     @property
     def key(self) -> Hashable:
         return (_CLOSED_KEY, self.serial)
+
+    def gloss(self, runs: frozenset[int]) -> None:
+        """
+        Take the runs that have a gloss under them now. The parts are made again
+        only when that set moved: what a gloss says is read when it is drawn
+        (``_draw_gloss``), so a title that changes moves no part.
+        """
+        if runs != self._glossed:
+            self._glossed = runs
+            self._revision += 1
+
+    def mark(self, marks: dict[int, tuple[Mark, ...]]) -> None:
+        """
+        Take the receipts the draw read this frame. The parts are made again
+        only when they moved.
+        """
+        if marks != self._marks:
+            self._marks = marks
+            self._revision += 1
 
     def append(self, run: ClosedRun) -> None:
         self.runs.append(run)
@@ -467,8 +528,16 @@ class Generation:
             self._shown = tuple(
                 run for run in self.runs if show_reasoning or run.kind is not SegmentKind.REASONING
             )
-            self._parts = tuple(part for run in self._shown for part in run.parts)
-            self._owners = tuple(run for run in self._shown for _ in run.parts)
+            parts: list[typeset.Part] = []
+            owners: list[ClosedRun] = []
+            for run in self._shown:
+                held = run.parts + _mark_parts(self._marks.get(run.run, ()))
+                if run.run in self._glossed:
+                    held += (_GLOSS_PART,)
+                parts.extend(held)
+                owners.extend(run for _ in held)
+            self._parts = tuple(parts)
+            self._owners = tuple(owners)
             self._parts_for = want
 
 
@@ -508,6 +577,64 @@ def _prompt(text: str) -> tuple[typeset.Part, ...]:
     included, in the prose face and its kind's ink (``typeset.prompt_parts``).
     """
     return typeset.prompt_parts(_literal(text), colour=_KIND_COLOUR[SegmentKind.SYSTEM])
+
+
+Mark = tuple[str, str]
+"""A receipt as a run draws it: its text and the name of its ink in ``P``."""
+
+
+@dataclass(frozen=True, slots=True)
+class _GlossPart(HostOnly):
+    """
+    The place under a prose run where its ids are glossed (``_draw_gloss``): a
+    part the generation's host draws, so what it says is read at draw time and
+    never parsed with the run. It has no text (``HostOnly``), so a copy of the
+    document and a find over it read nothing of it.
+    """
+
+
+_GLOSS_PART = _GlossPart()
+
+
+def receipt_mark(line: str, said: str | None = None) -> str:
+    """
+    A receipt line (``transcript.receipt_line``) as it is drawn under its
+    prompt: ``said`` is how the prompt opens, given where the run holds more
+    than one.
+    """
+    if said is None:
+        return f"\u2014 {line}"
+    flat = " ".join(said.split())
+    if len(flat) > _SAID_CHARS:
+        flat = flat[: _SAID_CHARS - 1] + "\u2026"
+    return f"\u2014 {flat}: {line}"
+
+
+_SAID_CHARS = 40
+
+
+def _run_marks(transcript: Transcript, cache: NodeTranscript, run: int) -> tuple[Mark, ...]:
+    """
+    The receipts of the prompts in SYSTEM run ``run``, as marks, read from the
+    transcript now: a lock and a bisect.
+    """
+    if run >= len(cache.run_spans):
+        return ()
+    start, end = cache.run_spans[run]
+    receipts = transcript.receipts(start, end)
+    marks: list[Mark] = []
+    low = start
+    for receipt in receipts:
+        said = transcript.read(low, receipt.line).strip("\n") if len(receipts) > 1 else None
+        low = receipt.line
+        ink = "danger" if receipt.status.undelivered else _KIND_COLOUR[SegmentKind.SYSTEM]
+        marks.append((receipt_mark(receipt_line(receipt.status, receipt.why), said), ink))
+    return tuple(marks)
+
+
+def _mark_parts(marks: Sequence[Mark]) -> tuple[typeset.Part, ...]:
+    """Marks as a prompt's parts are set: every character, in ImGui's wrapped text."""
+    return tuple(part for text, ink in marks for part in typeset.prompt_parts(text, colour=ink))
 
 
 def _literal(text: str) -> str:
@@ -1434,7 +1561,7 @@ def draw(
         # is not needed to draw anything.
         _draw_controls(state, record.node_id, lambda: feed.visible_text(state.show_reasoning), side)
         imgui.separator()
-        _draw_typeset(state, feed, cache, found, blocks)
+        _draw_typeset(state, feed, cache, found, blocks, snap)
         blocks.prune()
         return
 
@@ -1725,6 +1852,12 @@ def _draw_lines(
                 _mark_line(index == current)
                 if reveal and index == current:
                     imgui.set_scroll_here_y(1.0 / 3.0)
+            if blocks is not None and _ends_prompt_run(drawn, index):
+                for text, ink in _run_marks(blocks.transcript, cache, line.run):
+                    imgui.push_style_color(imgui.Col_.text, getattr(P, ink).vec4)
+                    imgui.text_wrapped(text)
+                    imgui.pop_style_color()
+                    track(line)
     else:
         row = imgui.get_text_line_height_with_spacing()
         top = imgui.get_cursor_pos_y()
@@ -1746,6 +1879,11 @@ def _draw_lines(
                 track(line)
                 if index in marked:
                     _mark_line(index == current)
+                if blocks is not None and _ends_prompt_run(lines, index):
+                    # On the row and not under it: the clipper needs uniform rows.
+                    for text, ink in _run_marks(blocks.transcript, cache, line.run):
+                        imgui.same_line()
+                        imgui.text_colored(getattr(P, ink).vec4, text)
         clipper.end()
     if reveal:
         bar.reveal = False
@@ -1761,6 +1899,14 @@ def _draw_lines(
         state.held = True
     _handle_scroll(state)
     _end_log(state, log)
+
+
+def _ends_prompt_run(lines: Sequence[Line], index: int) -> bool:
+    """Whether ``lines[index]`` is the last of a prompt's run among ``lines``."""
+    line = lines[index]
+    return line.kind is SegmentKind.SYSTEM and (
+        index + 1 == len(lines) or lines[index + 1].run != line.run
+    )
 
 
 def margin_px(text_px: float) -> float:
@@ -1868,19 +2014,26 @@ def _run_key(run: int) -> tuple[str, int]:
 
 
 def _draw_run(
-    views: typeset.ViewCache, run: OpenRun, live: list[Hashable], blocks: _Blocks | None = None
+    views: typeset.ViewCache,
+    run: OpenRun,
+    live: list[Hashable],
+    blocks: _Blocks | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     The open run in a view of its own: a stream for markdown, which lays out once
     what is committed and reads what arrived, a prompt as the parts it is set as
     closed, a run of tool lines as its blocks (``_Blocks``), and literal text for
     the rest, the library's where it keeps the run's columns (``typeset.plain``).
+    Under a markdown run, the ids it names are glossed against ``snap``, as they
+    are under it once it closes (``_draw_gloss``).
     """
     ink = getattr(P, _KIND_COLOUR[run.kind])
     key = _run_key(run.run)
     live.append(key)
     if run.kind is SegmentKind.SYSTEM:
-        typeset.document(views, key, run.prompt, apart=True, literal=True)
+        marks = () if blocks is None else _run_marks(blocks.transcript, blocks.cache, run.run)
+        typeset.document(views, key, run.marked(marks), apart=True, literal=True)
         return
     if blocks is not None and run.kind in _TOOL_KINDS and run.run in blocks.cache.hosted:
         number = run.run
@@ -1914,6 +2067,8 @@ def _draw_run(
         # coloured (``Stream._ink``).
         stream.close()
     stream.draw(ink=None if run.kind is SegmentKind.OUTPUT else ink)
+    if snap is not None:
+        fleet_find.draw_glosses(snap, text, _gloss_key(run.run))
 
 
 def _draw_typeset(
@@ -1922,6 +2077,7 @@ def _draw_typeset(
     cache: NodeTranscript,
     found: Sequence[Any] = (),
     blocks: _Blocks | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     # Literal runs are never broken, hence the horizontal scrollbar.
     log = _begin_log(state, typeset.body_px(), imgui.WindowFlags_.horizontal_scrollbar.value)
@@ -1960,9 +2116,9 @@ def _draw_typeset(
         if first is not None and first < len(cache.run_spans):
             blocks.floor = cache.run_spans[first][0]
     for generation in feed.generations:
-        _draw_generation(feed, generation, show, live, blocks)
+        _draw_generation(feed, generation, show, live, blocks, snap)
     if shown is not None:
-        _draw_run(feed.views, shown, live, blocks)
+        _draw_run(feed.views, shown, live, blocks, snap)
     feed.views.prune(live)
 
     if not imgui.is_popup_open(_CONTEXT_ID):
@@ -2014,6 +2170,7 @@ def _draw_generation(
     show: bool,
     live: list[Hashable],
     blocks: _Blocks | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     One generation, as one document. A run that closed is in it from the frame it
@@ -2027,19 +2184,44 @@ def _draw_generation(
 
     Out of the window and unchanged, the document rests (``typeset.document``):
     a generation is twenty views or more, and the scrollback is most of the log.
+
+    Under each prose run that names an id the store resolves is a part the host
+    draws its gloss in (``_GlossPart``). Which runs have one is read again only
+    while the generation is in sight or has never been drawn: a resting one is
+    not drawn, and reading every run of the scrollback each time the store moves
+    is the cost the rest is there to save.
     """
+    if blocks is not None:
+        generation.mark(
+            {
+                run.run: marks
+                for run in generation.runs
+                if run.kind is SegmentKind.SYSTEM
+                and (marks := _run_marks(blocks.transcript, blocks.cache, run.run))
+            }
+        )
     start = imgui.get_cursor_pos_y()
     generation.top = start
     wide = max(1.0, imgui.get_content_region_avail().x)
     generation.in_sight = generation.extent > 0.0 and imgui.is_rect_visible(
         imgui.ImVec2(wide, generation.extent)
     )
+    if snap is not None and (generation.in_sight or generation.extent == 0.0):
+        generation.gloss(
+            frozenset(
+                run.run
+                for run in generation.runs
+                if run.kind in _MARKDOWN_KINDS and fleet_find.glosses(snap, run.text)
+            )
+        )
     parts = generation.parts(show)
     if parts:
         live.append(generation.key)
         owners = generation.owners(show)
 
         def host(index: int, part: typeset.Part) -> bool | None:
+            if isinstance(part, _GlossPart):
+                return None if snap is None else _draw_gloss(snap, owners[index])
             return False if blocks is None else blocks.draw_run(owners[index].run)
 
         typeset.document(
@@ -2052,6 +2234,25 @@ def _draw_generation(
             host=host,
         )
     generation.extent = imgui.get_cursor_pos_y() - start
+
+
+def _gloss_key(run: int) -> str:
+    """What tells one run's gloss links from another's in the log's window."""
+    return f"run{run}"
+
+
+def _draw_gloss(snap: Snapshot, run: ClosedRun) -> bool | None:
+    """
+    The gloss under a closed prose run, as one item (the host's contract), from
+    ``snap`` as it is now; None, taking no room, when the run names nothing the
+    store resolves any more.
+    """
+    if not fleet_find.glosses(snap, run.text):
+        return None
+    imgui.begin_group()
+    fleet_find.draw_glosses(snap, run.text, _gloss_key(run.run))
+    imgui.end_group()
+    return True
 
 
 def _typeset_matches(

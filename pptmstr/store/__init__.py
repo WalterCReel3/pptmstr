@@ -21,6 +21,7 @@ here.
 from __future__ import annotations
 
 import dataclasses
+import math
 import time
 from collections.abc import Callable, Iterable
 from types import MappingProxyType
@@ -29,8 +30,29 @@ from typing import assert_never
 from .. import drawable
 from ..board.digest import digest
 from ..board.rows import board_concerns, board_tasks
-from ..channels.records import EVERY_CHANNEL, Channel, PeerRefusal, PeerWithdrawRefusal
-from ..command import Command, CommandState, End, EndUnknown, Refused, Run
+from ..channels.records import (
+    EVERY_CHANNEL,
+    THE_OPERATOR,
+    Channel,
+    ChannelId,
+    Lift,
+    Pause,
+    PauseParty,
+    PeerRefusal,
+    PeerWithdrawRefusal,
+    WriteRequest,
+)
+from ..command import (
+    Command,
+    CommandState,
+    End,
+    EndUnknown,
+    Granted,
+    Refused,
+    Review,
+    Run,
+    WriteTarget,
+)
 from ..command import Withdrawn as CommandTakenBack
 from ..effects import (
     BoardDelivered,
@@ -46,11 +68,14 @@ from ..effects import (
     PeerSettled,
     PeerWithdrawSettled,
     SessionDetachSettled,
+    StopTold,
     WakeReason,
     peer_identity,
 )
 from ..gate.policy import Policy
 from ..intents import (
+    MAX_PAUSE_TEXT_CHARS,
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -64,8 +89,10 @@ from ..intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -74,7 +101,10 @@ from ..intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -82,11 +112,20 @@ from ..intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -120,9 +159,12 @@ from ..model import (
     Answered,
     ApprovedWrites,
     Concern,
+    ConcernId,
     ConcernState,
+    ContractFold,
     DecisionRefusal,
     Dismissed,
+    LinkContracts,
     NodeId,
     PendingApproval,
     Recalled,
@@ -135,6 +177,9 @@ from ..model import (
     approved_write,
     closing_notice,
     closing_result,
+    connector_called,
+    connectors_polled,
+    contract_covers,
     normalised_property,
     normalised_touches,
     peer_addressed,
@@ -142,14 +187,25 @@ from ..model import (
     withdrawal_result,
 )
 from ..transcript import Transcript
-from .approvals import _claimed_tasks, _peer_row, _peer_rows, _redescribed
+from .approvals import (
+    _abandoned,
+    _claimed_tasks,
+    _owing_abandoned,
+    _peer_row,
+    _peer_rows,
+    _redescribed,
+    _restored_abandoned,
+)
 from .commands import (
     _approved,
+    _armed,
     _closed,
     _command_settled,
     _command_since,
     _command_withdrawal_refusal,
+    _granted_run,
     _request_refusal,
+    _reviewed,
     _with_command,
     _with_restored,
 )
@@ -177,8 +233,9 @@ from .tasks import (
     _pick_claim,
     _settled,
     _withdrawer_refusal,
+    launch_dir,
 )
-from .waking import _owing_peer_mail, _owing_wake_chains, _peer_waking
+from .waking import _owing_check_ins, _owing_peer_mail, _owing_wake_chains, _peer_waking
 
 # What a run says about its own node: where it is, what it is doing, what it
 # spent, that it ended. Dropped for a recalled record (``AgentRecord.recalled``),
@@ -197,10 +254,49 @@ _RUN_REPORTS = (
     TopicChanged,
     UsageAccrued,
     ContextPolled,
+    ConnectorsPolled,
+    ConnectorCallEnded,
+    EffortApplied,
+    ModelReported,
     CompactionObserved,
     AgentFinished,
     AgentResumed,
 )
+
+# What a node's run reports of itself, and so moves its ``AgentRecord.active_at``
+# (A5 of planning/2026-11-29-a-session-never-fails-silently.md): the run
+# reports, and a call it parks at the gate, but none of what pptmstr says of a
+# session on its own account (``_is_activity`` takes out the rest):
+# - the two polls pptmstr makes of it, which arrive whether or not it is doing
+#   anything;
+# - an end (``AgentFinished``). Most are pptmstr's: the pool's close of a
+#   session that never ran, the driver's cancel of its sub-agents at teardown,
+#   its giving up on a silent one. The CLI's own (an error result, a
+#   sub-agent's stop) come with or after a report that stamps already, and a
+#   stopped peer is said through its stop, with that stop's age.
+_ACTIVITY = (
+    AgentSpawned,
+    ApprovalRequested,
+    *(r for r in _RUN_REPORTS if r not in (ContextPolled, ConnectorsPolled, AgentFinished)),
+)
+
+
+def _is_activity(intent: Intent) -> bool:
+    """
+    Whether ``intent`` is its node's session reporting something of its own
+    (``_ACTIVITY``). Not a root's announce, which is pptmstr's at a launch or a
+    relaunch (a sub-agent's is the CLI's ``SubagentStart``); not a state
+    pptmstr expects after handing the session a prompt
+    (``StateChanged.prompted``), which would make a peer whose CLI never
+    answers a wake read as active the moment it was woken.
+    """
+    if not isinstance(intent, _ACTIVITY):
+        return False
+    if isinstance(intent, AgentSpawned):
+        return intent.parent is not None
+    if isinstance(intent, StateChanged):
+        return not intent.prompted
+    return True
 
 
 # What ``Store.apply_all`` calls after each intent it applies: the snapshot
@@ -343,17 +439,53 @@ _VERBATIM: drawable.Verbatim = {
     SessionRecalled: frozenset({"cwd", "session_base", "task", "template", "brief"}),
     Recalled: frozenset({"last_message"}),
     AgentFinished: frozenset({"error"}),
-    Command: frozenset({"asked", "reason", "expects"}),
+    Command: frozenset({"asked", "reason", "expects", "undo"}),
+    Review: frozenset({"role", "finding"}),
+    CommandReviewed: frozenset({"role", "finding"}),
+    WriteTarget: frozenset({"environment", "target"}),
+    # The text a write request asks to be posted, held as written: the gate's row
+    # matches it byte for byte against what a call carries (hands-h5).
+    WriteRequest: frozenset({"text"}),
     Run: frozenset({"text", "shell", "cwd"}),
     End: frozenset({"tail"}),
     CommandApproved: frozenset({"text", "shell", "cwd"}),
+    # What a granted run runs is its grant's program and arguments with the
+    # asker's values in the holes, and a grant is matched whole against the ones
+    # armed: rewriting either would run, or match, what nobody typed. ``Run``
+    # also refuses a ``Granted`` whose argument vector is not its ``text``.
+    Granted: frozenset({"grant", "values"}),
+    GrantsArmed: frozenset({"grants"}),
     DecisionAnswered: frozenset({"answer"}),
     Answered: frozenset({"text"}),
     CommandRefused: frozenset({"reason"}),
     Refused: frozenset({"reason"}),
     ChannelLinked: frozenset({"charter"}),
+    LinkCharterEdited: frozenset({"charter"}),
     Channel: frozenset({"charter"}),
+    # A pause's two texts are written to the link's pause log and read back
+    # (``channels.facts.paused``).
+    LinkPaused: frozenset({"trigger", "left_behind"}),
+    Pause: frozenset({"trigger", "left_behind"}),
 }
+
+
+def _pause_party(
+    snap: Snapshot, channel_id: ChannelId, node_id: NodeId | None
+) -> PauseParty | None:
+    """
+    Who acts on ``channel_id``'s pause as ``node_id``: the operator for no
+    node, and a member's session for that member's lead. None for anybody else,
+    and for a link the store does not hold live: a pause on a closed link ends
+    with it (R12), so none is set or lifted there.
+    """
+    link = snap.channels.get(channel_id)
+    if link is None or not link.live:
+        return None
+    if node_id is None:
+        return THE_OPERATOR
+    if node_id[1] is not None or node_id[0] not in link.members:
+        return None
+    return node_id[0]
 
 
 def _drawable(intent: Intent) -> Intent:
@@ -392,11 +524,20 @@ def _drawable(intent: Intent) -> Intent:
     withholding the whole restore. A log that holds what the store never writes
     -- such a character anywhere but an answer -- is checked for where it is
     placed (``Unplaced.UNDRAWABLE``).
+
+    **A recalled session's abandoned calls are left whole for the same reason.**
+    They were written to its file from the store, so they are drawable already,
+    and a second pass would write each backslash again at every restart. One
+    put in the file by hand is made drawable as it is read
+    (``fleetsync._restored_calls``).
     """
     if isinstance(intent, BoardRestored):
         return intent
+    if isinstance(intent, SessionRecalled) and intent.abandoned:
+        rest = drawable.shown(dataclasses.replace(intent, abandoned=()), _VERBATIM)
+        return dataclasses.replace(rest, abandoned=intent.abandoned)
     intent = drawable.shown(intent, _VERBATIM)
-    if isinstance(intent, ApprovalRequested):
+    if isinstance(intent, ApprovalRequested | ParkAbandoned):
         pending = intent.pending
         twin = drawable.shown(pending.raw_args)
         if twin is not pending.raw_args:
@@ -404,6 +545,71 @@ def _drawable(intent: Intent) -> Intent:
                 intent, pending=dataclasses.replace(pending, shown_args=twin)
             )
     return intent
+
+
+def _contracts_placed(
+    held: LinkContracts, read: Iterable[tuple[ChannelId, tuple[ContractFold, ...]]]
+) -> LinkContracts:
+    """
+    ``held`` with each contract ``read`` names put in its link's place, where the
+    store holds none by that name or the one read covers the one held
+    (``contract_covers``): a read that lost a race to a later one is dropped.
+    ``held`` itself, the same object, when nothing was placed.
+    """
+    links = dict(held)
+    changed = False
+    for channel_id, folded in read:
+        names = dict(links.get(channel_id, {}))
+        for contract in folded:
+            was = names.get(contract.name)
+            if was == contract or (was is not None and not contract_covers(contract, was)):
+                continue
+            names[contract.name] = contract
+            changed = True
+        links[channel_id] = MappingProxyType(names)
+    return MappingProxyType(links) if changed else held
+
+
+def _messages_changed(
+    was: Snapshot,
+    nodes: dict[NodeId, AgentRecord],
+    concerns: dict[ConcernId, Concern],
+) -> bool:
+    """
+    Whether a step that leaves ``concerns`` filed, dropped or replaced a
+    message a parked row could read (``approvals._withdrawal_row``). False
+    while nothing is parked, so a step with nothing parked pays for no pass
+    over the messages.
+
+    Every concern is compared by identity rather than only the ones a parked
+    withdrawal names: an arm replaces the record it changes, so this costs one
+    pass, and a row that comes to read another message needs no change here.
+    """
+    if not any(rec.pending for rec in nodes.values()):
+        return False
+    if len(concerns) != len(was.concerns):
+        return True
+    return any(was.concerns.get(cid) is not c for cid, c in concerns.items())
+
+
+def _read_by_whom_it_reaches(snap: Snapshot, asker: NodeId, reader: NodeId) -> bool:
+    """
+    Whether ``reader``'s read by id of what ``asker`` asked is the delivery
+    that ``first_delivered_at`` stamps: the asker's own, or its session's
+    lead's once the asker is a sub-agent that can no longer run
+    (``Snapshot.of_earlier_run``: gone after a restart, or ended in a run of
+    the session that is over).
+
+    While the sub-agent can still run, the lead reading it is not it being
+    handed over: the sub-agent is woken for it and reads it itself. Once it
+    cannot, nothing of it will ever read it, and the lead is the one every
+    settle's wake tells to pass it on (``store.waking._own_ended``), so its
+    read is the only delivery left. Without it the item would be named at
+    every settle of the session for good.
+    """
+    if reader == asker:
+        return True
+    return asker[1] is not None and reader == (asker[0], None) and snap.of_earlier_run(asker)
 
 
 def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[Effect, ...]]:
@@ -442,9 +648,13 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
     commands = snap.commands
     channels = snap.channels
     channel_since = snap.channel_since
+    pauses = snap.pauses
+    lift_untold = snap.lift_untold
+    contracts = snap.contracts
     questions_aged = snap.questions_aged
     held_dismissed = snap.held_dismissed
     questions_dismissed = snap.questions_dismissed
+    abandoned = snap.abandoned
     effects: tuple[Effect, ...] = ()
     reorder = False
 
@@ -487,9 +697,18 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 # (``driver._policy_for``), so a record that did not inherit would
                 # say a node is gated more tightly than the gate judging it.
                 policy=intent.policy or (parent_rec.policy if parent_rec else Policy.STRICT),
+                # ``is None`` and not ``or``: False is a stated answer and must not
+                # fall through to the parent's.
+                contained=(
+                    intent.contained
+                    if intent.contained is not None
+                    else (parent_rec.contained if parent_rec else None)
+                ),
                 started_at=intent.started_at,
                 transcript=intent.transcript or Transcript(),
                 task_is_label=intent.task_is_label,
+                # What the announce asked, root or sub-agent; never inherited.
+                effort=intent.effort,
             )
             reorder = True
 
@@ -600,6 +819,38 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             if prev is not None and prev.compactions:
                 ctx = ctx.with_compaction_history(prev.compactions, prev.last_compaction_at)
             nodes[intent.node_id] = rec.with_(context=ctx)
+
+        case ConnectorsPolled():
+            # Health is the CLI process's, so it is held on the session's root
+            # whichever node reported it (``AgentRecord.connectors``).
+            root: NodeId = (intent.node_id[0], None)
+            held = nodes.get(root)
+            if held is None:
+                return snap, ()
+            nodes[root] = held.with_(
+                connectors=connectors_polled(
+                    held.connectors, intent.readings, intent.at, intent.failure
+                )
+            )
+
+        case EffortApplied():
+            rec = nodes.get(intent.node_id)
+            if rec is None or rec.effort_applied == intent.level:
+                return snap, ()
+            nodes[intent.node_id] = rec.with_(effort_applied=intent.level)
+
+        case ModelReported():
+            rec = nodes.get(intent.node_id)
+            if rec is None or not intent.model or rec.model_reported == intent.model:
+                return snap, ()
+            nodes[intent.node_id] = rec.with_(model_reported=intent.model)
+
+        case ConnectorCallEnded():
+            root = (intent.node_id[0], None)
+            held = nodes.get(root)
+            if held is None:
+                return snap, ()
+            nodes[root] = held.with_(connectors=connector_called(held.connectors, intent.call))
 
         case CompactionObserved():
             rec = nodes.get(intent.node_id)
@@ -746,10 +997,21 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             rec = nodes.get(intent.node_id)
             if rec is None:
                 return snap, ()
+            # A hand-over end after a run's own end was already the operator's
+            # close or cancel says nothing new, and is dropped whole. Only the
+            # pool sends that order: ``SessionPool.close`` on a held successor
+            # says the close at once, while the run handed over to it is still
+            # unwinding to its own end. Taken, it would leave a closed session
+            # reading as restarting for good (``Snapshot.restarting``), since
+            # the successor it names was discarded. FAILED is not final, and
+            # a failed run resumed over is a real hand-over.
+            if intent.handed_over and rec.state in _FINAL_STATES and not rec.handed_over:
+                return snap, ()
             nodes[intent.node_id] = rec.with_(
                 state=intent.state,
                 ended_at=intent.ended_at,
                 error=intent.error,
+                handed_over=intent.handed_over,
                 pending=(),
             )
 
@@ -853,13 +1115,31 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             # Who a link that went live after the call reaches now, so the
             # refusal names the lead the sender may not have meant.
             now_on = None
+            as_of_wall: float | None = None
+            as_of_ref: str | None = None
             if not isinstance(route, PeerRefusal):
                 if intent.concern_id in concerns:
                     route = PeerRefusal.ID_HELD
                 else:
-                    unsent = snap.peer_send_refusal(route[0], intent.called_at, intent.re)
+                    unsent = snap.peer_send_refusal(
+                        route[0],
+                        intent.called_at,
+                        intent.re,
+                        sender=intent.node_id,
+                        supersedes=intent.supersedes,
+                        quiet=intent.quiet,
+                    )
                     if unsent is PeerRefusal.LINKED_AFTER:
                         now_on = peer_identity(snap, route[1][0])
+                    if unsent is None and intent.as_of is not None:
+                        as_of = snap.as_of_time(
+                            intent.node_id, route[0], intent.as_of, intent.at, intent.wall_at
+                        )
+                        if isinstance(as_of, PeerRefusal):
+                            unsent = as_of
+                        else:
+                            as_of_wall = as_of
+                            as_of_ref = snap.as_of_reference(route[0], intent.as_of)
                     route = unsent or route
             if isinstance(route, PeerRefusal):
                 return snap, (
@@ -879,6 +1159,14 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 re=intent.re,
                 quiet=intent.quiet,
                 link=link.id,
+                basis=intent.basis,
+                supersedes=intent.supersedes,
+                status=intent.status,
+                as_of=as_of_ref,
+                as_of_wall=as_of_wall,
+                source=intent.source,
+                write=intent.write,
+                contract=intent.contract,
             )
             cited = None if intent.re is None else snap.concerns.get(intent.re)
             effects = (
@@ -923,11 +1211,59 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             withdrawn = untold[:MAX_WITHDRAWALS_LISTED]
             for gone in withdrawn:
                 concerns[gone.id] = dataclasses.replace(gone, withdrawal_told=True)
+            # Every link closed with mail left on it, or swept closed with its
+            # mail unknown, that this lead is still to be told of, whatever the
+            # read names: told here, and let go of by ``_peer_waking``.
+            closed = (
+                tuple(
+                    left
+                    for lid in snap.closed_untold_to(reader)
+                    if (left := snap.closed_left(lid, reader)) is not None
+                )
+                if intent.node_id[1] is None
+                else ()
+            )
+            # Every lift this lead is still to be told of, whatever the read
+            # names: told here, and the reader let go of on every link, so a
+            # lift on a link closed or paused again since is not kept owed.
+            lifts_told = snap.lifts_untold_to(reader) if intent.node_id[1] is None else ()
+            if intent.node_id[1] is None and any(reader in m for m in lift_untold.values()):
+                lift_untold = MappingProxyType(
+                    {
+                        lid: rest
+                        for lid, members in lift_untold.items()
+                        if (rest := members - {reader})
+                    }
+                )
+            # Every stop of a peer this lead is still to be told of, whatever the
+            # read names: told here, and let go of by ``_peer_waking``.
+            stopped = (
+                tuple(
+                    StopTold(lid, snap.channels[lid].name, stop, now - stop.at)
+                    for lid, stop in snap.stops_untold_to(reader)
+                    if lid in snap.channels
+                )
+                if intent.node_id[1] is None
+                else ()
+            )
+            # And, apart from them, every peer told stopped that is running
+            # again since (``Snapshot.again``), its age from when it settled.
+            again = (
+                tuple(
+                    StopTold(lid, snap.channels[lid].name, stop, now - stop.running_since)
+                    for lid, stop in snap.again_untold_to(reader)
+                    if lid in snap.channels and stop.running_since is not None
+                )
+                if intent.node_id[1] is None
+                else ()
+            )
             # Each other session the reply names, once, in the order it first
             # names them: the link's other members, then the messages' senders.
             others = dict.fromkeys(
                 [m for link in links for m in sorted(link.members) if m != reader]
                 + [posted.sender[0] for posted in (*handed, *owed, *withdrawn)]
+                + [left.peer for left in closed]
+                + [told.stop.session_id for told in (*stopped, *again)]
             )
             effects = (
                 PeerInboxDelivered(
@@ -939,6 +1275,15 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                     owed=owed,
                     withdrawn=withdrawn,
                     withdrawn_more=len(untold) - len(withdrawn),
+                    closed=closed,
+                    pauses=tuple(
+                        (link.id, pause)
+                        for link in links
+                        if (pause := snap.pause_on(link.id)) is not None
+                    ),
+                    lifted=lifts_told,
+                    stopped=stopped,
+                    again=again,
                 ),
             )
 
@@ -1097,7 +1442,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             # and state, so a check of the record as handed in would count a
             # touch of "." as a write, or pass a task said to be COMPLETED that
             # then lands PENDING inside a loop.
-            requested = _as_asked(intent.task)
+            requested = _as_asked(intent.task, launch_dir(snap, intent.node_id))
             landed = dataclasses.replace(
                 requested,
                 declared_by=intent.node_id,
@@ -1426,14 +1771,15 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             # asker nothing but a second call.
             #
             # Marked: the one decision the read named, and only when the reader
-            # raised it. That is the one reply an answer is in. A list shows no
-            # answer, and the root reading a sub-agent's is not the asker being
-            # handed it -- a stamp from either would tell the operator an answer
-            # had been read by an agent that never saw it.
+            # raised it, or is its session's lead and the sub-agent that raised
+            # it can no longer run (``_read_by_whom_it_reaches``). That is the
+            # one reply an answer is in. A list shows no answer, and the root
+            # reading the answer of a sub-agent that can still read it is not
+            # that sub-agent being handed it.
             named = decisions.get(intent.decision_id) if intent.decision_id is not None else None
             if (
                 named is not None
-                and named.asker == intent.node_id
+                and _read_by_whom_it_reaches(snap, named.asker, intent.node_id)
                 and isinstance(named.outcome, Answered | Dismissed)
                 and named.first_delivered_at is None
             ):
@@ -1459,7 +1805,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
         case CommandRequested():
             unasked = _request_refusal(snap, intent)
             if unasked is None:
-                # Built again from the id and the three texts and from nothing
+                # Built again from the id and the texts and from nothing
                 # else on the record handed in: the asker is the node the gate
                 # authenticated, and a command being asked has no run, no stop,
                 # no end, and has been delivered to nobody.
@@ -1472,6 +1818,9 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                         reason=intent.command.reason,
                         expects=intent.command.expects,
                         asked_at=intent.at,
+                        writes=intent.command.writes,
+                        undo=intent.command.undo,
+                        scripts=intent.command.scripts,
                     ),
                 )
             effects = _command_settled(intent.request_id, intent.command.id, unasked)
@@ -1482,6 +1831,20 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 return snap, ()
             commands = _with_command(commands, approved)
             effects = (CommandToRun(command=approved),)
+
+        case GrantsArmed():
+            armed = _armed(snap, intent)
+            if armed is None:
+                return snap, ()
+            nodes[armed.node_id] = armed
+
+        case CommandGrantedRun():
+            granted = _granted_run(snap, intent)
+            if isinstance(granted, tuple):
+                started, effects = granted
+                commands = _with_command(commands, started)
+            else:
+                effects = _command_settled(intent.request_id, intent.command.id, granted)
 
         case CommandRefused():
             asked = commands.get(intent.command_id)
@@ -1511,6 +1874,15 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                     return snap, ()
                 commands = _with_command(commands, taken_back)
             effects = _command_settled(intent.request_id, intent.command_id, kept_open)
+
+        case CommandReviewed():
+            reviewed = _reviewed(commands, intent)
+            if isinstance(reviewed, Command):
+                commands = _with_command(commands, reviewed)
+                refusal = None
+            else:
+                refusal = reviewed
+            effects = _command_settled(intent.request_id, intent.command_id, refusal)
 
         case CommandStopAsked():
             running = commands.get(intent.command_id)
@@ -1564,21 +1936,25 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
         case CommandsRead():
             # Answered from the pre-apply view, then marked, as ``DecisionsRead``
             # is, and marked on the same terms: the one command the read named,
-            # when the reader asked for it and it has ended.
+            # when it has ended and the reader asked for it, or is its session's
+            # lead and its asker can no longer run (``_read_by_whom_it_reaches``).
             read = commands.get(intent.command_id) if intent.command_id is not None else None
+            stamped: str | None = None
             if (
                 read is not None
-                and read.asker == intent.node_id
+                and _read_by_whom_it_reaches(snap, read.asker, intent.node_id)
                 and read.state is CommandState.ENDED
                 and read.first_delivered_at is None
             ):
                 commands = _with_command(
                     commands, dataclasses.replace(read, first_delivered_at=intent.at)
                 )
+                stamped = read.id
             effects = (
                 CommandsDelivered(
                     request_id=intent.request_id,
                     commands=snap.commands_readable_by(intent.node_id),
+                    marked=stamped,
                 ),
             )
 
@@ -1596,31 +1972,40 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             # Nor where a decision or a command is open under the id with no
             # record to its name: somebody asked it, and a record built here
             # would be owed for at once and so not be a recalled one.
+            #
+            # Its abandoned calls are placed either way: an abandoned call
+            # always reaches the operator, card or none.
+            restored = _restored_abandoned(abandoned, intent)
             if (
                 any(nid[0] == intent.session_id for nid in nodes)
                 or any(d.is_open and d.session_id == intent.session_id for d in decisions.values())
                 or snap.commands_awaiting(intent.session_id)
             ):
-                return snap, ()
-            recalled_root: NodeId = (intent.session_id, None)
-            nodes[recalled_root] = AgentRecord(
-                node_id=recalled_root,
-                parent=None,
-                depth=0,
-                # DONE and not FAILED whatever the file says of how it ended:
-                # FAILED owes the operator a row and a status update revives it,
-                # and neither is true of a session with no process.
-                state=AgentState.DONE,
-                topic=RECALLED_TOPIC,
-                task=intent.task,
-                model=intent.model,
-                template=intent.template,
-                brief=intent.brief,
-                cwd=intent.cwd,
-                session_base=intent.session_base,
-                recalled=intent.recalled,
-            )
-            reorder = True
+                if restored is abandoned:
+                    return snap, ()
+                abandoned = restored
+            else:
+                abandoned = restored
+                recalled_root: NodeId = (intent.session_id, None)
+                nodes[recalled_root] = AgentRecord(
+                    node_id=recalled_root,
+                    parent=None,
+                    depth=0,
+                    # DONE and not FAILED whatever the file says of how it ended:
+                    # FAILED owes the operator a row and a status update revives it,
+                    # and neither is true of a session with no process.
+                    state=AgentState.DONE,
+                    topic=RECALLED_TOPIC,
+                    task=intent.task,
+                    model=intent.model,
+                    template=intent.template,
+                    brief=intent.brief,
+                    cwd=intent.cwd,
+                    session_base=intent.session_base,
+                    effort=intent.effort,
+                    recalled=intent.recalled,
+                )
+                reorder = True
 
         case SessionDetached():
             unmoved = snap.detach_refusal(intent.session_id)
@@ -1655,7 +2040,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             )
 
         case ChannelLinked():
-            if snap.link_refusal(intent.channel_id, intent.name, intent.members, intent.recording):
+            if snap.link_refusal(intent.channel_id, intent.name, intent.members):
                 return snap, ()
             channels = MappingProxyType(
                 {
@@ -1669,8 +2054,10 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                     ),
                 }
             )
-            channel_since = MappingProxyType({**channel_since, intent.channel_id: now})
-            nodes = _peer_rows(dataclasses.replace(snap, channels=channels), nodes)
+            # Never later than the apply: a launch's link is dated from its
+            # session's announce, before that session could make a call.
+            since = now if intent.in_force_from is None else min(now, intent.in_force_from)
+            channel_since = MappingProxyType({**channel_since, intent.channel_id: since})
 
         case ChannelClosed():
             open_ = channels.get(intent.channel_id)
@@ -1679,25 +2066,193 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             channels = MappingProxyType(
                 {**channels, open_.id: dataclasses.replace(open_, closed_at=intent.at)}
             )
-            nodes = _peer_rows(dataclasses.replace(snap, channels=channels), nodes)
+
+        case LinkCharterEdited():
+            edited = channels.get(intent.channel_id)
+            if (
+                intent.node_id is not None
+                or edited is None
+                or not edited.live
+                or edited.charter == intent.charter
+                or not math.isfinite(intent.at)
+            ):
+                return snap, ()
+            channels = MappingProxyType(
+                {
+                    **channels,
+                    edited.id: dataclasses.replace(
+                        edited,
+                        charter=intent.charter,
+                        charter_edits=(*edited.charter_edits, intent.at),
+                    ),
+                }
+            )
+
+        case LinkPaused():
+            setter = _pause_party(snap, intent.channel_id, intent.node_id)
+            if (
+                setter is None
+                or not intent.trigger.strip()
+                or len(intent.trigger) > MAX_PAUSE_TEXT_CHARS
+                or len(intent.left_behind) > MAX_PAUSE_TEXT_CHARS
+                or not math.isfinite(intent.check_in)
+                or not math.isfinite(intent.at)
+            ):
+                return snap, ()
+            pause = Pause(
+                paused=intent.paused,
+                trigger=intent.trigger,
+                owner=intent.owner,
+                check_in=intent.check_in,
+                left_behind=intent.left_behind,
+                set_by=setter,
+                set_at=intent.at,
+            )
+            if not pause.fits(channels[intent.channel_id].members):
+                return snap, ()
+            pauses = MappingProxyType({**pauses, intent.channel_id: pause})
+            # A pause set again supersedes a lift not yet told: the reads now
+            # carry the pause in force.
+            if intent.channel_id in lift_untold:
+                lift_untold = MappingProxyType(
+                    {k: v for k, v in lift_untold.items() if k != intent.channel_id}
+                )
+
+        case LinkPauseLifted():
+            lifter = _pause_party(snap, intent.channel_id, intent.node_id)
+            in_force = snap.pause_on(intent.channel_id)
+            if lifter is None or in_force is None or not math.isfinite(intent.at):
+                return snap, ()
+            lifted = dataclasses.replace(in_force, lifted=Lift(lifter, intent.at))
+            pauses = MappingProxyType({**pauses, intent.channel_id: lifted})
+            # Told to both members, the lifter's lead too, on each one's next
+            # read (R11), which lets it go: ``Snapshot.lifts_untold_to``.
+            lift_untold = MappingProxyType(
+                {**lift_untold, intent.channel_id: channels[intent.channel_id].members}
+            )
 
         case ChannelsRestored():
             unheld = {c.id: c for c in intent.channels if c.id not in channels}
-            if not unheld:
+            # Link mail is placed only beside a card: a message between two
+            # sessions with no root here would hold ids nothing can show
+            # (planning/2026-11-20-a-link-owns-its-conversation.md, R5). An id
+            # the store holds is left as it is, so the same message twice, or
+            # one the session has since sent again, changes nothing.
+            #
+            # A message on a link the store holds is placed only between that
+            # link's two members: ``send_to_peer`` sends nothing else, so one
+            # naming another party is a record no writer made. Mail of a link the
+            # store does not hold (withheld at startup, ``app._read_conversations``)
+            # has no members here to be asked of; the shell drops a non-member's
+            # there, against the link's log.
+            after_links = {**channels, **unheld}
+            arrived = {
+                m.id: m
+                for m in intent.messages
+                if m.is_peer
+                and m.id not in concerns
+                and ((m.sender[0], None) in nodes or (m.recipient[0], None) in nodes)
+                and peer_addressed(m.sender, m.recipient)
+                and _peer_fields_hold(m.channel, m.link, m.re, after_links)
+                and (
+                    m.link is None
+                    or m.link not in after_links
+                    or {m.sender[0], m.recipient[0]} <= after_links[m.link].members
+                )
+            }
+            # A pause this run set is newer than the log's at startup, and one
+            # the link's members cannot hold was not written by a store.
+            paused = {
+                cid: p
+                for cid, p in intent.pauses
+                if cid in after_links and cid not in pauses and p.fits(after_links[cid].members)
+            }
+            with_contracts = _contracts_placed(
+                contracts,
+                ((cid, held) for cid, held in intent.contracts if cid in after_links),
+            )
+            # A lift still to be told, from the told log, only while the
+            # pause the link holds now is the one it lifted: a pause set again
+            # since supersedes it, as in a run. One this run set is its own.
+            after_pauses = {**pauses, **paused}
+            lifts = {
+                cid: members & after_links[cid].members
+                for cid, set_at, members in intent.lifts
+                if cid in after_links
+                and cid not in lift_untold
+                and (p := after_pauses.get(cid)) is not None
+                and p.lifted is not None
+                and p.set_at == set_at
+                and members & after_links[cid].members
+            }
+            # A check-in told, the leads still to be told of a close and the
+            # stops still to be told are waking's to take (``store.waking``),
+            # which an early return would never reach.
+            if (
+                not unheld
+                and not arrived
+                and not paused
+                and not lifts
+                and not intent.untold
+                and not intent.checked_in
+                and not intent.stopped
+                and with_contracts is contracts
+            ):
                 return snap, ()
-            channels = MappingProxyType({**channels, **unheld})
-            channel_since = MappingProxyType({**channel_since, **{cid: now for cid in unheld}})
-            nodes = _peer_rows(dataclasses.replace(snap, channels=channels), nodes)
+            concerns.update(arrived)
+            contracts = with_contracts
+            if paused:
+                pauses = MappingProxyType({**pauses, **paused})
+            if lifts:
+                lift_untold = MappingProxyType({**lift_untold, **lifts})
+            if unheld:
+                channels = MappingProxyType({**channels, **unheld})
+                channel_since = MappingProxyType({**channel_since, **{cid: now for cid in unheld}})
 
-        case SessionSettled() | WakeChainReleased() | PeerWakeSent() | DecisionWakeSent():
+        case LinkSwept():
+            # A link the store already holds is its own to tell of: closed in
+            # this run, its close told its leads (``ChannelClosed``). Who is to
+            # be told of one held here first is waking's (``store.waking``).
+            swept = intent.channel
+            if swept.live or swept.id in channels:
+                return snap, ()
+            channels = MappingProxyType({**channels, swept.id: swept})
+            channel_since = MappingProxyType({**channel_since, swept.id: now})
+
+        case ContractsRead():
+            if intent.channel_id not in channels:
+                return snap, ()
+            with_contracts = _contracts_placed(contracts, ((intent.channel_id, intent.contracts),))
+            if with_contracts is contracts:
+                return snap, ()
+            contracts = with_contracts
+
+        case (
+            SessionSettled()
+            | WakeChainReleased()
+            | PeerWakeSent()
+            | DecisionWakeSent()
+            | LinkCheckInDue()
+        ):
             # Nothing of the world moves: what each does to waking is
-            # ``_peer_waking``'s, below.
+            # ``_peer_waking``'s, below, and a due check-in's row is derived
+            # from what it marks there (``_owing_check_ins``).
             pass
 
         case PeerQuestionAged():
             # Kept only while the question is owed an answer: ``_owing_peer_mail``
             # drops it otherwise, so an answer that crossed this word wins.
             questions_aged = questions_aged | {intent.concern_id}
+
+        case ParkAbandoned():
+            # Before the ``ApprovalResolved`` that clears the row, so the row
+            # filed is the one the queue showed (``_abandoned``). Filed whatever
+            # state the node is in, and for a node the store no longer holds:
+            # an abandoned call always reaches the operator.
+            abandoned = _abandoned(snap, abandoned, intent, now)
+
+        case AbandonedCallAcknowledged():
+            abandoned = tuple(c for c in abandoned if c.approval.id != intent.pending_id)
 
         case HeldMailDismissed():
             # Kept only while the mail is held (``_owing_peer_mail``).
@@ -1731,18 +2286,39 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
     if touched is not None and node_id is not None:
         was = snap.nodes.get(node_id)
         if was is None or was.state is not touched.state:
-            nodes[node_id] = touched.with_(state_since=now)
+            nodes[node_id] = touched = touched.with_(state_since=now)
+        # Here for the stamp's reason above, and only for what the node's run
+        # reported of itself (``_is_activity``): an operator's act on a node, or a
+        # poll pptmstr made of it, is not the node being active.
+        if _is_activity(intent) and touched.active_at != now:
+            nodes[node_id] = touched.with_(active_at=now)
 
     for owing in _no_longer_recalled(nodes, decisions, commands):
         nodes[owing] = nodes[owing].with_(recalled=None)
         reorder = True
 
-    # After every arm, whatever the intent: a parked row describes its lead
-    # from that lead's root record, and any step that adds, drops or rewrites a
-    # root can change the description.
-    if _redescribed(snap, nodes):
+    # After every arm, whatever the intent, and here alone: a parked row says
+    # whom its call reaches from the links and when each went live, describes
+    # its lead from that lead's root record, and says a withdrawal is refused
+    # or not from the messages, so any step that changes a link, adds, drops or
+    # rewrites a root, or files or changes a message can change it. Composed
+    # against everything ``_peer_row`` reads as this step leaves it, so no arm
+    # can compose a row against a snapshot it has only half updated.
+    if (
+        channels is not snap.channels
+        or channel_since is not snap.channel_since
+        or _redescribed(snap, nodes)
+        or _messages_changed(snap, nodes, concerns)
+    ):
         nodes = _peer_rows(
-            dataclasses.replace(snap, nodes=MappingProxyType(nodes), channels=channels), nodes
+            dataclasses.replace(
+                snap,
+                nodes=MappingProxyType(nodes),
+                concerns=MappingProxyType(concerns),
+                channels=channels,
+                channel_since=channel_since,
+            ),
+            nodes,
         )
 
     order = _preorder(nodes) if reorder else snap.order
@@ -1765,15 +2341,25 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             channels=channels,
             channel_since=channel_since,
             peer_wakes=snap.peer_wakes,
+            pauses=pauses,
+            lift_untold=lift_untold,
+            contracts=contracts,
             questions_aged=questions_aged,
             held_dismissed=held_dismissed,
             questions_dismissed=questions_dismissed,
+            abandoned=abandoned,
+            wakes_spent=snap.wakes_spent,
+            again=snap.again,
         ),
         now,
     )
     return (
         _back_on_fleet(
-            _owing_peer_mail(_owing_wake_chains(_owing_commands(_owing_decisions(world))))
+            _owing_peer_mail(
+                _owing_check_ins(
+                    _owing_wake_chains(_owing_commands(_owing_decisions(_owing_abandoned(world))))
+                )
+            )
         ),
         effects + woken,
     )

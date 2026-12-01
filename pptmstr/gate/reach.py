@@ -24,6 +24,7 @@ from typing import Any
 from .. import settings
 from ..model import written_path
 from ..shellscan import _split_segments, is_read_only
+from .sandbox import DENIED_CREDENTIAL_FILES
 from .tools import FILE_READS, TREE_READS
 
 # The two directories pptmstr keeps sessions' records under, as names beneath
@@ -41,6 +42,49 @@ _RECORD_ROOTS = ("sessions", "boards")
 # appends to them, so a tool call that writes one has rewritten what a session
 # acted on. tests/test_approval.py holds it to ``brief.default_root()``.
 _WRITE_ONLY_ROOTS = ("briefs",)
+
+# Where every link's conversation is kept (``channels.log.root``), spelled here as
+# the roots above are. Closed to every session's reads and writes, with no
+# directory under it that is the caller's: a lead reads its own links through the
+# peer tools, which check membership, writes to them only through send_to_peer,
+# and only pptmstr's own writer puts anything there
+# (planning/2026-11-20-a-link-owns-its-conversation.md R9).
+_CLOSED_ROOTS = ("channels",)
+# What a refusal under ``_CLOSED_ROOTS`` sends the agent to instead. The tool names
+# are the bus's (``bus.PEER_TOOLS``); tests/test_gate_reach.py holds them to it.
+_PEER_TOOLS = (
+    "read what a link holds through the peer tools (read_peer_messages, "
+    "read_peer_history, read_links, read_pending and read_contract), which answer "
+    "only for the links this session is a member of"
+)
+
+# The operator's own files directly under ``settings.config_dir()``, each with what
+# pptmstr reads it as: the settings file (``settings.settings_path``), the session
+# list's bookmarks and titles (``sessions.overlay_path``), and the team templates
+# directory (``template_files.templates_dir``), which counts with everything under
+# it. Spelled here as the roots above are; tests/test_gate_reach.py holds each to
+# the function that names it.
+_OPERATOR_FILES = (
+    (
+        "settings.json",
+        "pptmstr's settings file, read at start as what the operator admitted and marked",
+    ),
+    ("sessions.json", "pptmstr's session list, the operator's bookmarks and titles"),
+)
+_OPERATOR_ROOTS = (
+    ("templates", "pptmstr's team templates, read at start as what the next team is told"),
+)
+
+# The file in each session's directory under the sessions root that holds the
+# grants the session was launched with (``grantfile.FILE_NAME``). Spelled here as
+# the roots above are; tests/test_gate_reach.py holds it to ``grantfile.path``.
+_GRANTS_FILE = "grants.json"
+
+# What a refusal of a write to one of the operator's files sends the agent to instead.
+_SETTINGS_INSTEAD = (
+    "only the operator changes it, from pptmstr's own window or their own editor. "
+    "Ask the operator, with raise_decision, for the change you need"
+)
 
 # What makes a word a pattern over file names rather than one name: to bash, and
 # to the CLI's ``Glob``, which reads braces as well.
@@ -429,6 +473,252 @@ def records_read(
     return None
 
 
+def channels_read(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this call would read a link's conversation by path, or None when it would not.
+
+    The links' logs (``_CLOSED_ROOTS``) are placed as ``records_read`` places the
+    records -- every named path resolved from ``cwd`` with ``~``, ``..`` and
+    symlinks followed, the root given as spelled and as resolved, a search read as
+    the whole tree under where it starts and a pattern narrowed to its fixed
+    part -- and no directory under them is the caller's. ``classify`` refuses what
+    this names on every rung, where ``records_read``'s answer is a park: the
+    operator is not the gate on a conversation, membership is, and only the peer
+    tools ask it.
+
+    A path that cannot be placed is ``records_read``'s to answer, and it does, so
+    this says None for one rather than a second refusal. ``Bash`` is placed only
+    when ``shellscan`` vouches for the command; any other command is bounded by
+    the sandbox (``gate.sandbox.denied_channels``) where there is one, and parks
+    where there is not.
+    """
+    if tool_name not in FILE_READS and tool_name not in TREE_READS and tool_name != "Bash":
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    places = _named_places(tool_name, tool_input, base)
+    if not places:
+        return None
+    closed = _records(None, _CLOSED_ROOTS)
+    if closed is None:
+        return None
+    for place, tree in places:
+        root = closed.holding(place)
+        if root is not None:
+            return (
+                f"{tool_name} reads {place}, which is under {root}, where pptmstr keeps "
+                f"every link's conversation and which no session reads by path: "
+                f"{_PEER_TOOLS}"
+            )
+        root = closed.beneath(place) if tree else None
+        if root is not None:
+            return (
+                f"{tool_name} reads everything under {place}, and every link's "
+                f"conversation is under it, in {root}, which no session reads by path. "
+                f"Name a directory that does not contain it, and {_PEER_TOOLS}"
+            )
+    return None
+
+
+def channels_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this call would write into a link's conversation, or None when it would not.
+
+    The four write tools only, their target the one ``model.written_path`` reads,
+    placed as ``records_written`` places it -- from ``cwd``, ``~``, ``..`` and
+    symlinks followed, both spellings of a padded one -- against ``_CLOSED_ROOTS``,
+    the root itself included. No directory under it is the caller's: pptmstr reads
+    a link's log back as what was said on it, so a session that wrote there would
+    put words in a member's mouth, its own links included.
+
+    A target that cannot be placed is ``records_written``'s to answer, and it does,
+    so this says None for one. ``Bash`` is not asked, for ``records_written``'s
+    reason: a contained command is bounded by the sandbox
+    (``gate.sandbox.denied_record_writes``), and no rung admits a command that
+    writes on what it says.
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    closed = _records(None, _CLOSED_ROOTS)
+    if closed is None:
+        return None
+    for spelling in _spellings(raw):
+        place = _place(spelling, base)
+        root = None if place is None else closed.holding(place)
+        if root is not None:
+            return (
+                f"{tool_name} writes {place}, which is under {root}, where pptmstr keeps "
+                f"every link's conversation and reads it back as what was said: no "
+                f"session writes there. Send to a link through send_to_peer, which "
+                f"pptmstr writes into the link's log, and {_PEER_TOOLS}"
+            )
+    return None
+
+
+def settings_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this call would write one of the operator's files under the configuration
+    directory, or None when it would not.
+
+    Those are ``_OPERATOR_FILES`` and ``_OPERATOR_ROOTS``: ``settings.json``, which
+    holds what the operator admits and marks (``admitted_connectors``, the
+    read-only markings), ``sessions.json``, the session list's bookmarks and
+    titles, and ``templates/``, the team templates every later launch is built
+    from. pptmstr reads each as the operator's choice, so a session that wrote
+    one would admit a connector for itself, or decide what the next team is told.
+    ``classify`` refuses that write on every rung: under ``AUTONOMOUS`` a session
+    whose directory contains the configuration directory has them inside its
+    write region. pptmstr's own saves (``settings.save``,
+    ``sessions.save_overlay``) are not tool calls and never come here.
+
+    The four write tools only, their target placed as ``channels_written`` places
+    it, against each file and the templates directory as spelled and as they
+    resolve, the directory itself included. A target that cannot be placed is
+    ``records_written``'s to answer. Reads are not refused: nothing in them is
+    secret. ``Bash`` is bounded by the sandbox (``gate.sandbox.denied_settings``)
+    and by no rung admitting a write on what a command says.
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+        config = _configuration()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    files: list[tuple[Path, str]] = []
+    for name, what in _OPERATOR_FILES:
+        spelled = config / name
+        resolved = _place(str(spelled), Path("/"))
+        files.extend((p, what) for p in (Path(os.path.abspath(spelled)), resolved) if p is not None)
+    directories = [
+        (root, what)
+        for name, what in _OPERATOR_ROOTS
+        for root in (_records(None, (name,)) or _Records((), ())).roots
+    ]
+    for spelling in _spellings(raw):
+        place = _place(spelling, base)
+        if place is None:
+            continue
+        found = next((w for p, w in files if place == p), None) or next(
+            (w for d, w in directories if place == d or d in place.parents), None
+        )
+        if found is not None:
+            return f"{tool_name} writes {place}, {found}: {_SETTINGS_INSTEAD}"
+    return None
+
+
+def grants_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this call would write a session's grants file, or None when it would not.
+
+    That is ``<sessions root>/<any name>/grants.json`` (``grantfile.path``): the
+    commands a session was launched allowed to run without asking, which a resume
+    shows the operator to arm again. A session that wrote one would be
+    granting itself a command, so ``classify`` refuses the write on every rung
+    rather than parking it with ``records_written``'s other writes: an operator
+    approving a write into pptmstr's own records is not reading it as a grant
+    (planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R3).
+    Every session's file counts, the caller's own included. pptmstr's own
+    ``grantfile.write`` is not a tool call and never comes here.
+
+    The four write tools only, their target placed as ``channels_written`` places
+    it, against the sessions root as spelled and as it resolves, and judged twice:
+    where the path leads with symlinks followed, and where it reads with ``..``
+    folded and nothing followed. Either one landing on a grants file is enough, so
+    a name in a session's directory that is itself a symlink elsewhere is refused
+    as well. A target that cannot be placed is ``records_written``'s to answer.
+    ``Bash`` is bounded by the sandbox, which denies writes to the sessions root
+    whole (``gate.sandbox.denied_record_writes``).
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    records = _records(None, ("sessions",))
+    if records is None:
+        return None
+    for spelling in _spellings(raw):
+        try:
+            folded = Path(os.path.abspath(base / Path(spelling).expanduser()))
+        except (OSError, RuntimeError, ValueError):
+            folded = None
+        for place in (_place(spelling, base), folded):
+            if place is None or place.name != _GRANTS_FILE:
+                continue
+            if place.parent.parent in records.roots:
+                return (
+                    f"{tool_name} writes {place}, a session's grants file, which says what "
+                    f"the session may run without asking: no session writes it, its own "
+                    f"included. Ask the operator for a command you need with request_command"
+                )
+    return None
+
+
+def published_secret(place: Path, region: Path) -> str | None:
+    """
+    Why pptmstr may not copy the file at ``place`` out of the session whose
+    directory is ``region`` to another team, or None: a credential the sandbox
+    keeps from the session's ``Bash``, or a dotfile of the operator's home.
+
+    Both are resolved locations (``bus._unreadable``'s), so a symlink has already
+    been followed. pptmstr copies outside the sandbox, and a contract reaches a
+    peer that may run with nobody reading, so a file the session's own ``Bash``
+    may not read does not leave through one
+    (planning/2026-11-20-a-provider-publishes-its-contract.md, R11 and its
+    addition). The records and the links' logs, which the sandbox denies as
+    well, are ``records_read``'s and ``channels_read``'s to answer.
+
+    **A dot-name under the home directory is refused when the session's
+    directory is the home directory or contains it.** There every file of the
+    operator's is inside the session's directory, so that bound says nothing; a
+    project's own ``.github`` or ``.editorconfig`` is below a project directory
+    and is not refused. The answer names the rule, never what the file holds.
+    """
+    try:
+        home = Path(os.path.realpath(Path.home()))
+    except (OSError, RuntimeError, ValueError):
+        return f"{place} cannot be shown to be outside the credentials pptmstr keeps from Bash"
+    for spelled in DENIED_CREDENTIAL_FILES:
+        denied = {Path(os.path.abspath(home / spelled.removeprefix("~/")))}
+        resolved = _place(str(home / spelled.removeprefix("~/")), Path("/"))
+        if resolved is not None:
+            denied.add(resolved)
+        if any(place == d or d in place.parents for d in denied):
+            return (
+                f"{place} is under {spelled}, which the sandbox keeps from your Bash: a "
+                f"credential is never published"
+            )
+    if region == home or region in home.parents:
+        if home in place.parents:
+            dotted = next((p for p in place.relative_to(home).parts if p.startswith(".")), None)
+            if dotted is not None:
+                return (
+                    f"{place} is under {home / dotted}, a dot-name in the home directory "
+                    f"and not a project's: your session's directory is the home directory "
+                    f"or contains it, so the operator's own files are never published"
+                )
+    return None
+
+
 def records_written(
     tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
 ) -> str | None:
@@ -445,6 +735,11 @@ def records_written(
     **Briefs are a root here and not in ``records_read``.** They are premises a
     session acts on and are read by it, and pptmstr is their only writer
     (``_WRITE_ONLY_ROOTS``).
+
+    **The links' logs are a root here too** (``_CLOSED_ROOTS``), answered with
+    ``channels_written``'s reason: pptmstr reads a link's log back as what was
+    said on it, and ``classify`` refuses that write on every rung rather than
+    parking it.
 
     The four write tools only, and their target is the one ``model.written_path``
     reads, which is the argument the write bound and the ledger read. It is placed
@@ -465,6 +760,9 @@ def records_written(
     Decided before the call runs, with ``records_read``'s limits: a component that
     becomes a symlink afterwards, and a hard link, are not seen.
     """
+    closed = channels_written(tool_name, tool_input, cwd=cwd)
+    if closed is not None:
+        return closed
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None

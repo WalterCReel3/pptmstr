@@ -17,8 +17,12 @@ than an oversight.
 A sender passed as an ordinary argument would therefore be a sender the *model*
 chose. The gate supplies one instead: ``PreToolUse`` sees the call with
 ``agent_id`` attached and rewrites the arguments through ``updatedInput`` to carry
-an authenticated ``_from`` (``driver.AgentSession._stamp_bus_call``). Measured end
-to end in ``scripts/verify_message_bus.py``.
+an authenticated ``_from`` (``driver.AgentSession._stamp_bus_call``). That a
+``PreToolUse`` rewrite reaches an SDK MCP handler at all is measured in
+``scripts/verify_message_bus.py``, with a stand-in key (``_stamped_by``); the
+``_from`` stamp itself is measured end to end, a concern delivered with the
+gate's sender, in ``scripts/verify_bus_live.py``
+(planning/archive/2026-08-12-a-message-has-no-sender-until-the-gate-gives-it-one.md).
 
 Two consequences worth stating plainly:
 
@@ -61,20 +65,37 @@ ordinary gate, under the operator's own CLI permission rules, which a command
 pptmstr runs never passes through. The session's rung is not consulted: a
 contained session narrowed to ``STRICT`` is still inside the sandbox.
 ``offered_tools`` is the list as one session has it.
+
+``run_granted``, also ``commandbus``'s, is on a contained session's server only
+where the operator armed grants for it, and ``build_server`` is handed those as
+a value. A session with none never has the tool.
+
+``request_session`` asks the operator to start a new session
+(``launchrequest``). It is on every session's server and in none of the gate's
+tables, so it parks on every rung and only the operator's approve on its row
+releases it; the handler then launches through the shell's callback
+(``Team.launch_requested``) and answers with what came of it. It is apart from
+``BUS_TOOLS`` (``SESSION_TOOLS``), so a restricted worker is not offered a tool
+that refuses every sub-agent.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import enum
+import hashlib
+import json
+import os
 import time
-from collections.abc import Mapping, Sequence
+import weakref
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, assert_never
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from . import brief, ids
+from . import brief, ids, launchrequest, launchrequestfile, settings
 from .board import graph
 from .board.digesttext import _bounded_digest_text
 from .board.graph import is_open
@@ -106,6 +127,7 @@ from .board.text import (
     _held_live_text,
     _landed_behind_text,
     _legend,
+    _outside_scope_text,
     _part_text,
     _refusal_text,
     _task_text,
@@ -115,7 +137,21 @@ from .board.text import (
 )
 from .board.words import basis_label, incident_marker, property_label
 from .bridge import Bridge
-from .channels.records import EVERY_CHANNEL, PeerRefusal, PeerWithdrawRefusal, channel_refusal
+from .channels import contracts
+from .channels.facts import LinkKey
+from .channels.records import (
+    AS_OF_OTHER_LINK_REF,
+    EVERY_CHANNEL,
+    THE_OPERATOR,
+    Behind,
+    Channel,
+    PauseParty,
+    PeerRefusal,
+    PeerWithdrawRefusal,
+    WriteRequest,
+    channel_refusal,
+    is_channel_name,
+)
 from .channels.text import (
     _PEER_LEGEND,
     _cited_text,
@@ -124,15 +160,18 @@ from .channels.text import (
     _peer_refusal_text,
     _peer_wake_said,
     _withdraw_refusal_text,
+    links_text,
+    peer_history_text,
 )
+from .checkin import CheckInRefusal, check_in_instant, check_in_said
 from .concerntext import _operators_notice, _withdrawal_notice_lines
 from .decisiontext import (
     _BLOCKS_ARE,
-    _REVERSIBLE_SAID,
     _blocks_said,
     _decision_refusal_text,
     _decisions_text,
     _standing_said,
+    reversible_said,
 )
 from .effects import (
     BoardDelivered,
@@ -147,16 +186,24 @@ from .effects import (
     PeerWithdrawSettled,
     TaskWriteSettled,
     between_quotes,
+    peer_identity,
 )
+from .gate.policy import Policy
+from .gate.reach import channels_read, published_secret, records_read, records_written
+from .grant import Grant
 from .intents import (
+    MAX_PAUSE_TEXT_CHARS,
     BoardRead,
     ConcernPosted,
     ConcernWithdrawn,
+    ContractsRead,
     DecisionRaised,
     DecisionsRead,
     DecisionWithdrawn,
     DigestRead,
     InboxRead,
+    LinkPaused,
+    LinkPauseLifted,
     PeerInboxRead,
     PeerSent,
     TaskAmended,
@@ -167,21 +214,31 @@ from .intents import (
     TaskVersionHanded,
     TaskWithdrawn,
 )
+from .log import LOG
 from .model import (
     ALL_WRITERS,
+    AS_OF_SENT,
     BEFORE_RESTART,
     MAX_BLOCKED_TASKS,
+    MAX_DECISION_CONSEQUENCE_CHARS,
+    MAX_DECISION_OPTIONS,
+    MAX_DECISION_SOURCES,
     MAX_DECISION_TEXT_CHARS,
+    MAX_DECISION_UNDO_CHARS,
     MAX_ID_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_PROPERTY_CHARS,
     MAX_WITHDRAWAL_REASON_CHARS,
+    MIN_DECISION_OPTIONS,
     Basis,
     ClaimRefusal,
     Concern,
     ConcernId,
+    ConnectorHealth,
     Decision,
+    DecisionOption,
     DecisionRefusal,
+    MessageStatus,
     NodeId,
     Provenance,
     Snapshot,
@@ -190,17 +247,27 @@ from .model import (
     TaskId,
     TaskRefusal,
     TaskState,
+    all_writers_scope,
+    contract_mark,
     is_operator,
     is_withdrawal_notice,
     kept_provenance,
     normalised_property,
+    options_read,
     property_overrun,
+    reversible_read,
+    sources_named,
+    sources_read,
+    standing_read,
     stated_flag,
     stated_incident,
     stated_provenance,
     stored_as_sent,
+    taken_irreversibly,
     withdrawal_notice_id,
 )
+from .pending import pending
+from .pendingtext import pending_text
 from .replies import (
     _MAX_BOARD_CHARS,
     _QUOTE_LEGEND,
@@ -208,11 +275,13 @@ from .replies import (
     WAKE_SAID,
     WAKE_SAID_SUBAGENT,
     Tool,
+    _age,
     _named,
     _one_line,
     _quoted,
     _schema,
 )
+from .templates import link_rule_text
 
 SERVER_NAME = "pptmstr"
 
@@ -386,21 +455,8 @@ def _property_refusal(text: str) -> str | None:
     )
 
 
-_OVER_ADVICE = "Split it across more than one call, or put it in a file and name the path."
-
-
-def _length_refusal(what: str, text: str, limit: int, advice: str = _OVER_ADVICE) -> str | None:
-    """
-    Why ``text`` is too long to be accepted as ``what``, or None when it is not.
-
-    Refused and not cut, for the tools that hold nothing while they refuse: the
-    author still has the text and sends less of it. The sentence states the
-    limit and the two ways to stay under it, because a refusal that says only
-    "too long" is answered with the same text one word shorter.
-    """
-    if len(text) <= limit:
-        return None
-    return f"{what} is {len(text)} characters and the limit is {limit}. {advice}"
+# Every tool's length refusal, in one set of words (``launchrequest.length_refusal``).
+_length_refusal = launchrequest.length_refusal
 
 
 def _listed_refusal(what: str, values: Sequence[str], each: int) -> str | None:
@@ -671,12 +727,10 @@ class InvalidStanding(Exception):
 
 
 def _stated_standing(raw: object) -> Standing:
-    word = str(raw or "").strip().lower().replace("'", "")
-    if word in ("operators", "operator"):
-        return Standing.OPERATORS
-    if word == "taken":
-        return Standing.TAKEN
-    raise InvalidStanding(raw)
+    standing = standing_read(raw)
+    if standing is None:
+        raise InvalidStanding(raw)
+    return standing
 
 
 def _stated_reversible(raw: object) -> tuple[bool | None, str]:
@@ -685,20 +739,12 @@ def _stated_reversible(raw: object) -> tuple[bool | None, str]:
     for "did not say" -- and a sentence for the asker when it said something that
     is neither.
 
-    Three-valued, so not ``model.stated_flag``, which reads an absent flag as
-    False: here False is the statement "this cannot be undone". An unreadable
-    value is not guessed in either direction. It is stored as unstated, which
-    claims nothing, and said back.
+    Read by ``model.reversible_read``, which the approval gate reads too. An
+    unreadable value is stored as unstated, which claims nothing, and said back.
     """
-    if raw is True or raw is False:
-        return raw, ""
-    word = str("" if raw is None else raw).strip().lower()
-    if word in ("true", "yes"):
-        return True, ""
-    if word in ("false", "no"):
-        return False, ""
-    if word in ("", "none", "null", "unstated"):
-        return None, ""
+    reversible, read = reversible_read(raw)
+    if read:
+        return reversible, ""
     return None, (
         f"reversible was not kept: {str(raw)[:80]!r} is neither true nor false, so the "
         f"operator is shown this decision as 'reversible: unstated'."
@@ -733,6 +779,172 @@ def _stated_blocks(raw: object) -> tuple[tuple[TaskId, ...], str | None]:
     return ids, None
 
 
+_OPTIONS_ARE = (
+    f"options is a list of {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each "
+    f'{{"choice": ..., "consequence": ...}}: the consequence is what changes for the '
+    f"operator if it is chosen -- what they must do next, what gets built or stays "
+    f"unbuilt, what it costs, what cannot be undone. For a decision you already "
+    f"took, give 'keep it' and 'reverse it', and say the cost of reversing in the "
+    f"second's consequence."
+)
+
+
+def _stated_options(raw: object) -> tuple[tuple[DecisionOption, ...], str | None]:
+    """
+    The options a raise offers, in the order given, or why they are not
+    accepted. Every one is the asker's words and kept as written, as every other
+    text on a decision is; a blank one is refused rather than dropped, since a
+    choice the operator cannot read is not one they can make.
+
+    What is refused is ``model.options_read``'s, which the approval gate reads
+    too; this words the first of it.
+
+    O2 of the design record: a ratification offers two, keep and reverse, so the
+    cost of reversing is written as a consequence. Which words the two use is
+    not checked -- a word filter teaches agents the words -- so the floor is the
+    count, which every decision meets.
+    """
+    read = options_read(raw)
+    if not read.given:
+        return (), f"options is required. {_OPTIONS_ARE}"
+    if read.offered is None:
+        return (), _OPTIONS_ARE
+    count = len(read.offered)
+    if not read.counted:
+        more = (
+            " Put the comparison in a file and name the path in sources."
+            if count > MAX_DECISION_OPTIONS
+            else ""
+        )
+        return (), (
+            f"options has {count} choice{'' if count == 1 else 's'} and needs "
+            f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}.{more} {_OPTIONS_ARE}"
+        )
+    for n, entry in enumerate(read.offered, start=1):
+        if entry.texts is None:
+            return (), f"options[{n}] is not an object. {_OPTIONS_ARE}"
+        for text in entry.texts:
+            if text.fault == "missing":
+                return (), f"options[{n}] has no {text.key}. {_OPTIONS_ARE}"
+            if text.fault == "too long":
+                too_long = _length_refusal(f"options[{n}].{text.key}", text.text, text.limit)
+                assert too_long is not None, "the model's rule is length_refusal's"
+                return (), too_long
+    options = read.options
+    assert options is not None, "every fault options_read finds is worded above"
+    return options, None
+
+
+# Said with an unknown-source refusal only when an entry would be a path but for
+# beginning with a minted id that names nothing the asker can read
+# (``model.SourceNamed.id_shaped_file``): for one that names a real item, "./"
+# would not get it past that item's rule, so it is not advised.
+_DOT_SLASH = 'A file named like an id is given with "./" before it. '
+
+_SOURCES_ARE = (
+    "sources is a list of what this decision rests on that the operator may not "
+    "have seen: message ids (c-...), decision ids (dq-...), command ids (cmd-...), "
+    "task ids on your board, and file paths. Give [] when it rests on nothing the "
+    "operator did not see."
+)
+
+
+def _stated_sources(raw: object, given: bool) -> tuple[tuple[str, ...], str | None]:
+    """
+    The ids and paths a raise names as its sources, each once and in the order
+    given, or why they are not accepted. ``given`` is whether the argument was
+    there at all.
+
+    Follows ``blocks``: a bare string is one entry, and an empty list is the
+    statement "rests on nothing the operator did not see". Unlike ``blocks`` it
+    is required, so omitting it is refused: ``[]`` has to be the asker's claim,
+    and a null or a blank string, which claims nothing, is refused too. What is
+    refused is ``model.sources_read``'s, which the approval gate reads too.
+    """
+    read = sources_read(raw, given)
+    match read.fault:
+        case None:
+            return read.named, None
+        case "missing":
+            return (), f"sources is required. {_SOURCES_ARE}"
+        case "null" | "blank":
+            return (), f"sources is {read.fault}, which states nothing. {_SOURCES_ARE}"
+        case "not a list":
+            return (), f"sources is not a list. {_SOURCES_ARE}"
+        case "not text":
+            return (), f"an entry of sources is not text. {_SOURCES_ARE}"
+        case "too many":
+            return (), (
+                f"sources names {len(read.named)} items and the limit is "
+                f"{MAX_DECISION_SOURCES}. Name the ones the decision rests on directly, "
+                f"or a file that lists them."
+            )
+        case "too long":
+            return (), (
+                f"an entry of sources is {len(read.longest)} characters and the limit is "
+                f"{MAX_ID_CHARS}. {_SOURCES_ARE}"
+            )
+        case "not an id":
+            return (), (
+                f"sources names {', '.join(_said_id(e) for e in read.sentences)}, which is "
+                f"not an id or a path. {_SOURCES_ARE}"
+            )
+        case _:
+            assert_never(read.fault)
+
+
+def _said_id(entry: str) -> str:
+    """An entry as a refusal names it: bare when it is one token, quoted otherwise."""
+    return entry if entry and not any(c.isspace() for c in entry) else json.dumps(entry)
+
+
+def _sources_refusal(snap: Snapshot, me: NodeId, sources: Sequence[str]) -> str | None:
+    """
+    Why ``sources`` is refused, or None when every entry is one ``me`` can
+    read and none is a decision still open.
+
+    Each entry is what ``model.sources_named`` finds it to be for the asker --
+    the rule the decision pane draws sources by too, and one under which "./"
+    or a stray mark after an id does not take it past that id's rule. One it finds unknown is
+    refused, as an unlisted ``blocks`` id is. A path is not checked: the
+    handler's working directory is not the asker's.
+
+    An unknown entry is said before an open decision, and an open one the asker
+    cannot read is unknown: the refusal says nothing about another agent's
+    decisions it could not already read.
+
+    R8: an open decision is refused as a source. It is already in front of the
+    operator, and a second raise would be a second row for one question, with
+    two answers possible.
+    """
+    read = sources_named(snap, me, sources)
+    unknown = [source for source in read if source.kind == "unknown"]
+    still_open = list(
+        dict.fromkeys(
+            source.named
+            for source in read
+            if source.kind == "decision" and snap.decisions[source.named].is_open
+        )
+    )
+    if unknown:
+        return (
+            f"sources names {', '.join(source.entry for source in unknown)}, and nothing "
+            f"you can read answers to {'that id' if len(unknown) == 1 else 'those ids'}. "
+            f"A task is named as read_board shows it, and a path with its directory or "
+            f"its extension. "
+            f"{_DOT_SLASH if any(source.id_shaped_file for source in unknown) else ''}"
+            f"{_SOURCES_ARE}"
+        )
+    if still_open:
+        return (
+            f"sources names {', '.join(still_open)}, which is already in front of the "
+            f"operator and not yet answered. Name its id in your reply instead of "
+            f"raising a copy: the operator answers it once, in its own row, and "
+            f"read_decisions returns that answer to whoever may read it."
+        )
+    return None
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class _PeerMessage:
     """What a ``send_to_peer`` call says, read and checked; the sender is the gate's."""
@@ -743,6 +955,12 @@ class _PeerMessage:
     needs_answer: bool
     re: ConcernId | None
     quiet: bool
+    basis: Basis | None = None
+    supersedes: ConcernId | None = None
+    status: MessageStatus | None = None
+    as_of: str | None = None
+    source: str | None = None
+    write: WriteRequest | None = None
 
 
 def _stated_peer_message(args: Mapping[str, Any]) -> _PeerMessage | str:
@@ -770,6 +988,13 @@ def _stated_peer_message(args: Mapping[str, Any]) -> _PeerMessage | str:
     bad = channel_refusal(channel)
     if bad is not None:
         return bad
+    try:
+        # Refused, as ``post_concern`` refuses it: nothing is held yet, so the
+        # sender corrects the word and sends again, and a basis is never
+        # dropped or coerced to the nearest member.
+        basis = _stated_basis(dict(args))
+    except InvalidBasis as wrong:
+        return str(wrong)
     flags: dict[str, bool] = {}
     for key in ("needs_answer", "quiet"):
         flag = stated_flag(args.get(key))
@@ -797,22 +1022,185 @@ def _stated_peer_message(args: Mapping[str, Any]) -> _PeerMessage | str:
     ) or _length_refusal("body", body, MAX_TEXT_CHARS)
     if too_long is not None:
         return too_long
-    return _PeerMessage(channel, subject, body, flags["needs_answer"], answers, flags["quiet"])
+    stated = _stated_message_marks(args, flags["quiet"])
+    if isinstance(stated, str):
+        return stated
+    supersedes, status, as_of, source = stated
+    write = _stated_write(args.get("write_request"), as_of, flags["quiet"])
+    if isinstance(write, str):
+        return write
+    return _PeerMessage(
+        channel,
+        subject,
+        body,
+        flags["needs_answer"],
+        answers,
+        flags["quiet"],
+        basis,
+        supersedes,
+        status,
+        as_of,
+        source,
+        write,
+    )
+
+
+_WRITE_FIELDS = ("target", "text", "expects", "approver")
+
+
+def _stated_write(raw: object, as_of: str | None, quiet: bool) -> WriteRequest | None | str:
+    """
+    A ``write_request`` as the requester stated it
+    (planning/2026-11-20-a-lead-that-writes-outward.md, R2), None for a message
+    that carries none, or the sentence the call is refused with.
+
+    **Every field is required**, and a request with one missing is refused,
+    naming it. Its ``expects`` is checkable only against a time, so the
+    message's ``as_of`` is required too. ``text`` is kept byte for byte, so a
+    character that cannot be stored or shown as written -- a NUL, a lone
+    surrogate -- is refused rather than changed. Nothing here is approval:
+    ``approver`` is shown and admits nothing, and no field is read by the gate.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        return (
+            "write_request is an object with target, text, expects and approver, "
+            "and optionally on_mismatch."
+        )
+    missing = [k for k in _WRITE_FIELDS if not isinstance(raw.get(k), str) or not raw[k].strip()]
+    if missing:
+        return (
+            f"write_request has no {', '.join(missing)}: a write request states every "
+            "field -- target (where it goes), text (the final text, byte for byte), "
+            "expects (what the hands lead checks live before writing) and approver (a "
+            "decision id with its answer quoted, or 'at the gate'; shown only, it "
+            "approves nothing)."
+        )
+    addition = raw.get("on_mismatch", "")
+    if not isinstance(addition, str):
+        return "write_request.on_mismatch is not text. Give it as a string, or omit it."
+    if as_of is None:
+        return (
+            "A write request's expects are checkable only as of a time: give as_of on "
+            "the message ('sent', a command id, or a message id) for when you observed them."
+        )
+    if quiet:
+        return "A write request cannot be quiet: the other lead must be told of it. Drop quiet."
+    fields = {k: raw[k] for k in _WRITE_FIELDS} | {"on_mismatch": addition}
+    for key, value in fields.items():
+        if "\x00" in value or any("\ud800" <= ch <= "\udfff" for ch in value):
+            return (
+                f"write_request.{key} holds a NUL or a lone surrogate, which cannot be "
+                "stored and shown as written. Send it without."
+            )
+    for key in ("target", "approver"):
+        if len(fields[key].splitlines()) > 1:
+            return f"write_request.{key} is one line."
+    too_long = (
+        _length_refusal("write_request.target", fields["target"], MAX_LINE_CHARS)
+        or _length_refusal("write_request.approver", fields["approver"], MAX_LINE_CHARS)
+        or _length_refusal("write_request.text", fields["text"], MAX_TEXT_CHARS)
+        or _length_refusal("write_request.expects", fields["expects"], MAX_TEXT_CHARS)
+        or _length_refusal("write_request.on_mismatch", addition, MAX_LINE_CHARS)
+    )
+    if too_long is not None:
+        return too_long
+    return WriteRequest(
+        target=fields["target"],
+        text=fields["text"],
+        expects=fields["expects"],
+        approver=fields["approver"],
+        on_mismatch=addition,
+    )
+
+
+def _stated_message_marks(
+    args: Mapping[str, Any], quiet: bool
+) -> tuple[ConcernId | None, MessageStatus | None, str | None, str | None] | str:
+    """
+    ``supersedes``, ``status``, ``as_of`` and ``source`` as the sender stated them
+    (planning/2026-11-20-a-message-says-what-it-supersedes.md, R2, R7-R9), or the
+    sentence the call is refused with. Their shapes only: whose message
+    ``supersedes`` names, and what ``as_of`` resolves to, are the store's.
+    """
+    raw = {key: args.get(key) for key in ("supersedes", "status", "as_of", "source")}
+    for key, value in raw.items():
+        if value is not None and not isinstance(value, str):
+            return f"{key} is not text. Give it as a string, or omit it."
+    supersedes = (raw["supersedes"] or "").strip() or None
+    if supersedes is not None and not ids.is_concern_id(supersedes):
+        return (
+            "supersedes is not a message id. It names one of your own earlier messages "
+            "on this link: c- and 12 hex digits, as read_peer_history shows it."
+        )
+    if supersedes is not None and quiet:
+        return (
+            "supersedes and quiet cannot both be set: a correction is something the "
+            "other lead must be told of. Drop quiet."
+        )
+    try:
+        status = MessageStatus.stated(raw["status"])
+    except ValueError:
+        return (
+            f"status is {str(raw['status'])[:32]!r}. It is provisional (it may change: "
+            "do not build on it as final) or confirmed (settled where it lives, and you "
+            "will supersede this message if it changes), or omit it."
+        )
+    as_of = (raw["as_of"] or "").strip() or None
+    if as_of is not None:
+        if as_of.lower() == AS_OF_SENT:
+            as_of = AS_OF_SENT
+        elif not (ids.is_command_id(as_of) or ids.is_concern_id(as_of)):
+            return (
+                "as_of is not a reference pptmstr can turn into a time. It takes 'sent', "
+                "the id of a command of your session that ran, or the id of a message "
+                "your session was handed on any of its links -- never a time you type: "
+                "an agent's own clock times have run hours off."
+            )
+    source = raw["source"]
+    if source is not None:
+        source = source.strip() or None
+    if source is not None:
+        if len(source.splitlines()) > 1:
+            return "source is one line naming where the fact lives: a repo and a ref."
+        too_long = _length_refusal("source", source, MAX_LINE_CHARS, "It is one line.")
+        if too_long is not None:
+            return too_long
+    return supersedes, status, as_of, source
 
 
 # -- the tools -----------------------------------------------------------------------
+
+
+class LinkLog(Protocol):
+    """
+    As much of ``channels.log.ChannelWriter`` as ``send_to_peer`` reads: how far
+    a link's log is behind what was submitted for it. Callable from any thread.
+    """
+
+    def behind(self, link: LinkKey) -> Behind | None: ...
 
 
 class Team(Protocol):
     """
     As much of ``driver.AgentSession`` as the bus reads: the bridge its handlers
     emit on and park against, whether the CLI process was started with
-    containment, the brief's directory, and the session's answers about the roles
-    it spawned.
+    containment, the brief's directory, the directory it runs in (what the
+    contract tools bound a copy to), and the session's answers about the roles it
+    spawned. The window's link log is read apart from these (``link_log_of``).
 
     Narrow on purpose, as ``commandbus.Roles`` is, so a test can hand the server a
     session that is only these. A ``Team`` is a ``Roles``, which is what lets one
     session be handed to both tables (``replies.Tool``).
+
+    ``policy``, ``subagent_cap``, ``plan_requested``, ``launch_requested`` and
+    ``request_refusal`` are read by ``request_session`` alone: the rung the
+    session runs under now, how many sub-agents it may run, the shell's plan of
+    the worktree a released request's launch makes -- given the request's id,
+    the requester's directory and the branch as released, the plan or why there
+    is none -- and its way to start that session, each None where nothing will,
+    and why this session may not request one at all, or None.
     """
 
     @property
@@ -824,11 +1212,33 @@ class Team(Protocol):
     @property
     def brief(self) -> str | None: ...
 
+    @property
+    def cwd(self) -> str | None: ...
+
     def resolve_role(self, name: str) -> NodeId | None: ...
 
     def role_status(self, name: str) -> str: ...
 
     def role_of(self, node: NodeId) -> str | None: ...
+
+    @property
+    def policy(self) -> Policy: ...
+
+    @property
+    def subagent_cap(self) -> int: ...
+
+    @property
+    def plan_requested(
+        self,
+    ) -> Callable[[str, str | None, str], launchrequest.Planned | str] | None: ...
+
+    @property
+    def launch_requested(
+        self,
+    ) -> Callable[[launchrequest.Request], Awaitable[launchrequest.Outcome]] | None: ...
+
+    @property
+    def request_refusal(self) -> str | None: ...
 
 
 # The five reads a handler makes of the board beside its own call. Each takes the
@@ -908,12 +1318,9 @@ async def board_world(bridge: Bridge, me: NodeId) -> tuple[BoardDelivered, Snaps
     None when the store never answered.
 
     The snapshot crosses from the UI thread to this one, and the handler
-    never reaches the ``Store``. That is safe for the reason
-    ``BoardDelivered`` gives, which is narrower than "a frozen value": its
-    maps are fresh per apply and never written, and the queries read only
-    ``tasks`` and ``nodes``, frozen records, and none of the mutable things an
-    ``AgentRecord`` reaches (its ``Transcript``,
-    ``PendingApproval.raw_args``). Every graph query a reply makes is
+    never reaches the ``Store``. Why that is safe, and which parts of the
+    snapshot the bus's queries read, is ``BoardDelivered``'s docstring
+    (``effects``), kept there alone. Every graph query a reply makes is
     asked of this one snapshot, so a reply never mixes two moments of the
     board.
     """
@@ -1104,16 +1511,30 @@ async def send_to_peer(session: Team, bridge: Bridge, sender: NodeId, args: dict
             re=stated.re,
             quiet=stated.quiet,
             called_at=_called_at(args),
+            # The sender's own statement, kept as given, as on ``post_concern``.
+            basis=stated.basis,
+            supersedes=stated.supersedes,
+            status=stated.status,
+            as_of=stated.as_of,
+            source=stated.source,
+            write=stated.write,
+            # Read with ``at``: the pair is what lets the store put an ``as_of`` on
+            # the wall clock (``Snapshot.as_of_time``).
+            wall_at=time.time(),
         )
     )
     settled = await future
     if not isinstance(settled, PeerSettled):
         settled = PeerSettled(request_id=request_id, refusal=PeerRefusal.NOT_APPLIED)
     if settled.refusal is not None:
-        return (
-            f"{refused} "
-            f"{_peer_refusal_text(settled.refusal, stated.channel, settled.recipient)}"
-        )
+        said = _peer_refusal_text(settled.refusal, stated.channel, settled.recipient)
+        if settled.refusal is PeerRefusal.SUPERSEDES_SUPERSEDED and stated.supersedes:
+            # A second read, on this path only, so the refusal can name the latest.
+            world = await board_world(bridge, sender)
+            later = None if world is None else world[1].superseded().get(stated.supersedes)
+            if later is not None:
+                said += f" The latest is {_named(later.id)}."
+        return f"{refused} {said}"
     cited = "" if stated.re is None else _named(stated.re)
     withdrawn = {
         None: "",
@@ -1122,13 +1543,143 @@ async def send_to_peer(session: Team, bridge: Bridge, sender: NodeId, args: dict
         False: f" The message it answers, {cited}, was withdrawn before it was read; "
         f"this one was sent anyway.",
     }[settled.re_withdrawn]
+    marks = await _marks_said(bridge, sender, stated, concern_id)
+    kept = await _kept_said(link_log_of(session), bridge, sender, concern_id)
     return (
         f"Message {concern_id} sent on #{stated.channel} to "
-        f"{_lead_of(settled.recipient)}. {_PEER_LEGEND} It is filed in your session's log and "
-        f"waits until that lead calls read_peer_messages; nothing tells you when it "
-        f"is read. {_peer_wake_said(stated.quiet)} If they answer, their message "
-        f"names {concern_id} as its re.{withdrawn}"
+        f"{_lead_of(settled.recipient)}, {basis_label(stated.basis)}. {_PEER_LEGEND} "
+        f"{kept + ' ' if kept else ''}It waits until that lead calls read_peer_messages; "
+        f"nothing tells you when it is read. {_peer_wake_said(stated.quiet)} "
+        f"If they answer, their message names {concern_id} as its re.{withdrawn}{marks}"
     )
+
+
+class _NotWired(enum.Enum):
+    """A session that carries no ``link_log`` at all: nobody said either way."""
+
+    NOT_WIRED = "not wired"
+
+
+NOT_WIRED = _NotWired.NOT_WIRED
+
+
+def link_log_of(session: object) -> LinkLog | None | _NotWired:
+    """
+    The window's link log as ``session`` carries it: the writer, None where the
+    window records no link (``AppState.channel_writer``), or ``NOT_WIRED`` for a
+    session that carries no ``link_log`` at all. Read by attribute, not through
+    ``Team``, so a session built without one is told apart from one that records
+    nothing, and neither is told its message is kept.
+    """
+    return getattr(session, "link_log", NOT_WIRED)
+
+
+# What a send reply says of where the message is kept, by what the window's link
+# log says of its link at the time of the reply. The append is the writer's, after
+# the reply, so no branch says the message is kept: only that it is on its way.
+HANDED = (
+    "It is handed to the link's own log to be written; if it cannot be written "
+    "while this window is open, the operator is told."
+)
+QUEUED = (
+    "It is queued for the link's own log, which is behind: it is kept once the " "log catches up."
+)
+UNRECORDED = "This window records no link: the message lasts this run only."
+
+
+async def _kept_said(
+    log: LinkLog | None | _NotWired, bridge: Bridge, sender: NodeId, concern_id: ConcernId
+) -> str:
+    """
+    Where a sent message is kept, as is true when the reply is written: nothing
+    is said where the session carries no link log to ask; nowhere past this run
+    where the window records no link; queued where the link's log is behind
+    (``ChannelWriter.behind``), or where the link could not be read back to ask;
+    otherwise handed to the link's log. **Never that it is kept**: the append
+    is the writer's, after the reply, and an append that fails then is told to
+    the operator (``app._not_written``), not to the sender -- while the window
+    is open. One that fails as the window closes (``app._close_channel_log``)
+    is logged only in memory and told to nobody, which ``HANDED`` says.
+    """
+    if log is NOT_WIRED:
+        return ""
+    if log is None:
+        return UNRECORDED
+    world = await board_world(bridge, sender)
+    sent = None if world is None else world[1].concerns.get(concern_id)
+    link = None if world is None or sent is None else world[1].channels.get(sent.link or "")
+    if link is None:
+        return QUEUED
+    if log.behind(LinkKey(link.name, link.id)) is not None:
+        return QUEUED
+    return HANDED
+
+
+async def _marks_said(
+    bridge: Bridge, sender: NodeId, stated: _PeerMessage, concern_id: ConcernId
+) -> str:
+    """
+    What the send reply adds about the message's marks: what was stored, as the
+    sender's statements (R11); that a relayed fact named no source (R9); and,
+    for an answer to a message a later one supersedes, which and whether that
+    one is owed an answer (R4).
+
+    An as_of the store resolved to a message handed over another of the sender's
+    links is stored as ``AS_OF_OTHER_LINK_REF``, not as the id given, and the
+    reply says what the other lead is shown: its time, and nothing of it.
+    """
+    said: list[str] = []
+    as_of = await _as_of_said(bridge, sender, stated.as_of, concern_id)
+    stored = [
+        *([f"supersedes {_named(stated.supersedes)}"] if stated.supersedes else []),
+        *([f"status {stated.status.value}"] if stated.status else []),
+        *([as_of] if as_of else []),
+        *([f"source {between_quotes(stated.source)}"] if stated.source else []),
+    ]
+    if stored:
+        said.append(f" Stored as your statements: {'; '.join(stored)}.")
+    if stated.write is not None:
+        said.append(
+            f" It carries a write request to {between_quotes(stated.write.target)}, its text "
+            "kept byte for byte. Nothing in it approves the write: the hands lead's gate "
+            "is where it is approved, and approver is shown and admits nothing."
+        )
+    if stated.basis is Basis.RELAYED and stated.source is None:
+        said.append(
+            " It is relayed and names no source: the other lead cannot tell where the "
+            "fact lives. Send source with a relayed fact next time."
+        )
+    if stated.re is not None:
+        world = await board_world(bridge, sender)
+        if world is not None:
+            snap = world[1]
+            later = snap.superseded().get(stated.re)
+            if later is not None:
+                owed = later.needs_answer and later in snap.awaiting_answer()
+                said.append(
+                    f" The message it answers, {_named(stated.re)}, is superseded by "
+                    f"{_named(later.id)}, which "
+                    + ("is owed an answer too." if owed else "asks for no answer of its own.")
+                )
+    return "".join(said)
+
+
+async def _as_of_said(
+    bridge: Bridge, sender: NodeId, as_of: str | None, concern_id: ConcernId
+) -> str | None:
+    """How a sent message's as_of was stored, for the send reply, or None for none."""
+    if as_of is None:
+        return None
+    if ids.is_concern_id(as_of):
+        world = await board_world(bridge, sender)
+        held = None if world is None else world[1].concerns.get(concern_id)
+        if held is not None and held.as_of == AS_OF_OTHER_LINK_REF:
+            return (
+                "as of a message you were handed on another of your links, resolved by "
+                "pptmstr to its time: the other lead is shown that time and neither its "
+                "id nor its content"
+            )
+    return f"as of {_named(as_of)}, resolved by pptmstr"
 
 
 SEND_TO_PEER = Tool(
@@ -1144,7 +1695,8 @@ SEND_TO_PEER = Tool(
     "reads it with read_peer_messages. Set needs_answer when you need a reply, "
     "re to the id of the message you are answering, and quiet for an "
     "acknowledgement or a status line that needs nothing back; quiet and "
-    "needs_answer cannot both be set.",
+    "needs_answer cannot both be set. Give basis as on post_concern: the other "
+    "lead is shown it beside your text. " + link_rule_text("send_to_peer"),
     _schema(
         {
             "channel": {
@@ -1174,6 +1726,66 @@ SEND_TO_PEER = Tool(
                     "Set true for a message that asks nothing: an acknowledgement "
                     "or a status line. A quiet message does not wake the other "
                     "lead; every other one does."
+                ),
+            },
+            "basis": _BASIS_PROPERTY,
+            "supersedes": {
+                "type": "string",
+                "description": (
+                    "The id of one of your own earlier messages on this link that this "
+                    "one replaces (c- and 12 hex digits). A superseded question is no "
+                    "longer owed an answer. Cannot be set with quiet."
+                ),
+            },
+            "status": {
+                "type": "string",
+                "description": (
+                    "provisional: it may change, do not build on it as final. "
+                    "confirmed: settled where it lives (committed, merged, applied, "
+                    "decided), and you undertake to supersede this message if it "
+                    "changes. Covers the whole message: one provisional part makes it "
+                    "provisional. For a stated fact; an interface shape is a published "
+                    "contract. Omit it and it is shown as unstated."
+                ),
+            },
+            "as_of": {
+                "type": "string",
+                "description": (
+                    "When the state you report was observed, as a reference pptmstr "
+                    "turns into a time: 'sent' (observed in this turn), the id of a "
+                    "command of your session that ran, or the id of a message your "
+                    "session was handed on this link or another of its links. Never a "
+                    "time you type. The other lead is shown the time and its age when "
+                    "they read; for a message from another link, the time alone and "
+                    "neither its id nor its content."
+                ),
+            },
+            "source": {
+                "type": "string",
+                "description": (
+                    "One line naming where a relayed fact lives: a repo and a ref "
+                    "(commit, PR, file), or another session's project. Shown between "
+                    "quotes as yours; nothing checks it. Give it with basis relayed."
+                ),
+            },
+            "write_request": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string"},
+                    "text": {"type": "string"},
+                    "expects": {"type": "string"},
+                    "approver": {"type": "string"},
+                    "on_mismatch": {"type": "string"},
+                },
+                "description": (
+                    "Ask the other lead to write outward (post, comment, file). Every "
+                    "field is required but on_mismatch: target (connector and place, "
+                    "or command), text (the final text, byte for byte, as it is to "
+                    "appear), expects (what it re-reads live before writing; give "
+                    "as_of on the message), approver (a decision id with its answer "
+                    "quoted, or 'at the gate': shown only, it approves nothing). "
+                    "pptmstr adds the clause 'If any expectation does not hold, do not "
+                    "write; answer with what you observed'; on_mismatch adds to it."
                 ),
             },
         },
@@ -1210,7 +1822,7 @@ async def read_peer_messages(
     answer = await future
     if not isinstance(answer, PeerInboxDelivered) or answer.concerns is None:
         return f"Your peer messages were NOT read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
-    return _peer_messages_text(answer, named, me[0])
+    return _peer_messages_text(answer, named, me[0], now_wall=time.time())
 
 
 READ_PEER_MESSAGES = Tool(
@@ -1225,7 +1837,8 @@ READ_PEER_MESSAGES = Tool(
     "own saying how many wait on which channel, never their text. A quiet one "
     "does not, and is read with the rest whenever you next call this. After "
     "the new messages it lists again each question you were handed earlier and "
-    "have not answered, marked as already read; that marks nothing.",
+    "have not answered, marked as already read; that marks nothing. "
+    + link_rule_text("read_peer_messages"),
     _schema(
         {
             "channel": {
@@ -1238,6 +1851,364 @@ READ_PEER_MESSAGES = Tool(
         }
     ),
     read_peer_messages,
+)
+
+
+_NOT_A_LEAD_READ = (
+    "Nothing was read. Links join two sessions' leads and no other agent, so a "
+    "sub-agent is on none. Your lead reads them, and passes on what is yours as a "
+    "task or a concern."
+)
+
+
+async def read_peer_history(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    named = str(args.get("channel") or "").strip()
+    if not named:
+        return "Nothing was read. channel is the name of a link your session is on."
+    bad = channel_refusal(named)
+    if bad is not None:
+        return f"Nothing was read. {bad}"
+    before_raw = args.get("before")
+    if before_raw is not None and not isinstance(before_raw, str):
+        return "Nothing was read. before is a message id: give it as a string, or omit it."
+    before = (before_raw or "").strip() or None
+    if before is not None and not ids.is_concern_id(before):
+        return (
+            "Nothing was read. before is not a message id: c- and 12 hex digits, as "
+            "a peer message's header shows it."
+        )
+    if me[1] is not None:
+        return _NOT_A_LEAD_READ
+    # The membership rule is the text's: only links ``me``'s session is a member
+    # of are read (``channels.text.peer_history_text``).
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    return peer_history_text(world[1], me[0], named, before, now_wall=time.time())
+
+
+READ_PEER_HISTORY = Tool(
+    "read_peer_history",
+    "Re-read one link's conversation: every message sent either way over the "
+    "link of that name your session is on, live or closed, oldest first, each "
+    "with who sent it, its basis, whether its lead has read it and whether it "
+    "was withdrawn. It is for recovering what you no longer have in context; "
+    "it marks nothing read -- read_peer_messages hands messages over. Only "
+    "links your own session is a member of are read, and only a lead has "
+    "links. A long history is cut from the oldest end, and the reply says how "
+    "to read what was cut.",
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": "The link's name, without the '#'.",
+            },
+            "before": {
+                "type": "string",
+                "description": (
+                    "A message id (c- and 12 hex digits): read only the messages "
+                    "sent before it. The reply names the one to give when it cut "
+                    "older messages. Omit it to read from the newest."
+                ),
+            },
+        },
+        required=("channel",),
+    ),
+    read_peer_history,
+)
+
+
+async def read_links(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    The reader's links, or the one ``channel`` names, with what pptmstr's own
+    records show of the lead at each one's other end (A5 of
+    planning/2026-11-29-a-session-never-fails-silently.md). This is the
+    liveness check a lead has: no ``ping`` asks the peer's model anything, for
+    the reason recorded there.
+    """
+    named = str(args.get("channel") or "").strip() or None
+    if named is not None:
+        bad = channel_refusal(named)
+        if bad is not None:
+            return f"Nothing was read. {bad}"
+    if me[1] is not None:
+        return _NOT_A_LEAD_READ
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    return links_text(world[1], me[0], now=time.monotonic(), channel=named)
+
+
+READ_LINKS = Tool(
+    "read_links",
+    "List the links your session is on, live and closed, or the one channel "
+    "names: for each, the lead at its other end and what pptmstr's own records "
+    "show of it -- whether its session is running in this window and in what "
+    "state since when, or how it stopped; when it was last active; what became "
+    "of the wake ordered for it on the link; and whether it is unhealthy -- "
+    "then how many of its messages wait for you, the mail the link holds back "
+    "either way, and the questions owed an answer either way, by id. Nothing in "
+    "it comes from that lead's model. No message's text: read_peer_history "
+    "returns that. Only your own session's links -- a lead asked about the "
+    "links of the sessions it coordinates asks those leads -- and only a lead "
+    "has links. It marks nothing. " + link_rule_text("read_links"),
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": (
+                    "A link's name, without the '#', to list only that link. "
+                    "Omit it to list every link."
+                ),
+            }
+        }
+    ),
+    read_links,
+)
+
+
+async def read_pending(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    Everything waiting on the caller's lead, in one reply
+    (planning/2026-11-20-a-lead-reads-what-is-pending.md, Part 1): read off one
+    board snapshot, as ``why_blocked`` is, by ``pending.pending`` and its text.
+
+    **It marks nothing.** The snapshot is read and nothing is emitted but the
+    board read that fetches it, which writes nothing: an unread message, a
+    command's end and an answer stay unread for the call that hands each over.
+    The ages are on the store's clock, ``time.monotonic()``, which every time in
+    the snapshot it reads is on. A lead sees only its own: ``pending`` filters
+    to its session and the links it is a member of.
+    """
+    if me[1] is not None:
+        return (
+            "Nothing was read. What is pending on a session is its lead's to read: "
+            "your own work is on the board (read_board) and in your inbox (read_inbox)."
+        )
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    _, snap = world
+    now = time.monotonic()
+    return pending_text(snap, pending(snap, me[0], now), now=now)
+
+
+READ_PENDING = Tool(
+    "read_pending",
+    "Everything waiting on you as a lead, in one call: questions you owe an answer "
+    "and that are owed to you, unread mail per link, your commands and decisions "
+    "still open or with an end or answer you have not read, held wakes, your "
+    "links, and your inbox's size. It shows counts and ids, never a message's "
+    "body, an answer or a command, and it marks nothing read: read each with the "
+    "call it names. Only your own session's links, commands and decisions. "
+    "When your session is resumed, or pptmstr wakes you with a message of its "
+    "own, call read_pending before anything else, then the reads it names. The "
+    "board is not in it: read_board is.",
+    _schema({}),
+    read_pending,
+)
+
+
+# How ``pause_link`` names a party: relative to the caller, since a lead knows its
+# peer by the link and not by a session id.
+_PAUSE_PARTIES = ("me", "peer", "operator")
+
+
+def _check_in(raw: object, now: float) -> float | str:
+    """
+    ``raw`` as the wall-clock instant a check-in is, or the sentence refusing
+    it to a lead. The reading is ``checkin.check_in_instant``, the pause
+    form's too.
+    """
+    text = str(raw or "").strip()
+    read = check_in_instant(text, now)
+    if read is CheckInRefusal.MISSING:
+        return "check_in is required: the date, or date and time, somebody looks again."
+    if read is CheckInRefusal.NOT_ISO:
+        return (
+            f"check_in {_named(text[:MAX_ID_CHARS])} is not an ISO 8601 date or date and "
+            "time, such as 2026-12-01 or 2026-12-01T09:00."
+        )
+    if read is CheckInRefusal.NOT_AHEAD:
+        return "check_in is not in the future: give when somebody next looks, which is ahead."
+    return read
+
+
+async def pause_link(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    Set, renew or lift the pause on a link the caller's session is on
+    (planning/2026-11-20-a-lead-reads-what-is-pending.md, R6 and R11).
+
+    **It takes nothing away** (R8): no send is refused, held or quieted on a
+    paused link, no wake is suppressed, and no session is stopped. A pause is a
+    recorded agreement, so the store holds it and every member's read shows it.
+
+    Resolved as a send is, through ``peer_route`` and the call's own instant
+    (``peer_send_refusal``), so a link made under the name after the call is
+    not the one it pauses. Whether it took is read off the store after, as
+    ``read_links`` reads it: the store refuses silently, and a race between the
+    two reads is told as not set.
+    """
+    lifting = args.get("lift") in (True, "true")
+    refused = "No pause was lifted." if lifting else "No pause was set."
+    if me[1] is not None:
+        return (
+            f"{refused} A link joins two sessions' leads and no other agent, so only a "
+            "lead pauses one. Ask your lead with post_concern."
+        )
+    channel = str(args.get("channel") or "").strip()
+    bad = channel_refusal(channel) if channel else "channel is the name of a link you are on."
+    if bad is not None:
+        return f"{refused} {bad}"
+    now = time.time()
+    trigger = str(args.get("trigger") or "")
+    left_behind = str(args.get("left_behind") or "")
+    paused_said = str(args.get("paused") or "").strip().lower()
+    owner_said = str(args.get("owner") or "").strip().lower()
+    check_in = 0.0
+    if not lifting:
+        if not trigger.strip():
+            return f"{refused} trigger is required: what has to happen for the pause to end."
+        for what, text in (("trigger", trigger), ("left_behind", left_behind)):
+            too_long = _length_refusal(what, text, MAX_PAUSE_TEXT_CHARS)
+            if too_long is not None:
+                return f"{refused} {too_long}"
+        if paused_said not in ("me", "peer"):
+            return f"{refused} paused is 'me' or 'peer': which side of the link waits."
+        if owner_said not in _PAUSE_PARTIES:
+            return (
+                f"{refused} owner is 'me', 'peer' or 'operator'. Only a member of the "
+                "link or the operator owns a pause: a lead not on the link cannot read "
+                "it, so name that lead in trigger."
+            )
+        if owner_said == paused_said:
+            return (
+                f"{refused} owner is who says the trigger has happened, so it is the "
+                "other member or the operator, never the side that waits."
+            )
+        read_in = _check_in(args.get("check_in"), now)
+        if isinstance(read_in, str):
+            return f"{refused} {read_in}"
+        check_in = read_in
+
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"{refused} {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    route = world[1].peer_route(me, channel)
+    if not isinstance(route, PeerRefusal):
+        route = world[1].peer_send_refusal(route[0], _called_at(args), None, sender=me) or route
+    if isinstance(route, PeerRefusal):
+        return f"{refused} {_peer_refusal_text(route, channel)}"
+    link, (peer, _) = route
+
+    if lifting:
+        if world[1].pause_on(link.id) is None:
+            return f"{refused} #{_named(channel)} holds no pause in force."
+        bridge.emit(LinkPauseLifted(channel_id=link.id, at=now, node_id=me))
+    else:
+        parties: dict[str, PauseParty] = {"me": me[0], "peer": peer, "operator": THE_OPERATOR}
+        bridge.emit(
+            LinkPaused(
+                channel_id=link.id,
+                paused=me[0] if paused_said == "me" else peer,
+                trigger=trigger,
+                owner=parties[owner_said],
+                check_in=check_in,
+                left_behind=left_behind,
+                at=now,
+                node_id=me,
+            )
+        )
+
+    after = await board_world(bridge, me)
+    held = None if after is None else after[1].pauses.get(link.id)
+    if lifting:
+        if held is None or held.lifted is None or held.lifted.at != now:
+            return f"{refused} The store did not take it: the link may have closed meanwhile."
+        return (
+            f"The pause on #{_named(channel)} is lifted, and pptmstr records that you "
+            "lifted it. Lifting sends no message: say what resumes with send_to_peer if "
+            "the other lead needs to act."
+        )
+    if held is None or held.set_at != now or held.set_by != me[0]:
+        return f"{refused} The store did not take it: the link may have closed meanwhile."
+    who = {
+        "me": "your session",
+        "peer": _lead_of(peer_identity(world[1], peer)),
+        "operator": "the operator",
+    }
+    return (
+        f"#{_named(channel)} is paused: {who[paused_said]} waits for the trigger, and "
+        f"{who[owner_said]} owns it. Check-in {check_in_said(held.check_in)}. It replaces any "
+        "pause the link held. Nothing is refused or held on a paused link: messages are "
+        "sent, delivered and wake as before. Lift it with pause_link(channel, lift=true) "
+        "when the trigger has happened."
+    )
+
+
+PAUSE_LINK = Tool(
+    "pause_link",
+    "Pause, renew or lift the pause on a link your session is on: a recorded "
+    "agreement that one side waits for something, and who says it has "
+    "happened. Either lead on the link, or the operator, sets, renews and "
+    "lifts it; setting it again replaces it. It refuses and holds nothing: "
+    "messages are sent, read and wake as on any link, and no session is "
+    "stopped. Only a lead has links. " + link_rule_text("pause_link"),
+    _schema(
+        {
+            "channel": {"type": "string", "description": "The link's name, without the '#'."},
+            "lift": {
+                "type": "boolean",
+                "description": (
+                    "true to lift the pause in force; give nothing else with it. "
+                    "Omit it to set or renew one."
+                ),
+            },
+            # No enum on the two parties: a word the schema refused would be
+            # answered by the SDK's validator, and the handler's refusal is the
+            # one that says why only a member or the operator owns a pause.
+            "paused": {
+                "type": "string",
+                "description": (
+                    "Which side of the link waits: 'me' (your session) or 'peer' "
+                    "(the other lead's)."
+                ),
+            },
+            "trigger": {
+                "type": "string",
+                "description": (
+                    "What has to happen for the pause to end. Name a lead not on the "
+                    f"link here. At most {MAX_PAUSE_TEXT_CHARS} characters."
+                ),
+            },
+            "owner": {
+                "type": "string",
+                "description": (
+                    "Who says the trigger has happened: 'me', 'peer' or 'operator' -- "
+                    "the side that does not wait, or the operator."
+                ),
+            },
+            "check_in": {
+                "type": "string",
+                "description": (
+                    "When somebody looks again: an ISO 8601 date or date and time, "
+                    "such as 2026-12-01 or 2026-12-01T09:00, read in the time zone "
+                    "of the operator's machine unless it names one. A date alone is "
+                    "the start of that day. Must be in the future."
+                ),
+            },
+            "left_behind": {
+                "type": "string",
+                "description": (
+                    "Optional: what the waiting side leaves for whoever takes it "
+                    f"up -- branches, files, state. At most {MAX_PAUSE_TEXT_CHARS} "
+                    "characters."
+                ),
+            },
+        },
+        required=("channel",),
+    ),
+    pause_link,
 )
 
 
@@ -1291,7 +2262,35 @@ async def withdraw_peer_message(
         said.append("That lead had not read it, and it never arrives.")
     if settled.answers is not None and settled.cited is not None:
         said.append(_cited_text(settled.answers, settled.cited))
+    corrected = await _supersession_after_withdrawal(bridge, me, message_id)
+    if corrected:
+        said.append(corrected)
     return " ".join(said)
+
+
+async def _supersession_after_withdrawal(bridge: Bridge, me: NodeId, message: str) -> str:
+    """
+    R3's sentence for a withdrawn message that superseded another: read after it
+    was handed over, it still supersedes, and the withdrawal revives nothing;
+    withdrawn before, it never arrived, and the old message stands again.
+    """
+    world = await board_world(bridge, me)
+    if world is None:
+        return ""
+    snap = world[1]
+    withdrawn = snap.concerns.get(message)
+    if withdrawn is None or withdrawn.supersedes is None:
+        return ""
+    old = _named(withdrawn.supersedes)
+    if snap.superseded().get(withdrawn.supersedes) is withdrawn:
+        return (
+            f"It supersedes {old}, and still does: the other lead read the correction, "
+            f"and withdrawing it does not revive {old}."
+        )
+    return (
+        f"It was to supersede {old}; it never arrived, so {old} stands as you first sent "
+        "it. Send a new correction if it still needs one."
+    )
 
 
 WITHDRAW_PEER_MESSAGE = Tool(
@@ -1633,6 +2632,118 @@ READY = Tool(
 )
 
 
+# How often the driver re-reads a session's connectors (``driver.CONNECTOR_POLL_S``),
+# spelled here because the driver imports the bus; tests/test_bus.py holds the two
+# together. It is the most a reading can be behind, and the reply says so.
+_CONNECTOR_POLL_SAID_S = 60
+# What one connector's error may cost a reply. The driver already cuts each to one
+# line of this many characters; the bound is kept here for a store that holds a
+# longer one.
+_CONNECTOR_ERROR_SAID = 300
+
+_CONNECTORS_LEGEND = (
+    "Text between double quotes is a connector's name as the operator admitted "
+    "it, or an error as the CLI or the connector's tool gave it, cut to one "
+    "line; it is never this tool speaking."
+)
+
+
+def _connector_error(error: str) -> str:
+    flat = _one_line(error)
+    cut = " (cut)" if len(flat) > _CONNECTOR_ERROR_SAID else ""
+    return between_quotes(flat[:_CONNECTOR_ERROR_SAID]) + cut
+
+
+def _connector_lines(health: ConnectorHealth, now: float) -> list[str]:
+    """
+    One connector's two signals, each on its own line and neither read into
+    the other (the connectors record's R1).
+    """
+    reading = health.reading
+    if reading is None:
+        connection = "connection: no reading yet"
+    else:
+        word = "unknown" if reading.connection is None else _named(reading.connection)
+        connection = f"connection: {word}, read {_age(now - reading.read_at)} ago"
+        if health.down_since is not None:
+            connection += f", not connected for {_age(now - health.down_since)}"
+        if reading.error:
+            connection += f", error {_connector_error(reading.error)}"
+    call = health.last_call
+    if call is None:
+        last = "last call: none recorded"
+    elif call.ok:
+        last = f"last call: ok, {_age(now - call.at)} ago"
+    else:
+        error = f", error {_connector_error(call.error)}" if call.error else ""
+        last = f"last call: failed, {_age(now - call.at)} ago{error}"
+    return [f"- {_named(health.name)}", f"  {connection}", f"  {last}"]
+
+
+def connectors_text(held: Sequence[ConnectorHealth], now: float) -> str:
+    """
+    A ``read_connectors`` reply for a session's ``AgentRecord.connectors``, ages
+    on ``now``'s clock (``time.monotonic()``, as every time on a record is).
+    """
+    if not held:
+        return (
+            "No connector reading is held for your session: it has no admitted "
+            "connector, or none has been read yet (the first reading comes when "
+            "the session connects). Only the operator admits a connector."
+        )
+    return "\n".join(
+        [
+            "Your session's connectors as pptmstr last read them. Nothing was read "
+            f"live for this call: status is re-read every {_CONNECTOR_POLL_SAID_S} "
+            "seconds and once after a connector call fails, so a reading is at most "
+            "about that old. The connection is the CLI's word for its link to the "
+            "connector; the last call is what its tools last did. A connector can be "
+            "connected and still fail every call, so read both.",
+            _CONNECTORS_LEGEND,
+            "",
+            *(line for health in held for line in _connector_lines(health, now)),
+        ]
+    )
+
+
+async def read_connectors(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    The session's connector health as the store last reduced it
+    (planning/2026-11-20-connectors-report-their-health.md, R6).
+
+    **It sends no control request and calls no connector.** It reads one board
+    snapshot, as ``read_pending`` does, and the readings on the session root's
+    record in it (``AgentRecord.connectors``), which the driver's poll left
+    there. That is why it may run unattended: what it reaches is pptmstr's own
+    state, never a connector (``dq-9db2baeaa1e5`` keeps connector calls
+    refused there). A live ``get_mcp_status`` from inside a bus call is the
+    nesting the record's O2 leaves unbuilt.
+
+    Any agent of the session reads it: a sub-agent runs in its lead's CLI
+    process and uses its connections, so the root's readings are its own.
+    """
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"Nothing was read. {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    _, snap = world
+    root = snap.nodes.get((me[0], None))
+    return connectors_text(() if root is None else root.connectors, time.monotonic())
+
+
+READ_CONNECTORS = Tool(
+    "read_connectors",
+    "Read the health of your session's connectors (the Slack, ticketing and other "
+    "claude.ai connectors the operator admitted) as pptmstr last read them: each "
+    "one's connection as the CLI reports it, how long it has not been connected, "
+    "and how its last call ended. Call it before a connector call and after one "
+    "fails, instead of spending a call to find out. It reads pptmstr's own record "
+    "and touches no connector, so its answer can be up to a minute old and says "
+    "how old.",
+    _schema({}),
+    read_connectors,
+)
+
+
 async def declare_task(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
     dry_run = stated_flag(args.get("dry_run"))
     if dry_run is None:
@@ -1769,6 +2880,18 @@ async def declare_task(session: Team, bridge: Bridge, me: NodeId, args: dict[str
         said.append(_auto_depends_text(settled.auto_depends))
     if settled.already_behind:
         said.append(_already_behind_text(settled.already_behind))
+    if all_writers_scope(deps)[1]:
+        # A read on this path only: a scoped gate compares spellings, and the
+        # writers it leaves out are where a mis-spelled one shows.
+        world = await board_world(bridge, me)
+        now = {} if world is None else world[1].tasks
+        landed = now.get(task_id)
+        if landed is not None and landed.declared_by == me:
+            outside = graph.outside_scope(landed, now)
+            left = [t for t in (now.get(w) for w in outside) if t is not None]
+            text = _outside_scope_text(landed.writers_under, left)
+            if text:
+                said.append(text)
     return " ".join(said) + unkept
 
 
@@ -1808,8 +2931,12 @@ DECLARE_TASK = Tool(
                     "unfinished task on this board that has touches, including "
                     "ones declared after it, for a gate such as a final review "
                     "or a full test run. The board works out who those are on "
-                    "every read; you never list or amend them. A task that writes "
-                    "files and would wait on such a gate is refused as a cycle."
+                    "every read; you never list or amend them. Put "
+                    f"'{ALL_WRITERS}:<path prefix>' in it instead, for example "
+                    f"'{ALL_WRITERS}:.worktrees/feat-a/', and it waits only on "
+                    "those with a touches path under that prefix, for one "
+                    "worktree's final check. A task that writes files and would "
+                    "wait on such a gate is refused as a cycle."
                 ),
             },
             "touches": {
@@ -2157,7 +3284,9 @@ RELEASE_TASK = Tool(
     "resumed -- and is not running. read_board says so on such a row, and the "
     "release puts it back for another agent to claim; nobody else's claim can be "
     "released for them.",
-    {"task_id": str},
+    # Written out as the SDK expands ``{"task_id": str}``, so what is announced
+    # is unchanged and every schema is JSON (``tool_digest``).
+    _schema({"task_id": {"type": "string"}}, ("task_id",)),
     release_task,
 )
 
@@ -2266,8 +3395,14 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     refused = "The decision was NOT raised."
     texts = {
         name: str(args.get(name) or "")
-        for name in ("question", "if_unanswered", "evidence", "recommendation")
+        for name in ("situation", "question", "if_unanswered", "evidence", "recommendation")
     }
+    if not texts["situation"].strip():
+        return (
+            f"{refused} situation is what this is about, for an operator who saw "
+            f"none of it: what was being done, what happened, and why it reaches "
+            f"them now, with what each id names. You gave none."
+        )
     if not texts["question"].strip():
         return (
             f"{refused} question is what you are asking the operator to decide, "
@@ -2300,6 +3435,30 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     except InvalidStanding as bad:
         return f"{refused} {bad}"
     reversible, unkept = _stated_reversible(args.get("reversible"))
+    if taken_irreversibly(standing, reversible):
+        return (
+            f"{refused} A decision that cannot be undone cannot be ratified after "
+            f"the fact: raise it as 'operators' and wait for the answer before "
+            f"acting on it."
+        )
+    options, unoffered = _stated_options(args.get("options"))
+    if unoffered is not None:
+        return f"{refused} {unoffered}"
+    sources, unsourced = _stated_sources(args.get("sources"), "sources" in args)
+    if unsourced is not None:
+        return f"{refused} {unsourced}"
+    # Optional, and kept only with something in it: a blank undo is no undo, and
+    # a decision filed reversible without one is filed and said to be claimed.
+    undo = str(args.get("undo") or "")
+    too_long = _length_refusal(
+        "undo",
+        undo,
+        MAX_DECISION_UNDO_CHARS,
+        "Say the steps and the access they need, and put the long form in a file and "
+        "name its path.",
+    )
+    if too_long is not None:
+        return f"{refused} {too_long}"
     channel = str(args.get("channel") or "").strip() or None
     if channel is not None:
         if not root:
@@ -2307,6 +3466,23 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
         unnamed = channel_refusal(channel)
         if unnamed is not None:
             return f"{refused} {unnamed}"
+    if sources:
+        # Checked here against one read of the store, and not in the arm, which
+        # holds no reply sentence to name an entry with. The read and the raise
+        # are two steps: a decision answered between them is refused as open
+        # once, and the retry passes. No id is removed from the store, so none
+        # is accepted that the arm would not find.
+        world = await board_world(bridge, me)
+        if world is None:
+            return (
+                f"{refused} Its sources were not checked: {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+            )
+        _, snap = world
+        unread = _sources_refusal(snap, me, sources)
+        if unread is not None:
+            return f"{refused} {unread}"
+        # Filed as what each names: "./dq-<id>." is that decision, listed once.
+        sources = tuple(dict.fromkeys(source.named for source in sources_named(snap, me, sources)))
 
     # Minted here and never read from the arguments: the store refuses an id
     # it already holds and cannot tell a minted one from one an agent chose,
@@ -2331,6 +3507,10 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
                 standing=standing,
                 reversible=reversible,
                 raised_at=at,
+                undo=undo if undo.strip() else None,
+                situation=texts["situation"],
+                options=options,
+                sources=sources,
             ),
             request_id=request_id,
             at=at,
@@ -2352,7 +3532,7 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     said = [
         f"Decision {decision_id} is in front of the operator "
         f"({_standing_said(standing, 'you')}; reversible: "
-        f"{_REVERSIBLE_SAID[reversible]}; {_blocks_said(blocks)}). "
+        f"{reversible_said(reversible, undo)}; {_blocks_said(blocks)}). "
         f"Nothing is parked: keep "
         f'working, and call read_decisions(decision_id="{decision_id}") when you '
         f"reach what this blocks and again before you finish. It returns the "
@@ -2384,7 +3564,11 @@ RAISE_DECISION = Tool(
     "another agent can answer, post a concern instead. The answer is handed to "
     "you, the agent that asked, when you call read_decisions with the id this "
     "returns, in the operator's words; your session's lead can read it too, and "
-    "no other agent can. It is a question and not a document: each text is at "
+    "no other agent can. The operator reads it without having seen your work: "
+    "situation says what is going on, options what each choice changes for them, "
+    "and sources what it rests on that they did not see. A decision already in "
+    "front of the operator is named by its id in your reply, never raised again. "
+    "It is a question and not a document: each text is at "
     f"most {MAX_DECISION_TEXT_CHARS} characters, so put the long form in a file "
     f"and name its path. You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
@@ -2396,9 +3580,57 @@ RAISE_DECISION = Tool(
     "wherever send_to_peer would be; its answer still waits on nothing.",
     _schema(
         {
+            "situation": {
+                "type": "string",
+                "description": (
+                    "What this is about, for an operator who saw none of it: what "
+                    "was being done, what happened, and why it reaches the operator "
+                    "now. Name what each id is. Shown first, above the question."
+                ),
+            },
             "question": {
                 "type": "string",
                 "description": "What you are asking the operator to decide.",
+            },
+            "options": {
+                # No type, count, entry type or entry ``required``: the server
+                # checks a call against this before the handler, and its
+                # sentences ("[] is too short", "None is not of type ...") do not
+                # name the field. The handler refuses each of those naming it
+                # (``_stated_options``), JSON text included.
+                "items": {
+                    "properties": {
+                        "choice": {"description": "The choice, in a few words."},
+                        "consequence": {
+                            "description": "What changes for the operator if it is chosen."
+                        },
+                    },
+                },
+                "description": (
+                    f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each "
+                    "{choice, consequence}. consequence is what changes for the "
+                    "operator if it is chosen: what they must do next, what gets "
+                    "built or stays unbuilt, what it costs, what cannot be undone; "
+                    f"at most {MAX_DECISION_CONSEQUENCE_CHARS} characters. For "
+                    "'taken', give 'keep it' and 'reverse it', and say the cost of "
+                    "reversing in the second's consequence. More than "
+                    f"{MAX_DECISION_OPTIONS} is a comparison: put it in a file and "
+                    "name the path in sources."
+                ),
+            },
+            "sources": {
+                # No type and no entry type, for ``options``' reason: the handler
+                # names what is wrong (``_stated_sources``), a null included.
+                "description": (
+                    "What this rests on that the operator may not have seen: "
+                    "message ids (c-...), decision ids (dq-...), command ids "
+                    "(cmd-...), task ids on your board, and file paths. Ids only, "
+                    f"at most {MAX_DECISION_SOURCES}; each id is checked against "
+                    "what you can read, and a path is named and not checked. A "
+                    "decision still open is refused: name it in your reply "
+                    "instead. Required: give [] when it rests on nothing the "
+                    "operator did not see; null or a blank string is refused."
+                ),
             },
             "channel": {
                 "type": "string",
@@ -2414,7 +3646,9 @@ RAISE_DECISION = Tool(
                 "description": (
                     "'operators' if nobody has decided and what this blocks is "
                     "waiting for the answer; 'taken' if you already decided, "
-                    "went on, and are asking the operator to ratify it."
+                    "went on, and are asking the operator to ratify it. 'taken' "
+                    "with reversible false is refused: what cannot be undone is "
+                    "asked before it is done."
                 ),
             },
             "if_unanswered": {
@@ -2462,8 +3696,18 @@ RAISE_DECISION = Tool(
                     "unstated."
                 ),
             },
+            "undo": {
+                "type": "string",
+                "description": (
+                    "How the decision would be undone: the steps, and the access "
+                    "they need. Omit it if you have none; a decision you say is "
+                    "reversible with no undo is shown to the operator as "
+                    "'reversible: claimed, with no undo given'. At most "
+                    f"{MAX_DECISION_UNDO_CHARS} characters."
+                ),
+            },
         },
-        required=("question", "standing", "if_unanswered"),
+        required=("situation", "question", "standing", "if_unanswered", "options", "sources"),
     ),
     raise_decision,
 )
@@ -2560,17 +3804,1439 @@ WITHDRAW_DECISION = Tool(
 
 # Every tool every session's server has, in the order ``tools/list`` announces
 # them. The order is the SDK's: it lists what it is handed, as it was handed.
+# -- published contracts ------------------------------------------------------------
+# planning/2026-11-20-a-provider-publishes-its-contract.md, R6-R9 and R11. The disk
+# is the only truth here: each call reads the contract's journal and versions
+# (``channels.contracts``) afresh, and the store holds nothing of them. What a link
+# is, and who is on it, is the store's (``Snapshot.channels``).
+
+# Where every link's directory is kept, as a name under ``settings.config_dir()``:
+# ``channels.log.root``, spelled here because only ``app`` imports ``channels.log``
+# (tests/test_layers.py, rule 9). tests/test_contract_tools.py holds the two to one
+# directory.
+_CHANNELS_ROOT = "channels"
+
+# The most a manifest may say, and the most files one version may name.
+MAX_MANIFEST_CHARS = 8_000
+MAX_CONTRACT_FILES = 64
+
+# How much of a version's text a read_contract reply carries, all files together.
+# A version over it, or one holding bytes that are not text, is copied with into.
+MAX_INLINE_CHARS = 16_000
+
+_NOT_A_LEAD_CONTRACT = (
+    "Links join two sessions' leads and no other agent, so a sub-agent has no "
+    "contracts. Your lead publishes and reads them, and passes on what is yours as a "
+    "task or a concern."
+)
+
+
+def _contract_node(me: NodeId) -> tuple[str, ...]:
+    """``me`` as a contract journal names a node: the session, then the agent if any."""
+    return tuple(part for part in me if part is not None)
+
+
+def _link_dir(link: Channel) -> Path | None:
+    """Where ``link``'s directory is, or None for a name or id that is not one entry."""
+    if not (is_channel_name(link.name) and is_channel_name(link.id)):
+        return None
+    return settings.config_dir() / _CHANNELS_ROOT / link.name / link.id
+
+
+def _own_link(snap: Snapshot, session_id: str, channel: str) -> Channel | str:
+    """
+    The link named ``channel`` that ``session_id`` is on, live first and otherwise
+    the newest closed one, or the sentence saying there is none. A link of that
+    name the session is not on is not said to exist (link record R9).
+    """
+    own = [c for c in snap.channels.values() if c.name == channel and session_id in c.members]
+    if not own:
+        return (
+            f"Your session is on no link named #{_named(channel)}, live or closed. "
+            "read_links() lists the links you are on."
+        )
+    live = [c for c in own if c.live]
+    return live[0] if live else max(own, key=lambda c: c.created_at)
+
+
+def _inside(place: Path, region: Path) -> bool:
+    return place == region or region in place.parents
+
+
+def _region_of(session: Team) -> Path | None:
+    """
+    The directory the session's writes are bounded to (``driver.AgentSession
+    ._write_region``: its ``cwd``, or this process's directory for one that named
+    none), resolved, or None when it cannot be located.
+    """
+    try:
+        return Path(os.path.realpath(Path(session.cwd or ".").expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _unreadable(place: Path, region: Path, session_id: str) -> str | None:
+    """
+    Why the session whose directory is ``region`` may not have pptmstr copy
+    ``place`` out for it, or None when it may: outside its own directory, in
+    another session's records, or in a link's directory (R11), or a credential
+    or a home dotfile (``published_secret``). ``place`` is a file's resolved
+    location, never a spelling.
+    """
+    if not _inside(place, region):
+        return f"{place} is outside your session's directory, {region}"
+    asked = {"file_path": str(place)}
+    return (
+        records_read("Read", asked, session_id=session_id, cwd=str(region))
+        or channels_read("Read", asked, cwd=str(region))
+        or published_secret(place, region)
+    )
+
+
+def _unwritable(place: Path, region: Path) -> str | None:
+    """
+    Why pptmstr may not write ``place`` for the session whose directory is
+    ``region``, or None when it may: outside that directory, in any session's
+    records or a brief, or in a link's directory (R8's ``into``).
+    """
+    if not _inside(place, region):
+        return f"{place} is outside your session's directory, {region}"
+    return records_written("Write", {"file_path": str(place)}, cwd=str(region))
+
+
+def _given_path(raw: object, region: Path, what: str) -> Path | str:
+    """
+    A path an agent named, made absolute from its directory with ``~`` expanded
+    and nothing else followed, or why it names none. Where it leads is asked of
+    the open file (``contracts.opened_path``), never of this spelling.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return f"{what} is a path, and one was not given as text."
+    if "\x00" in raw or len(raw) > MAX_PATH_CHARS:
+        return f"{what} {_named(raw[:MAX_PATH_CHARS])} cannot be a path."
+    try:
+        return Path(os.path.abspath(region / Path(raw).expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return f"{what} {_named(raw)} cannot be placed."
+
+
+def _version_lines(version: contracts.Version, publisher_is_you: bool) -> list[str]:
+    """What a version is: its number, status, who and when, its files and their ids."""
+    status = (
+        f"confirmed by its publisher {_age(time.time() - version.confirmed_at)} ago"
+        if version.confirmed_at is not None
+        else version.status
+    )
+    who = "you" if publisher_is_you else f"session {_named(version.publisher[0])}"
+    act = "published" if version.origin is None else "forwarded"
+    lines = [
+        f"v{version.number}: {status}; {act} by {who} "
+        f"{_age(time.time() - version.at)} ago; {len(version.files)} file(s)."
+    ]
+    if version.origin is not None:
+        lines.append(f"  {_origin_text(version.origin)}")
+    for f in version.files:
+        lines.append(f"  {_named(f.name)}: {f.size} bytes, sha256 {f.sha256}, git blob {f.blob}")
+    if version.commit is not None or version.repo is not None:
+        claim = " ".join(
+            part
+            for part in (
+                f"commit {between_quotes(version.commit)}" if version.commit else "",
+                f"repo {between_quotes(version.repo)}" if version.repo else "",
+            )
+            if part
+        )
+        lines.append(
+            f"  The publisher states {claim}. pptmstr has not checked it; the git blob "
+            "ids are what make it checkable, with your own git, in a SHA-1 repository."
+        )
+    return lines
+
+
+def _origin_text(origin: contracts.Origin) -> str:
+    """
+    A forwarded version's origin, as pptmstr stamped it (R10): its first
+    publisher first, then each link it passed through on the way here.
+    """
+    if not origin.earlier:
+        return (
+            f"Forwarded from #{_named(origin.channel)}, where it is v{origin.version}, "
+            f"published by session {_named(origin.publisher[0])}. pptmstr stamped this "
+            "origin, and the files and ids are that version's, byte for byte."
+        )
+    first = origin.first
+    through = ", then ".join(
+        f"#{_named(h.channel)} v{h.version} (forwarded by session {_named(h.publisher[0])})"
+        for h in origin.hops[1:]
+    )
+    return (
+        f"First published on #{_named(first.channel)} as v{first.version} by session "
+        f"{_named(first.publisher[0])}; it came here through {through}. pptmstr stamped "
+        "this origin, and the files and ids are that first version's, byte for byte."
+    )
+
+
+def _member_links(snap: Snapshot, session_id: str) -> tuple[Channel, ...]:
+    """Every link, live or closed, that ``session_id`` is a member of."""
+    return tuple(c for c in snap.channels.values() if session_id in c.members)
+
+
+def _forwarding_behind(reading: Channel, mine: Sequence[Channel], name: str) -> list[str]:
+    """
+    Where ``name`` was forwarded between two of the links in ``mine`` -- every one
+    a link the caller is on -- and the source now has a later version than the
+    latest the target was given, for each such pair ``reading`` is in (R10).
+    Said only to a member of both, which is who can forward it: a member of the
+    target alone is told when the next version is forwarded, and not before.
+    Read from disk, as every contract read is.
+    """
+    by_id = {c.id: c for c in mine}
+    folded: dict[str, contracts.Contract] = {}
+
+    def contract_of(link: Channel) -> contracts.Contract:
+        if link.id not in folded:
+            where = _link_dir(link)
+            folded[link.id] = (
+                contracts.Contract(name) if where is None else contracts.read(where, name).contract
+            )
+        return folded[link.id]
+
+    lines: list[str] = []
+    for target in mine:
+        if not target.live:
+            continue
+        given: dict[str, int] = {}
+        for v in contract_of(target).versions:
+            if v.origin is not None and v.origin.link in by_id and v.origin.link != target.id:
+                given[v.origin.link] = max(given.get(v.origin.link, 0), v.origin.version)
+        for source_id, last in sorted(given.items()):
+            source = by_id[source_id]
+            if reading.id not in (source.id, target.id):
+                continue
+            latest = contract_of(source).latest
+            if latest is None or latest.number <= last:
+                continue
+            lines.append(
+                f"FORWARDED AN OLDER ONE: #{_named(target.name)} holds {_named(name)} "
+                f"forwarded from #{_named(source.name)} up to its v{last}, and "
+                f"#{_named(source.name)} now has v{latest.number}. The lead at the other "
+                f"end of #{_named(target.name)} is not told until it is forwarded: "
+                f"forward_contract(from_link={source.name!r}, name={name!r}, "
+                f"version={latest.number}, to_link={target.name!r})."
+            )
+    return lines
+
+
+async def _project(bridge: Bridge, link: Channel, link_dir: Path, name: str) -> None:
+    """
+    Hand the store ``name``'s journal on ``link`` as the disk folds it now
+    (``intents.ContractsRead``), once a write to it has landed. Read afresh
+    rather than built from what this call wrote, so the store's copy is the
+    disk's, whatever else landed in between; a read that loses a race to a
+    later one is dropped by the store.
+    """
+    read = await asyncio.to_thread(contracts.read, link_dir, name)
+    bridge.emit(ContractsRead(channel_id=link.id, contracts=(read.contract,)))
+
+
+async def publish_contract(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    refused = "Nothing was published."
+    if me[1] is not None:
+        return f"{refused} {_NOT_A_LEAD_CONTRACT}"
+    channel = str(args.get("channel") or "").strip()
+    bad = channel_refusal(channel) if channel else "channel is the name of a link you are on."
+    if bad is not None:
+        return f"{refused} {bad}"
+    name = str(args.get("name") or "").strip()
+    if not contracts.is_contract_name(name):
+        return (
+            f"{refused} name {_named(name)} is not a contract name: one plain entry of "
+            "letters, digits, '.', '_' and '-', starting with a letter or digit, at most 64."
+        )
+    raw_files = args.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        return (
+            f"{refused} files is a list of the paths of the files to publish, and none was given."
+        )
+    if len(raw_files) > MAX_CONTRACT_FILES:
+        return (
+            f"{refused} files names {len(raw_files)}; a version holds at most {MAX_CONTRACT_FILES}."
+        )
+    manifest = str(args.get("manifest") or "")
+    if not manifest.strip():
+        return (
+            f"{refused} manifest is required: say what this version is and, for a "
+            "version after the first, what changed and why."
+        )
+    too_long = _length_refusal("manifest", manifest, MAX_MANIFEST_CHARS)
+    if too_long is not None:
+        return f"{refused} {too_long}"
+    status = str(args.get("status") or contracts.PROVISIONAL).strip()
+    if status not in (contracts.PROVISIONAL, contracts.CONFIRMED):
+        return f"{refused} status is {contracts.PROVISIONAL!r} or {contracts.CONFIRMED!r}."
+    claims: dict[str, str | None] = {}
+    for key in ("commit", "repo"):
+        raw = args.get(key)
+        if raw is not None and not isinstance(raw, str):
+            return f"{refused} {key} is text, or omitted."
+        said = _one_line(raw or "").strip() or None
+        if said is not None and len(said) > MAX_LINE_CHARS:
+            return f"{refused} {key} is over {MAX_LINE_CHARS} characters."
+        claims[key] = said
+    region = _region_of(session)
+    if region is None:
+        return (
+            f"{refused} Your session's directory cannot be located, so no file can be "
+            "shown to be yours."
+        )
+    sources: list[Path] = []
+    for raw in raw_files:
+        given = _given_path(raw, region, "files entry")
+        if isinstance(given, str):
+            return f"{refused} {given}"
+        sources.append(given)
+
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"{refused} {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    snap = world[1]
+    route = snap.peer_route(me, channel)
+    if not isinstance(route, PeerRefusal):
+        route = snap.peer_send_refusal(route[0], _called_at(args), None, sender=me) or route
+    if isinstance(route, PeerRefusal):
+        return f"{refused} {_peer_refusal_text(route, channel)}"
+    link, _ = route
+    link_dir = _link_dir(link)
+    if link_dir is None:
+        return f"{refused} #{_named(channel)} has no directory pptmstr can name."
+
+    landed = await asyncio.to_thread(
+        contracts.publish,
+        link_dir,
+        name,
+        sources,
+        at=time.time(),
+        publisher=_contract_node(me),
+        manifest=manifest,
+        status=status,
+        commit=claims["commit"],
+        repo=claims["repo"],
+        admit=lambda place: _unreadable(place, region, me[0]),
+    )
+    if isinstance(landed, contracts.NotLanded):
+        return f"{refused} {landed.reason}"
+    version = landed.version
+    await _project(bridge, link, link_dir, name)
+    said = await _announce(bridge, me, args, channel, name, version)
+    return "\n".join(
+        [
+            f"Published {_named(name)}@v{version.number} on #{_named(channel)}, copied: "
+            "the version's bytes are pptmstr's copy and never change, and a later "
+            "change is a new version.",
+            *_version_lines(version, True),
+            said,
+        ]
+    )
+
+
+async def _announce(
+    bridge: Bridge,
+    me: NodeId,
+    args: dict[str, Any],
+    channel: str,
+    name: str,
+    version: contracts.Version,
+) -> str:
+    """
+    Send the publish as a message on the link (R7), so delivery, the wake, held
+    mail and history are the link's own; what the reply says of it.
+
+    It goes from the publisher, over its link, carrying pptmstr's mark of the
+    version it announces (``PeerSent.contract``), which no tool takes as an
+    argument: the message is drawn as pptmstr's announcement from that mark,
+    and a send_to_peer whose words read the same is drawn as the lead's. The
+    manifest in it is the publisher's words, and read_contract is where the
+    other lead reads the version from disk. A forwarded version (R10) is
+    announced the same way, by the member that forwarded it, naming its origin.
+    """
+    files = "\n".join(
+        f"- {f.name}: {f.size} bytes, sha256 {f.sha256}, git blob {f.blob}" for f in version.files
+    )
+    stated = "".join(
+        f"\n{key}: {value}"
+        for key, value in (("commit", version.commit), ("repo", version.repo))
+        if value is not None
+    )
+    origin = version.origin
+    if origin is None:
+        act, verb, how = "Published", "published", "publish_contract"
+        whence = ""
+    else:
+        act, verb, how = "Forwarded", "forwarded", "forward_contract"
+        first = origin.first
+        whence = (
+            f" It is v{origin.version} of #{origin.channel}, published there by session "
+            f"{origin.publisher[0]}: the same bytes and ids."
+            if not origin.earlier
+            else f" It was first published as v{first.version} of #{first.channel} by "
+            f"session {first.publisher[0]}, and came here from v{origin.version} of "
+            f"#{origin.channel}: the same bytes and ids."
+        )
+    body = (
+        f"{act} {name}@v{version.number} ({version.status}) with {how}.{whence} "
+        f"Read it with read_contract(channel={channel!r}, name={name!r}).\n{files}{stated}"
+        f"\n\nManifest:\n{version.manifest}"
+    )
+    concern_id = ids.concern()
+    request_id = ids.request()
+    future = bridge.ask(
+        request_id, PeerSettled(request_id=request_id, refusal=PeerRefusal.NOT_APPLIED)
+    )
+    bridge.emit(
+        PeerSent(
+            node_id=me,
+            request_id=request_id,
+            concern_id=concern_id,
+            channel=channel,
+            subject=f"contract {name}@v{version.number} {verb} ({version.status})",
+            body=body[:MAX_TEXT_CHARS],
+            at=time.monotonic(),
+            edited=bool(args.get(EDITED_KEY)),
+            needs_answer=False,
+            re=None,
+            quiet=False,
+            called_at=_called_at(args),
+            basis=None,
+            supersedes=None,
+            status=None,
+            as_of=None,
+            source=None,
+            write=None,
+            wall_at=time.time(),
+            contract=contract_mark(name, version.number),
+        )
+    )
+    settled = await future
+    if not isinstance(settled, PeerSettled):
+        settled = PeerSettled(request_id=request_id, refusal=PeerRefusal.NOT_APPLIED)
+    if settled.refusal is not None:
+        return (
+            f"The version is published, and the message announcing it was NOT sent: "
+            f"{_peer_refusal_text(settled.refusal, channel, settled.recipient)} Tell the "
+            f"other lead with send_to_peer, naming it as {name}@v{version.number}."
+        )
+    return (
+        f"Announced on #{_named(channel)} as message {concern_id} to "
+        f"{_lead_of(settled.recipient)}, which wakes them. Refer to it as "
+        f"{name}@v{version.number}; never restate it."
+    )
+
+
+PUBLISH_CONTRACT = Tool(
+    "publish_contract",
+    "Publish a version of an interface you own -- a schema, an API shape, a "
+    "fixture -- to the lead at the other end of a link, so they build against "
+    "bytes and not against a description. pptmstr copies the files, numbers the "
+    "version (v1, v2, ...), computes each file's SHA-256 and git blob id from the "
+    "copy, and sends the other lead a message naming it. A version never changes: "
+    "to change a contract, publish the next one and say why in its manifest. "
+    "Only files your session could itself read, inside its own directory, are "
+    "copied, at most "
+    f"{contracts.MAX_VERSION_BYTES // (1 << 20)} MiB a version. Only a lead "
+    "publishes. status is provisional (it may change; do not build on it as final) "
+    "until you confirm it with confirm_contract, or publish it as confirmed. "
+    + link_rule_text("publish_contract"),
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": "The name of a live link your session is on, without the '#'.",
+            },
+            "name": {
+                "type": "string",
+                "description": (
+                    "The contract's name, one plain entry (letters, digits, '.', '_', "
+                    "'-'): the same name for every version of one interface."
+                ),
+            },
+            "files": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Paths of the files to publish, relative to your directory or "
+                    "absolute. Files only; a version holds them by their names."
+                ),
+            },
+            "manifest": {
+                "type": "string",
+                "description": (
+                    "What this version is, and for a later version what changed and "
+                    "why. Shown to the other lead quoted as yours."
+                ),
+            },
+            "status": {
+                "type": "string",
+                "description": "'provisional' (the default) or 'confirmed'.",
+            },
+            "commit": {
+                "type": "string",
+                "description": (
+                    "The commit the files came from, as you state it. Shown as your "
+                    "claim; pptmstr does not check it."
+                ),
+            },
+            "repo": {
+                "type": "string",
+                "description": "The repository the commit is in, as you state it.",
+            },
+        },
+        required=("channel", "name", "files", "manifest"),
+    ),
+    publish_contract,
+)
+
+
+async def read_contract(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    refused = "Nothing was read."
+    if me[1] is not None:
+        return f"{refused} {_NOT_A_LEAD_CONTRACT}"
+    channel = str(args.get("channel") or "").strip()
+    bad = channel_refusal(channel) if channel else "channel is the name of a link you are on."
+    if bad is not None:
+        return f"{refused} {bad}"
+    raw_version = args.get("version")
+    number: int | None = None
+    if raw_version is not None:
+        try:
+            number = int(str(raw_version).strip().lstrip("vV"))
+        except ValueError:
+            number = 0
+        if number < 1:
+            return f"{refused} version is a version's number, 1 or more, or omitted for the latest."
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"{refused} {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    link = _own_link(world[1], me[0], channel)
+    if isinstance(link, str):
+        return f"{refused} {link}"
+    link_dir = _link_dir(link)
+    if link_dir is None:
+        return f"{refused} #{_named(channel)} has no directory pptmstr can name."
+    mine = _member_links(world[1], me[0])
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return await asyncio.to_thread(
+            _contracts_listed, link_dir, channel, _contract_node(me), link, mine
+        )
+    if not contracts.is_contract_name(name):
+        return f"{refused} name {_named(name)} is not a contract name."
+    read = await asyncio.to_thread(contracts.read, link_dir, name)
+    contract = read.contract
+    if not contract.versions:
+        listed = await asyncio.to_thread(contracts.names, link_dir)
+        return (
+            f"{refused} #{_named(channel)} has no published version of {_named(name)}."
+            + (f" Its contracts: {', '.join(listed)}." if listed else " It has no contracts.")
+            + (f" Its journal is broken: {read.broken}." if read.broken else "")
+        )
+    version = contract.latest if number is None else contract.version(number)
+    if version is None:
+        latest = contract.versions[-1].number
+        return f"{refused} {_named(name)} has no v{number}; its latest is v{latest}."
+    region = _region_of(session)
+    into = args.get("into")
+    if into is not None and region is None:
+        return f"{refused} Your session's directory cannot be located, so into cannot be placed."
+    reader = _contract_node(me)
+    last = contract.read.get(reader)
+    altered = await asyncio.to_thread(contracts.check, link_dir, name, version)
+    lines = _read_header(contract, version, last, reader, channel)
+    lines[1:1] = await asyncio.to_thread(_forwarding_behind, link, mine, name)
+    if altered:
+        lines.append(
+            "Its bytes on disk are NOT the ones published, so none is handed over: "
+            + "; ".join(altered)
+            + ". Tell the operator."
+        )
+        return "\n".join(lines)
+    if into is not None:
+        assert region is not None
+        target = _given_path(into, region, "into")
+        if isinstance(target, str):
+            return f"{refused} {target}"
+        copied = await asyncio.to_thread(_copy_out, link_dir, name, version, target, region)
+        if copied is not None:
+            lines.append(f"Nothing was copied: {copied}")
+            return "\n".join(lines)
+        lines.append(
+            f"Copied its {len(version.files)} file(s) into {target}, each checked "
+            "against its published SHA-256 as it was written."
+        )
+    else:
+        lines.extend(await asyncio.to_thread(_inline, link_dir, name, version))
+    noted = await asyncio.to_thread(
+        contracts.note,
+        link_dir,
+        contracts.ReadBy(at=time.time(), contract=name, version=version.number, by=reader),
+    )
+    if noted is not None:
+        lines.append(
+            f"Your read of it was NOT recorded, so it is not your acknowledgement: {noted}"
+        )
+    else:
+        await _project(bridge, link, link_dir, name)
+    return "\n".join(lines)
+
+
+def _read_header(
+    contract: contracts.Contract,
+    version: contracts.Version,
+    last: int | None,
+    reader: tuple[str, ...],
+    channel: str,
+) -> list[str]:
+    """
+    The two answers R9 opens on -- newer than the caller last read, changed after
+    confirmation -- then the version, its manifest quoted, and the history.
+    """
+    latest = contract.latest
+    assert latest is not None
+    if last is None:
+        newer = "You had not read a version of it before."
+    elif latest.number > last:
+        newer = f"v{latest.number} is NEWER than v{last}, the last you read."
+    else:
+        newer = f"Nothing newer than v{last}, the last you read."
+    changed = (
+        f"v{latest.number} CHANGED AFTER CONFIRMATION: an earlier version was confirmed, "
+        "and this one differs from it. Do not treat it as routine churn."
+        if contract.changed_after_confirmation(latest.number)
+        else "Not changed after a confirmation."
+    )
+    lines = [
+        f"{_named(contract.name)} on #{_named(channel)}: latest v{latest.number}. {newer} "
+        f"{changed}",
+        _QUOTE_LEGEND,
+        *_version_lines(version, version.publisher == reader),
+        "  Its manifest, as its publisher wrote it:",
+    ]
+    quoted, left = _quoted(version.manifest, MAX_MANIFEST_CHARS, "  ")
+    lines.extend(quoted)
+    if left:
+        lines.append(f"  ({left} character(s) of the manifest left out)")
+    history = ", ".join(
+        f"v{v.number} {'confirmed' if v.confirmed else 'provisional'}"
+        + (" changed after confirmation" if contract.changed_after_confirmation(v.number) else "")
+        for v in contract.versions
+    )
+    lines.append(f"Versions: {history}.")
+    return lines
+
+
+def _inline(link_dir: Path, name: str, version: contracts.Version) -> list[str]:
+    """
+    The version's files as text, quoted, while they fit ``MAX_INLINE_CHARS``
+    together; for the rest, the call that copies them.
+    """
+    where = contracts.version_dir(link_dir, name, version.number)
+    assert where is not None
+    room = MAX_INLINE_CHARS
+    lines: list[str] = []
+    for f in version.files:
+        if f.size > room * 4:
+            lines.append(f"{_named(f.name)}: not shown, {f.size} bytes; copy it with into.")
+            continue
+        try:
+            data = (where / f.name).read_bytes()
+        except OSError as exc:
+            lines.append(f"{_named(f.name)}: could not be read: {type(exc).__name__}")
+            continue
+        if hashlib.sha256(data).hexdigest() != f.sha256:
+            lines.append(f"{_named(f.name)}: its bytes are not the ones published; not shown.")
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            lines.append(f"{_named(f.name)}: not text; copy it with into.")
+            continue
+        if len(text) > room:
+            lines.append(f"{_named(f.name)}: not shown, {len(text)} characters; copy it with into.")
+            continue
+        room -= len(text)
+        lines.append(f"{_named(f.name)}, as published:")
+        lines.extend(_quoted(text, len(text), "  ")[0])
+    return lines
+
+
+def _copy_out(
+    link_dir: Path, name: str, version: contracts.Version, into: Path, region: Path
+) -> str | None:
+    """
+    Copy ``version``'s files into the directory ``into``, inside ``region``;
+    why not, or None when every file was written.
+
+    The directory is opened, and the place it is *then* (``contracts.opened_path``)
+    is what is measured and what the files are created in, by descriptor, so a
+    name swapped for a symlink after the check writes nothing elsewhere. A file
+    that exists is never overwritten: the copy is refused whole before any file
+    is written. Each file is hashed as it is written, and one whose bytes are not
+    the published ones is removed and the copy refused.
+    """
+    where = contracts.version_dir(link_dir, name, version.number)
+    assert where is not None
+    planned = Path(os.path.realpath(into))
+    why = _unwritable(planned / version.files[0].name, region)
+    if why is not None:
+        return why
+    try:
+        planned.mkdir(parents=True, exist_ok=True)
+        fd = os.open(
+            planned, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+    except OSError as exc:
+        return f"{into} could not be opened as a directory: {type(exc).__name__}: {exc}"
+    try:
+        actual = contracts.opened_path(fd, planned)
+        for f in version.files:
+            why = _unwritable(actual / f.name, region)
+            if why is not None:
+                return why
+        present = [f.name for f in version.files if _exists_in(fd, f.name)]
+        if present:
+            return (
+                f"{actual} already holds {', '.join(present)}, and a copy never "
+                "overwrites a file. Name an empty directory."
+            )
+        for f in version.files:
+            spoiled = _write_one(where / f.name, fd, f)
+            if spoiled is not None:
+                return spoiled
+        return None
+    finally:
+        os.close(fd)
+
+
+def _exists_in(fd: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _write_one(source: Path, fd: int, held: contracts.ContractFile) -> str | None:
+    """Write ``source`` as ``held.name`` in the directory open on ``fd``, checked."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        out = os.open(held.name, flags, 0o644, dir_fd=fd)
+    except OSError as exc:
+        return f"{held.name} could not be created: {type(exc).__name__}: {exc}"
+    digest = hashlib.sha256()
+    try:
+        with open(source, "rb") as src, os.fdopen(out, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                digest.update(chunk)
+                dst.write(chunk)
+    except OSError as exc:
+        os.unlink(held.name, dir_fd=fd)
+        return f"{held.name} could not be copied: {type(exc).__name__}: {exc}"
+    if digest.hexdigest() != held.sha256:
+        os.unlink(held.name, dir_fd=fd)
+        return (
+            f"{held.name}'s bytes are not the ones published, so it was removed. Tell the operator."
+        )
+    return None
+
+
+def _contracts_listed(
+    link_dir: Path,
+    channel: str,
+    reader: tuple[str, ...],
+    link: Channel,
+    mine: Sequence[Channel],
+) -> str:
+    """
+    Every contract on the link: its latest version, its status, and what you last
+    read; then each one forwarded between this link and another of yours whose
+    source has moved on (``_forwarding_behind``).
+    """
+    listed = contracts.names(link_dir)
+    if not listed:
+        return f"#{_named(channel)} has no published contract."
+    lines = [f"Contracts on #{_named(channel)}:"]
+    behind = [line for name in listed for line in _forwarding_behind(link, mine, name)]
+    for name in listed:
+        read = contracts.read(link_dir, name)
+        latest = read.contract.latest
+        if latest is None:
+            lines.append(
+                f"- {name}: no version"
+                + (f" (journal broken: {read.broken})" if read.broken else "")
+            )
+            continue
+        last = read.contract.read.get(reader)
+        mark = (
+            "you have not read it"
+            if last is None
+            else ("NEWER than you last read" if latest.number > last else "read")
+        )
+        changed = (
+            ", CHANGED AFTER CONFIRMATION"
+            if read.contract.changed_after_confirmation(latest.number)
+            else ""
+        )
+        lines.append(
+            f"- {name}@v{latest.number}: {'confirmed' if latest.confirmed else 'provisional'}"
+            f"{changed}; {mark}"
+            + (
+                f"; bytes without a record: v{', v'.join(map(str, read.unrecorded))}"
+                if read.unrecorded
+                else ""
+            )
+            + ("" if latest.origin is None else _listed_origin(latest.origin))
+        )
+    return "\n".join(lines + behind)
+
+
+def _listed_origin(origin: contracts.Origin) -> str:
+    """A forwarded version's origin in one clause of the listing, its first publisher first."""
+    here = f"forwarded from #{_named(origin.channel)} v{origin.version}"
+    if not origin.earlier:
+        return f"; {here}"
+    first = origin.first
+    return (
+        f"; first published on #{_named(first.channel)} v{first.version} by session "
+        f"{_named(first.publisher[0])}, {here}"
+    )
+
+
+READ_CONTRACT = Tool(
+    "read_contract",
+    "Read a contract published on a link you are on: the version's files with "
+    "their SHA-256 and git blob ids, its status, its manifest and every version, "
+    "opening with whether it is newer than the version you last read and whether "
+    "it changed after a confirmation. Reading a version records it as read by "
+    "you: that is your acknowledgement of it. A text version is in the reply; "
+    "with into, pptmstr copies the files into a new or empty directory inside "
+    "your own directory. Omit name to list the link's contracts. "
+    + link_rule_text("read_contract"),
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": "The name of a link your session is on, without the '#'.",
+            },
+            "name": {
+                "type": "string",
+                "description": "The contract's name. Omit it to list the link's contracts.",
+            },
+            "version": {
+                "type": ["integer", "string"],
+                "description": "The version's number. Omit it for the latest.",
+            },
+            "into": {
+                "type": "string",
+                "description": (
+                    "A directory inside your own directory to copy the version's files "
+                    "into; made if missing, and refused if it already holds one of them."
+                ),
+            },
+        },
+        required=("channel",),
+    ),
+    read_contract,
+)
+
+
+async def confirm_contract(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    refused = "Nothing was confirmed."
+    if me[1] is not None:
+        return f"{refused} {_NOT_A_LEAD_CONTRACT}"
+    channel = str(args.get("channel") or "").strip()
+    bad = channel_refusal(channel) if channel else "channel is the name of a link you are on."
+    if bad is not None:
+        return f"{refused} {bad}"
+    name = str(args.get("name") or "").strip()
+    if not contracts.is_contract_name(name):
+        return f"{refused} name {_named(name)} is not a contract name."
+    try:
+        number = int(str(args.get("version")).strip().lstrip("vV"))
+    except ValueError:
+        number = 0
+    if number < 1:
+        return f"{refused} version is the number of the version to confirm."
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"{refused} {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    link = _own_link(world[1], me[0], channel)
+    if isinstance(link, str):
+        return f"{refused} {link}"
+    if not link.live:
+        return f"{refused} #{_named(channel)} is closed."
+    link_dir = _link_dir(link)
+    if link_dir is None:
+        return f"{refused} #{_named(channel)} has no directory pptmstr can name."
+    read = await asyncio.to_thread(contracts.read, link_dir, name)
+    version = read.contract.version(number)
+    if version is None:
+        return f"{refused} {_named(name)} has no v{number} on #{_named(channel)}."
+    if version.origin is not None:
+        first = version.origin.first
+        published = (
+            ""
+            if not version.origin.earlier
+            else f" and first published on #{_named(first.channel)}"
+        )
+        return (
+            f"{refused} {_named(name)}@v{number} was forwarded from "
+            f"#{_named(version.origin.channel)}{published}, and a version is confirmed only "
+            "where it was published, by its publisher. Once it is confirmed there, forward "
+            "the confirmed version again."
+        )
+    by = _contract_node(me)
+    if version.publisher != by:
+        return (
+            f"{refused} Only its publisher confirms a version, and {_named(name)}@v{number} "
+            "is not yours. Ask its publisher with send_to_peer."
+        )
+    if version.confirmed:
+        return f"{_named(name)}@v{number} is already confirmed. Nothing was changed."
+    noted = await asyncio.to_thread(
+        contracts.note,
+        link_dir,
+        contracts.Confirmed(at=time.time(), contract=name, version=number, by=by),
+    )
+    if noted is not None:
+        return f"{refused} The confirmation did not land: {noted}"
+    await _project(bridge, link, link_dir, name)
+    return (
+        f"Confirmed {_named(name)}@v{number} on #{_named(channel)}: you undertake to "
+        "publish a new version if it changes, and a later version is shown to its "
+        "readers as changed after confirmation. The other lead sees it the next "
+        "time they read it; no message is sent."
+    )
+
+
+CONFIRM_CONTRACT = Tool(
+    "confirm_contract",
+    "Confirm a version of a contract you published: it is settled, and you "
+    "undertake to publish a new version if it changes. No new bytes. A version "
+    "published after a confirmed one is shown to readers as changed after "
+    "confirmation. Only its publisher confirms a version.",
+    _schema(
+        {
+            "channel": {
+                "type": "string",
+                "description": "The name of the live link it was published on, without the '#'.",
+            },
+            "name": {"type": "string", "description": "The contract's name."},
+            "version": {
+                "type": ["integer", "string"],
+                "description": "The number of the version to confirm.",
+            },
+        },
+        required=("channel", "name", "version"),
+    ),
+    confirm_contract,
+)
+
+
+def _not_on_both(source: str, target: str) -> str:
+    """
+    The one refusal for a link the caller is not on, whichever of the two it is,
+    so naming link names learns nothing of a link the caller is not on.
+    """
+    return (
+        f"forward_contract needs your session on a link named #{_named(source)} and on "
+        f"a link named #{_named(target)}, and it is not on both. read_links() lists the "
+        "links you are on."
+    )
+
+
+async def forward_contract(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    R10: copy a version published on one of the caller's links onto another of
+    them, as that link's next version of the name, stamped with its origin. The
+    caller names the two links, the contract and the version; everything the new
+    version says -- bytes, ids, manifest, status, claims and origin -- is read
+    from the source's journal and directory, never from the call.
+    """
+    refused = "Nothing was forwarded."
+    if me[1] is not None:
+        return f"{refused} {_NOT_A_LEAD_CONTRACT}"
+    names: dict[str, str] = {}
+    for key in ("from_link", "to_link"):
+        given = str(args.get(key) or "").strip()
+        bad = channel_refusal(given) if given else f"{key} is the name of a link you are on."
+        if bad is not None:
+            return f"{refused} {bad}"
+        names[key] = given
+    source_name, target_name = names["from_link"], names["to_link"]
+    if source_name == target_name:
+        return f"{refused} from_link and to_link name one link; a version is forwarded to another."
+    name = str(args.get("name") or "").strip()
+    if not contracts.is_contract_name(name):
+        return f"{refused} name {_named(name)} is not a contract name."
+    try:
+        number = int(str(args.get("version")).strip().lstrip("vV"))
+    except ValueError:
+        number = 0
+    if number < 1:
+        return f"{refused} version is the number of the version to forward."
+
+    world = await board_world(bridge, me)
+    if world is None:
+        return f"{refused} {_refusal_text(TaskRefusal.NOT_APPLIED)}"
+    snap = world[1]
+    source = _own_link(snap, me[0], source_name)
+    on_target = any(c.name == target_name and me[0] in c.members for c in snap.channels.values())
+    if isinstance(source, str) or not on_target:
+        return f"{refused} {_not_on_both(source_name, target_name)}"
+    route = snap.peer_route(me, target_name)
+    if not isinstance(route, PeerRefusal):
+        route = snap.peer_send_refusal(route[0], _called_at(args), None, sender=me) or route
+    if isinstance(route, PeerRefusal):
+        return f"{refused} {_peer_refusal_text(route, target_name)}"
+    target, _ = route
+    source_dir, target_dir = _link_dir(source), _link_dir(target)
+    if source_dir is None or target_dir is None:
+        return f"{refused} One of the two links has no directory pptmstr can name."
+
+    read = await asyncio.to_thread(contracts.read, source_dir, name)
+    version = read.contract.version(number)
+    if version is None:
+        latest = read.contract.latest
+        return f"{refused} #{_named(source_name)} has no {_named(name)}@v{number}" + (
+            f"; its latest is v{latest.number}." if latest is not None else "."
+        )
+    held = await asyncio.to_thread(contracts.read, target_dir, name)
+    same = [
+        v
+        for v in held.contract.versions
+        if v.origin is not None
+        and v.origin.link == source.id
+        and v.origin.version == number
+        and v.confirmed == version.confirmed
+    ]
+    if same:
+        return (
+            f"{refused} #{_named(target_name)} already holds it as "
+            f"{_named(name)}@v{same[-1].number}, forwarded from #{_named(source_name)} "
+            f"v{number} as {'confirmed' if version.confirmed else 'provisional'}."
+        )
+    landed = await asyncio.to_thread(
+        contracts.forward,
+        source_dir,
+        name,
+        version,
+        target_dir,
+        at=time.time(),
+        forwarder=_contract_node(me),
+        source_channel=source.name,
+        source_link=source.id,
+    )
+    if isinstance(landed, contracts.NotLanded):
+        return f"{refused} {landed.reason}"
+    await _project(bridge, target, target_dir, name)
+    said = await _announce(bridge, me, args, target_name, name, landed.version)
+    latest = read.contract.latest
+    lines = [
+        f"Forwarded {_named(name)}@v{number} of #{_named(source_name)} to "
+        f"#{_named(target_name)} as {_named(name)}@v{landed.version.number}, copied: the "
+        "same bytes and ids, the source's manifest, and pptmstr's stamp of its origin.",
+        *_version_lines(landed.version, True),
+        said,
+    ]
+    if latest is not None and latest.number > number:
+        lines.append(
+            f"#{_named(source_name)} has a later version, v{latest.number}, which you did "
+            "not forward."
+        )
+    return "\n".join(lines)
+
+
+FORWARD_CONTRACT = Tool(
+    "forward_contract",
+    "Forward a version of a contract published on one of your links to the lead "
+    "at the other end of another of your links, where it becomes that link's "
+    "next version of the same name: the same bytes and the same SHA-256 and git "
+    "blob ids, the publisher's manifest, and an origin pptmstr stamps (the link "
+    "it came from, its version there, and who published it; for a version that was "
+    "itself forwarded, also where it was first published and by whom). Only a lead on both "
+    "links forwards. Nothing reaches the other link unless you forward it: when "
+    "the source publishes a newer version, read_contract tells you, and the "
+    "other lead learns of it only when you forward it too.",
+    _schema(
+        {
+            "from_link": {
+                "type": "string",
+                "description": "The name of the link it was published on, without the '#'.",
+            },
+            "name": {"type": "string", "description": "The contract's name."},
+            "version": {
+                "type": ["integer", "string"],
+                "description": "The number of the version to forward, on from_link.",
+            },
+            "to_link": {
+                "type": "string",
+                "description": "The name of the live link to forward it to, without the '#'.",
+            },
+        },
+        required=("from_link", "name", "version", "to_link"),
+    ),
+    forward_contract,
+)
+
+
+_NOT_LAUNCHED = "No session was started."
+
+# One lock per requesting session, around its count and the write that makes the
+# request count: every handler runs on the bridge's one loop, so an
+# ``asyncio.Lock`` orders them. Kept per loop, since a lock belongs to the first
+# loop that waits on it and a second loop -- a test's next ``asyncio.run`` -- would
+# be refused it; the loop's entry goes with the loop. Within a loop never removed:
+# one entry per session that ever asked, and an empty lock is what it costs.
+_COUNT_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+# The requests whose ``request.json`` is written and whose ``outcome.json`` is not
+# yet, in this process: launches in flight. Added under the requester's count lock
+# with the write, and taken out once the outcome is written or failed to be. A
+# request here is counted whatever the disk shows, because its branch and
+# worktree may be made the next moment (``launchrequestfile.launched_nothing``).
+_LAUNCHING: set[str] = set()
+
+
+def _counting(session_id: str) -> asyncio.Lock:
+    locks = _COUNT_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(session_id, asyncio.Lock())
+
+
+async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None:
+    """
+    Why ``me`` may not have one more session from its requests, or None.
+
+    The records first, then the store: a session launched from an earlier
+    request is put in the store when the pool takes it, before its outcome is
+    written, so a store read asked after the records are read already holds
+    every session they name (``launchrequest.open_requests``). Refused when
+    either read fails: a count that could not be made is not a count of zero.
+
+    Only when that count refuses is the disk asked about the requests with no
+    outcome: each that recorded a plan, is not in flight here (``_LAUNCHING``)
+    and has neither its branch nor its worktree is left out, and the count is
+    made again (``launchrequestfile.launched_nothing``, git on a worker).
+    """
+    found = await asyncio.to_thread(launchrequestfile.recorded, me[0])
+    if isinstance(found, launchrequestfile.Unread):
+        return (
+            f"your earlier requests could not be read, so they could not be counted: {found.reason}"
+        )
+    world = await board_world(bridge, me)
+    if world is None:
+        return "pptmstr did not answer when your open sessions were counted; ask again"
+    snap = world[1]
+
+    def rest(session_id: str) -> bool | None:
+        return launchrequest.at_rest(snap, session_id)
+
+    parked = sum(
+        1
+        for p in snap.approvals
+        if p.tool_name == launchrequest.QUALIFIED and p.node == me and p.id != request_id
+    )
+    refused = launchrequest.count_refusal(launchrequest.open_requests(found, rest, parked))
+    if refused is None:
+        return None
+    nothing: set[str] = set()
+    for each in found:
+        if each.outcome is not None or each.planned is None or each.id in _LAUNCHING:
+            continue
+        if await asyncio.to_thread(launchrequestfile.launched_nothing, each.planned):
+            nothing.add(each.id)
+    if not nothing:
+        return refused
+    return launchrequest.count_refusal(
+        launchrequest.open_requests(found, rest, parked, frozenset(nothing))
+    )
+
+
+async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    Start the session a released request asks for, record it, and say what came
+    of it.
+
+    **Refused without the gate's seen stamp** (``launchrequest.SEEN_AT_KEY``),
+    whatever else the call carries: only the operator's single approve on the
+    request's row sets it, so this is what holds if anything upstream ever lets
+    the call through another way. Then the shape and the ceilings
+    (``launchrequest.stated``, ``ceiling_refusal``), read from the arguments as
+    released, so an operator's edit meets them too. Then the links, checked
+    against the store again as released (``launchrequest.resolve_links``): a
+    link the operator added on the row is checked here for the first time, and
+    its refusal reaches the requester in one sentence that names nothing.
+
+    Then the count (``launchrequest.count_refusal``): the requester's own
+    records, read from disk at this release, and the store's word on the
+    sessions they started and on the requester's other requests still parked.
+    Derived here every time and kept nowhere.
+
+    A release that passes is recorded before anything starts
+    (``launchrequestfile.write_request``), with the worktree its launch makes:
+    the shell plans it once (``Team.plan_requested``), from the checkout as it
+    was read at park, and the launch is handed that plan and makes no other, so
+    the record cannot name another repository than the one the branch is made
+    in. A request the shell cannot plan is refused unrecorded. The exclusive
+    create is what
+    makes one request launch at most once. The count and that write are one
+    step per requester (``_counting``), so two of its requests released at once
+    cannot both be counted before either is recorded. The shell then builds and starts the
+    session (``Team.launch_requested``) and answers once the pool has it or has
+    refused it -- not when it is announced, which a pool at its cap can hold for
+    as long as other sessions live. A release refused before that is not
+    recorded: it started nothing, and its reply is the whole of what it did.
+    """
+    seen_at = args.get(launchrequest.SEEN_AT_KEY)
+    request_id = args.get(launchrequest.REQUEST_KEY)
+    if (
+        isinstance(seen_at, bool)
+        or not isinstance(seen_at, (int, float))
+        or not launchrequest.is_request_id(request_id)
+    ):
+        return f"{_NOT_LAUNCHED} {launchrequest.UNSEEN}"
+    asked = launchrequest.stated(args)
+    if isinstance(asked, str):
+        return f"{_NOT_LAUNCHED} {asked}"
+    too_long = _length_refusal("task", asked.task, MAX_TEXT_CHARS)
+    if too_long is not None:
+        return f"{_NOT_LAUNCHED} {too_long}"
+    requester = launchrequest.Requester(
+        node=me,
+        policy=session.policy,
+        contained=session.contained,
+        cwd=session.cwd,
+        subagent_cap=session.subagent_cap,
+    )
+    beyond = launchrequest.ceiling_refusal(requester, asked)
+    if beyond is not None:
+        return f"{_NOT_LAUNCHED} {beyond}"
+    launch = session.launch_requested
+    if launch is None:
+        # The gate refuses a session with a ``request_refusal`` before it parks;
+        # said here as well, for a call that reached the handler another way.
+        why = session.request_refusal or "This window starts no session from a request."
+        return f"{_NOT_LAUNCHED} {why}"
+    written_by = args.get(launchrequest.ASKED_KEY)
+    # The links again, as released: the operator may have added a session on
+    # the row since the park checked the agent's, and a peer may have ended.
+    world = await board_world(bridge, me)
+    if world is None:
+        return (
+            f"{_NOT_LAUNCHED} pptmstr did not answer when your request's links were "
+            "checked; ask again."
+        )
+    links = launchrequest.resolve_links(
+        asked.links,
+        snap=world[1],
+        requester=me[0],
+        request_id=str(request_id),
+        branch=asked.branch,
+        written=launchrequest.links_written(written_by),
+    )
+    if isinstance(links, launchrequest.LinksRefused):
+        LOG.warn("bus", f"request {request_id} of {me[0]} started nothing: {links.detail}")
+        return f"{_NOT_LAUNCHED} {links.reply}"
+    plan = session.plan_requested
+    if plan is None:
+        return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
+    # Pure and on this thread, as ``launch`` is: the shell's own state.
+    planned = plan(str(request_id), launchrequest.checkout_of(requester, asked), asked.branch)
+    if isinstance(planned, str):
+        return launchrequest.reply(launchrequest.Refused(planned))
+    request = launchrequest.Request(
+        id=str(request_id),
+        requester=requester,
+        asked=asked,
+        approval=launchrequest.ByOperator(
+            seen_at=float(seen_at),
+            edited=bool(args.get(EDITED_KEY)),
+            released={k: v for k, v in args.items() if not k.startswith("_")},
+        ),
+        asked_args=dict(written_by) if isinstance(written_by, Mapping) else {},
+        at=time.time(),
+        links=links,
+        planned=planned,
+    )
+    async with _counting(me[0]):
+        over = await _over_count(bridge, me, request.id)
+        if over is not None:
+            return f"{_NOT_LAUNCHED} {over}"
+        recorded = await asyncio.to_thread(launchrequestfile.write_request, request)
+        if not isinstance(recorded, launchrequestfile.Written):
+            return _unrecorded(recorded)
+        # Under the lock, so no count of this requester's misses it; and only
+        # for the release that wrote the record, so a second release of the
+        # same id, refused as already recorded, never takes the first's out.
+        _LAUNCHING.add(request.id)
+    try:
+        return await _launch_recorded(launch, request)
+    finally:
+        _LAUNCHING.discard(request.id)
+
+
+def _unrecorded(recorded: launchrequestfile.Unwritten) -> str:
+    """What a release whose ``request.json`` was not written is told."""
+    if recorded.reason == launchrequestfile.ALREADY_RECORDED:
+        return (
+            f"{_NOT_LAUNCHED} This request was released once already, and it starts "
+            f"one session at most."
+        )
+    return (
+        f"{_NOT_LAUNCHED} Its record could not be written ({recorded.reason}), and a "
+        f"session is not started from a request with no record."
+    )
+
+
+async def _launch_recorded(
+    launch: Callable[[launchrequest.Request], Awaitable[launchrequest.Outcome]],
+    request: launchrequest.Request,
+) -> str:
+    """
+    ``request_session``'s launch and the record of its outcome, once its
+    ``request.json`` is written.
+    """
+    try:
+        outcome = await launch(request)
+    except Exception as exc:  # noqa: BLE001 - recorded and said as the refusal it is
+        outcome = launchrequest.Refused(f"{type(exc).__name__}: {exc}")
+    ended = await asyncio.to_thread(launchrequestfile.write_outcome, request, outcome, time.time())
+    said = launchrequest.reply(outcome)
+    if isinstance(outcome, launchrequest.Launched):
+        said += launchrequest.links_said(request.links)
+    if isinstance(ended, launchrequestfile.Unwritten):
+        said += f" (How it ended was not recorded: {ended.reason}.)"
+    return said
+
+
+REQUEST_SESSION = Tool(
+    launchrequest.TOOL_NAME,
+    "Ask the operator to start a new session, in a new git worktree on a new branch, "
+    "made from your own checkout or from the one you name as repo. Only the root of a "
+    "session may ask, and a session started from a request may not: it asks the "
+    "session that requested it, over its link. Ask when the work is independent of "
+    "yours, belongs on its own branch or in another repository, and is the size of a "
+    "lead's work; work you can do yourself stays with you. The call waits until the "
+    "operator approves or refuses it on its own row, and may be edited there first; a "
+    "batch approve never sends it, and where nobody attends it is refused at once. On "
+    "approval pptmstr makes the worktree and starts the session, and the reply says "
+    "what came of it: the session's id, or why none was started. The new session may run "
+    "under any rung, autonomous included, and like every session it is contained exactly "
+    "when its rung is autonomous, whatever yours is. It has no grants, and a "
+    "session running autonomous cannot request one. The operator approving is the only "
+    "thing that starts one. When a request "
+    "is refused, say in your result what session you asked for, its branch, its task "
+    "and why, so the operator can start it from New Task.",
+    _schema(
+        {
+            "branch": {
+                "type": "string",
+                "description": (
+                    "The new branch the session's worktree is on. pptmstr places "
+                    "the worktree; you name no directory."
+                ),
+            },
+            "task": {
+                "type": "string",
+                "description": (
+                    "The new session's first message, and its whole brief: what it "
+                    "is to do and everything it needs to know, as an operator would "
+                    "type it into New Task. More than one line. Lead with the work "
+                    "it is to put on its board; nothing is put there for it. It "
+                    "starts with prose, never a slash command: one that opens with "
+                    '"/" is refused.'
+                ),
+            },
+            "reason": {
+                "type": "string",
+                "description": "Why this session should exist, for the operator to read.",
+            },
+            "template": {
+                "type": "string",
+                "description": "A team template this window has, by name. Omit it for solo.",
+            },
+            "model": {
+                "type": "string",
+                "description": "A model the operator's catalog offers. Omit it for the default.",
+            },
+            "effort": {
+                "type": "string",
+                "description": (
+                    "One of low, medium, high, xhigh, max. Omit it for the model's default."
+                ),
+            },
+            "policy": {
+                "type": "string",
+                "description": (
+                    "The rung the session runs under: strict (the default), permissive "
+                    "or autonomous. Autonomous, and only autonomous, is started "
+                    "contained."
+                ),
+            },
+            "links": {
+                "type": "array",
+                # Not narrowed to strings: an entry the operator adds on the row
+                # is an object (``launchrequest.ToSession``), and the agent's
+                # own objects are refused by the handler, not the schema.
+                "items": {"type": ["string", "object"]},
+                "description": (
+                    "Who the new session is linked to, each as the name of one of "
+                    f"your own live links (its peer is linked), or {launchrequest.SELF} "
+                    "for yourself. Omit it for one link to you; [] for none. Asking "
+                    "with a brief another lead sent you, name your link to that lead "
+                    f"and no other, adding {launchrequest.SELF} only when that lead or "
+                    "the operator asks for a link to you: omitted, the session is "
+                    "linked to you and not to the brief's author. pptmstr "
+                    "names each link; the operator may add others on the row."
+                ),
+            },
+            "repo": {
+                "type": "string",
+                "description": (
+                    "The absolute path of the top level of the git checkout to make "
+                    "the worktree from, when it is not your own directory: the "
+                    "repository the work belongs to. Its HEAD is the base. pptmstr "
+                    "still places the worktree, and the operator sees the checkout on "
+                    "the row. Omit it to use your own directory."
+                ),
+            },
+        },
+        required=("branch", "task", "reason"),
+    ),
+    request_session,
+)
+
+
 TOOLS: tuple[Tool[Team], ...] = (
     POST_CONCERN,
     READ_INBOX,
     SEND_TO_PEER,
     READ_PEER_MESSAGES,
     WITHDRAW_PEER_MESSAGE,
+    READ_PEER_HISTORY,
+    READ_LINKS,
+    READ_PENDING,
+    PAUSE_LINK,
+    PUBLISH_CONTRACT,
+    READ_CONTRACT,
+    CONFIRM_CONTRACT,
+    FORWARD_CONTRACT,
     READ_BOARD,
     READ_TASK,
     READ_DIGEST,
     WHY_BLOCKED,
     READY,
+    READ_CONNECTORS,
     CLAIM_TASK,
     DECLARE_TASK,
     AMEND_TASK,
@@ -2580,6 +5246,7 @@ TOOLS: tuple[Tool[Team], ...] = (
     RAISE_DECISION,
     READ_DECISIONS,
     WITHDRAW_DECISION,
+    REQUEST_SESSION,
 )
 
 
@@ -2596,7 +5263,22 @@ def _registered(spec: Tool[Team], session: Team, bridge: Bridge) -> Any:
     return call
 
 
-def build_server(session: Team, command_tools: Sequence[Tool[Team]]) -> Any:
+def _armed_with(spec: Tool[Team], armed: tuple[Grant, ...]) -> Tool[Team]:
+    """
+    ``spec`` with ``armed`` put in every call's arguments under ``ARMED_KEY``,
+    over whatever the caller sent under it, as the gate's stamp is: a grant
+    the model wrote into its own arguments is never one the handler is handed.
+    """
+
+    async def handler(session: Team, bridge: Bridge, node: NodeId, args: dict[str, Any]) -> str:
+        return await spec.handler(session, bridge, node, {**args, ARMED_KEY: armed})
+
+    return dataclasses.replace(spec, handler=handler)
+
+
+def build_server(
+    session: Team, command_tools: Sequence[Tool[Team]], armed: tuple[Grant, ...] = ()
+) -> Any:
     """
     An MCP server bound to one session: ``TOOLS``, then ``command_tools`` when
     ``session.contained`` says so.
@@ -2606,48 +5288,134 @@ def build_server(session: Team, command_tools: Sequence[Tool[Team]]) -> Any:
     session actually spawned.
 
     ``command_tools`` are ``commandbus.TOOLS``, handed in by the caller so the bus
-    imports nothing of ``commandbus``; their names are ``COMMAND_TOOLS``.
+    imports nothing of ``commandbus``; their names are ``COMMAND_TOOLS`` and
+    ``GRANTED_TOOLS``.
+
+    ``armed`` is the grants the operator armed for this session, handed in as a
+    value when it starts or resumes; this reads no file for them. **With none
+    armed, ``run_granted`` is not registered**, so a session without grants
+    never has the tool. With some, it is registered for a contained session
+    and handed them (``_armed_with``). The handler is not the authority: the
+    store runs a granted command only against a grant armed for the asker's
+    session (``intents.CommandGrantedRun``).
     """
     bridge = session.bridge
     # The session's own answer and no default: a session object that cannot say
     # whether it is contained raises here and is offered nothing.
-    offered = (*TOOLS, *(command_tools if session.contained else ()))
+    offered = [
+        _armed_with(spec, armed) if spec.name == GRANTED_TOOL else spec
+        for spec in served(session.contained, command_tools, bool(armed))
+    ]
     return create_sdk_mcp_server(
         SERVER_NAME, "1.0.0", [_registered(spec, session, bridge) for spec in offered]
     )
 
 
-# The three tools between leads of linked sessions. On every session's server and
+def served(
+    contained: bool, command_tools: Sequence[Tool[Any]], granted: bool
+) -> tuple[Tool[Any], ...]:
+    """
+    The tools one session's server registers, as written (``build_server``
+    arms ``run_granted`` on top): ``TOOLS``, then ``command_tools`` for a
+    contained session, ``run_granted`` among them only when ``granted``.
+    ``offered_tools`` is the same set by qualified name.
+    """
+    if not contained:
+        return TOOLS
+    return (*TOOLS, *(spec for spec in command_tools if spec.name != GRANTED_TOOL or granted))
+
+
+def tool_digest(spec: Tool[Any]) -> str:
+    """
+    One tool's definition as the model is handed it -- name, description and
+    input schema -- as a SHA-256 hex digest. The schema is serialised with
+    sorted keys, so the order a dict was written in is not a change.
+    """
+    text = json.dumps(
+        {"name": spec.name, "description": spec.description, "schema": spec.schema},
+        sort_keys=True,
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def tools_fingerprint(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, str]:
+    """
+    Every tool pptmstr defines, by name, to its ``tool_digest``: ``TOOLS`` as
+    the module holds it at the call, then ``command_tools`` (the caller hands
+    ``commandbus.TOOLS``, for ``build_server``'s reason).
+
+    Per tool and not one hash, so a resume can name the tools that changed
+    (``driver.tools_change_notice``). Over every tool defined and not only the
+    ones a session is served, so a session whose containment or grants moved
+    between runs is not told its tools changed when only its offer did.
+    """
+    return {spec.name: tool_digest(spec) for spec in (*TOOLS, *command_tools)}
+
+
+# The tools between leads of linked sessions. On every session's server and
 # stamped like the rest, and apart from ``BUS_TOOLS`` because that list is also
 # what every restricted role is given (``templates.BUS_TOOL_NAMES``): a worker has
 # no peer to write to, and its handler refuses one that calls them anyway.
 PEER_TOOLS = frozenset(
-    qualified(name) for name in ("send_to_peer", "read_peer_messages", "withdraw_peer_message")
+    qualified(name)
+    for name in (
+        "send_to_peer",
+        "read_peer_messages",
+        "withdraw_peer_message",
+        "read_peer_history",
+        "read_links",
+        "read_pending",
+        "pause_link",
+        "publish_contract",
+        "read_contract",
+        "confirm_contract",
+        "forward_contract",
+    )
 )
+
+# The tool that asks the operator to start a session (``request_session``). On
+# every session's server and stamped like the rest, and apart from ``BUS_TOOLS``
+# for ``PEER_TOOLS``' reason: that list is what a restricted role is given, and
+# the handler refuses every sub-agent. ``launchrequest.QUALIFIED`` is the same
+# name, and tests/test_launch_requests.py holds the two together.
+SESSION_TOOLS = frozenset({qualified(REQUEST_SESSION.name)})
 
 # Every other tool on every session's server, which the gate must stamp. Read off
 # the table, so a tool registered is a tool stamped: one missing here would reach
 # its handler unstamped and raise.
-BUS_TOOLS = frozenset(qualified(spec.name) for spec in TOOLS) - PEER_TOOLS
+BUS_TOOLS = frozenset(qualified(spec.name) for spec in TOOLS) - PEER_TOOLS - SESSION_TOOLS
 
-# The three tools only a contained session's server has, which the gate stamps
+# The four tools only a contained session's server has, which the gate stamps
 # for that session and for no other. Spelled here and not read off
 # ``commandbus.TOOLS`` because the bus imports nothing of that module (it is handed
 # the tools, ``build_server``); tests/test_bus.py holds the two spellings and the
 # server's own list together.
 COMMAND_TOOLS = frozenset(
-    qualified(name) for name in ("request_command", "read_commands", "withdraw_command")
+    qualified(name)
+    for name in ("request_command", "read_commands", "withdraw_command", "review_command")
 )
 
+# ``commandbus.GRANTED_TOOL`` and ``commandbus.ARMED_KEY``, spelled here for
+# ``COMMAND_TOOLS``' reason and held to those by tests/test_bus.py.
+GRANTED_TOOL = "run_granted"
+ARMED_KEY = "_armed_grants"
 
-def offered_tools(contained: bool) -> frozenset[str]:
+# The tool only a contained session with grants armed has (``build_server``).
+GRANTED_TOOLS = frozenset({qualified(GRANTED_TOOL)})
+
+
+def offered_tools(contained: bool, granted: bool = False) -> frozenset[str]:
     """
     Every tool one session's server offers, and so every name its gate stamps.
 
     ``contained`` is ``AgentSession.contained``: whether the CLI process was
     started with containment, which is fixed for the session's life and is not
-    its rung. ``build_server`` registers by the same fact, so the two cannot name
-    different sessions.
+    its rung. ``granted`` is whether ``build_server`` was handed any armed
+    grants. ``build_server`` registers by the same two facts, so the two cannot
+    name different sessions.
     """
-    offered = BUS_TOOLS | PEER_TOOLS
-    return offered | COMMAND_TOOLS if contained else offered
+    offered = BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
+    if not contained:
+        return offered
+    return offered | COMMAND_TOOLS | (GRANTED_TOOLS if granted else frozenset())

@@ -23,13 +23,14 @@ from typing import Any, get_args
 
 import pytest
 
-from pptmstr import boardlog, fleetsync, sessionfile
+from pptmstr import boardlog, bus, commandbus, fleetsync, grant, sessionfile
 from pptmstr.boardlog import Clock
-from pptmstr.channels.records import EVERY_CHANNEL
-from pptmstr.command import Command, End, Exited, Lapsed
+from pptmstr.channels.records import EVERY_CHANNEL, Channel
+from pptmstr.command import Command, End, Exited, Granted, Lapsed, Run
 from pptmstr.fleetsync import Change, FleetWriter, Latched, Outcome, Spent, changes
 from pptmstr.gate.policy import Policy
 from pptmstr.intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -43,8 +44,10 @@ from pptmstr.intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -53,7 +56,10 @@ from pptmstr.intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -61,11 +67,20 @@ from pptmstr.intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -92,6 +107,8 @@ from pptmstr.intents import (
 from pptmstr.model import (
     AgentState,
     Concern,
+    ConnectorCall,
+    ConnectorReading,
     ContextSnapshot,
     Decision,
     EndedHow,
@@ -185,6 +202,25 @@ def _resolved(r: random.Random, snap: Snapshot) -> ApprovalResolved:
     return ApprovalResolved(node, pending_id, approved=r.random() < 0.7)
 
 
+def _abandoned(r: random.Random, snap: Snapshot, now: float) -> ParkAbandoned:
+    """
+    Mostly the CLI giving up a call that is parked; sometimes one the store
+    holds no row for, which files the gate's copy.
+    """
+    parked = [(node, p) for node, rec in snap.nodes.items() for p in rec.pending]
+    if parked and r.random() < 0.9:
+        node, pending = r.choice(parked)
+    else:
+        node = _who(r)
+        pending = _pending(r, node, now)
+    return ParkAbandoned(node, pending, waited=259_200.0)
+
+
+def _acknowledged(r: random.Random, snap: Snapshot) -> AbandonedCallAcknowledged:
+    held = [c.approval.id for c in snap.abandoned]
+    return AbandonedCallAcknowledged(r.choice(held) if held and r.random() < 0.9 else "p-none")
+
+
 _COMMAND_IDS = tuple(f"cmd-20261013T000000Z-{n:012x}" for n in range(1, 5))
 
 
@@ -197,6 +233,19 @@ def _command(r: random.Random) -> Command:
         expects="a wheel under dist/",
         asked_at=0.0,
     )
+
+
+def _the_grant() -> grant.Grant:
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template), template
+    return grant.Grant(template=template, program="/usr/bin/gh")
+
+
+def _granted_command(r: random.Random, asker: NodeId) -> Command:
+    """A run under ``_the_grant`` as a handler would build it, for ``asker``."""
+    approval = Granted(grant=_the_grant(), values=(("number", str(r.randrange(1, 9))),))
+    run = Run(approval.text, "", "/records/granted", 600, 0.0, approval)
+    return dataclasses.replace(_command(r), asker=asker, asked=approval.text, run=run)
 
 
 def _decision(r: random.Random) -> Decision:
@@ -250,6 +299,17 @@ _MAKERS: dict[type, Maker] = {
     TopicChanged: lambda r, s, now: TopicChanged(_who(r), "reading"),
     UsageAccrued: lambda r, s, now: UsageAccrued(_who(r), UsageRollup(total_cost_usd=0.25)),
     ContextPolled: lambda r, s, now: ContextPolled(_who(r), _context()),
+    ConnectorsPolled: lambda r, s, now: ConnectorsPolled(
+        _who(r),
+        (ConnectorReading("slack", r.choice(("connected", "failed", None)), None, now),),
+        now,
+        r.choice((None, "Control request timeout: mcp_status")),
+    ),
+    EffortApplied: lambda r, s, now: EffortApplied(_who(r), r.choice(("low", "high", "max"))),
+    ModelReported: lambda r, s, now: ModelReported(_who(r), r.choice(("claude-opus-5", "x"))),
+    ConnectorCallEnded: lambda r, s, now: ConnectorCallEnded(
+        _who(r), ConnectorCall("slack", r.random() < 0.5, None, now)
+    ),
     CompactionObserved: lambda r, s, now: CompactionObserved(_who(r), now, "auto"),
     ApprovalRequested: lambda r, s, now: (
         lambda node: ApprovalRequested(node, _pending(r, node, now))
@@ -297,8 +357,17 @@ _MAKERS: dict[type, Maker] = {
         r.choice(_COMMAND_IDS), "make install", "/bin/sh", "/w", 600, now
     ),
     CommandRefused: lambda r, s, now: CommandRefused(r.choice(_COMMAND_IDS), "no", now),
+    CommandReviewed: lambda r, s, now: CommandReviewed(
+        _who(r), r.choice(_COMMAND_IDS), "reviewer", "it writes the lockfile", "rq", now
+    ),
     CommandWithdrawn: lambda r, s, now: CommandWithdrawn(
         _who(r), r.choice(_COMMAND_IDS), "rq", now
+    ),
+    GrantsArmed: lambda r, s, now: GrantsArmed(
+        _who(r)[0], (_the_grant(),) if r.random() < 0.7 else (), now
+    ),
+    CommandGrantedRun: lambda r, s, now: CommandGrantedRun(
+        (who := _who(r)), _granted_command(r, who), "rq", now
     ),
     CommandStopAsked: lambda r, s, now: CommandStopAsked(r.choice(_COMMAND_IDS), now),
     CommandEnded: lambda r, s, now: CommandEnded(
@@ -320,10 +389,24 @@ _MAKERS: dict[type, Maker] = {
     ),
     # A link is nothing about a run.
     ChannelLinked: lambda r, s, now: ChannelLinked(
-        r.choice(("k1", "k2")), "brand", frozenset({A, B}), "charter", now, frozenset({A, B})
+        r.choice(("k1", "k2")), "brand", frozenset({A, B}), "charter", now
     ),
     ChannelClosed: lambda r, s, now: ChannelClosed(r.choice(("k1", "k2")), now),
+    # A charter edit is its link's, kept beside the link's log.
+    LinkCharterEdited: lambda r, s, now: LinkCharterEdited(r.choice(("k1", "k2")), "edited", now),
+    # A pause is its link's, kept beside the link's log.
+    LinkPaused: lambda r, s, now: LinkPaused(
+        r.choice(("k1", "k2")), B, "the PR merges", A, now + 60.0, "", now, (A, None)
+    ),
+    LinkPauseLifted: lambda r, s, now: LinkPauseLifted(r.choice(("k1", "k2")), now),
+    LinkCheckInDue: lambda r, s, now: LinkCheckInDue(r.choice(("k1", "k2")), now, now + 60.0),
     ChannelsRestored: lambda r, s, now: ChannelsRestored(()),
+    # A relink's sweep closed an earlier link: nothing about a run.
+    LinkSwept: lambda r, s, now: LinkSwept(
+        Channel("k3", "brand", frozenset({A, B}), "charter", 0.0, closed_at=now),
+        frozenset({A, B}),
+    ),
+    ContractsRead: lambda r, s, now: ContractsRead(r.choice(("k1", "k2")), ()),
     # Waking is nothing about a run.
     SessionSettled: lambda r, s, now: SessionSettled(r.choice((A, B, C))),
     WakeChainReleased: lambda r, s, now: WakeChainReleased(r.choice(("k1", "k2"))),
@@ -335,6 +418,8 @@ _MAKERS: dict[type, Maker] = {
     PeerQuestionAged: lambda r, s, now: PeerQuestionAged(
         r.choice([c.id for c in s.awaiting_answer()] or sorted(s.concerns) or ["c-0"])
     ),
+    ParkAbandoned: _abandoned,
+    AbandonedCallAcknowledged: lambda r, s, now: _acknowledged(r, s),
     HeldMailDismissed: lambda r, s, now: HeldMailDismissed(
         frozenset(c.id for c in s.peer_held() if r.random() < 0.5)
     ),
@@ -458,10 +543,20 @@ def test_the_changes_folded_step_by_step_say_what_the_snapshot_says(seed: int) -
                     if change.spent.run == last.run:
                         assert change.spent.usd >= last.usd, where
                 spent[change.session_id] = change.spent
-            root = step.after.nodes[(change.session_id, None)]
-            if root.recalled is not None:
-                assert set(change.keys) <= {"in_fleet"}, where
+            root = step.after.nodes.get((change.session_id, None))
+            if root is None:
+                # Only an abandoned call is kept for a session with no record:
+                # it reaches the operator whatever became of the card.
+                assert set(change.keys) == {"abandoned"}, where
+            elif root.recalled is not None:
+                assert set(change.keys) <= {"in_fleet", "abandoned"}, where
                 assert change.spent is None and not change.started, where
+        for session_id, file in files.items():
+            # The file holds the session's abandoned calls as the store does.
+            held = [c.approval.id for c in step.after.abandoned_by(session_id)]
+            listed = file.get("abandoned") or []
+            assert isinstance(listed, list), where
+            assert [e["id"] for e in listed] == held, where
         if isinstance(step.intent, AgentSpawned) and step.intent.node_id[1] is None:
             ran_here.add(step.intent.node_id[0])
 
@@ -488,8 +583,11 @@ def test_the_generator_reaches_the_cases_the_property_is_for() -> None:
         off: set[str] = set()
         for step in steps(seed):
             for change in step.derived:
-                root = step.after.nodes[(change.session_id, None)]
+                root = step.after.nodes.get((change.session_id, None))
+                if "abandoned" in change.keys:
+                    seen.add("abandoned")
                 if change.keys.get("in_fleet") is False:
+                    assert root is not None
                     off.add(change.session_id)
                     seen.add("removed a recalled card" if root.recalled else "removed")
                 if change.keys.get("in_fleet") is True and change.session_id in off:
@@ -524,6 +622,7 @@ def test_the_generator_reaches_the_cases_the_property_is_for() -> None:
         "alive again",
         "started",
         "spent",
+        "abandoned",
     }
 
 
@@ -808,10 +907,12 @@ def test_a_launch_carries_what_the_store_is_not_told() -> None:
         "last_active": 50.0,
         "last_message": "build it",
         "model": "m",
+        "effort": None,
         "policy": Policy.AUTONOMOUS,
         "contained": True,
         "subagent_cap": 4,
         "task": "build it",
+        "tools": bus.tools_fingerprint(commandbus.TOOLS),
     }
     assert change.once == {"created_at": 50.0}
     assert not change.started
@@ -1115,6 +1216,8 @@ def test_everything_held_for_a_session_is_written_once_its_run_reaches_the_cli(
         "policy": "permissive",
         "contained": True,
         "subagent_cap": 3,
+        "effort": None,
+        "tools": bus.tools_fingerprint(commandbus.TOOLS),
     }
     # The evidence is remembered: a later change needs none of its own.
     writer.submit(fleetsync.sent(A, "and then", 13.0))
@@ -1518,6 +1621,7 @@ def test_recall_carries_what_the_file_said_and_claims_nothing_else(tmp_path: Pat
             "last_active": 2.0,
             "cost_usd": 3.5,
             "ended_how": "closed",
+            "effort": "high",
         },
         tmp_path,
     )
@@ -1544,6 +1648,7 @@ def test_recall_carries_what_the_file_said_and_claims_nothing_else(tmp_path: Pat
         session_base="/w/base",
         template="team",
         brief="/briefs/x",
+        effort="high",
     )
     bare = by_id["bare"]
     # A rung this build does not know is no rung, and a file with no title is
@@ -1551,6 +1656,7 @@ def test_recall_carries_what_the_file_said_and_claims_nothing_else(tmp_path: Pat
     assert bare.recalled.policy is None
     assert bare.task == "the CLI's line"
     assert (bare.cwd, bare.model, bare.recalled.last_active) == (None, "", None)
+    assert bare.effort is None
 
 
 def test_what_recall_returns_is_applied_as_closed_cards_and_derives_no_write(
@@ -1606,3 +1712,10 @@ def test_recall_carries_what_the_resume_form_opens_with_and_whether_the_title_is
     assert older.task == "the CLI's line" and older.recalled.task_recorded is False
     assert (older.recalled.last_message, older.recalled.subagent_cap) == (None, None)
     assert by_id["bare"].task == "" and by_id["bare"].recalled.task_recorded is False
+
+
+def test_a_launch_records_the_effort_it_asked_for_and_none_when_it_asked_none() -> None:
+    asked = LaunchSpec(task="t", model="m", effort="high")
+    assert fleetsync.launched(asked, A, Policy.STRICT, False, 1.0).keys["effort"] == "high"
+    plain = LaunchSpec(task="t", model="m")
+    assert fleetsync.launched(plain, A, Policy.STRICT, False, 1.0).keys["effort"] is None

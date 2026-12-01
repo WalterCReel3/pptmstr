@@ -21,6 +21,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+from pptmstr import grant
 from pptmstr.driver import AgentSession
 from pptmstr.gate.classify import classify
 from pptmstr.gate.policy import Policy
@@ -32,6 +33,7 @@ from pptmstr.model import (
     AgentRecord,
     AgentState,
     LaunchSpec,
+    NodeId,
     NotPlaced,
     Restore,
     Snapshot,
@@ -566,7 +568,7 @@ def test_an_earlier_run_is_another_processs_or_this_ones_before_the_root_was_ann
     """
     root, restored = ("s", None), ("s", "restored")
     early = {state: ("s", f"early-{state.value}") for state in AgentState}
-    nodes = {
+    nodes: dict[NodeId, AgentRecord] = {
         root: _agent(root, AgentState.DONE, 10.0),
         ("s", "same-stamp"): _agent(("s", "same-stamp"), AgentState.DONE, 10.0),
         ("s", "later"): _agent(("s", "later"), AgentState.FAILED, 11.0),
@@ -942,9 +944,15 @@ def test_a_fork_starts_from_the_task_and_never_from_a_resumes_message() -> None:
 
     Nor a worktree to make: a record's ``cwd`` is the worktree its launch made,
     and a spec that asked for one again would meet that worktree already there.
+
+    Nor a grant, even from a session that has some armed: a grant is armed for
+    one session by the operator who saw it, and a fork is a new session that
+    nobody has armed anything for.
     """
     assert LaunchSpec(task="t", model="m").message is None
     worktree = "/home/op/.pptmstr/worktrees/repo/audit-the-parser"
+    template = grant.parse("gh pr view {number} --repo acme/api")
+    assert isinstance(template, grant.Template), template
     record = AgentRecord(
         node_id=("s1", None),
         parent=None,
@@ -954,10 +962,14 @@ def test_a_fork_starts_from_the_task_and_never_from_a_resumes_message() -> None:
         task="audit the parser",
         model="claude-sonnet-5",
         cwd=worktree,
+        armed_grants=(grant.Grant(template=template, program="/usr/bin/gh"),),
     )
     spec = LaunchSpec.from_record(record)
     assert spec.message is None
     assert spec.worktree is None and spec.cwd == worktree
+    # Nor a link: Fork and Retry start unlinked (the start-linked record's R7).
+    assert spec.links == ()
+    assert spec.grants == ()
     carried = {f.name for f in dataclasses.fields(LaunchSpec)} - {
         "containment",
         "policy",
@@ -965,6 +977,9 @@ def test_a_fork_starts_from_the_task_and_never_from_a_resumes_message() -> None:
         "resume",
         "message",
         "worktree",
+        "links",
+        "grants",
+        "from_request",
     }
     assert carried == {
         "task",
@@ -974,6 +989,8 @@ def test_a_fork_starts_from_the_task_and_never_from_a_resumes_message() -> None:
         "template",
         "brief",
         "task_is_label",
+        # Cost and not permission, so carried like ``model`` (the effort record's R3).
+        "effort",
     }
 
 

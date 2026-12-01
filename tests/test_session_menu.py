@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 from collections.abc import Callable, Iterator
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -49,9 +50,10 @@ from pptmstr.model import (
 from pptmstr.pool import SessionPool
 from pptmstr.settings import Settings
 from pptmstr.store import Store
-from pptmstr.ui import gate_menu, health, inbox, launcher, rail, session_details, session_menu
+from pptmstr.ui import gate_menu, health, inbox, launcher, session_details, session_menu
 from pptmstr.ui.session_menu import Action, Facts, Heading, Item, Kind, Line, Rule
 from pptmstr.ui.widgets import gate_adds
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -131,9 +133,18 @@ def _called(actions: session_menu.Actions) -> dict[str, list[tuple[object, ...]]
     return out
 
 
-def _gate_row(now: Policy, rung: Policy, *, live: bool, contained: bool = False) -> gate_menu.Row:
+def _gate_row(
+    now: Policy,
+    rung: Policy,
+    *,
+    live: bool,
+    contained: bool = False,
+    ends: gate_menu.Ends | None = None,
+) -> gate_menu.Row:
     """``gate_menu``'s row for ``rung``, of a session on ``now``."""
-    (row,) = [r for r in gate_menu.rows(now, contained, live, adds=gate_adds) if r.rung is rung]
+    (row,) = [
+        r for r in gate_menu.rows(now, contained, live, adds=gate_adds, ends=ends) if r.rung is rung
+    ]
     return row
 
 
@@ -170,25 +181,26 @@ _S, _P, _A = Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS
 _UNSAID = Line(session_menu.CONTAINMENT_NOT_KNOWN)
 
 # The Gate group of a running session's card, by the gate it answers with, as a
-# menu that was told nothing else draws it. Written out, rung by rung: the one
-# row that can act is the narrow to the lowest rung, which is HEALTH's lever.
+# menu that was told nothing else draws it. Written out, rung by rung: every
+# other rung is a restart, and the one row that can act is the narrow to the
+# lowest rung, which is HEALTH's lever and asks nothing.
 _GATE_UNTOLD: dict[Policy | None, tuple[session_menu.Entry, ...]] = {
     None: (Line(session_menu.GATE_NOT_HELD),),
     _S: (
         _now(_S),
-        _row(Action.SET_GATE, "permissive…", _S, _P, session_menu.NOT_WIRED),
-        _row(Action.RESUME_AS, "autonomous  restart…", _S, _A, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "permissive  restart…", _S, _P, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "autonomous  restart…", _S, _A, session_menu.NOT_WIRED),
         _UNSAID,
     ),
     _P: (
-        _row(Action.SET_GATE, "strict", _P, _S, None),
+        _row(Action.SET_GATE, "strict  restart", _P, _S, None),
         _now(_P),
-        _row(Action.RESUME_AS, "autonomous  restart…", _P, _A, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "autonomous  restart…", _P, _A, session_menu.NOT_WIRED),
         _UNSAID,
     ),
     _A: (
-        _row(Action.SET_GATE, "strict", _A, _S, None),
-        _row(Action.SET_GATE, "permissive", _A, _P, session_menu.NOT_WIRED),
+        _row(Action.SET_GATE, "strict  restart", _A, _S, None),
+        _row(Action.SET_GATE, "permissive  restart…", _A, _P, session_menu.NOT_WIRED),
         _now(_A),
         _UNSAID,
     ),
@@ -600,7 +612,7 @@ def _health_button(
 ) -> MagicMock:
     """What HEALTH's button with this label calls, for the first session."""
     actions = MagicMock()
-    monkeypatch.setattr(health, "imgui", _Pressing(label))
+    draw_through(monkeypatch, _Pressing(label))
     imgui.new_frame()
     imgui.begin("health")
     health.draw(store.snapshot(), ROOT, actions, 50.0, policy)
@@ -660,7 +672,7 @@ def test_retry_and_dismiss_call_what_the_failure_rows_buttons_call(
 
     def row(label: str) -> list[tuple[str, tuple[object, ...]]]:
         actions = MagicMock()
-        monkeypatch.setattr(inbox, "imgui", _Pressing(label))
+        draw_through(monkeypatch, _Pressing(label))
         imgui.new_frame()
         imgui.begin("needs you")
         inbox._expand_failure(snap, actions, owed)  # type: ignore[arg-type]
@@ -822,22 +834,24 @@ def test_narrowing_from_the_menu_narrows_the_session_healths_button_narrows(
 ) -> None:
     from pptmstr import app
 
+    """
+    Both surfaces are the one brake: a restart at the lowest level
+    (``app._restart_as``), which narrows live first.
+    """
     state = _app_state(monkeypatch, _store())
     session = MagicMock()
     state.pool = MagicMock()  # type: ignore[attr-defined]
     state.pool.session_for.return_value = session  # type: ignore[attr-defined]
+    restarts: list[tuple[object, Policy]] = []
+    monkeypatch.setattr(app, "_restart_as", lambda _s, node, level: restarts.append((node, level)))
     handed: dict[str, health.HealthActions] = {}
     monkeypatch.setattr(health, "draw", lambda *a, **kw: handed.update(health=a[2]))
     app._panels(state)["HEALTH"]()  # type: ignore[arg-type]
 
     app._card_actions(state).revoke_policy(ROOT)  # type: ignore[arg-type]
-    assert session.mock_calls == [(("revoke_policy"), (), {})]
+    assert restarts == [(ROOT, Policy.STRICT)]
     handed["health"].revoke_policy(ROOT)
-    assert [call[0] for call in session.mock_calls] == ["revoke_policy"] * 2
-    assert [call.args for call in state.pool.session_for.call_args_list] == [  # type: ignore[attr-defined]
-        (ROOT,),
-        (ROOT,),
-    ]
+    assert restarts == [(ROOT, Policy.STRICT)] * 2
 
 
 def test_resume_opens_the_resume_form_for_the_cards_session_and_launches_nothing(
@@ -1052,7 +1066,22 @@ class _Fleet:
             low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
             return ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
 
-        class Cards:
+        # Non-empty while session_menu draws (``draw_popup``, ``draw_confirm``):
+        # ``items``, ``said`` and ``dim`` are the menu's, whichever module the
+        # menu draws them through, and not the other panes'.
+        menu: list[str] = []
+
+        def drawing_the_menu(real: Callable[..., None]) -> Callable[..., None]:
+            def draw(*args: object, **kwargs: object) -> None:
+                menu.append(real.__name__)
+                try:
+                    real(*args, **kwargs)
+                finally:
+                    menu.pop()
+
+            return draw
+
+        class Noting:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
@@ -1063,36 +1092,38 @@ class _Fleet:
                     cards.append(middle())
                 return pressed
 
-        class Items:
-            def __getattr__(self, name: str) -> object:
-                return getattr(imgui, name)
-
             @staticmethod
-            def selectable(label: str, selected: bool) -> tuple[bool, bool]:
-                result = imgui.selectable(label, selected)
-                items[label.split("##")[0]] = middle()
-                if selected:
-                    said.append(f"> {label.split('##')[0]}")
+            def selectable(label: str, selected: bool, *rest: object) -> tuple[bool, bool]:
+                result = imgui.selectable(label, selected, *rest)  # type: ignore[arg-type]
+                if menu:
+                    items[label.split("##")[0]] = middle()
+                    if selected:
+                        said.append(f"> {label.split('##')[0]}")
                 return result
 
             @staticmethod
-            def button(label: str) -> bool:
-                pressed = imgui.button(label)
-                items[label] = middle()
+            def button(label: str, *size: object) -> bool:
+                pressed = imgui.button(label, *size)  # type: ignore[arg-type]
+                if menu:
+                    items[label] = middle()
                 return pressed
 
             @staticmethod
             def text_colored(colour: object, text: str) -> None:
-                said.append(text)
+                if menu:
+                    said.append(text)
                 imgui.text_colored(colour, text)  # type: ignore[arg-type]
 
             @staticmethod
             def text_disabled(text: str) -> None:
-                dim.append(text)
+                if menu:
+                    dim.append(text)
                 imgui.text_disabled(text)
 
-        self._monkeypatch.setattr(rail, "imgui", Cards())
-        self._monkeypatch.setattr(session_menu, "imgui", Items())
+        for name in ("draw_popup", "draw_confirm"):
+            real = getattr(session_menu, name)
+            self._monkeypatch.setattr(session_menu, name, drawing_the_menu(real))
+        draw_through(self._monkeypatch, Noting())
         self.frame(3)
         return self
 
@@ -1208,7 +1239,7 @@ def test_a_right_click_on_a_card_opens_that_cards_menu(fleet: _Fleet) -> None:
     assert list(fleet.items) == [
         "Interrupt",
         "Fork",
-        "strict",
+        "strict  restart",
         f"autonomous  restart…  -  {session_menu.NOT_WIRED.words}",
         "Details",
         "Health",
@@ -1238,7 +1269,7 @@ def test_a_menu_is_the_card_it_was_opened_on_not_the_one_the_cursor_is_on(
     fleet.gate[ROOT] = Policy.STRICT
     fleet.gate[OTHER] = Policy.AUTONOMOUS
     fleet.click(fleet.cards[1], button=1)
-    fleet.click(fleet.items["strict"])
+    fleet.click(fleet.items["strict  restart"])
 
     assert fleet.called() == {"revoke_policy": [(OTHER,)]}
 
@@ -1256,7 +1287,7 @@ def test_a_refused_item_is_on_screen_with_its_reason_and_a_click_on_it_does_noth
 ) -> None:
     fleet.gate[ROOT] = Policy.STRICT
     fleet.click(fleet.cards[0], button=1)
-    refused = f"permissive…  -  {session_menu.NOT_WIRED.words}"
+    refused = f"permissive  restart…  -  {session_menu.NOT_WIRED.words}"
     assert refused in fleet.items
 
     fleet.click(fleet.items[refused])
@@ -1296,7 +1327,7 @@ def test_a_right_click_on_another_card_moves_the_menu_to_it(fleet: _Fleet) -> No
     fleet.click(second, button=1)
 
     assert fleet.open
-    fleet.click(fleet.items["strict"])
+    fleet.click(fleet.items["strict  restart"])
     assert fleet.called() == {"revoke_policy": [(OTHER,)]}
 
 
@@ -1772,8 +1803,9 @@ def test_the_gate_group_is_gate_menus_rows_one_line_a_rung_and_nothing_of_its_ow
             assert entry == Line(row.short, row.consequence)
             continue
         assert isinstance(entry, Item)
-        live_move = row.kind in (gate_menu.Kind.NARROW_LIVE, gate_menu.Kind.WIDEN_LIVE)
-        assert entry.action is (Action.SET_GATE if live_move else Action.RESUME_AS)
+        restart = row.kind is gate_menu.Kind.RESTART
+        assert restart is live
+        assert entry.action is (Action.SET_GATE if restart else Action.RESUME_AS)
         assert (entry.rung, entry.note, entry.grouped) == (row.rung, row.consequence, True)
         assert (entry.label, entry.question, entry.sentence) == (
             row.short,
@@ -1795,17 +1827,15 @@ def test_the_gate_group_is_gate_menus_rows_one_line_a_rung_and_nothing_of_its_ow
 
 @pytest.mark.parametrize("policy", Policy)
 @pytest.mark.parametrize("containment", [None, "", " ", "{}", '{"sandbox": {}}'])
-def test_no_gate_item_is_one_the_driver_would_refuse(
+def test_every_gate_item_on_a_running_session_is_the_restart_lever_whatever_its_sandbox(
     policy: Policy, containment: str | None
 ) -> None:
     """
-    Against a real session, with containment judged by the function the shell is
-    to use: every live move the menu offers is taken, and every rung it offers
-    only as a resume is one the running process refuses.
+    With containment judged by the function the shell is to use: every other
+    level is reached through ``set_policy`` or ``revoke_policy``, both of which
+    are ``app._restart_as``, and none through the resume form. A restart adds
+    the sandbox itself, so an unsandboxed process has the same rows.
     """
-    from pptmstr.bridge import Bridge
-    from pptmstr.driver import AgentSession, UncontainedAutonomy
-
     contained = session_details.is_contained(containment)
     rec, reading = _card(policy, True)
     offered = session_menu.entries(rec, reading, Facts(contained=contained, wired=ALL_WIRED))
@@ -1813,15 +1843,8 @@ def test_no_gate_item_is_one_the_driver_would_refuse(
     assert len(items) == len(Policy) - 1
 
     for item in items:
-        assert item.rung is not None
-        session = AgentSession(Bridge(), "t", policy=policy, containment=containment)
-        if item.action is Action.SET_GATE:
-            session.set_policy(item.rung)
-            assert session.policy is item.rung
-        else:
-            assert item.action is Action.RESUME_AS
-            with pytest.raises(UncontainedAutonomy):
-                session.set_policy(item.rung)
+        assert item.action is Action.SET_GATE
+        assert item.rung is not None and item.rung is not policy
 
 
 @pytest.mark.parametrize("containment", [None, "", " ", "\n\t", "{}", " {} ", "x"])
@@ -1847,8 +1870,8 @@ def test_a_narrowed_sessions_rows_are_measured_from_the_rung_it_is_on_now() -> N
 
     assert group[0] == _now(Policy.STRICT)
     assert [e.label for e in group[1:] if isinstance(e, Item)] == [
-        "permissive…",
-        "autonomous…",
+        "permissive  restart…",
+        "autonomous  restart…",
     ]
 
 
@@ -1898,14 +1921,15 @@ def test_a_closed_card_whose_file_names_no_rung_has_no_gate_rows_and_says_why(
 @pytest.mark.parametrize(
     ("policy", "contained", "live"), list(itertools.product(Policy, SAID, [True, False]))
 )
-def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_never_does(
+def test_every_restart_asks_first_but_the_narrowing_to_the_lowest_rung(
     policy: Policy, contained: bool | None, live: bool
 ) -> None:
     """
-    The line in the menu is a rung's name, so the question is where a move that
-    releases something says what it releases -- every widening of a running
-    session, to a rung that needs containment or not, and the move that ends its
-    run to get there.
+    Every move on a running session restarts it and ends what is in flight, so
+    it asks first and the question says what ends -- every move but the
+    narrowing to the lowest rung, which is the brake and goes at one click
+    (R4c). A row of an ended session opens the resume form, which is itself the
+    step before anything starts.
     """
     rec, reading = _card(policy, live)
     facts = Facts(contained=contained, wired=ALL_WIRED)
@@ -1916,10 +1940,7 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
 
     for item in items:
         assert item.rung is not None
-        widens = ladder.index(item.rung) > ladder.index(policy)
-        # Asked only of a running session: for one that has ended the row opens
-        # the resume form, which is itself the step before anything starts.
-        assert item.asks is (widens and live)
+        assert item.asks is (live and item.rung is not ladder[0])
         assert item.label.endswith("…") is (item.asks or item.action is Action.RESUME_AS)
 
         actions, state = _wired(), session_menu.MenuState()
@@ -1927,7 +1948,14 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
         if item.asks:
             assert _called(actions) == {}, "nothing moves at the first step"
             assert state.gating == session_menu.GateAsk(
-                ROOT, item.action, item.rung, item.question, item.sentence, live
+                ROOT,
+                item.action,
+                item.rung,
+                item.question,
+                item.sentence,
+                live,
+                now=reading,
+                contained=contained is True,
             )
             # One sentence, and it is part of the whole account.
             assert item.sentence and item.sentence in item.note
@@ -1936,10 +1964,9 @@ def test_a_row_that_widens_a_running_sessions_gate_asks_first_and_a_narrowing_ne
             assert state.gating is None
             if item.action is Action.RESUME_AS:
                 assert _called(actions) == {"resume_as": [(rec, item.rung)]}
-            elif item.rung is ladder[0]:
-                assert _called(actions) == {"revoke_policy": [(ROOT,)]}
             else:
-                assert _called(actions) == {"set_policy": [(ROOT, item.rung)]}
+                assert item.rung is ladder[0]
+                assert _called(actions) == {"revoke_policy": [(ROOT,)]}
 
 
 def test_a_gate_row_is_chosen_by_its_rung_and_not_by_being_first() -> None:
@@ -1959,17 +1986,18 @@ def test_a_gate_row_is_chosen_by_its_rung_and_not_by_being_first() -> None:
         walked.append(session_menu.step(offered, walked[-1], 1))
     assert walked[1:] == [Action.INTERRUPT, Action.FORK, strict.key, permissive.key]
 
-    actions = _wired()
+    actions, state = _wired(), session_menu.MenuState()
     session_menu.choose(
         Action.SET_GATE,
         rec,
         reading,
-        session_menu.MenuState(),
+        state,
         actions,
         rung=Policy.PERMISSIVE,
         facts=facts,
     )
-    assert _called(actions) == {"set_policy": [(ROOT, Policy.PERMISSIVE)]}
+    assert _called(actions) == {}, "a narrowing to a middle rung asks first"
+    assert state.gating is not None and state.gating.rung is Policy.PERMISSIVE
 
 
 def test_a_lever_the_build_did_not_supply_is_greyed_and_choosing_it_calls_nothing() -> None:
@@ -2238,21 +2266,25 @@ def test_a_live_widen_that_needs_no_containment_asks_first_too_with_what_it_rele
     monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
 ) -> None:
     """
-    The menu line is "permissive…" and says nothing of what the rung releases, so
-    the question is the one place the move is described before it is made.
+    The menu line is "permissive  restart…" and says nothing of what the restart
+    ends, so the question is the one place the move is described before it is
+    made, with what it ends counted off the frame: the fixture's root is
+    thinking, with a builder under it.
     """
     _told(monkeypatch, fleet)
     fleet.gate[ROOT] = Policy.STRICT
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["permissive…"])
+    fleet.click(fleet.items["permissive  restart…"])
 
     assert fleet.called() == {}, "nothing moves at the click"
-    row = _gate_row(Policy.STRICT, Policy.PERMISSIVE, live=True)
-    assert "shell reads run without asking" in row.sentence
-    assert row.sentence in fleet.said and "Widen to permissive" in fleet.said
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.STRICT, Policy.PERMISSIVE, live=True, ends=ends)
+    assert "it ends the turn in progress and 1 worker" in row.sentence
+    assert row.sentence in fleet.said and "Widen to permissive and restart" in fleet.said
     assert row.consequence not in fleet.said, "one sentence, not the whole account"
+    assert "shell reads run without asking" in row.consequence
 
-    fleet.click(fleet.items["move to permissive"])
+    fleet.click(fleet.items["restart as permissive"])
     assert fleet.called() == {"set_policy": [(ROOT, Policy.PERMISSIVE)]}
     assert fleet.state.cards.gating is None and not fleet.open
 
@@ -2262,38 +2294,42 @@ def test_a_widen_to_a_rung_that_needs_containment_asks_first_and_moves_on_the_an
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    assert "autonomous  restart…" not in fleet.items, "a contained process can be moved"
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
 
     assert fleet.called() == {}
     asked = fleet.state.cards.gating
     assert asked is not None and (asked.node, asked.action) == (ROOT, Action.SET_GATE)
-    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, contained=True)
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, contained=True, ends=ends)
+    assert "it stays sandboxed" in row.sentence
     assert row.sentence in fleet.said and row.consequence not in fleet.said
 
-    fleet.click(fleet.items["move to autonomous"])
+    fleet.click(fleet.items["restart as autonomous"])
     assert fleet.called() == {"set_policy": [(ROOT, Policy.AUTONOMOUS)]}
     assert fleet.state.cards.gating is None
     fleet.frame(2)
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
 
 
-def test_continuing_as_a_rung_the_process_cannot_take_asks_first_then_opens_the_form(
+def test_a_widen_to_a_rung_that_needs_containment_from_an_unsandboxed_process_is_a_restart_too(
     monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
 ) -> None:
+    """
+    The same row as for a sandboxed process, and the same lever: the restart
+    adds the sandbox, and the question says so. No resume form opens.
+    """
     _told(monkeypatch, fleet, contained=lambda node: False)
     fleet.click(fleet.cards[0], button=1)
-    assert "autonomous…" not in fleet.items, "the driver would refuse it"
     fleet.click(fleet.items["autonomous  restart…"])
 
     assert fleet.called() == {}
-    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True)
-    assert "ends the running session where it stands" in row.sentence
+    ends = gate_menu.Ends(turn=True, parked=0, workers=1)
+    row = _gate_row(Policy.PERMISSIVE, Policy.AUTONOMOUS, live=True, ends=ends)
+    assert "it adds the sandbox" in row.sentence
     assert row.sentence in fleet.said and row.consequence not in fleet.said
 
-    fleet.click(fleet.items["open the resume form"])
-    rec = fleet.store.snapshot().nodes[ROOT]
-    assert fleet.called() == {"resume_as": [(rec, Policy.AUTONOMOUS)]}
+    fleet.click(fleet.items["restart as autonomous"])
+    assert fleet.called() == {"set_policy": [(ROOT, Policy.AUTONOMOUS)]}
     assert fleet.state.cards.gating is None
 
 
@@ -2302,13 +2338,13 @@ def test_cancelling_the_gate_question_moves_nothing(
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
     fleet.click(fleet.items["cancel"])
 
     assert fleet.called() == {}
     assert fleet.state.cards.gating is None
     fleet.frame(2)
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
 
 
 def test_the_enter_that_chose_a_gate_row_is_not_the_enter_that_confirms_it(
@@ -2318,7 +2354,7 @@ def test_the_enter_that_chose_a_gate_row_is_not_the_enter_that_confirms_it(
     fleet.click(fleet.cards[0], button=1)
     for _ in range(4):
         fleet.key(imgui.Key.down_arrow)
-    assert [line for line in fleet.said if line.startswith("> ")] == ["> autonomous…"]
+    assert [line for line in fleet.said if line.startswith("> ")] == ["> autonomous  restart…"]
 
     fleet.io.add_key_event(imgui.Key.enter, True)
     fleet.frame(40)
@@ -2337,7 +2373,7 @@ def test_escape_cancels_the_gate_question_and_a_key_over_it_approves_nothing(
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
+    fleet.click(fleet.items["autonomous  restart…"])
 
     fleet.key(imgui.Key.a, "a")
     assert fleet.approved() == []
@@ -2351,17 +2387,74 @@ def test_a_session_that_ends_while_the_gate_question_is_up_takes_the_question_wi
 ) -> None:
     _told(monkeypatch, fleet, contained=lambda node: True)
     fleet.click(fleet.cards[0], button=1)
-    fleet.click(fleet.items["autonomous…"])
-    assert "move to autonomous" in fleet.items
+    fleet.click(fleet.items["autonomous  restart…"])
+    assert "restart as autonomous" in fleet.items
 
     fleet.store.apply(AgentFinished(ROOT, AgentState.DONE, 9.0), now=9.0)
     fleet.frame(3)
     assert fleet.state.cards.gating is None
-    assert "move to autonomous" not in fleet.items
+    assert "restart as autonomous" not in fleet.items
     assert fleet.called() == {}
 
     fleet.key(imgui.Key.a, "a")
     assert fleet.approved() == ["p1"], "and the keyboard is free again"
+
+
+def test_what_a_restart_ends_is_counted_over_the_root_and_every_sub_agent() -> None:
+    store = _store()
+    snap = store.snapshot()
+    assert session_menu.restart_ends(snap.nodes[ROOT], snap) == gate_menu.Ends(True, 0, 1)
+    assert session_menu.restart_ends(snap.nodes[ROOT], None) is None
+
+    store.apply(_parked("p1", ROOT, 6.0), now=6.0)
+    store.apply(_parked("p2", BUILDER, 6.5), now=6.5)
+    store.apply(_parked("p3", OTHER, 7.0), now=7.0)
+    snap = store.snapshot()
+    assert session_menu.restart_ends(snap.nodes[ROOT], snap) == gate_menu.Ends(
+        True, 2, 1
+    ), "another session's approval is not this one's"
+
+    store.apply(AgentFinished(BUILDER, AgentState.DONE, 8.0), now=8.0)
+    snap = store.snapshot()
+    ends = session_menu.restart_ends(snap.nodes[ROOT], snap)
+    assert ends is not None and ends.workers == 0, "a worker that has ended is not ended again"
+
+
+def test_the_gate_question_says_what_the_restart_ends_as_of_the_frame_it_is_drawn_on(
+    monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
+) -> None:
+    """
+    An approval that parks while the question is up is one the restart will
+    drop, and the sentence on screen counts it.
+    """
+    _told(monkeypatch, fleet, contained=lambda node: False)
+    fleet.click(fleet.cards[0], button=1)
+    fleet.click(fleet.items["autonomous  restart…"])
+    before = _gate_row(
+        _P, _A, live=True, ends=gate_menu.Ends(turn=True, parked=0, workers=1)
+    ).sentence
+    assert before in fleet.said
+
+    fleet.store.apply(_parked("p9", BUILDER, 9.0), now=9.0)
+    fleet.frame(2)
+    after = _gate_row(_P, _A, live=True, ends=gate_menu.Ends(turn=True, parked=1, workers=1))
+    assert "1 approval waiting" in after.sentence
+    assert after.sentence in fleet.said and before not in fleet.said
+    assert fleet.called() == {}
+
+
+def test_the_brake_on_the_card_menu_is_one_click_and_asks_nothing(
+    monkeypatch: pytest.MonkeyPatch, fleet: _Fleet
+) -> None:
+    """R4c: whatever the sandbox and whatever is in flight."""
+    for contained in (False, True):
+        _told(monkeypatch, fleet, contained=lambda node, c=contained: c)
+        fleet.gate[ROOT] = Policy.AUTONOMOUS
+        fleet.click(fleet.cards[0], button=1)
+        fleet.click(fleet.items["strict  restart"])
+
+        assert fleet.called() == {"revoke_policy": [(ROOT,)]}
+        assert fleet.state.cards.gating is None and not fleet.open
 
 
 def test_a_gate_question_stands_only_while_its_session_is_as_it_was_asked() -> None:
@@ -2540,18 +2633,26 @@ def test_a_card_whose_file_recorded_its_task_forks_as_any_other() -> None:
 def test_resume_as_on_an_ended_card_opens_the_form_with_no_question_in_front_of_it() -> None:
     """
     The form shows the rung and starts nothing until its own button: a question
-    before it would be a confirmation of a confirmation. A running session's
-    row to the same rung still asks.
+    before it would be a confirmation of a confirmation. A running session has
+    no resume row: its row to the same rung is a restart, and asks.
     """
-    for live, asks in ((False, False), (True, True)):
-        rec, reading = _card(Policy.STRICT, live)
-        facts = Facts(contained=False, wired=ALL_WIRED)
+    facts = Facts(contained=False, wired=ALL_WIRED)
+    rec, reading = _card(Policy.STRICT, False)
+    actions, state = _wired(), session_menu.MenuState()
+    session_menu.choose(
+        Action.RESUME_AS, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
+    )
+    assert state.gating is None
+    assert _called(actions) == {"resume_as": [(rec, Policy.AUTONOMOUS)]}
+
+    rec, reading = _card(Policy.STRICT, True)
+    for action in (Action.RESUME_AS, Action.SET_GATE):
         actions, state = _wired(), session_menu.MenuState()
         session_menu.choose(
-            Action.RESUME_AS, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
+            action, rec, reading, state, actions, rung=Policy.AUTONOMOUS, facts=facts
         )
-        assert (state.gating is not None) is asks
-        assert _called(actions) == ({} if asks else {"resume_as": [(rec, Policy.AUTONOMOUS)]})
+        assert _called(actions) == {}
+        assert (state.gating is not None) is (action is Action.SET_GATE)
 
 
 # -- what the review of the gate and resume wiring found -------------------------------
@@ -2603,13 +2704,13 @@ def test_a_failed_session_with_a_process_attached_is_given_a_running_sessions_ga
     assert group[0] == _now(_S)
     assert not [e for e in group if "it is not running" in e.note]
     assert [e.label for e in group if isinstance(e, Item)] == [
-        "permissive…",
+        "permissive  restart…",
         "autonomous  restart…",
     ]
 
     on_permissive = _gate_group(session_menu.entries(launched_under, _P, attached))
     narrow = on_permissive[0]
-    assert isinstance(narrow, Item) and narrow.label == "strict" and narrow.enabled
+    assert isinstance(narrow, Item) and narrow.label == "strict  restart" and narrow.enabled
     actions = _wired()
     session_menu.choose(
         Action.SET_GATE,
@@ -2727,37 +2828,34 @@ def _linked(store: Store, name: str = "brand", channel_id: str = "k1") -> Store:
     from pptmstr.intents import ChannelLinked
 
     pair = frozenset({ROOT[0], OTHER[0]})
-    store.apply(ChannelLinked(channel_id, name, pair, "", 5.0, pair), now=5.0)
+    store.apply(ChannelLinked(channel_id, name, pair, "", 5.0), now=5.0)
     assert store.snapshot().channels[channel_id].live
     return store
 
 
 @pytest.mark.parametrize(
-    ("other", "recording", "wired", "told", "refused"),
+    ("other", "wired", "told", "refused"),
     [
-        (AgentState.THINKING, frozenset({"s1", "s2"}), _LINKING, True, None),
-        (AgentState.AWAITING_INPUT, frozenset({"s1", "s2"}), _LINKING, True, None),
+        (AgentState.THINKING, _LINKING, True, None),
+        (AgentState.AWAITING_INPUT, _LINKING, True, None),
         # A failed lead can still answer, and is still linkable.
-        (AgentState.FAILED, frozenset({"s1", "s2"}), _LINKING, True, None),
-        (AgentState.DONE, frozenset({"s1", "s2"}), _LINKING, True, session_menu.NO_PEER),
-        (AgentState.THINKING, frozenset({"s1"}), _LINKING, True, session_menu.NO_PEER),
-        (AgentState.THINKING, frozenset({"s2"}), _LINKING, True, session_menu.LINK_NOT_RECORDED),
-        (AgentState.THINKING, None, _LINKING, True, session_menu.RECORDING_NOT_KNOWN),
-        (AgentState.THINKING, frozenset({"s1", "s2"}), _LINKING, False, None),
-        (AgentState.THINKING, frozenset({"s1", "s2"}), frozenset(), True, session_menu.NOT_WIRED),
+        (AgentState.FAILED, _LINKING, True, None),
+        (AgentState.DONE, _LINKING, True, session_menu.NO_PEER),
+        (AgentState.THINKING, _LINKING, False, None),
+        (AgentState.THINKING, frozenset(), True, session_menu.NOT_WIRED),
     ],
 )
 def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link(
     other: AgentState,
-    recording: frozenset[str] | None,
     wired: frozenset[Action],
     told: bool,
     refused: str | None,
 ) -> None:
     """
-    Enabled only where the form would have a lead to offer: this lead and
-    another running one are both recorded. ``told`` False is a menu given no
-    snapshot, which says so rather than guessing.
+    Enabled only where the form would have a lead to offer: another lead
+    running in this window. Nothing about either board is asked (R1).
+    ``told`` False is a menu given no snapshot, which says so rather than
+    guessing.
     """
     store = _store()
     if other.is_terminal:
@@ -2765,7 +2863,7 @@ def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link
     elif other is not AgentState.THINKING:
         store.apply(StateChanged(OTHER, other), now=3.0)
     snap = store.snapshot()
-    facts = Facts(snap=snap if told else None, wired=wired, recording=recording)
+    facts = Facts(snap=snap if told else None, wired=wired)
     item = session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK)
 
     assert item is not None and item.label == session_menu.LINK_LABEL
@@ -2781,7 +2879,7 @@ def test_link_leads_is_offered_on_a_live_root_and_greyed_with_why_it_cannot_link
 def test_a_finished_roots_card_and_a_sub_agents_offer_no_link(state: AgentState) -> None:
     store = _store(state)
     snap = store.snapshot()
-    facts = Facts(snap=snap, wired=_LINKING, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING)
     assert (
         session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK) is None
     )
@@ -2793,7 +2891,7 @@ def test_a_finished_roots_card_and_a_sub_agents_offer_no_link(state: AgentState)
 def test_choosing_link_leads_opens_the_form_and_links_nothing() -> None:
     snap = _store().snapshot()
     actions = dataclasses.replace(_actions(), link=MagicMock(), close_channel=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
     rec = snap.nodes[ROOT]
 
     session_menu.choose(Action.LINK, rec, None, session_menu.MenuState(), actions, facts=facts)
@@ -2804,9 +2902,11 @@ def test_choosing_link_leads_opens_the_form_and_links_nothing() -> None:
 
 
 def test_a_refused_link_leads_does_nothing_when_chosen() -> None:
-    snap = _store().snapshot()
+    store = _store()
+    store.apply(AgentFinished(OTHER, AgentState.DONE, 3.0), now=3.0)
+    snap = store.snapshot()
     actions = dataclasses.replace(_actions(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1"}))
+    facts = Facts(snap=snap)
     session_menu.choose(
         Action.LINK, snap.nodes[ROOT], None, session_menu.MenuState(), actions, facts=facts
     )
@@ -2820,7 +2920,7 @@ def test_each_live_link_a_lead_is_in_gets_a_close_and_a_closed_one_none() -> Non
     store.apply(ChannelClosed("k2", 6.0), now=6.0)
     _linked(store, "zeta", "k3")
     snap = store.snapshot()
-    facts = Facts(snap=snap, wired=_LINKING, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING)
 
     for node in (ROOT, OTHER):
         closes = [
@@ -2845,7 +2945,7 @@ def test_close_channel_is_offered_on_an_ended_member_and_closes_that_link_only()
     snap = store.snapshot()
     assert session_menu.kind_of(snap.nodes[ROOT]) is Kind.ENDED_ROOT
     actions = dataclasses.replace(_actions(), close_channel=MagicMock(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
 
     session_menu.choose(
         Action.CLOSE_CHANNEL,
@@ -2868,7 +2968,7 @@ def test_a_close_channel_choice_that_names_no_link_closes_none() -> None:
     store = _linked(_linked(_store()), "zeta", "k3")
     snap = store.snapshot()
     actions = dataclasses.replace(_actions(), close_channel=MagicMock(), link=MagicMock())
-    facts = Facts(snap=snap, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap)
     offered = session_menu.entries(snap.nodes[ROOT], None, facts)
 
     assert session_menu.find(offered, Action.CLOSE_CHANNEL) is None
@@ -2882,7 +2982,7 @@ def test_a_close_channel_choice_that_names_no_link_closes_none() -> None:
 
 def test_close_channel_unwired_is_greyed_and_chooses_nothing() -> None:
     snap = _linked(_store()).snapshot()
-    facts = Facts(snap=snap, wired=frozenset(), recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=frozenset())
     item = session_menu.find(
         session_menu.entries(snap.nodes[ROOT], None, facts), Action.CLOSE_CHANNEL, channel="k1"
     )
@@ -2900,19 +3000,34 @@ def test_close_channel_unwired_is_greyed_and_chooses_nothing() -> None:
     assert _called(actions) == {}
 
 
-def test_the_wiring_tells_the_menu_which_boards_are_recorded() -> None:
-    snap = _store().snapshot()
+def test_a_pair_linkable_at_the_start_stays_linkable_when_a_board_stops_recording() -> None:
+    """
+    The operator's case (planning/2026-11-20-a-link-owns-its-conversation.md,
+    "Why linking depended on board state"): recording can stop mid-run and is
+    never regained in that run, and a link no longer depends on it. Nothing a
+    menu, a form or the store is told says anything about a board, so the pair
+    is offered and linked as it was before the board stopped.
+    """
+    from pptmstr.intents import ChannelLinked
+
+    store = _store()
     wiring = session_menu.Wiring(
         state=session_menu.MenuState(),
         actions=dataclasses.replace(_actions(), link=MagicMock()),
         gate=lambda node: None,
-        snap=snap,
-        recording=frozenset({"s1", "s2"}),
+        snap=store.snapshot(),
     )
     facts = wiring.facts(ROOT)
-    assert facts.recording == frozenset({"s1", "s2"}) and Action.LINK in facts.wired
-    item = session_menu.find(session_menu.entries(snap.nodes[ROOT], None, facts), Action.LINK)
+    item = session_menu.find(
+        session_menu.entries(store.snapshot().nodes[ROOT], None, facts), Action.LINK
+    )
     assert item is not None and item.enabled
+    assert not hasattr(facts, "recording")
+
+    pair = frozenset({ROOT[0], OTHER[0]})
+    assert store.snapshot().link_refusal("k1", "brand", pair) is None
+    store.apply(ChannelLinked("k1", "brand", pair, "", 5.0), now=5.0)
+    assert store.snapshot().channels["k1"].live
 
 
 def test_a_failed_roots_card_offers_link_leads_as_the_store_would_link_it() -> None:
@@ -2924,15 +3039,14 @@ def test_a_failed_roots_card_offers_link_leads_as_the_store_would_link_it() -> N
     snap = _store(AgentState.FAILED).snapshot()
     rec = snap.nodes[ROOT]
     assert session_menu.kind_of(rec) is Kind.ENDED_ROOT
-    recording = frozenset({"s1", "s2"})
-    facts = Facts(snap=snap, wired=_LINKING, recording=recording)
+    facts = Facts(snap=snap, wired=_LINKING)
 
     item = session_menu.find(session_menu.entries(rec, None, facts), Action.LINK)
 
     assert item is not None and item.enabled
-    assert snap.link_refusal("k9", "brand", frozenset({"s1", "s2"}), recording) is None
+    assert snap.link_refusal("k9", "brand", frozenset({"s1", "s2"})) is None
     other = snap.nodes[OTHER]
-    assert rec in session_menu.link_peers(snap, other.node_id[0], recording)
+    assert rec in session_menu.link_peers(snap, other.node_id[0])
 
 
 def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_draws() -> None:
@@ -2948,7 +3062,7 @@ def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_
         recalled=Recalled(transcript=TranscriptPresence.GONE),
     )
     assert session_menu.kind_of(rec) is Kind.ENDED_ROOT
-    facts = Facts(snap=snap, wired=_LINKING | ALL_WIRED, recording=frozenset({"s1", "s2"}))
+    facts = Facts(snap=snap, wired=_LINKING | ALL_WIRED)
 
     offered = session_menu.entries(rec, None, facts)
 
@@ -2970,3 +3084,344 @@ def test_an_ended_root_whose_transcript_is_gone_still_closes_each_link_its_card_
         facts=facts,
     )
     assert actions.close_channel.call_args_list == [(("k3",),)]  # type: ignore[union-attr]
+
+
+# -- closing a link with mail left on it (close-1) -------------------------------------
+
+
+def _mail_on_brand(*, read: bool = False, question: bool = True) -> Store:
+    """``ROOT`` and ``OTHER`` linked as #brand; ``OTHER`` asked ``ROOT`` something."""
+    from pptmstr.channels.records import EVERY_CHANNEL
+    from pptmstr.intents import PeerInboxRead, PeerSent
+
+    store = _linked(_store())
+    store.apply(
+        PeerSent(OTHER, "rq", "c-0123456789ab", "brand", "s", "b", 6.0, needs_answer=question),
+        now=6.0,
+    )
+    if read:
+        store.apply(PeerInboxRead(ROOT, "rr", 7.0, EVERY_CHANNEL), now=7.0)
+    return store
+
+
+def test_what_a_close_would_leave_is_counted_for_each_lead() -> None:
+    unread = _mail_on_brand().snapshot()
+    assert session_menu.left_on_link(unread, "k1") == (session_menu.LeftFor("s1", 1, 0),)
+
+    owed = _mail_on_brand(read=True).snapshot()
+    assert session_menu.left_on_link(owed, "k1") == (session_menu.LeftFor("s1", 0, 1),)
+
+    acked = _mail_on_brand(read=True, question=False).snapshot()
+    assert session_menu.left_on_link(acked, "k1") == ()
+    assert session_menu.channel_close_text(acked, "k1") is None
+
+    text = session_menu.channel_close_text(owed, "k1")
+    assert text is not None and text.startswith("Closing #brand leaves mail on it")
+    assert f"for {session_menu.peer_label(owed, 's1')}: 1 question(s) it read" in text
+    assert "Both leads are told" in text
+
+
+def test_a_close_with_mail_on_the_link_asks_first_and_one_without_closes_at_once() -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+
+    snap = _mail_on_brand().snapshot()
+    facts = Facts(snap=snap, wired=_LINKING)
+    session_menu.choose(
+        Action.CLOSE_CHANNEL, snap.nodes[ROOT], None, state, actions, channel="k1", facts=facts
+    )
+    assert not actions.close_channel.called  # type: ignore[union-attr]
+    assert state.closing == "k1"
+
+    state = session_menu.MenuState()
+    quiet = _mail_on_brand(read=True, question=False).snapshot()
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        quiet.nodes[ROOT],
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=quiet, wired=_LINKING),
+    )
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+
+def test_a_menu_with_no_snapshot_offers_no_close_to_take_unseen() -> None:
+    """
+    Nothing closes unseen: a menu told no snapshot lists no link to close, so
+    the choice does nothing and holds nothing.
+    """
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+    rec = _mail_on_brand().snapshot().nodes[ROOT]
+
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        rec,
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=None, wired=_LINKING),
+    )
+
+    assert state.closing is None and not actions.close_channel.called  # type: ignore[union-attr]
+
+
+@pytest.fixture
+def imgui_io() -> Any:
+    made = imgui.create_context()
+    io = imgui.get_io()
+    io.display_size = imgui.ImVec2(1280.0, 900.0)
+    io.delta_time = 1.0 / 60.0
+    io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+    io.set_ini_filename("")
+    io.add_focus_event(True)
+    yield io
+    imgui.destroy_context(made)
+
+
+def _confirm_frame(state: session_menu.MenuState, snap: Any, actions: Any) -> None:
+    imgui.new_frame()
+    session_menu.draw_confirm(state, snap, actions)
+    imgui.end_frame()
+
+
+def test_the_confirmation_closes_only_on_its_answer_and_cancel_closes_nothing(
+    imgui_io: Any,
+) -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    snap = _mail_on_brand(read=True).snapshot()
+
+    state = session_menu.MenuState(closing="k1")
+    for _ in range(3):
+        _confirm_frame(state, snap, actions)
+    assert state.closing == "k1" and not actions.close_channel.called  # type: ignore[union-attr]
+    imgui_io.add_key_event(imgui.Key.enter, True)
+    _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.enter, False)
+    _confirm_frame(state, snap, actions)
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState(closing="k1")
+    for _ in range(2):
+        _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.escape, True)
+    _confirm_frame(state, snap, actions)
+    imgui_io.add_key_event(imgui.Key.escape, False)
+    _confirm_frame(state, snap, actions)
+    assert state.closing is None and not actions.close_channel.called  # type: ignore[union-attr]
+
+
+def test_a_held_close_whose_mail_is_gone_by_its_frame_closes_at_once(imgui_io: Any) -> None:
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState(closing="k1")
+    quiet = _mail_on_brand(read=True, question=False).snapshot()
+
+    _confirm_frame(state, quiet, actions)
+
+    assert actions.close_channel.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert state.closing is None
+
+
+# -- pausing a link -------------------------------------------------------------------
+
+_PAUSING = frozenset({Action.PAUSE_LINK, Action.LIFT_PAUSE, Action.CLOSE_CHANNEL})
+
+
+def _paused(store: Store) -> Store:
+    """``store``'s #brand paused by the operator: ``OTHER`` waits, and ``ROOT`` owns it."""
+    from pptmstr.intents import LinkPaused
+
+    store.apply(
+        LinkPaused("k1", OTHER[0], "the PR merges", ROOT[0], 2_000_000_000.0, "", 6.0), now=6.0
+    )
+    assert store.snapshot().pause_on("k1") is not None
+    return store
+
+
+def _pause_items(snap: Any, wired: frozenset[Action] = _PAUSING) -> list[Item]:
+    offered = session_menu.entries(snap.nodes[ROOT], None, Facts(snap=snap, wired=wired))
+    return [
+        e
+        for e in offered
+        if isinstance(e, Item) and e.action in (Action.PAUSE_LINK, Action.LIFT_PAUSE)
+    ]
+
+
+def test_a_link_with_no_pause_offers_pause_and_a_paused_one_renew_and_lift() -> None:
+    """R11: the operator may pause, renew and lift, on any live link of the card."""
+    unpaused = _linked(_store()).snapshot()
+    assert [(i.action, i.label, i.channel) for i in _pause_items(unpaused)] == [
+        (Action.PAUSE_LINK, "Pause #brand…", "k1")
+    ]
+
+    paused = _paused(_linked(_store())).snapshot()
+    assert [(i.action, i.label, i.channel) for i in _pause_items(paused)] == [
+        (Action.PAUSE_LINK, "Renew pause on #brand…", "k1"),
+        (Action.LIFT_PAUSE, "Lift pause on #brand", "k1"),
+    ]
+    assert all(i.enabled for i in _pause_items(paused))
+
+
+def test_pause_and_lift_unwired_are_greyed() -> None:
+    paused = _paused(_linked(_store())).snapshot()
+    items = _pause_items(paused, wired=frozenset())
+    assert items and all(i.refused == session_menu.NOT_WIRED for i in items)
+
+
+def test_choosing_pause_opens_the_form_for_that_link_and_lift_lifts_it() -> None:
+    actions = dataclasses.replace(_actions(), pause_link=MagicMock(), lift_pause=MagicMock())
+    snap = _paused(_linked(_store())).snapshot()
+    facts = Facts(snap=snap)
+    rec = snap.nodes[ROOT]
+
+    session_menu.choose(
+        Action.PAUSE_LINK, rec, None, session_menu.MenuState(), actions, channel="k1", facts=facts
+    )
+    assert actions.pause_link.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert not actions.lift_pause.called  # type: ignore[union-attr]
+
+    session_menu.choose(
+        Action.LIFT_PAUSE, rec, None, session_menu.MenuState(), actions, channel="k1", facts=facts
+    )
+    assert actions.lift_pause.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+
+
+def test_lift_is_not_offered_and_does_nothing_on_a_link_with_no_pause() -> None:
+    actions = dataclasses.replace(_actions(), pause_link=MagicMock(), lift_pause=MagicMock())
+    snap = _linked(_store()).snapshot()
+
+    session_menu.choose(
+        Action.LIFT_PAUSE,
+        snap.nodes[ROOT],
+        None,
+        session_menu.MenuState(),
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap),
+    )
+
+    assert not actions.lift_pause.called  # type: ignore[union-attr]
+
+
+def test_closing_a_paused_link_with_no_mail_asks_first_and_names_the_pause() -> None:
+    """R12: a close ends the pause with it, so the confirmation says so."""
+    actions = dataclasses.replace(_actions(), close_channel=MagicMock())
+    state = session_menu.MenuState()
+    snap = _paused(_linked(_store())).snapshot()
+    assert session_menu.left_on_link(snap, "k1") == ()
+
+    session_menu.choose(
+        Action.CLOSE_CHANNEL,
+        snap.nodes[ROOT],
+        None,
+        state,
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap, wired=_PAUSING),
+    )
+
+    assert state.closing == "k1" and not actions.close_channel.called  # type: ignore[union-attr]
+    text = session_menu.channel_close_text(snap, "k1")
+    assert text is not None and not text.startswith("Closing #brand leaves mail")
+    assert f"#brand is paused: {session_menu.peer_label(snap, OTHER[0])} waits" in text
+    assert "ends the pause" in text
+
+
+def test_a_lifted_pause_does_not_hold_a_close() -> None:
+    from pptmstr.intents import LinkPauseLifted
+
+    store = _paused(_linked(_store()))
+    store.apply(LinkPauseLifted("k1", 7.0), now=7.0)
+
+    assert session_menu.channel_close_text(store.snapshot(), "k1") is None
+
+
+def test_a_close_with_mail_and_a_pause_names_both() -> None:
+    snap = _paused(_mail_on_brand()).snapshot()
+    text = session_menu.channel_close_text(snap, "k1")
+    assert text is not None and text.startswith("Closing #brand leaves mail on it")
+    assert "is paused" in text
+
+
+def test_whose_move_on_a_paused_link_names_its_owner() -> None:
+    """R9: a pause in force with nothing owed is "paused", naming the owner."""
+    from pptmstr.channels.records import THE_OPERATOR, MoveOwner, WhoseMove
+    from pptmstr.intents import LinkPaused
+
+    snap = _paused(_linked(_store())).snapshot()
+    link = snap.channels["k1"]
+    move = snap.whose_move(link)
+    assert move.owner is MoveOwner.PAUSED and move.pause == snap.pause_on("k1")
+    assert (
+        session_menu.whose_move_text(snap, move, ROOT[0])
+        == "paused, this lead says when it resumes"
+    )
+    assert session_menu.whose_move_text(snap, move, OTHER[0]) == (
+        f"paused, {session_menu.peer_label(snap, ROOT[0])} says when it resumes"
+    )
+
+    store = _linked(_store())
+    store.apply(
+        LinkPaused("k1", OTHER[0], "the PR merges", THE_OPERATOR, 2_000_000_000.0, "", 6.0),
+        now=6.0,
+    )
+    by_operator = store.snapshot()
+    assert (
+        session_menu.whose_move_text(by_operator, by_operator.whose_move(link), "")
+        == "paused, you say when it resumes"
+    )
+
+    idle = _linked(_store()).snapshot()
+    assert idle.whose_move(idle.channels["k1"]) == WhoseMove(MoveOwner.IDLE)
+
+
+# -- editing a link's charter ---------------------------------------------------------
+
+
+def _charter_items(
+    snap: Any, wired: frozenset[Action] = frozenset({Action.EDIT_CHARTER})
+) -> list[Item]:
+    offered = session_menu.entries(snap.nodes[ROOT], None, Facts(snap=snap, wired=wired))
+    return [e for e in offered if isinstance(e, Item) and e.action is Action.EDIT_CHARTER]
+
+
+def test_each_live_link_of_a_root_offers_edit_charter_and_a_closed_one_does_not() -> None:
+    from pptmstr.intents import ChannelClosed
+
+    store = _linked(_linked(_store()), name="ops", channel_id="k2")
+    assert [(i.label, i.channel, i.enabled) for i in _charter_items(store.snapshot())] == [
+        ("Edit charter of #brand…", "k1", True),
+        ("Edit charter of #ops…", "k2", True),
+    ]
+    store.apply(ChannelClosed("k2", 7.0), now=7.0)
+    assert [i.channel for i in _charter_items(store.snapshot())] == ["k1"]
+
+
+def test_edit_charter_unwired_is_greyed() -> None:
+    items = _charter_items(_linked(_store()).snapshot(), wired=frozenset())
+    assert items and all(i.refused == session_menu.NOT_WIRED for i in items)
+
+
+def test_choosing_edit_charter_opens_the_form_for_that_link_and_changes_nothing() -> None:
+    actions = dataclasses.replace(_actions(), edit_charter=MagicMock())
+    store = _linked(_store())
+    snap = store.snapshot()
+
+    session_menu.choose(
+        Action.EDIT_CHARTER,
+        snap.nodes[ROOT],
+        None,
+        session_menu.MenuState(),
+        actions,
+        channel="k1",
+        facts=Facts(snap=snap),
+    )
+
+    assert actions.edit_charter.call_args_list == [(("k1",),)]  # type: ignore[union-attr]
+    assert store.snapshot().channels["k1"].charter == snap.channels["k1"].charter

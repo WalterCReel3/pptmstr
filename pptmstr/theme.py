@@ -293,6 +293,10 @@ OBLIGATION_GLYPH: dict[ObligationKind, str] = {
     ObligationKind.PEER_QUESTION: fa.ICON_FA_HOURGLASS_HALF,
     # Mail with no link to travel by.
     ObligationKind.PEER_HELD: fa.ICON_FA_ENVELOPE,
+    # A pause whose check-in date came round.
+    ObligationKind.CHECK_IN: fa.ICON_FA_CALENDAR_CHECK,
+    # A call whose wait at the gate ran out: the hourglass emptied.
+    ObligationKind.ABANDONED: fa.ICON_FA_HOURGLASS_END,
 }
 
 # Open/closed, keyed by whether the thing is open. FontAwesome rather than the
@@ -321,6 +325,11 @@ _OBLIGATION_ROLE: dict[ObligationKind, str] = {
     # or fails on a press.
     ObligationKind.PEER_QUESTION: "warn",
     ObligationKind.PEER_HELD: "warn",
+    # Nothing has failed, and nothing runs on a press.
+    ObligationKind.CHECK_IN: "warn",
+    # A call was lost unanswered, which is the session failing at something,
+    # though nothing runs on a press.
+    ObligationKind.ABANDONED: "state_failed",
 }
 
 STATE_LABEL: dict[AgentState, str] = {

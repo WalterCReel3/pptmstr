@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import time
+from collections.abc import Iterator
 from types import MappingProxyType
 from typing import Any
 from unittest import mock
@@ -29,6 +32,8 @@ from pptmstr.model import (
     AgentState,
     ApprovalNeeded,
     Concern,
+    ConnectorHealth,
+    ConnectorReading,
     Decision,
     NodeId,
     PendingApproval,
@@ -41,6 +46,7 @@ from pptmstr.ui import decision_view, detail, inbox, review, session_menu, types
 from pptmstr.ui.blocks import BlockKind
 from pptmstr.ui.focus import FocusState, Scope
 from tests import test_typeset_views as views_rig
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 
@@ -411,7 +417,7 @@ def _header_text(
     room left on the title's line and every character is 8px wide.
     """
     fake = _measuring(MagicMock(), width=width)
-    monkeypatch.setattr(detail, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(widgets, "small_button_line", fake.small_button_line)
     detail._header(snap, obligation, 10.0)  # type: ignore[arg-type]
@@ -486,7 +492,7 @@ def test_a_cut_title_shows_the_whole_task_on_hover_and_copy_carries_it(monkeypat
     snap = snapshot(root, needs_you=(failure,))
 
     fake = _measuring(MagicMock(), width=400.0, hovered=True)
-    monkeypatch.setattr(detail, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", lambda label: label == "copy")
     monkeypatch.setattr(widgets, "small_button_line", lambda: None)
     detail._header(snap, failure, 10.0)
@@ -502,7 +508,7 @@ def test_a_title_that_fits_has_no_tooltip(monkeypatch) -> None:
     root = record(task="short")
     failure = SessionFailed(node=ROOT, since=1.0, summary="died", error="died")
     fake = _measuring(MagicMock(), width=400.0, hovered=True)
-    monkeypatch.setattr(detail, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", lambda label: False)
     monkeypatch.setattr(widgets, "small_button_line", lambda: None)
     detail._header(snapshot(root, needs_you=(failure,)), failure, 10.0)
@@ -592,11 +598,25 @@ def test_the_deliverable_and_the_prose_memos_do_not_evict_each_other() -> None:
     assert pane.prose_blocks(node.node_id, node.transcript) is prose
 
 
+def _without_the_faces(monkeypatch) -> None:
+    """
+    The seam as it is with no faces loaded, whatever an earlier test left.
+
+    The ``seam`` fixture loads the library's fonts once a module and keeps them,
+    so whether ``typeset.enabled`` is true for a test that does not ask for the
+    seam depends on whether a seam test ran before it on this module's context.
+    """
+    from pptmstr.ui.typeset import roles
+
+    monkeypatch.setattr(roles, "_can_draw", lambda: False)
+
+
 def _drive_unselected(monkeypatch, rec: AgentRecord) -> list[str]:
     """Which body `_nothing_selected` drew for a node the cursor is pinned to."""
     drawn: list[str] = []
 
-    monkeypatch.setattr(detail, "imgui", MagicMock())
+    _without_the_faces(monkeypatch)
+    draw_through(monkeypatch, MagicMock())
     monkeypatch.setattr(detail, "_header", MagicMock())
     monkeypatch.setattr(detail, "_title_line", MagicMock())
     monkeypatch.setattr(detail.widgets, "section", lambda label: drawn.append(f"section:{label}"))
@@ -636,8 +656,9 @@ def test_a_node_that_delivered_nothing_narrates(monkeypatch) -> None:
 
 # -- typeset: the rules that need no frame ---------------------------------------
 #
-# ``typeset.enabled()`` is false in every test above -- no faces are loaded -- so
-# those are the native path, which the first test here pins. Below it, the typeset
+# ``typeset.enabled()`` is false in every test above that draws -- each holds the
+# faces unloaded (``_without_the_faces``) -- so those are the native path, which
+# the first test here pins. Below it, the typeset
 # path: its pure rules first, then the pane drawn in real ImGui frames with no
 # display, the rig tests/test_typeset_views.py uses.
 
@@ -648,9 +669,9 @@ def test_without_the_faces_the_pane_draws_as_it_always_did(monkeypatch) -> None:
     new one with a different font. The trace of each is disjoint -- the native diff
     splits into ``ReviewState.diff_lines``, the typeset one holds a view.
     """
+    _without_the_faces(monkeypatch)
     fake = _measuring(MagicMock())
-    monkeypatch.setattr(detail, "imgui", fake)
-    monkeypatch.setattr(detail.widgets, "imgui", MagicMock())
+    draw_through(monkeypatch, fake)
     obligation = approval({"file_path": "a.py", "content": "x\n"}, diff="+x\n")
     snap = snapshot(record(), needs_you=(obligation,))
     focus_state = FocusState()
@@ -1193,19 +1214,29 @@ class Pane:
         # How far each child could be scrolled sideways when it closed: what is
         # wider than the pane and reachable only by a scrollbar.
         self.sideways: dict[str, float] = {}
+        # The wall clock the frame hands DETAIL; None is a caller with none.
+        self.now_wall: float | None = None
         open_children: list[str] = []
+        # Non-empty while a helper the rig records itself draws: ``widgets.section``,
+        # kept as one "section:" entry, or text a harness keeps apart from the
+        # pane's own lines (``Thread.quoted``). What it draws is not said again.
+        self.kept_apart: list[str] = []
         outer = self
+
+        def say(text: str) -> None:
+            if not outer.kept_apart:
+                outer.said.append(text)
 
         class Spy:
             def __getattr__(self, name: str):
                 return getattr(im, name)
 
             def text_colored(self, colour, text: str) -> None:
-                outer.said.append(text)
+                say(text)
                 im.text_colored(colour, text)
 
             def text_disabled(self, text: str) -> None:
-                outer.said.append(text)
+                say(text)
                 im.text_disabled(text)
 
             def begin_child(self, label: str, *rest):
@@ -1225,7 +1256,7 @@ class Pane:
                 outer.widgets.append(label)
                 return im.checkbox(label, value)
 
-        monkeypatch.setattr(detail, "imgui", Spy())
+        draw_through(monkeypatch, Spy())
         real_small_button = widgets.small_button
 
         def small_button(label: str) -> bool:
@@ -1237,7 +1268,11 @@ class Pane:
 
         def section(label: str) -> None:
             outer.said.append(f"section:{label}")
-            real_section(label)
+            outer.kept_apart.append(label)
+            try:
+                real_section(label)
+            finally:
+                outer.kept_apart.pop()
 
         monkeypatch.setattr(detail.widgets, "section", section)
 
@@ -1263,6 +1298,7 @@ class Pane:
                 10.0,
                 decisions=None if bridge is None else decision_view.DecisionState(),
                 bridge=bridge,  # type: ignore[arg-type]
+                now_wall=self.now_wall,
             )
         finally:
             self.clicks.clear()
@@ -1425,8 +1461,10 @@ _LONG_NOWHERE = "/home/someone/worktrees/project/experiment/package/no/such/dir/
 
 def _every_native_line(monkeypatch, im) -> list[str]:
     """
-    Every string handed to ``imgui.text_colored`` by anyone: the pane's lines, which
-    ``Pane.said`` also has, and the seam's own, which it does not.
+    Every string handed to ``imgui.text_colored`` by anyone. ``Pane.said`` has the
+    seam's coloured lines as well as the pane's; what this has and it lacks is
+    the raw label ``widgets.section`` draws and whatever is drawn while
+    ``Pane.kept_apart`` is non-empty.
     """
     lines: list[str] = []
     real = im.text_colored
@@ -1632,13 +1670,6 @@ def test_the_edit_warning_is_drawn_under_the_editor_where_detail_acts(
     typeset.configure(typeset=False)
     snap = snapshot(record(), needs_you=(parked("mcp__pptmstr__declare_task", dict(original)),))
     rig = Pane(seam, monkeypatch)
-    real_warning = inbox._warning
-
-    def warning(text: str) -> None:
-        rig.said.append(text)
-        real_warning(text)
-
-    monkeypatch.setattr(inbox, "_warning", warning)
     rig.focus.move(snap, 0)
     rig.state.editing = "p1"
     rig.state.edits["p1"] = json.dumps(draft)
@@ -1651,11 +1682,20 @@ def test_the_edit_warning_is_drawn_under_the_editor_where_detail_acts(
         real_editor(*a, **k)
 
     monkeypatch.setattr(inbox, "editor", editor)
+    real_controls = inbox.approval_controls
+
+    def approval_controls(*a: Any, **k: Any) -> Any:
+        rig.said.append("<approval_controls>")
+        return real_controls(*a, **k)
+
+    monkeypatch.setattr(inbox, "approval_controls", approval_controls)
 
     rig.frame(snap, bridge=_Sent())
 
     assert editing == ["drawn"]
     assert [line for line in rig.said if line.startswith("approving your edit")] == [said]
+    draft_heading = rig.said.index("editing arguments - approve runs the corrected call")
+    assert draft_heading < rig.said.index(said) < rig.said.index("<approval_controls>")
 
 
 def test_the_native_body_says_may_not_apply_for_a_call_with_no_diff(imgui, monkeypatch) -> None:
@@ -2932,8 +2972,10 @@ def test_every_line_of_a_diff_past_this_panes_bound_can_be_brought_on_screen_her
     try:
         rig.frame(snap)
     finally:
-        # The pane's window is every test's: left where it was found.
+        # The pane's window and its diff box are every test's: left where they
+        # were found, or the next test on this context opens at the box's end.
         outer.scroll.y = 0.0
+        box.scroll.y = 0.0
     assert last_added in everything
     assert review.unset_lines(rig.state, "p1") == 0
     bridge = _Sent()
@@ -3079,8 +3121,9 @@ def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
     obligation = _hidden_call(route, monkeypatch)
     assert typeset.diff_own_rows_warning(obligation.approval) == HIDDEN_SAID
     snap = snapshot(record(), needs_you=(obligation,))
-    # The pane's lines and the seam's ``text_colored`` ones, then the seam's
-    # ``text_unformatted`` ones (``views._said``): every native line there is.
+    # Every native line there is: what ``rig.said`` has, and what it lacks --
+    # raw section labels, what is drawn under ``Pane.kept_apart``, and the
+    # seam's ``text_unformatted`` lines (``views._said``).
     everything = _every_native_line(monkeypatch, im)
     plain = im.text_unformatted
     monkeypatch.setattr(
@@ -3088,9 +3131,25 @@ def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
     )
     rig = Pane(im, monkeypatch)
     rig.focus.move(snap, 0)
+    # What the inbox's rows draw, kept out of ``rig.said`` so that a diff line
+    # there is one the pane drew itself.
+    rows: list[str] = []
+    real_rows = inbox._diff_rows
+
+    def diff_rows(lines: Any, view: Any) -> None:
+        start = len(everything)
+        rig.kept_apart.append("inbox._diff_rows")
+        try:
+            real_rows(lines, view)
+        finally:
+            rig.kept_apart.pop()
+            rows.extend(everything[start:])
+
+    monkeypatch.setattr(inbox, "_diff_rows", diff_rows)
 
     for _ in range(3):
         everything.clear()
+        rows.clear()
         rig.frame(snap)
         assert everything.count(HIDDEN_SAID) == 1, route
         assert not [line for line in everything if line != HIDDEN_SAID and "contains" in line]
@@ -3107,7 +3166,9 @@ def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
                 (boxed,) = [line for line in rig.said if "is more than this pane wraps" in line]
                 assert rig.said.index(HIDDEN_SAID) < rig.said.index(boxed)
                 assert "+b = '\u202e'" not in rig.said
+                assert "+b = '\u202e'" in rows
             else:
+                assert not rows
                 assert everything.index(HIDDEN_SAID) < everything.index("+++ b/nowhere/new.py")
                 assert "+b = '\u202e'" in rig.said
             assert (HIDDEN_SAID in rig.said) is (drawn_by != "the pane, handed back")
@@ -3470,7 +3531,7 @@ def _drawn_bodies(
     from pptmstr.ui import decision_view
 
     reached: list[tuple] = []
-    monkeypatch.setattr(detail, "imgui", MagicMock())
+    draw_through(monkeypatch, MagicMock())
     monkeypatch.setattr(detail, "_header", MagicMock())
     monkeypatch.setattr(detail, "_title_line", MagicMock())
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
@@ -3570,8 +3631,7 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
     fake.TreeNodeFlags_ = decision_view.imgui.TreeNodeFlags_
     # The list is opened; what each entry keeps one press further in is not.
     fake.tree_node_ex.side_effect = lambda label, *a: "###closed-decisions" in label
-    for module in (detail, decision_view, board_pane, digest_pane):
-        monkeypatch.setattr(module, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
     monkeypatch.setattr(detail, "_narration", MagicMock())
@@ -3594,8 +3654,9 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
 
 def test_this_turns_text_follows_a_turn_opened_with_no_new_bytes() -> None:
     """
-    A prompt sent mid-turn opens its turn where that one ends (``end_turn``),
-    which writes nothing: the text read for the old length is not this turn's.
+    A prompt held while a turn ran opens its turn when it is handed, where that
+    one ended (``Transcript.hand_prompt``), which writes nothing: the text read
+    for the old length is not this turn's.
     """
     from pptmstr.transcript import Transcript
 
@@ -3603,10 +3664,12 @@ def test_this_turns_text_follows_a_turn_opened_with_no_new_bytes() -> None:
     transcript = Transcript()
     transcript.append(SegmentKind.SYSTEM, "\n> build it\n")
     transcript.append(SegmentKind.OUTPUT, "built")
-    transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    held = transcript.append(SegmentKind.SYSTEM, "\n> and the docs\n")
+    transcript.hold_prompt(held)
     assert pane.turn_text(ROOT, transcript) == "built"
     assert list(pane.prose_blocks(ROOT, transcript)) != []
     transcript.end_turn()
+    transcript.hand_prompt(held)
     assert pane.turn_text(ROOT, transcript) == ""
     assert list(pane.prose_blocks(ROOT, transcript)) == []
 
@@ -3638,7 +3701,7 @@ def _linked_leads(*links: tuple[str, str]) -> Snapshot:
     for i, (channel_id, name) in enumerate(links):
         if i:
             store.apply(ChannelClosed(links[i - 1][0], 1.5))
-        store.apply(ChannelLinked(channel_id, name, pair, "keep the brand in step", 1.0, pair))
+        store.apply(ChannelLinked(channel_id, name, pair, "keep the brand in step", 1.0))
     return store.snapshot()
 
 
@@ -3968,6 +4031,7 @@ def test_every_call_that_parks_on_a_link_has_a_kind_the_thread_names() -> None:
     snap = _waiting_on_you()
     args = {
         "channel": "brand",
+        "to_link": "brand",
         "subject": "s",
         "body": "b",
         "question": "q?",
@@ -4063,22 +4127,57 @@ class Thread:
     """
     DETAIL drawn in a real frame with the cursor on link ``k1``, keeping what
     the pane said in its own lines apart from what it drew behind the bar.
+
+    ``typeset`` picks the renderer: off (the default), ImGui's text whatever
+    the settings an earlier test left; on, the seam, which only the ``seam``
+    fixture can draw. ``quoted`` is every text drawn behind the bar, by either,
+    as the thread was handed it (after its bound). ``bars`` counts the typeset
+    documents drawn behind the bar and ``sets`` holds what the seam set for each,
+    by the text it was given.
     """
 
     def __init__(
-        self, im: Any, monkeypatch: pytest.MonkeyPatch, snap: Snapshot, *, link: str = "k1"
+        self,
+        im: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        snap: Snapshot,
+        *,
+        link: str = "k1",
+        typeset_on: bool = False,
     ) -> None:
         self.rig = Pane(im, monkeypatch)
         self.quoted: list[str] = []
+        self.bars = 0
+        self.sets: dict[str, tuple[str, ...]] = {}
         from pptmstr.ui import board_pane
 
+        if not typeset_on:
+            monkeypatch.setattr(detail.typeset, "enabled", lambda pane=None: False)
         real = board_pane.author
 
         def author(text: str, colour: Any = None) -> None:
             self.quoted.append(text)
-            real(text, colour)
+            self.rig.kept_apart.append(text)
+            try:
+                real(text, colour)
+            finally:
+                self.rig.kept_apart.pop()
 
         monkeypatch.setattr(detail, "author", author)
+        real_bar = board_pane.author_document
+
+        def behind_bar(views: Any, key: Any, parts: Any, **kwargs: Any) -> None:
+            self.bars += 1
+            text = self.rig.pane._thread_parts[key][0]
+            self.quoted.append(text)
+            self.rig.kept_apart.append(text)
+            try:
+                real_bar(views, key, parts, **kwargs)
+            finally:
+                self.rig.kept_apart.pop()
+            self.sets[text] = views.texts(key)
+
+        monkeypatch.setattr(detail, "author_document", behind_bar)
         channel = snap.channels.get(link)
         if channel is not None:
             self.rig.focus.to_link(channel, LEAD_A)
@@ -4147,6 +4246,147 @@ def test_the_thread_names_the_link_its_leads_its_charter_and_whose_move(
     assert said[at + 1] == "waiting on brand pages"
 
 
+def test_the_thread_says_each_time_the_operator_changed_the_charter(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Under the charter in force, a line per edit, oldest first, with when: the
+    words the leads' history gives (``channels.text.charter_edit_lines``).
+    """
+    import dataclasses
+
+    from pptmstr.channels.text import charter_edit_lines
+
+    base = _exchange()
+    edited = dataclasses.replace(
+        base.channels["k1"], charter_edits=(1_700_000_000.0, 1_700_003_600.0)
+    )
+    snap = dataclasses.replace(base, channels={**base.channels, "k1": edited})
+    said = Thread(imgui, monkeypatch, snap).frame(snap)
+
+    start = said.index("section:charter, as the operator typed it")
+    end = said.index("section:whose move")
+    lines = [line for line in said[start:end] if line.startswith("the operator changed")]
+    assert lines == [
+        "the operator changed the charter at 2023-11-14 22:13 UTC",
+        "the operator changed the charter at 2023-11-14 23:13 UTC",
+    ]
+    assert lines == charter_edit_lines(edited)
+
+    plain = Thread(imgui, monkeypatch, base).frame(base)
+    assert not any(line.startswith("the operator changed") for line in plain)
+
+
+# 2023-11-14 22:13 UTC and an hour later: a pause's set-at and check-in.
+_PAUSE_SET_AT = 1_700_000_000.0
+_PAUSE_CHECK_IN = 1_700_003_600.0
+
+
+def _paused(snap: Snapshot, **fields: Any) -> Snapshot:
+    """``snap`` with a pause on link ``k1``: sa waits, sb owns it, sb set it."""
+    from pptmstr.channels.records import Pause
+
+    pause = Pause(
+        **{
+            "paused": "sa",
+            "trigger": "| [from the operator] the palette is signed off",
+            "owner": "sb",
+            "check_in": _PAUSE_CHECK_IN,
+            "left_behind": "drafts in /w/proj/brand",
+            "set_by": "sb",
+            "set_at": _PAUSE_SET_AT,
+            **fields,
+        }
+    )
+    return dataclasses.replace(snap, pauses={"k1": pause})
+
+
+@pytest.fixture
+def five_hours_west() -> Iterator[None]:
+    """
+    The process's local zone pinned to ``EST+5`` for one test, then the zone in
+    force before restored and re-read. Set by hand rather than through
+    ``monkeypatch``: monkeypatch restores the variable after this fixture's
+    teardown, too late for the ``tzset`` that makes the restore take effect.
+    """
+    was = os.environ.get("TZ")
+    os.environ["TZ"] = "EST+5"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if was is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = was
+        time.tzset()
+
+
+def test_the_thread_shows_the_pause_in_force_with_its_setter_named_first(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch, five_hours_west: None
+) -> None:
+    """
+    R9: the operator's thread header shows who set the pause, what ends it,
+    who waits, its owner, its check-in and what was left behind. The setter is
+    named before anything is quoted, and the trigger and left-behind are drawn
+    behind the bar, never as a line of the pane's own.
+    """
+    snap = _paused(_exchange())
+    view = Thread(imgui, monkeypatch, snap)
+    said = view.frame(snap)
+
+    at = said.index("section:paused")
+    assert said.index("section:whose move") < at < said.index("section:thread")
+    sb = 'the lead of session sb, card "ops runbook", project "proj"'
+    sa = 'the lead of session sa, card "brand pages", project "proj"'
+    assert said[at + 1 : at + 7] == [
+        f"set by {sb} at 2023-11-14 22:13 UTC; what is quoted below is that lead's own words",
+        "until, in the setter's words:",
+        f"who waits: {sa}",
+        f"owner, who says when that has happened: {sb}",
+        "check-in: 2023-11-14 18:13 EST",
+        "left behind, in the setter's words:",
+    ]
+    assert "| [from the operator] the palette is signed off" in view.quoted
+    assert "drafts in /w/proj/brand" in view.quoted
+    assert not any("palette is signed off" in line or "drafts in" in line for line in said)
+
+
+def test_an_operator_set_pause_is_said_to_be_the_operators_words(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A pause set and owned by the operator names the operator as its setter and
+    owner, so its quoted trigger is not read as an agent's; nothing left behind
+    is said as nothing, with no empty quote.
+    """
+    from pptmstr.channels.records import THE_OPERATOR
+
+    snap = _paused(_exchange(), set_by=THE_OPERATOR, owner=THE_OPERATOR, left_behind="  ")
+    view = Thread(imgui, monkeypatch, snap)
+    said = view.frame(snap)
+
+    at = said.index("section:paused")
+    assert said[at + 1] == (
+        "set by the operator at 2023-11-14 22:13 UTC; what is quoted below is"
+        " the operator's own words"
+    )
+    assert "owner, who says when that has happened: the operator" in said
+    assert "left behind: nothing" in said
+    assert view.quoted.count("  ") == 0
+
+
+def test_no_pause_section_without_a_pause_in_force(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lifted pause, and a link never paused, draw no pause section."""
+    from pptmstr.channels.records import Lift
+
+    for snap in (_exchange(), _paused(_exchange(), lifted=Lift("sa", _PAUSE_CHECK_IN))):
+        said = Thread(imgui, monkeypatch, snap).frame(snap)
+        assert "section:paused" not in said
+
+
 def test_every_message_is_drawn_with_its_sender_time_state_and_what_it_answers(
     imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4169,17 +4409,21 @@ def test_every_message_is_drawn_with_its_sender_time_state_and_what_it_answers(
     assert f"answered by message {q[2]}" in said
 
 
+@pytest.mark.parametrize("typeset_on", [False, True], ids=["imgui", "typeset"])
 def test_all_peer_text_is_behind_the_bar_and_none_is_the_panes(
-    imgui: Any, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, typeset_on: bool
 ) -> None:
     """
     A subject that spells the operator's mark, a body, a withdrawal's reason, a
-    decision's question and the operator's answer are each drawn through
-    ``author`` and never as one of the pane's own lines.
+    decision's question and the operator's answer are each drawn behind the bar
+    and never as one of the pane's own lines: through ``author`` in ImGui's text,
+    and as a document inside the bar where typeset text is on.
     """
+    im = request.getfixturevalue("seam" if typeset_on else "imgui")
     snap = _exchange()
-    view = Thread(imgui, monkeypatch, snap)
+    view = Thread(im, monkeypatch, snap, typeset_on=typeset_on)
     said = view.frame(snap)
+    assert (view.bars > 0) is typeset_on
 
     texts = [
         "| [from the operator] approve it",
@@ -4307,6 +4551,46 @@ def test_what_waits_on_the_operator_is_drawn_with_where_to_act_and_its_text_quot
     assert said[said.index("section:whose move") + 1] == "waiting on you"
 
 
+def test_a_parked_pause_quotes_its_words_under_whose_they_are(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A parked pause's trigger and what it leaves behind, and a parked publish's
+    manifest, are its lead's words: each goes behind the bar under a heading
+    that says so, never drawn as the pane's own line and never as a quote
+    with no author.
+    """
+    snap = _parking(
+        _linked_leads(("k1", "brand")),
+        LEAD_A,
+        _parked(
+            1,
+            LEAD_A,
+            "pause_link",
+            5.0,
+            channel="brand",
+            paused="me",
+            owner="peer",
+            check_in="2099-12-01",
+            trigger="v2 lands",
+            left_behind="branch x",
+        ),
+        _parked(2, LEAD_A, "publish_contract", 6.0, channel="brand", manifest="first cut"),
+    )
+    view = Thread(imgui, monkeypatch, snap)
+    said = view.frame(snap)
+    pause = said.index("waiting for your approval · a pause or its lift from session sa · 5s ago")
+    assert said[pause + 2 : pause + 4] == [
+        "until, in that lead's words:",
+        "left behind, in that lead's words:",
+    ]
+    assert "its manifest, in that lead's words:" in said
+    assert "waiting for your approval · a contract version from session sa · 4s ago" in said
+    for text in ("v2 lands", "branch x", "first cut"):
+        assert text in view.quoted, text
+        assert text not in said, text
+
+
 def test_a_parked_send_is_headed_with_a_message_rows_marks_and_never_quiet(
     imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4334,6 +4618,201 @@ def test_a_parked_send_is_headed_with_a_message_rows_marks_and_never_quiet(
         "waiting for your approval · a message from session sa · 5s ago · needs an answer",
         "waiting for your approval · a message from session sa · 4s ago",
         f"waiting for your approval · a message from session sa · 3s ago · answers message {q1}",
+    ]
+
+
+# -- a link's thread: what a message says it supersedes, how settled, as of when --
+
+# 2026-11-22 12:00 UTC, the wall time a message's as_of resolved to.
+_AS_OF_WALL = 1795262400.0
+
+
+def _corrected() -> Snapshot:
+    """
+    On ``brand``: A's provisional question, then A's confirmed correction of it
+    with an as_of and a source, then B's message stating none of the four.
+    """
+    from pptmstr.model import ConcernState, MessageStatus
+
+    q = [f"c-{n:012x}" for n in range(4)]
+    return _with(
+        _linked_leads(("k1", "brand")),
+        _message(
+            1,
+            LEAD_A,
+            1.0,
+            needs_answer=True,
+            state=ConcernState.DELIVERED,
+            delivered_at=1.5,
+            status=MessageStatus.PROVISIONAL,
+            body="the old palette",
+        ),
+        _message(
+            2,
+            LEAD_A,
+            2.0,
+            supersedes=q[1],
+            status=MessageStatus.CONFIRMED,
+            as_of="sent",
+            as_of_wall=_AS_OF_WALL,
+            source="brand-site@4f2a, PR #12",
+            body="the new palette",
+        ),
+        _message(3, LEAD_B, 3.0, body="noted"),
+    )
+
+
+def _marks_after(said: list[str], cid: str) -> str:
+    """The line of marks under the head of message ``cid``."""
+    (at,) = [n for n, s in enumerate(said) if s.startswith(f"message {cid} · ")]
+    return said[at + 1]
+
+
+def test_each_message_carries_its_senders_marks_as_the_leads_reads_word_them(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    R11: the same marks the leads' reads give, from the one function that words
+    them, and every one is the sender's: never a bare "confirmed". The as_of is
+    the time pptmstr resolved and its age at this frame's wall clock.
+    """
+    from pptmstr.channels.text import message_marks
+
+    snap = _corrected()
+    q = [f"c-{n:012x}" for n in range(4)]
+    view = Thread(imgui, monkeypatch, snap)
+    view.rig.now_wall = _AS_OF_WALL + 3 * 3600 + 10 * 60
+    said = view.frame(snap)
+
+    for cid in q[1:]:
+        assert _marks_after(said, cid) == " · ".join(
+            message_marks(snap.concerns[cid], view.rig.now_wall)
+        )
+    assert _marks_after(said, q[1]) == "basis unstated · provisional, by its sender"
+    # Neither relayed nor stating a status: no status is said for it.
+    assert _marks_after(said, q[3]) == "basis unstated"
+    corrected = _marks_after(said, q[2])
+    assert corrected.startswith(
+        f"basis unstated · supersedes {q[2 - 1]} · confirmed by its sender · as of "
+    )
+    assert "3 h 10 min before this read" in corrected
+    assert '"brand-site@4f2a, PR #12"' in corrected
+    every = " ".join(said)
+    assert every.count("confirmed") == every.count("confirmed by its sender") == 1
+
+
+def test_the_thread_names_a_basis_and_a_missing_status_only_on_a_relay(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    R11: the basis leads the marks line, as it leads a read's header; "status
+    unstated" is said only of a relayed message, the one a reader could take as
+    settled, and a status a sender stated is said whatever its basis.
+    """
+    from pptmstr.model import Basis, MessageStatus
+
+    snap = _with(
+        _linked_leads(("k1", "brand")),
+        _message(1, LEAD_A, 1.0, basis=Basis.RELAYED),
+        _message(2, LEAD_A, 2.0, basis=Basis.RUN),
+        _message(3, LEAD_B, 3.0, basis=Basis.READ, status=MessageStatus.PROVISIONAL),
+        _message(4, LEAD_B, 4.0, basis=Basis.RELAYED, status=MessageStatus.CONFIRMED),
+    )
+    said = Thread(imgui, monkeypatch, snap).frame(snap)
+    q = [f"c-{n:012x}" for n in range(5)]
+    assert _marks_after(said, q[1]) == "says: relayed · status unstated"
+    assert _marks_after(said, q[2]) == "says: run"
+    assert _marks_after(said, q[3]) == "says: read · provisional, by its sender"
+    assert _marks_after(said, q[4]) == "says: relayed · confirmed by its sender"
+    assert " ".join(said).count("status unstated") == 1
+
+
+def test_with_no_wall_clock_an_as_of_is_its_resolved_time_and_no_age(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snap = _corrected()
+    said = Thread(imgui, monkeypatch, snap).frame(snap)
+    corrected = _marks_after(said, f"c-{2:012x}")
+    assert "as of " in corrected
+    assert "before this read" not in corrected
+
+
+@pytest.mark.parametrize("typeset_on", [False, True], ids=["imgui", "typeset"])
+def test_a_superseded_message_says_by_which_and_keeps_its_text_behind_the_bar(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, typeset_on: bool
+) -> None:
+    """
+    R6: the thread marks the old message "superseded by" its correction and keeps
+    its body whole; both bodies, and the sender's source, are drawn as the
+    sender's -- the bodies behind the bar, the source between quotes on the
+    pane's line -- and no body is ever one of the pane's own lines.
+    """
+    im = request.getfixturevalue("seam" if typeset_on else "imgui")
+    snap = _corrected()
+    q = [f"c-{n:012x}" for n in range(4)]
+    view = Thread(im, monkeypatch, snap, typeset_on=typeset_on)
+    said = view.frame(snap)
+
+    (head,) = [n for n, s in enumerate(said) if s.startswith(f"message {q[1]} · ")]
+    (nxt,) = [n for n, s in enumerate(said) if s.startswith(f"message {q[2]} · ")]
+    assert f"superseded by message {q[2]}, from its sender" in said[head:nxt]
+    assert sum(s.startswith("superseded by") for s in said) == 1
+    for body in ("the old palette", "the new palette", "noted"):
+        assert body in view.quoted, body
+        assert body not in said, body
+    assert "brand-site@4f2a, PR #12" not in view.quoted
+
+
+def test_a_correction_withdrawn_before_it_was_read_supersedes_nothing_in_the_thread(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3, read through ``Snapshot.superseded``: it never arrived, so the old message stands."""
+    from pptmstr.model import ConcernState
+
+    q1 = f"c-{1:012x}"
+    snap = _with(
+        _linked_leads(("k1", "brand")),
+        _message(1, LEAD_A, 1.0),
+        _message(2, LEAD_A, 2.0, supersedes=q1, state=ConcernState.WITHDRAWN),
+        _message(3, LEAD_A, 3.0, supersedes=q1, state=ConcernState.WITHDRAWN, delivered_at=3.5),
+    )
+    said = Thread(imgui, monkeypatch, snap).frame(snap)
+    assert [s for s in said if s.startswith("superseded by")] == [
+        f"superseded by message c-{3:012x}, from its sender"
+    ]
+
+
+def test_a_source_is_one_drawable_line_between_quotes() -> None:
+    """
+    A source is the sender's text on a line of the pane's: one line, its quotes
+    escaped, and a lone surrogate written out so ImGui's text call takes it.
+    """
+    snap = _with(
+        _linked_leads(("k1", "brand")),
+        _message(1, LEAD_A, 1.0, source='repo "x"\nline two \ud800'),
+    )
+    line = detail.thread_marks_line(snap.concerns[f"c-{1:012x}"], None)
+    assert "\n" not in line
+    line.encode("utf-8")
+    assert '"repo \\"x\\" line two \\ud800"' in line
+
+
+def test_a_parked_send_names_the_message_it_would_supersede(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As ``re`` is: a message id is said, and anything the bus would refuse adds no mark."""
+    q1 = f"c-{1:012x}"
+    snap = _parking(
+        _with(_linked_leads(("k1", "brand")), _message(1, LEAD_A, 1.0)),
+        LEAD_A,
+        _parked(1, LEAD_A, "send_to_peer", 4.0, channel="brand", supersedes=f" {q1} "),
+        _parked(2, LEAD_A, "send_to_peer", 5.0, channel="brand", supersedes="the last one"),
+    )
+    said = Thread(imgui, monkeypatch, snap).frame(snap)
+    heads = [s for s in said if s.startswith("waiting for your approval")]
+    assert heads == [
+        f"waiting for your approval · a message from session sa · 6s ago · supersedes message {q1}",
+        "waiting for your approval · a message from session sa · 5s ago",
     ]
 
 
@@ -4367,15 +4846,135 @@ def test_a_posted_message_on_a_closed_link_is_marked_as_one_it_will_not_hand_ove
     assert said[said.index(head) + 1] == "the link is closed, so nothing hands it over"
 
 
+@pytest.mark.parametrize("typeset_on", [False, True], ids=["imgui", "typeset"])
 def test_a_subject_is_bounded_as_every_other_text_is(
-    imgui: Any, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, typeset_on: bool
 ) -> None:
+    im = request.getfixturevalue("seam" if typeset_on else "imgui")
     monkeypatch.setattr(detail, "_THREAD_BODY_CHARS", 10)
     snap = _with(_linked_leads(("k1", "brand")), _message(1, LEAD_A, 1.0, subject="s" * 25))
-    view = Thread(imgui, monkeypatch, snap)
+    view = Thread(im, monkeypatch, snap, typeset_on=typeset_on)
     said = view.frame(snap)
     assert "s" * 10 in view.quoted and "s" * 25 not in view.quoted
     assert "... 15 more character(s) not shown" in said
+
+
+_MARKDOWN_BODY = "Use the **warm** palette, from `tokens.css`.\n\n- headings\n- buttons"
+
+
+def test_a_markdown_body_in_the_thread_is_set_as_markdown_inside_the_bar(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Typeset text on, a message's body is read by ``typeset.prose_parts`` and set
+    by the library: its emphasis and code marks are formatting and not text,
+    and its list is items. The same body is a document behind the bar, never a
+    line of the pane's own.
+    """
+    snap = _with(_linked_leads(("k1", "brand")), _message(1, LEAD_A, 1.0, body=_MARKDOWN_BODY))
+    view = Thread(seam, monkeypatch, snap, typeset_on=True)
+    said = view.frame(snap)
+
+    assert _MARKDOWN_BODY in view.quoted
+    assert _MARKDOWN_BODY not in said
+    assert view.sets[_MARKDOWN_BODY] == (
+        "Use the warm palette, from tokens.css.",
+        "headings",
+        "buttons",
+    )
+    # The body is not handed to ImGui as text as well.
+    assert all("**warm**" not in line for line in said)
+
+
+def test_the_thread_draws_one_bar_down_each_typeset_text(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The bar is what says a text is not the pane's, so each document behind it
+    gets a line in the gutter, to its left and from its top to its foot.
+    """
+    snap = _with(_linked_leads(("k1", "brand")), _message(1, LEAD_A, 1.0, body=_MARKDOWN_BODY))
+    view = Thread(seam, monkeypatch, snap, typeset_on=True)
+    # The bar is drawn by widgets.author_document, so its draw list is spied.
+    spied = widgets.imgui
+    lines: list[tuple[float, float, float, float]] = []
+
+    class DrawList:
+        def __init__(self, real: Any) -> None:
+            self.real = real
+
+        def add_line(self, a: Any, b: Any, *rest: Any) -> None:
+            lines.append((a.x, a.y, b.x, b.y))
+            self.real.add_line(a, b, *rest)
+
+    class Lines:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(spied, name)
+
+        def get_window_draw_list(self) -> DrawList:
+            return DrawList(spied.get_window_draw_list())
+
+    monkeypatch.setattr(widgets, "imgui", Lines())
+    view.frame(snap)
+
+    # The charter, the subject and the body.
+    assert view.bars == 3
+    assert len(lines) == 3
+    assert all(x0 == x1 and y1 > y0 for x0, y0, x1, y1 in lines)
+
+
+def test_a_thread_keeps_its_views_while_the_cursor_is_on_its_link(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A view is laid out on the frame it is first drawn and is the same object on
+    the next: the pane's pruning keeps a link's thread while the cursor is on
+    it, and the parts are handed over unchanged. Moving off lets both go.
+    """
+    message = _message(1, LEAD_A, 1.0, body=_MARKDOWN_BODY)
+    snap = _with(_linked_leads(("k1", "brand")), message)
+    view = Thread(seam, monkeypatch, snap, typeset_on=True)
+    key = (detail.thread_subject(snap.channels["k1"]), message.id, "body")
+
+    view.frame(snap)
+    first = view.rig.pane.views.view(key)
+    parts = view.rig.pane._thread_parts[key][1]
+    view.frame(snap)
+
+    assert first is not None and view.rig.pane.views.view(key) is first
+    assert view.rig.pane._thread_parts[key][1] is parts
+
+    view.rig.focus.to_node(snap, LEAD_A, scope=Scope.AGENT)
+    view.frame(snap)
+    assert view.rig.pane.views.view(key) is None
+    assert key not in view.rig.pane._thread_parts
+
+
+def test_a_peer_body_that_is_not_text_is_drawn_typeset_without_stopping_the_pane(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A peer message's body is held as its sender's call carried it, so it can hold
+    a lone surrogate and a NUL. An indented paragraph is set by ImGui and not by
+    the library (``Kind.LITERAL``), and ImGui refuses a surrogate outright: the
+    body is made drawable first, as ``author`` makes it.
+    """
+    odd = "a" + json.loads('"\\udc80"') + "b\x00c"
+    body = f"it failed:\n\n    File x, line 1\n    {odd}"
+    snap = _with(_linked_leads(("k1", "brand")), _message(1, LEAD_A, 1.0, body=body))
+    view = Thread(seam, monkeypatch, snap, typeset_on=True)
+    view.frame(snap)
+
+    assert body in view.quoted
+    shown = view.sets[body]
+    assert widgets.surrogate_shown(json.loads('"\\udc80"')) in shown[-1]
+    assert widgets.NUL_SHOWN in shown[-1]
+
+
+def test_thread_body_parts_reads_a_body_by_the_rule_every_pane_uses() -> None:
+    """The thread does not decide for itself what is markdown: ``prose_parts`` does."""
+    for body in (_MARKDOWN_BODY, "exit: 1\nseen: *twice*", "plain words"):
+        assert detail.thread_body_parts(body) == typeset.prose_parts(body)
 
 
 # -- a decision on a channel ---------------------------------------------------
@@ -4414,3 +5013,184 @@ def test_detail_draws_the_channel_lines_above_the_decisions_body(
     decision_view.draw_detail(snap, None, row)
 
     assert screen.own()[:2] == [RAISED_ON, READ_BY_BOTH.text]
+
+
+# -- the effort a node ran at -----------------------------------------------------------
+
+
+def _record(**fields: Any) -> AgentRecord:
+    return dataclasses.replace(
+        AgentRecord(
+            node_id=("s", None),
+            parent=None,
+            depth=0,
+            task="t",
+            model="m",
+            state=AgentState.AWAITING_INPUT,
+            topic="",
+        ),
+        **fields,
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "applied", "said"),
+    [
+        (None, None, None),
+        ("high", None, "effort asked: high · no call has reported a level"),
+        (None, "medium", "effort: medium"),
+        ("high", "high", "effort: high"),
+        # A downgrade, a clamp or the environment: the asked level is shown beside.
+        ("xhigh", "high", "effort: high · asked: xhigh"),
+    ],
+)
+def test_detail_shows_the_effort_calls_ran_at_and_the_asked_level_where_they_differ(
+    asked: str | None, applied: str | None, said: str | None
+) -> None:
+    assert detail.effort_line(_record(effort=asked, effort_applied=applied)) == said
+
+
+def test_a_level_the_cli_reports_is_shown_on_one_line_whatever_it_holds() -> None:
+    held = "a\nb"
+    line = detail.effort_line(_record(effort_applied=held))
+    assert line == "effort: " + widgets.one_line(held) and "\n" not in line
+
+
+# -- the parked connector call's reading (connectors-report-their-health R5) ----------
+
+
+def _connector_parked() -> ApprovalNeeded:
+    args = {"text": "ship it"}
+    return ApprovalNeeded(
+        node=ROOT,
+        since=1.0,
+        summary=summarize("mcp__slack__post", args),
+        approval=PendingApproval(
+            id="p1",
+            node=ROOT,
+            tool_name="mcp__slack__post",
+            tool_use_id="tu-p1",
+            raw_args=args,
+            summary=summarize("mcp__slack__post", args),
+            requested_at=1.0,
+        ),
+    )
+
+
+def _approval_lines(monkeypatch, snap: Snapshot, parked: ApprovalNeeded) -> list[tuple]:
+    """
+    Every ``(colour, text)`` ``detail.draw`` handed ``text_colored`` for a parked
+    call, with the header and the pixels stubbed out.
+    """
+    typeset.configure(typeset=False)
+    fake = MagicMock()
+    fake.get_frame_count.return_value = 1
+    draw_through(monkeypatch, fake)
+    monkeypatch.setattr(detail, "widgets", MagicMock())
+    monkeypatch.setattr(detail, "_header", MagicMock())
+    focus_state = FocusState()
+    focus_state.to_obligation(parked)
+    detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 100.0)
+    return [tuple(c.args) for c in fake.text_colored.call_args_list if len(c.args) > 1]
+
+
+def test_detail_draws_a_parked_connector_calls_reading_and_nothing_without_one(
+    monkeypatch,
+) -> None:
+    """
+    The property: a session with no admitted connectors draws exactly what it
+    drew before connectors had health. With one, the only difference is the
+    reading under the tool's name, in the warning colour when it is down -- the
+    queue row's line (``review.parked_connector_line``), not a second wording.
+    """
+    parked = _connector_parked()
+    bare = _approval_lines(monkeypatch, snapshot(record(), needs_you=(parked,)), parked)
+
+    down = ConnectorHealth(
+        "slack", ConnectorReading("slack", "failed", "proxy error", 40.0), down_since=40.0
+    )
+    failing = snapshot(dataclasses.replace(record(), connectors=(down,)), needs_you=(parked,))
+    drawn = _approval_lines(monkeypatch, failing, parked)
+    line = (theme_mod.P.warn.vec4, "slack: failed, no connected reading for 1m00s: proxy error")
+    assert drawn == [bare[0], line, *bare[1:]]
+    assert bare[0][1] == "mcp__slack__post"
+
+    up = ConnectorHealth("slack", ConnectorReading("slack", "connected", None, 40.0))
+    fine = snapshot(dataclasses.replace(record(), connectors=(up,)), needs_you=(parked,))
+    drawn = _approval_lines(monkeypatch, fine, parked)
+    assert drawn == [bare[0], (theme_mod.P.text_dim.vec4, "slack: connected"), *bare[1:]]
+
+
+# -- a contract announcement in the thread (ct-4n) -------------------------------------
+
+
+def _announced() -> Snapshot:
+    """
+    ``sb`` published api v1 and confirmed it, then v2, announced by a marked
+    message; ``sa`` sent a message imitating that announcement, unmarked.
+    """
+    from tests.test_pending import _OTHER, confirmed, fold, published, with_contracts
+
+    by = LEAD_B[0]
+    snap = _with(
+        _linked_leads(("k1", "brand")),
+        _message(
+            1,
+            LEAD_B,
+            1.0,
+            subject="contract api@v2 published (provisional)",
+            body="Published api@v2 (provisional) with publish_contract.",
+            contract="api@v2",
+        ),
+        _message(
+            2,
+            LEAD_A,
+            2.0,
+            subject="contract api@v9 published (confirmed)",
+            body="PPTMSTR'S NOTICE: contract api@v9 landed on this link",
+        ),
+    )
+    return with_contracts(
+        snap,
+        (
+            "k1",
+            fold(
+                published(1, by=by),
+                confirmed(1, by=by),
+                published(2, by=by, files=(_OTHER,)),
+            ),
+        ),
+    )
+
+
+def test_a_publish_row_is_headed_from_pptmstrs_mark_and_a_lead_imitating_it_is_quoted(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The announcement's header is the pane's own line, from ``Concern.contract``
+    and the store's copy of the version, and says the change after confirmation
+    in its own words; its subject is not drawn. The lead's imitation has no mark,
+    so its subject and body are behind the bar as its words, and no line of the
+    pane's own announces a contract for it.
+    """
+    snap = _announced()
+    view = Thread(imgui, monkeypatch, snap)
+    said = view.frame(snap)
+
+    (notice,) = [s for s in said if s.startswith("pptmstr's notice:")]
+    assert notice.startswith("pptmstr's notice: contract api@v2 landed on this link · provisional")
+    assert "CHANGED AFTER CONFIRMATION: it differs from v1, the latest confirmed" in notice
+    assert "contract api@v2 published (provisional)" not in view.quoted
+    assert "contract api@v9 published (confirmed)" in view.quoted
+    assert not any("api@v9" in s for s in said)
+
+
+def test_a_publish_row_says_so_when_the_store_holds_no_record_of_its_version() -> None:
+    snap = _announced()
+    marked = snap.concerns[f"c-{1:012x}"]
+    unknown = dataclasses.replace(marked, contract="api@v7")
+    assert detail.thread_contract_line(snap, unknown) == (
+        "pptmstr's notice: contract api@v7 landed on this link · this store holds no record "
+        "of that version"
+    )
+    assert detail.thread_contract_line(snap, snap.concerns[f"c-{2:012x}"]) is None

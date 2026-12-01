@@ -8,13 +8,16 @@ hostile source could cost much more. ``layout`` refuses to run anywhere else. Th
 parses the sanitised SVG into a bounded display list (``displaylist.from_mermaid``) and
 hands back that, which the pane draws natively (``figure_host.FigureWidget``).
 
-**merman is an optional extra** (``pip install 'pptmstr[mermaid]'``). Its Linux wheel is
-``manylinux_2_35`` and pptmstr's floor is glibc 2.28, so a required dependency would
-fail the whole install on a supported machine. The frame thread asks only whether the
+**merman is an optional extra** (``pip install 'pptmstr[mermaid]'``), which
+bootstrap.sh tries by default and lets fail. Its Linux wheel is ``manylinux_2_35``
+and pptmstr's floor is glibc 2.28, so a required dependency would fail the whole
+install on a supported machine. The frame thread asks only whether the
 distribution is installed (``version``, a metadata read with no import), and the
-child imports it lazily on its first diagram. Where it is missing or does not import
-the fence stays code under ``missing_reason``. A launch asks a fresh interpreter to
-import it (``import_probe``) before it promises Mermaid in the session prompt.
+child imports it lazily on its first diagram. Where it is missing the fence stays
+code under ``missing_reason``, the one reason that names the extra; where it is
+installed and does not import, under ``import_failed_reason``. A launch asks a fresh
+interpreter to import it (``import_probe``) before it promises Mermaid in the
+session prompt.
 
 **The post-pass is fidelity, not safety** (``visible_labels``), so it lives here and
 not in the sanitiser. merman wraps each class, state and ER label in a nested
@@ -59,8 +62,10 @@ import json
 import multiprocessing
 import platform
 import re
+import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from importlib import metadata
 from typing import Any
@@ -69,10 +74,24 @@ from .sanitise import Outcome, Refused, sanitise
 
 DISTRIBUTION = "merman"
 
-EXTRA_REASON = "mermaid rendering needs the optional 'mermaid' extra (merman)"
+REQUIREMENT = "merman==0.9.1"
 """
-Why a mermaid fence is code where merman is not installed or cannot be imported,
-on a machine merman has a wheel for (``missing_reason``).
+The ``mermaid`` extra's one requirement, as pyproject.toml and bootstrap.sh name it.
+"""
+
+INSTALL_COMMAND = f"{shlex.quote(sys.executable)} -m pip install '{REQUIREMENT}'"
+"""
+What installs merman into the interpreter this process runs: the one whose metadata
+``version`` reads. In a checkout, ``./bootstrap.sh`` run again does the same.
+"""
+
+EXTRA_REASON = (
+    "mermaid rendering needs the optional 'mermaid' extra (merman), which is not "
+    f"installed: {INSTALL_COMMAND}"
+)
+"""
+Why a mermaid fence is code where merman is not installed, on a machine merman has
+a wheel for (``missing_reason``). Only this reason names the extra.
 """
 
 WHEEL_GLIBC = (2, 35)
@@ -115,12 +134,24 @@ _LINE_BREAK = re.compile("\r\n|[\n\r\x85  ]")
 IMPORT_PROBE_TIMEOUT_S = 20.0
 """
 How long ``import_probe`` waits for a fresh interpreter to import merman. It took
-46-82 ms (measured 2026-10-21); a probe that does not answer in time counts as
-merman not importing.
+46-82 ms (measured 2026-10-21) and 0.47 s at a load average of 43 (2026-11-29); a
+probe that does not answer in time counts as merman not importing, for
+``PROBE_RETRY_S``.
+"""
+
+PROBE_RETRY_S = 60.0
+"""
+How long an import that failed or timed out is believed before ``import_probe``
+asks again. A busy machine can time a probe out and a broken install can be
+repaired, so neither answer is kept for the process; the interval keeps a run of
+launches from each paying for a fresh interpreter.
 """
 
 _VERSION: list[str | None] = []
+# The answer kept for the process: True, or False where merman is not installed.
 _IMPORTS: list[bool] = []
+# The last import that failed or timed out: why, and when (time.monotonic).
+_FAILURE: list[tuple[str, float]] = []
 _ENGINE: list[Any] = []
 
 
@@ -141,23 +172,46 @@ def version() -> str | None:
 
 def import_probe() -> bool:
     """
-    Whether merman imports here, asked once per process: ``False`` without asking
-    where it is not installed (``version``), else whether a fresh interpreter of this
-    one, on this process's ``sys.path``, imports it. That is what the render child
-    does with it, and an installed merman can fail to: a wheel for another glibc, a
-    broken install. The answer is kept for the process.
+    Whether merman imports here: ``False`` without asking where it is not installed
+    (``version``), else whether a fresh interpreter of this one, on this process's
+    ``sys.path``, imports it. That is what the render child does with it, and an
+    installed merman can fail to: a wheel for another glibc, a broken install.
+
+    ``True`` and not-installed are kept for the process. An import that failed or
+    timed out is kept for ``PROBE_RETRY_S`` and then asked again, and why is
+    ``import_failure``.
 
     **Blocks for a process start: never on the frame thread.** A launch asks it
     (``fences.available``, from the session's own thread). Not an import in this
     process, which would hold the GIL for its 24-65 ms (measured 2026-10-21) and
     keep merman in the GUI process, where it never runs.
     """
-    if not _IMPORTS:
-        _IMPORTS.append(version() is not None and _imports_fresh())
-    return _IMPORTS[0]
+    if _IMPORTS:
+        return _IMPORTS[0]
+    if version() is None:
+        _IMPORTS.append(False)
+        return False
+    now = time.monotonic()
+    if _FAILURE and now - _FAILURE[0][1] < PROBE_RETRY_S:
+        return False
+    failure = _import_failure()
+    if failure is None:
+        _FAILURE.clear()
+        _IMPORTS.append(True)
+        return True
+    _FAILURE[:] = [(failure, now)]
+    return False
 
 
-def _imports_fresh() -> bool:
+def import_failure() -> str | None:
+    """
+    Why the last ``import_probe`` found an installed merman not importing, or
+    ``None`` where it has not.
+    """
+    return _FAILURE[0][0] if _FAILURE else None
+
+
+def _import_failure() -> str | None:
     code = "import json, sys; sys.path[:] = json.loads(sys.argv[1]); import merman"
     try:
         done = subprocess.run(
@@ -166,9 +220,24 @@ def _imports_fresh() -> bool:
             timeout=IMPORT_PROBE_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+    except subprocess.TimeoutExpired:
+        return f"merman import timed out after {IMPORT_PROBE_TIMEOUT_S:g} s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"merman import failed: {type(exc).__name__}: {exc}"
+    if done.returncode == 0:
+        return None
+    return f"merman import failed: {_last_line(done.stderr)}"
+
+
+def _last_line(stderr: bytes) -> str:
+    """
+    The line of a traceback that says what was raised: its last that is not blank.
+    """
+    lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines()]
+    said = next((line for line in reversed(lines) if line), "no error was printed")
+    if len(said) > MAX_REASON_CHARS:
+        said = said[: MAX_REASON_CHARS - 1].rstrip() + "…"
+    return said
 
 
 def missing_reason(
@@ -177,12 +246,35 @@ def missing_reason(
     machine: str | None = None,
 ) -> str:
     """
-    Why a mermaid fence is code where merman cannot be imported: that this platform
+    Why a mermaid fence is code where merman is not installed: that this platform
     has no merman wheel where that is so (Linux below glibc 2.35, or not x86-64),
     else ``EXTRA_REASON``. Reads the platform only, never imports merman.
     """
+    return _no_wheel_reason(system, libc, machine) or EXTRA_REASON
+
+
+def import_failed_reason(
+    exc: BaseException,
+    system: str = sys.platform,
+    libc: tuple[str, str] | None = None,
+    machine: str | None = None,
+) -> str:
+    """
+    Why a mermaid fence is code where merman is installed and importing it raised
+    ``exc``: that this platform has no merman wheel where that is so, which is then
+    the cause, else what the import said. Names no extra: installing it again is
+    not what fixes an install that is there.
+    """
+    said = " ".join(str(exc).split()) or "no message"
+    return _no_wheel_reason(system, libc, machine) or (
+        f"mermaid rendering failed: merman is installed and did not import "
+        f"({type(exc).__name__}: {said})"
+    )
+
+
+def _no_wheel_reason(system: str, libc: tuple[str, str] | None, machine: str | None) -> str | None:
     if not system.startswith("linux"):
-        return EXTRA_REASON
+        return None
     lib, version = platform.libc_ver() if libc is None else libc
     arch = platform.machine() if machine is None else machine
     if arch not in ("x86_64", "amd64", "AMD64"):
@@ -193,14 +285,14 @@ def missing_reason(
         try:
             found = tuple(int(part) for part in version.split(".")[:2])
         except ValueError:
-            return EXTRA_REASON
+            return None
         if found < WHEEL_GLIBC:
             need = ".".join(map(str, WHEEL_GLIBC))
             return (
                 "mermaid rendering is unavailable on this platform: merman needs "
                 f"glibc {need} or later, and this is {version}"
             )
-    return EXTRA_REASON
+    return None
 
 
 def in_render_child() -> bool:
@@ -224,8 +316,8 @@ def layout(source: str) -> Outcome:
         raise RuntimeError("merman runs only in the render child, not in the GUI process")
     try:
         engine = _engine()
-    except ImportError:
-        return Refused(missing_reason())
+    except ImportError as exc:
+        return Refused(import_failed_reason(exc))
     except Exception as exc:
         _ENGINE.clear()
         return Refused(error_line(exc))
@@ -384,9 +476,15 @@ def error_line(exc: BaseException) -> str:
 
 __all__: Sequence[str] = (
     "EXTRA_REASON",
+    "INSTALL_COMMAND",
     "PIPELINE_OPTIONS",
+    "PROBE_RETRY_S",
+    "REQUIREMENT",
     "WHEEL_GLIBC",
     "error_line",
+    "import_failed_reason",
+    "import_failure",
+    "import_probe",
     "layout",
     "missing_reason",
     "version",

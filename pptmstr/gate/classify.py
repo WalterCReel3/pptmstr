@@ -13,23 +13,244 @@ there.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, assert_never
 
+from ..model import written_path
 from ..plugins import SKILLS as _SHIPPED_SKILLS
 from ..shellscan import is_read_only
 from .policy import Disposition, Policy
-from .reach import records_read, records_written
+from .reach import (
+    channels_read,
+    channels_written,
+    grants_written,
+    records_read,
+    records_written,
+    settings_written,
+)
 from .tools import (
     AUTO,
     AUTONOMOUS_AUTO,
     BUS_AUTO,
     FILE_READS,
     REVIEW,
+    SESSION_REQUEST_TOOL,
     TREE_READS,
     _dry_run,
     _reviewed_by_arguments,
 )
+
+
+def _cli_exempt(rest: Sequence[str]) -> bool:
+    """
+    Whether the path below one ``.claude`` component, as ``rest``, is one of the
+    exceptions the CLI documents to its protected ``.claude`` directory
+    (https://code.claude.com/docs/en/permission-modes, "Protected paths"): a file
+    in one of its own git worktrees under ``worktrees/``, Markdown in a sub-agent
+    memory directory (``agent-memory*/``) or in auto memory
+    (``projects/<slug>/memory/``), a plan under ``plans/``, and a background
+    session's scratch under ``jobs/<id>/tmp/``.
+
+    The last three are documented for ``~/.claude`` and are exempted under any
+    ``.claude``. That errs toward leaving a write to the CLI, which is the
+    behaviour without this arm, never toward refusing one the CLI would run.
+    """
+    if not rest:
+        return False
+    head, markdown = rest[0], rest[-1].lower().endswith(".md")
+    if head == "worktrees":
+        return len(rest) >= 3
+    if head.startswith("agent-memory"):
+        return len(rest) >= 2 and markdown
+    if head == "projects":
+        return len(rest) >= 4 and rest[2] == "memory" and markdown
+    if head == "plans":
+        return len(rest) >= 2
+    if head == "jobs":
+        return len(rest) >= 4 and rest[2] == "tmp"
+    return False
+
+
+# The CLI's protected paths other than ``.claude``, as Claude Code 2.1.300 (the
+# CLI the SDK bundles) lists them: the "Protected paths" section of
+# https://code.claude.com/docs/en/permission-modes, and the lists in the bundled
+# CLI's own source, which match it entry for entry. A directory is protected as
+# any component of the target, a file as its last component, and ``.config/git``
+# as two adjacent components; each is compared after ``_folded``.
+_PROTECTED_DIRS = frozenset(
+    {".git", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn"}
+)
+_PROTECTED_RUNS = ((".config", "git"),)
+_PROTECTED_FILES = frozenset(
+    {
+        ".gitconfig",
+        ".gitmodules",
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".profile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+        ".bash_login",
+        ".bash_aliases",
+        ".bash_logout",
+        ".envrc",
+        ".ripgreprc",
+        ".mcp.json",
+        ".claude.json",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnp.cjs",
+        ".pnp.loader.mjs",
+        ".pnpmfile.cjs",
+        "bunfig.toml",
+        ".bunfig.toml",
+        ".bazelrc",
+        ".bazelversion",
+        ".bazeliskrc",
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        ".lefthook.yml",
+        "lefthook.yaml",
+        ".lefthook.yaml",
+        "gradle-wrapper.properties",
+        "maven-wrapper.properties",
+        ".devcontainer.json",
+        "pyrightconfig.json",
+    }
+)
+
+# What the CLI strips from a component before comparing it (2.1.300's own
+# folding): bidirectional and zero-width marks, an NTFS stream suffix after a
+# colon, and trailing dots and spaces. JavaScript's ``.`` stops at these four
+# line terminators and its ``$`` is the end of the string, hence the spelling.
+_INVISIBLE = re.compile("[‌-‏‪-‮⁪-⁯﻿]")
+_STREAM = re.compile(":[^\n\r  ]*\\Z")
+_TRAILING = re.compile("[. ]+\\Z")
+
+
+def _folded(part: str) -> str:
+    """
+    One path component as the CLI compares it: lower-cased, with dotless ``ı``
+    and long ``ſ`` read as ``i`` and ``s``, and ``_INVISIBLE``, ``_STREAM`` and
+    ``_TRAILING`` taken out. So ``.GIT``, ``.bashrc.`` and ``.mcp.json:x`` are
+    protected as the CLI protects them, and a component that folds to nothing
+    is kept as it was lower-cased.
+    """
+    lowered = part.lower().replace("ı", "i").replace("ſ", "s")
+    stripped = _TRAILING.sub("", _STREAM.sub("", _INVISIBLE.sub("", lowered)))
+    return stripped or lowered
+
+
+def _protection(parts: Sequence[str]) -> str | None:
+    """
+    What protects a path, as its components below the directory it is measured
+    from, in the words a refusal names it by; None when nothing the CLI lists
+    does.
+
+    In the CLI's order: a protected directory anywhere, then ``.config/git``,
+    then the last component's name. A ``.claude`` component counts unless
+    ``_cli_exempt`` exempts what follows it, and every one is asked, so a
+    ``.claude`` inside an exempt worktree is still protected, and so is a
+    ``.git`` or a ``.mcp.json`` there.
+    """
+    folded = [_folded(part) for part in parts]
+    for i, part in enumerate(folded):
+        if part in _PROTECTED_DIRS:
+            return f"under a {part} directory"
+        if part == ".claude" and not _cli_exempt(folded[i + 1 :]):
+            return "under a .claude directory"
+    for run in _PROTECTED_RUNS:
+        width = len(run)
+        if any(tuple(folded[i : i + width]) == run for i in range(len(folded) - width + 1)):
+            return f"under {'/'.join(run)}"
+    if folded and folded[-1] in _PROTECTED_FILES:
+        return f"a {folded[-1]} file"
+    return None
+
+
+def _below(place: Path, base: Path) -> tuple[str, ...] | None:
+    """``place``'s components below ``base``, or None when it is not below it."""
+    try:
+        return place.relative_to(base).parts
+    except ValueError:
+        return None
+
+
+def protected_path_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this write to a path the CLI protects is refused here, or None when it
+    names none.
+
+    Every session runs with ``permission_mode="dontAsk"`` (``driver``), and in
+    that mode the CLI denies an agent's write to its protected paths whatever a
+    ``PreToolUse`` hook answers (the "Protected paths" table of
+    https://code.claude.com/docs/en/permission-modes; measured once for ``Write``
+    to ``.git/hooks/pre-commit``, ``.git/config``, ``.mcp.json`` and
+    ``.claude/settings.local.json``, ``driver.AgentSession._write_region``).
+    Its refusal names only "don't ask mode", so an agent reads it as something to
+    retry or route around; parking it would ask the operator to approve a write
+    that cannot land. So ``classify`` refuses it first, on every rung, and says
+    which layer would refuse it and who can make the change.
+
+    The four write tools only. A target is measured below ``cwd``, and one that
+    is not below it is measured below the home directory, where the shell and git
+    files and ``~/.claude`` live; one below neither is left to the write bound
+    (``driver._escapes_write_region``) on an unattended rung and to the operator
+    on an attended one. The components of ``cwd`` or of the home directory
+    themselves are not asked, though the CLI asks every component: a session
+    run inside a protected directory is left to the CLI, as before this arm.
+    The target is asked as spelled and as it resolves, so a link into a
+    protected directory is refused too. ``_cli_exempt`` keeps the CLI's own
+    exceptions under ``.claude``, and Markdown in a sub-agent's memory goes on
+    to ``driver._writes_memory`` for an unattended session.
+
+    Not refused here: the protected paths that depend on how the CLI was
+    started (a ``--plugin-dir``, a file passed to ``--settings``,
+    ``--mcp-config`` or ``--agents``, the target of a settings file that is a
+    link), which this function is not told.
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+        home = Path(os.path.abspath(Path("~").expanduser()))
+        named = Path(raw).expanduser()
+        spelled = Path(os.path.abspath(base / named))
+        resolved = (base / named).resolve()
+        measured = (
+            (spelled, ((base, "this session's"), (home, "the home"))),
+            (resolved, ((base.resolve(), "this session's"), (home.resolve(), "the home"))),
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for place, roots in measured:
+        for root, whose in roots:
+            parts = _below(place, root)
+            if parts is None:
+                continue
+            what = _protection(parts)
+            if what is None:
+                break
+            return (
+                f"protected path: {tool_name} names {raw}, which is {what} in "
+                f"{whose} directory ({root}). Claude Code refuses every agent write "
+                f"there in the permission mode pptmstr runs each session in (dontAsk), "
+                f"whatever this gate or an operator answers, so the call is refused "
+                f"here before it reaches the CLI. The operator edits this file, outside "
+                f"the session: say what it should hold and why to whoever started you, "
+                f"and carry on with the rest of the work."
+            )
+    return None
 
 
 def _shipped_skill(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
@@ -60,14 +281,12 @@ def _shipped_skill(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
 # tool outright takes a visible branch here rather than a name appended to a
 # frozenset.
 #
-# `Task`/`Agent` are absent deliberately, and what used to be a wait is now a live
-# distinction between the rungs. Inheriting a relaxed gate through a spawn would let
-# one approval relax an unbounded number of downstream calls (2026-08-11 §4).
-# 2026-09-03 §8 reverses that, on the premise that a sub-agent shares the parent's
-# sandbox and so has the same bounded reach. That premise is built now -- but it is
-# containment, and this rung deliberately has none, so the reversal does not reach it
-# (2026-09-17 §4). ``inherits_to_subagents`` draws the same boundary once, for the
-# driver.
+# `Task`/`Agent` are absent deliberately: under this rung every spawn still parks,
+# so each sub-agent costs its own approval. A sub-agent's calls are classified under
+# this rung too (``inherits_to_subagents``, applied by the driver's ``_policy_for``),
+# and that is safe because the widening is decided per command: ``is_read_only`` is
+# re-run against every call a sub-agent makes, and its verdict does not weaken with
+# fan-out (2026-09-24).
 def _permissive_admits(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """
     Whether ``PERMISSIVE`` admits a call that ``STRICT`` would park.
@@ -142,8 +361,15 @@ def classify(
     ``REVIEW`` check and may not touch the final ``REQUIRE_APPROVAL``, which is
     reached at every policy: the tool this build has never heard of is the one that
     must not run unreviewed, whatever the operator asked for (2026-09-03 §6.1).
-    Under ``AUTONOMOUS`` that final arm, a read of another session's records and
-    a write into any session's are the only ways to reach ``REQUIRE_APPROVAL``.
+    Under ``AUTONOMOUS`` that final arm, a read of another session's records,
+    a write into any session's and a request for a new session
+    (``SESSION_REQUEST_TOOL``) are the only ways to reach ``REQUIRE_APPROVAL``,
+    and a read or write of a link's conversation by path (the ``channels_read``
+    and ``channels_written`` arms below), a write to the operator's settings,
+    session list or team templates (``settings_written``), a write to a
+    session's grants file (``grants_written``) and a write to a path the CLI
+    protects (``protected_path_written``) are the only ways to reach
+    ``DENY``; every other call auto-approves.
 
     **No rung admits a read of another session's records.** ``records_read`` is
     asked of the reading tools ahead of the allowlist, and of a ``Bash`` command
@@ -154,19 +380,55 @@ def classify(
     what they mean there; left out, no directory under the records is the
     caller's own.
 
-    ``Bash`` under ``AUTONOMOUS`` is not asked, because that rung does not read
-    the command: what bounds it there is the sandbox, which denies the records
-    directory whole (``gate.sandbox.denied_records``).
+    ``records_read`` is not asked of ``Bash`` under ``AUTONOMOUS``, because that
+    rung does not admit a command on what it says: what bounds it there is the
+    sandbox, which denies the records directory whole
+    (``gate.sandbox.denied_records``). ``channels_read``, below, is asked of
+    ``Bash`` on every rung, ``AUTONOMOUS`` included.
+
+    **No rung and no operator opens a link's conversation by path.** A reading
+    tool, or a ``Bash`` command ``shellscan`` vouches for, that ``channels_read``
+    names is ``DENY`` on every rung, ahead of the records rule: a lead reads its
+    links through the peer tools, which check membership (2026-11-20 link record
+    R9). A write tool whose target ``channels_written`` names is ``DENY`` the same
+    way, ahead of everything else, because pptmstr reads a link's log back as what
+    was said on it. A write tool whose target is the operator's settings file,
+    session list or a team template (``settings_written``) is ``DENY`` beside it,
+    because pptmstr reads each as what the operator chose. A write tool whose
+    target is any session's grants file (``grants_written``) is ``DENY`` beside
+    those, because that file says what a session may run without asking, and a
+    session that wrote it would be granting itself. A write tool whose target is
+    a path the CLI protects, below ``cwd`` or the home directory
+    (``protected_path_written``), is ``DENY`` after those, because the CLI
+    refuses it in ``dontAsk`` whatever this answers.
+    These are the five arms that answer ``DENY``, and the four write arms come
+    before ``records_written``'s park, which would otherwise take the grants file
+    as one more record.
 
     **No rung admits a write into any session's records, the caller's own
     included.** ``records_written`` is asked of the four write tools ahead of
-    everything else, and ``cwd`` is what a relative target is measured from. The
-    driver's write bound cannot stand in for it: a session whose directory
-    contains the configuration directory has the records inside its region.
+    everything but the three ``DENY`` write arms, and ``cwd`` is
+    what a relative target is measured from. The driver's write bound cannot stand
+    in for it: a session whose directory contains the configuration directory has
+    the records inside its region.
     """
+    if channels_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if settings_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if grants_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if protected_path_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
     if records_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.REQUIRE_APPROVAL
+    # Ahead of every table and every rung: a session is started only by the
+    # operator's own approve, so no policy may admit this call (``SESSION_REQUEST_TOOL``).
+    if tool_name == SESSION_REQUEST_TOOL:
+        return Disposition.REQUIRE_APPROVAL
     reads = tool_name in FILE_READS or tool_name in TREE_READS
+    if (reads or tool_name == "Bash") and channels_read(tool_name, tool_input, cwd=cwd):
+        return Disposition.DENY
     if reads or (tool_name == "Bash" and policy is Policy.PERMISSIVE):
         if records_read(tool_name, tool_input, session_id=session_id, cwd=cwd) is not None:
             return Disposition.REQUIRE_APPROVAL

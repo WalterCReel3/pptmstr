@@ -182,9 +182,9 @@ def _waiting_line(owed: Owed) -> str:
     """
     One thing the operator owes, as an agent is told of it: who and what kind.
 
-    A decision, a command, a held wake, an unanswered peer question and held
-    peer mail are each worded apart from the rest: none of them says the node
-    it names is waiting.
+    A decision, a command, a held wake, an unanswered peer question, held
+    peer mail and a pause's check-in due are each worded apart from the rest:
+    none of them says the node it names is waiting.
     An approval, a question and a failure each stop the node they name, so "is
     waiting" is true of it; an agent that raised a decision or asked for a command was told to
     carry on, and may be working. A command says which of its two open states it
@@ -213,6 +213,23 @@ def _waiting_line(owed: Owed) -> str:
         return (
             f"- {owed.kind.value}: mail for {who} from a linked lead is held: the link it was "
             "sent over does not hand it over in this run"
+        )
+    if owed.kind is ObligationKind.CHECK_IN:
+        return (
+            f"- {owed.kind.value}: the check-in of a pause on a channel {who} is on has passed, "
+            "with nobody but the operator to tell; renewing or lifting the pause ends it"
+        )
+    if owed.kind is ObligationKind.ABANDONED and owed.call is not None:
+        return (
+            f"- {owed.kind.value}: a call by {who} waited at the gate with nobody answering "
+            f"and its wait ended {owed.call.ended_said}; {owed.call.outcome_said}, and "
+            "read_pending lists it until the operator acknowledges it"
+        )
+    if owed.kind is ObligationKind.ABANDONED:
+        return (
+            f"- {owed.kind.value}: a call by {who} waited at the gate and its wait ended "
+            "with nobody answering; whether it ran is not known, and read_pending lists "
+            "it until the operator acknowledges it"
         )
     return f"- {owed.kind.value}: {who} is waiting"
 

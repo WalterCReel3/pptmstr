@@ -1,6 +1,6 @@
 """
 A channel's own values: the ``Channel`` record and its id, the rule a channel's
-name keeps, a charter mark, and the refusals and marks the peer tools, the
+name keeps, a charter mark, a link's pause, and the refusals and marks the peer tools, the
 link form and a link's thread speak in.
 
 Imports nothing from pptmstr, so ``model`` imports it and nothing here can
@@ -172,7 +172,6 @@ class LinkRefusal(enum.Enum):
     ID_HELD = "a channel under that id is already held"
     NAME_LIVE = "a live channel already has that name"
     NOT_RUNNING = "a member is not a running session"
-    NOT_RECORDING = "a member's board is not being recorded"
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +191,12 @@ class Channel:
     from here, so the store holds it verbatim (``store._VERBATIM``) and a pane
     draws it through a helper that takes any ``str``.
 
-    Both times are wall-clock times, minted by the shell with the intent: they
+    ``charter_edits`` is when the operator replaced the charter after linking,
+    oldest first: one time per edit, kept with the link because the history of
+    a link is read with the link and goes when it does. The text of earlier
+    charters is not kept here; the latest is ``charter``.
+
+    Every time is a wall-clock time, minted by the shell with the intent: they
     are written to the log and read back by another process.
     """
 
@@ -202,6 +206,7 @@ class Channel:
     charter: str
     created_at: float
     closed_at: float | None = None
+    charter_edits: tuple[float, ...] = ()
 
     @property
     def live(self) -> bool:
@@ -211,6 +216,87 @@ class Channel:
     def joins(self, *sessions: str) -> bool:
         """Whether the link is open and every one of ``sessions`` is a member."""
         return self.live and all(s in self.members for s in sessions)
+
+
+class OperatorParty(enum.Enum):
+    """
+    The operator, as a party to a pause: one who may set, own, renew or lift
+    one (planning/2026-11-20-a-lead-reads-what-is-pending.md, R6 and R11). A
+    value of its own beside a session id, so no id has to be reserved to mean
+    the operator and no None has to be read as one.
+    """
+
+    OPERATOR = "operator"
+
+
+THE_OPERATOR = OperatorParty.OPERATOR
+
+# Who acts on a pause: a member session of the link, by its id, or the operator.
+PauseParty = str | OperatorParty
+
+
+def _party_of(party: PauseParty, members: frozenset[str]) -> bool:
+    """Whether ``party`` is the operator or one of ``members``."""
+    return party is THE_OPERATOR or party in members
+
+
+@dataclass(frozen=True, slots=True)
+class Lift:
+    """Who lifted a pause, and when (wall clock, as ``Channel``'s times are)."""
+
+    by: PauseParty
+    at: float
+
+
+@dataclass(frozen=True, slots=True)
+class Pause:
+    """
+    A link's agreement that one of its members waits for something
+    (planning/2026-11-20-a-lead-reads-what-is-pending.md, R6). The link's and
+    never the session's (R7): it is held by link id, and a coordinator paused on
+    one link is not paused on another.
+
+    ``paused`` is the member session that waits; ``trigger`` what ends the wait,
+    and ``owner`` who is to say it has happened -- the other member, or the
+    operator. A third party is named in ``trigger``, since it is not on the link
+    and cannot read it. ``check_in`` is when somebody looks again, wall clock as
+    ``Channel``'s times are. ``left_behind`` is what the paused side leaves for
+    whoever takes it up. ``trigger`` and ``left_behind`` are an agent's or the
+    operator's words, written to the link's log and read back.
+
+    ``set_by`` and ``set_at`` are who set this pause and when. A renewal is a
+    pause set again, so they are always who set the check-in now in force,
+    which is what tells a check-in a member lead set from one the operator set.
+    ``lifted`` is who lifted it, or None while nobody has. A link holds at most
+    one pause; setting another replaces it, and the replaced one stays only in
+    the log.
+
+    Whether a pause is in force is not stored: a lifted one is not, and nor is
+    one on a link that is closed (R12), which ``Snapshot.pause_on`` asks.
+    """
+
+    paused: str
+    trigger: str
+    owner: PauseParty
+    check_in: float
+    left_behind: str
+    set_by: PauseParty
+    set_at: float
+    lifted: Lift | None = None
+
+    def fits(self, members: frozenset[str]) -> bool:
+        """
+        Whether this pause is one a link of ``members`` can hold: its paused
+        session a member, its owner the operator or the other member, and
+        whoever set or lifted it the operator or a member.
+        """
+        return (
+            self.paused in members
+            and self.owner != self.paused
+            and _party_of(self.owner, members)
+            and _party_of(self.set_by, members)
+            and (self.lifted is None or _party_of(self.lifted.by, members))
+        )
 
 
 class EveryChannel(enum.Enum):
@@ -240,13 +326,17 @@ class MoveOwner(enum.Enum):
     ``OPERATOR``: something on the link is parked on the operator. ``MEMBER``:
     a member session's lead, which is running and will be woken or is already
     at work. ``UNREACHABLE``: a member session's lead has to act and its session
-    is not running, so nothing moves until somebody resumes it. ``IDLE``:
-    nobody owes anything on it.
+    is not running, so nothing moves until somebody resumes it. ``PAUSED``:
+    nobody owes anything on it and a pause is in force, so the pause's owner
+    is the one to say when it resumes (R9 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md). ``IDLE``: nobody
+    owes anything on it and nothing is paused.
     """
 
     OPERATOR = "operator"
     MEMBER = "member"
     UNREACHABLE = "unreachable"
+    PAUSED = "paused"
     IDLE = "idle"
 
 
@@ -259,12 +349,17 @@ class WhoseMove:
     ``session`` is the member session whose lead has to act, for ``MEMBER``
     and ``UNREACHABLE``, and None otherwise. ``since`` is the oldest instant
     among the things that make it that owner's move, on the store's clock, as
-    every obligation's ``since`` is; None for ``IDLE``.
+    every obligation's ``since`` is; None for ``PAUSED`` and ``IDLE``. A
+    pause's own times are wall clock, and are read off ``pause``.
+
+    ``pause`` is the pause in force, for ``PAUSED``, and None otherwise: its
+    ``owner`` is who the tier names.
     """
 
     owner: MoveOwner
     session: str | None = None
     since: float | None = None
+    pause: Pause | None = None
 
 
 class ThreadMark(enum.Enum):
@@ -299,6 +394,22 @@ class ThreadWakeHeld:
     since: float
 
 
+@dataclass(frozen=True, slots=True)
+class Behind:
+    """
+    A link whose log is behind what was submitted for it: how many facts the
+    writer holds for it, when the first of them failed (wall clock), and the
+    words of the last failure.
+
+    A value the log's writer reports (``channels.log``) and the bus reads, so it
+    lives here, where a module that may not reach the log's I/O can name it.
+    """
+
+    waiting: int
+    since: float
+    reason: str
+
+
 # The bus tool a lead withdraws a peer message with, as the gate is handed its
 # name. Its arguments name no channel, so the link a parked withdrawal is on is
 # the withdrawn message's (``Snapshot.parked_link``).
@@ -331,6 +442,24 @@ class PeerRefusal(enum.Enum):
     session is not resumed yet, the message an answer cites may have come over
     a link since closed, and the name may now reach another lead.
 
+    The ``SUPERSEDES_*`` members are R2 of
+    planning/2026-11-20-a-message-says-what-it-supersedes.md, about the message
+    ``supersedes`` names. ``SUPERSEDES_NOT_YOURS`` is one this store does not
+    hold or another session sent: one member for both, as
+    ``PeerWithdrawRefusal.NOT_YOURS``, so probing ids tells a lead nothing.
+    ``SUPERSEDES_OTHER_LINK`` is one sent over another link (Decided 12).
+    ``SUPERSEDES_WITHDRAWN`` is one withdrawn: send a plain message.
+    ``SUPERSEDES_SUPERSEDED`` is one a later message already supersedes, so the
+    chain stays a line. ``SUPERSEDES_QUIET`` is a correction asked to wake
+    nobody: the other lead must be told of it.
+
+    ``AS_OF_UNRESOLVED`` (R8) is a reference pptmstr cannot turn into a time:
+    not ``sent``, not a command of the sender's session that ended with a
+    run, not a message its session was handed on any of its links -- a clock
+    time typed by an agent included -- or a send no wall clock was read for.
+    A message handed over another link is not refused: it resolves to its
+    time, and the record keeps ``AS_OF_OTHER_LINK_REF`` in place of its id.
+
     ``NOT_APPLIED`` is the member ``_apply`` never returns: the fallback for a
     request the store never saw, as on ``TaskRefusal``.
     """
@@ -343,6 +472,12 @@ class PeerRefusal(enum.Enum):
     LINKED_AFTER = "linked_after"
     OTHER_LINK = "other_link"
     UNHELD_RE = "unheld_re"
+    SUPERSEDES_NOT_YOURS = "supersedes_not_yours"
+    SUPERSEDES_OTHER_LINK = "supersedes_other_link"
+    SUPERSEDES_WITHDRAWN = "supersedes_withdrawn"
+    SUPERSEDES_SUPERSEDED = "supersedes_superseded"
+    SUPERSEDES_QUIET = "supersedes_quiet"
+    AS_OF_UNRESOLVED = "as_of_unresolved"
     NOT_APPLIED = "not_applied"
 
 
@@ -398,6 +533,44 @@ class CitedQuestion(enum.Enum):
     LINK_NOT_LIVE = "link_not_live"
     UNREAD = "unread"
     NOT_HELD = "not_held"
+
+
+# The clause every write request carries, pptmstr's and never the requester's
+# (planning/2026-11-20-a-lead-that-writes-outward.md, R2). A requester may add to
+# it and cannot remove it.
+ON_MISMATCH = "If any expectation does not hold, do not write; answer with what you observed."
+
+# What a peer message's ``as_of`` holds in place of the reference its sender gave
+# when that reference is a message handed over another of the sender's links
+# (planning/2026-11-20-a-message-says-what-it-supersedes.md, R8 and the ruling
+# under O4): the resolved time is kept, and nothing of the other link's message,
+# not even its id. No sender can give it, since send_to_peer takes only ``sent``,
+# a command id or a message id.
+AS_OF_OTHER_LINK_REF = "another-link"
+
+
+@dataclass(frozen=True, slots=True)
+class WriteRequest:
+    """
+    A peer message asking the lead at the link's other end to write outward:
+    post, comment, file (R2). Every field is the requester's words, and **none of
+    them gates anything**: the gate is the only place a post is approved, and
+    nothing here is read there.
+
+    ``target`` is where it goes -- a connector and a place, or ``command``.
+    ``text`` is the final text as it is to appear, held byte for byte (the store
+    keeps it verbatim). ``expects`` is the checkable state the hands lead re-reads
+    live before writing; the message's ``as_of`` says when it was observed.
+    ``approver`` is a decision id with its answer quoted, or ``at the gate``:
+    display only, it admits nothing. ``on_mismatch`` is what the requester adds
+    to ``ON_MISMATCH``, which every read shows first, as pptmstr's.
+    """
+
+    target: str
+    text: str
+    expects: str
+    approver: str
+    on_mismatch: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,15 +1,19 @@
 """
 What the driver computes once, when a call parks: its queue row with the records
-mark, and the texts of the edit it would make.
+mark, the texts of the edit it would make, and the sizes of the files a contract
+publish names.
 
-Both touch the disk, which is why they run at park time and never per frame:
+All touch the disk, which is why they run at park time and never per frame:
 ``summary_of`` measures where the call's paths lead (``gate.reach``) and hands
-the mark to the pure ``gate.rows.compose``, and ``diff_texts`` reads the file an
-edit would change. Neither writes. No SDK and no UI.
+the mark to the pure ``gate.rows.compose``, ``diff_texts`` reads the file an
+edit would change, and ``contract_sizes`` stats a publish's files. None writes.
+No SDK and no UI.
 """
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,6 +21,7 @@ from typing import Any
 from .diff import DiffText, _edit_refusal, _FileState, render_texts
 from .reach import records_read, records_written
 from .rows import Summary, compose
+from .tools import PEER_PUBLISH_TOOL
 
 
 def summarize(
@@ -28,6 +33,7 @@ def summarize(
     cwd: str | None = None,
     reaches: str | Sequence[str] | None = None,
     across: str | None = None,
+    measured: Mapping[str, int | None] | None = None,
 ) -> str:
     """The queue row ``summary_of`` composes, as text alone."""
     return summary_of(
@@ -38,6 +44,7 @@ def summarize(
         cwd=cwd,
         reaches=reaches,
         across=across,
+        measured=measured,
     ).text
 
 
@@ -50,6 +57,7 @@ def summary_of(
     cwd: str | None = None,
     reaches: str | Sequence[str] | None = None,
     across: str | None = None,
+    measured: Mapping[str, int | None] | None = None,
 ) -> Summary:
     """
     The queue row, as ``gate.rows.compose`` composes it, led by the records mark.
@@ -61,13 +69,66 @@ def summary_of(
     says why a read is waiting. "Another session's" only when the caller's own
     directory was known and this is not in it. A write into any session's
     records leads with "pptmstr's own records", from ``records_written``.
+
+    **No call into a link's directory reaches this row from the driver's park**
+    (``driver.AgentSession._park``, the one caller ``classify`` stands in front
+    of). ``records_written`` answers for ``channels/`` too (``channels_written``
+    is its first arm), so a write there would be marked "pptmstr's own records"
+    here; but ``classify`` answers ``DENY`` for it on every rung, ahead of the
+    park, and the driver refuses it with ``channels_written``'s reason. A read
+    there is ``DENY`` the same way (``channels_read``). So the mark is never shown
+    for a link on a session's queue; ``fake_driver`` parks its own scripted calls
+    without asking ``classify``, and names no link's directory.
+
+    ``measured`` is ``contract_sizes``' reading, taken by the caller rather than
+    here: the driver holds it on the ``PendingApproval`` too, so the store's
+    re-compose says the same sizes this row does.
     """
     mark = ""
     if records_read(tool_name, tool_input, session_id=session_id, cwd=cwd) is not None:
         mark = f"{'another' if session_id else 'a'} session's records · "
     elif records_written(tool_name, tool_input, cwd=cwd) is not None:
         mark = "pptmstr's own records · "
-    return compose(tool_name, tool_input, width, mark=mark, reaches=reaches, across=across)
+    return compose(
+        tool_name, tool_input, width, mark=mark, reaches=reaches, across=across, sizes=measured
+    )
+
+
+def contract_sizes(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> dict[str, int | None] | None:
+    """
+    The size in bytes of each file a ``publish_contract`` names, keyed by the
+    path as the call gives it, or None for any other call.
+
+    Each path is placed as the handler places it (``bus._given_path``): ``~``
+    expanded, made absolute from ``cwd``, and nothing else resolved. It is
+    stat'ed, never read, and symlinks are followed because the handler copies
+    what the path opens. A path that is not text, cannot be stat'ed, or is not
+    a regular file maps to None, which the row says cannot be read. Whether
+    the handler will accept the file (inside the session's directory, not in
+    any records) is its own to say when it runs; this is what the operator is
+    shown of its size.
+    """
+    if tool_name != PEER_PUBLISH_TOOL:
+        return None
+    files = tool_input.get("files")
+    if not isinstance(files, list):
+        return None
+    base = Path(cwd or ".")
+    sizes: dict[str, int | None] = {}
+    for given in files:
+        if isinstance(given, str) and given not in sizes:
+            sizes[given] = _size(base, given)
+    return sizes
+
+
+def _size(base: Path, given: str) -> int | None:
+    try:
+        found = os.stat(os.path.abspath(base / Path(given).expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return found.st_size if stat.S_ISREG(found.st_mode) else None
 
 
 def diff_texts(tool_name: str, tool_input: Mapping[str, Any]) -> tuple[DiffText, ...] | None:

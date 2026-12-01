@@ -2,25 +2,31 @@
 A break-glass command on disk: ``sessions/<session id>/commands/<command id>/``.
 
 **The layout.** One directory per command, named by its id, holding at most
-nine files, each of which is written once::
+ten files and one review per reviewer, each of which is written once::
 
     request.json      what the agent asked, and when
-    run.json          what the operator approved: the string, the shell, the bound
+    run.json          what was approved and by whom: the string, the shell, the
+                      bound; or the grant, its values and the argument vector
     started.json      the process that came of it: its pid, its group, when it began,
                       and the environment entry everything it starts carries
     end.json          how it ended, and the end of what it printed
     unconfirmed.json  pptmstr quit before it saw the end, and why it did not see it
     gone.json         a later pptmstr looked for the process and saw it was not there
     released.json     the operator let go of the session a process found running held
+    delivered.json    when its asker was first handed how it ended
     output.log        what the process wrote, from the start, up to MAX_LOG_BYTES
     output.tail       the last MAX_TAIL_FILE_BYTES of it, only when the log was cut
+    review-<role>.json  one agent's read of the command (``command.Review``), as it
+                      filed it: who, the role it had, its finding, when; a
+                      second agent under the same role -- a later run hands
+                      role names out again -- writes review-<role>.2.json
 
 The state of a command is which of ``request.json``, ``run.json`` and
 ``end.json`` exist. There is no status key to disagree with them, and no file is
 a later version of another.
 
-``started.json``, ``unconfirmed.json``, ``gone.json`` and ``released.json``
-change no state. The
+``started.json``, ``unconfirmed.json``, ``gone.json``, ``released.json`` and
+``delivered.json`` change no state. The
 first exists because ``run.json`` is on disk before the process is, and so
 cannot name it: it is what lets a process that outlived pptmstr be found from
 its record. The second is what a quitting pptmstr leaves for a command it could
@@ -33,8 +39,39 @@ end -- how the command ended is as unknown as it was. The fourth stops the
 looking too, and is read into the outcome (``EndUnknown.released``): the
 operator saw the process alive and chose to leave it running, so it holds the
 session no longer and is not raised again, and what was found then is kept for
-whoever asks later. None of the four is needed to read a command, so one
-that cannot be read is read as absent and makes nothing unreadable.
+whoever asks later. The fifth is ``Command.first_delivered_at``, written by a
+read and not by the operator or the runner, as ``boardlog.AnswerDelivered`` is
+for a decision and for the same reason: without it a command restored after a
+restart would tell its asker that an end it has read was never read. None of
+the five is needed to read a command, so one that cannot be read is read as
+absent and makes nothing unreadable.
+
+**Whether a missing ``delivered.json`` means unread** is said by ``request.json``:
+a build that writes ``delivered.json`` puts ``"reads_recorded": true`` in every
+request it writes (``READS_RECORDED_KEY``). A command without that key was
+recorded by a build that kept reads in memory only, so the absence of the file
+says nothing about it, and it reads with ``Command.delivery_kept`` False. So does
+one whose ``delivered.json`` is there and cannot be read. Adding the key needs
+no new ``FORMAT``: a build that does not know it ignores it and reads the
+request as it always did.
+
+**What the command writes** is ``"writes"`` in ``request.json``: the string
+``"nothing"``, or a list of ``{"environment", "target"}`` objects; ``"undo"``
+beside it is the asker's way back. Both are the asker's statements. Neither is
+written when the command did not state it, and a request without ``"writes"``
+reads as ``Command.writes`` None -- "not stated" -- and never as ``NOTHING``. The
+same reasoning as ``reads_recorded`` keeps ``FORMAT`` at 1: an older build
+ignores the keys and claims nothing about what the command writes.
+
+**A ``writes`` or ``undo`` that is present and malformed marks that key, not the
+command.** Neither is needed to say what ran, and a request is the record of a
+command that may have run outside the sandbox: hiding it for an optional key
+would cost the operator that record. So the key reads as None, and
+``Command.unreadable`` holds it with the reason, which every reader draws as
+``UNREADABLE_IN_FILE`` -- never as "not stated" and never as ``NOTHING``. Every
+other key of ``request.json`` keeps the rule below: missing or mistyped, the
+command is unreadable. This is how a file reads, not what is written; ``FORMAT``
+is unchanged.
 
 **Every file is created once and nothing is overwritten or deleted.** A JSON file
 is written whole to a temp name in the command's directory, flushed to the device,
@@ -59,9 +96,23 @@ this end" into a record that says somebody did.
 changes only when a file written by the new build would be misread by this one.
 A key this build does not know is ignored. A file whose ``format`` is newer is
 read from the keys this build knows, is named in ``Restored.newer``, and nothing
-is added to its directory by this build. A required key that is missing or of
-the wrong type makes that file unreadable, with the reason; the command it
-belongs to is then reported and not shown, and every other command is unaffected.
+is added to its directory by this build.
+
+**A granted run is ``run.json`` of ``GRANTED_FORMAT``**, and every other file,
+and the operator's run, stays at ``FORMAT``. Because a newer file is read from
+the keys a build knows, a newer format alone would not stop a build that
+predates grants from showing a granted run as the operator's: it would read
+``text`` and ``shell`` and make a ``Run``. So a granted ``run.json`` holds
+neither. It holds ``"approval"``, with the template as typed, its resolved
+program, the values and the argument vector. A build that predates grants finds
+no ``text``, and names the command unreadable and newer instead of showing it.
+A ``run.json`` with no ``"approval"`` is the operator's, and one of ``FORMAT``
+that has one was not written by any build. A granted run is never asked, so
+nothing else writes its ``request.json``: ``write_run`` writes it first, on the
+runner's thread, and so it is on disk before the run that follows it. A required
+key that is missing or of the wrong type makes that file unreadable, with the
+reason; the command it belongs to is then reported and not shown, and every other
+command is unaffected.
 
 **Two pptmstr windows.** Exclusive create is the whole of the arrangement: of two
 writers of one file the second is refused and told, and neither tears the other.
@@ -78,10 +129,12 @@ that touches the disk blocks.** Which thread calls it belongs to whoever wires t
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import itertools
 import json
 import os
+import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -90,29 +143,43 @@ from typing import Any, assert_never
 
 from . import drawable, jsonfields, sessionfile
 from .command import (
+    BY_OPERATOR,
     MAX_CGROUP_CHARS,
+    NOTHING,
+    Approval,
     Cancelled,
     CancelledBy,
     Command,
     End,
     EndUnknown,
     Exited,
+    Granted,
     Lapsed,
     NotStarted,
     Outcome,
     Refused,
     Released,
+    Review,
     Run,
     Started,
     TimedOut,
     Withdrawn,
+    Writes,
+    WriteTarget,
     is_tag_digest,
 )
+from .grant import Grant
+from .grant import Refused as GrantRefused
+from .grant import parse as parse_template
 from .ids import is_command_id
 from .ondisk import create_once, read_regular, sync_directory
 
 # The format this build writes, and the newest whose directory it adds to.
 FORMAT = 1
+# The format of a granted run's ``run.json``, which no build before grants can read.
+GRANTED_FORMAT = 2
+# In ``run.json``: who approved the run, written only for a granted one.
+APPROVAL_KEY = "approval"
 
 COMMANDS_DIR = "commands"
 REQUEST_NAME = "request.json"
@@ -122,6 +189,13 @@ STARTED_NAME = "started.json"
 UNCONFIRMED_NAME = "unconfirmed.json"
 GONE_NAME = "gone.json"
 RELEASED_NAME = "released.json"
+DELIVERED_NAME = "delivered.json"
+# In ``request.json``: this command's first read is recorded in ``DELIVERED_NAME``.
+READS_RECORDED_KEY = "reads_recorded"
+# In ``request.json``: what the asker says the command writes, and how to undo it.
+# Either may be absent, and an absent ``writes`` is "not stated", never "nothing".
+WRITES_KEY = "writes"
+UNDO_KEY = "undo"
 LOG_NAME = "output.log"
 TAIL_NAME = "output.tail"
 
@@ -278,6 +352,61 @@ def _asked(obj: dict[str, Any], key: str) -> str:
     return text
 
 
+def _optional_asked(obj: dict[str, Any], key: str) -> str | None:
+    """
+    ``_asked`` for a key a request from an older build does not have: None when
+    it is absent or null.
+    """
+    return None if obj.get(key) is None else _asked(obj, key)
+
+
+def _marked(
+    obj: dict[str, Any], key: str, read: Callable[[dict[str, Any]], Any]
+) -> tuple[Any, tuple[str, str] | None]:
+    """
+    One of ``OPTIONAL_KEYS`` read by ``read``: its value and None, or None and
+    ``(key, reason)`` when the file holds a value ``read`` refuses. The reason
+    names the key: a refusal of a part of it (a target's ``environment``) does
+    not on its own.
+    """
+    try:
+        return read(obj), None
+    except ValueError as exc:
+        why = str(exc)
+        return None, (key, why if repr(key) in why else f"in {key!r}, {why}")
+
+
+def _writes(obj: dict[str, Any]) -> Writes | None:
+    """
+    What the request says the command writes: ``NOTHING``, its targets, or None
+    when it does not say -- a request written before ``writes`` existed. None is
+    never read as ``NOTHING``. A value that is there and is neither raises:
+    nothing pptmstr writes holds one (``_marked`` turns that into a mark).
+    """
+    raw = obj.get(WRITES_KEY)
+    if raw is None:
+        return None
+    if raw == NOTHING.value:
+        return NOTHING
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            f"{WRITES_KEY!r} is {jsonfields.shown(raw)}, which is neither "
+            f"{NOTHING.value!r} nor a list of targets"
+        )
+    targets: list[WriteTarget] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError(f"a target in {WRITES_KEY!r} is {jsonfields.shown(item)}")
+        targets.append(WriteTarget(_asked(item, "environment"), _asked(item, "target")))
+    return tuple(targets)
+
+
+def _writes_obj(writes: Writes) -> str | list[dict[str, str]]:
+    if writes is NOTHING:
+        return NOTHING.value
+    return [{"environment": w.environment, "target": w.target} for w in writes]
+
+
 def _need(obj: dict[str, Any], key: str, read: Callable[[object], Any]) -> Any:
     """
     A required key's value. ``ValueError`` when it is missing or not of its type.
@@ -393,7 +522,14 @@ def _doc(directory: Path, name: str) -> _Doc | None:
     fmt = jsonfields.whole(obj.get("format"))
     if fmt is jsonfields.BAD or fmt < 1:
         raise ValueError(f"{name}: 'format' is {jsonfields.shown(obj.get('format'))}")
-    return _Doc(obj=obj, newer=fmt > FORMAT)
+    return _Doc(obj=obj, newer=fmt > newest_format(name))
+
+
+def newest_format(name: str) -> int:
+    """
+    The newest ``format`` of the file ``name`` that this build reads as its own.
+    """
+    return GRANTED_FORMAT if name == RUN_NAME else FORMAT
 
 
 def _in_file(name: str, doc: _Doc, exc: ValueError) -> ValueError:
@@ -409,13 +545,83 @@ def _own_id(doc: _Doc, command_id: str) -> None:
 
 def _run(doc: _Doc, command_id: str) -> Run:
     _own_id(doc, command_id)
+    fmt = doc.obj["format"]
+    approval = _approval(doc.obj.get(APPROVAL_KEY))
+    if fmt == FORMAT and approval is not BY_OPERATOR:
+        raise ValueError(f"a format {FORMAT} run has an {APPROVAL_KEY!r}, and none is written so")
+    if fmt == GRANTED_FORMAT and approval is BY_OPERATOR:
+        raise ValueError(f"a format {GRANTED_FORMAT} run has no {APPROVAL_KEY!r}")
+    cwd = _need(doc.obj, "cwd", jsonfields.text)
+    timeout_s = _need(doc.obj, "timeout_s", jsonfields.number)
+    started_at = _need(doc.obj, "started_at", jsonfields.number)
+    if isinstance(approval, Granted):
+        return Run(
+            text=approval.text,
+            shell="",
+            cwd=cwd,
+            timeout_s=timeout_s,
+            started_at=started_at,
+            approval=approval,
+        )
     return Run(
         text=_asked(doc.obj, "text"),
         shell=_need(doc.obj, "shell", jsonfields.text),
-        cwd=_need(doc.obj, "cwd", jsonfields.text),
-        timeout_s=_need(doc.obj, "timeout_s", jsonfields.number),
-        started_at=_need(doc.obj, "started_at", jsonfields.number),
+        cwd=cwd,
+        timeout_s=timeout_s,
+        started_at=started_at,
     )
+
+
+def _approval_obj(granted: Granted) -> dict[str, Any]:
+    return {
+        "kind": "granted",
+        "template": granted.grant.template.line,
+        "program": granted.grant.program,
+        "values": dict(granted.values),
+        "argv": list(granted.argv),
+    }
+
+
+def _approval(value: object) -> Approval:
+    """
+    The approval a ``run.json``'s ``"approval"`` states; ``BY_OPERATOR`` for
+    none. The template is parsed again and filled with the values, and the
+    vector that gives must be the one on record: a record that disagrees with
+    itself says nothing about what ran.
+    """
+    if value is None:
+        return BY_OPERATOR
+    if not isinstance(value, dict):
+        raise ValueError(f"{APPROVAL_KEY!r} is {jsonfields.shown(value)}")
+    kind = value.get("kind")
+    if kind != "granted":
+        raise ValueError(f"{APPROVAL_KEY!r} is of kind {jsonfields.shown(kind)}")
+    line = _asked(value, "template")
+    program = _need(value, "program", jsonfields.text)
+    values = _need(value, "values", _text_map)
+    argv = _need(value, "argv", _text_list)
+    template = parse_template(line)
+    if isinstance(template, GrantRefused):
+        raise ValueError(f"its template does not parse: {template.reason}")
+    for text in (*values.values(), *argv):
+        if drawable.undrawable(text):
+            raise ValueError(f"{APPROVAL_KEY!r} holds a NUL or a lone surrogate")
+    granted = Granted(grant=Grant(template=template, program=program), values=tuple(values.items()))
+    if granted.argv != tuple(argv):
+        raise ValueError("its 'argv' is not its template filled with its values")
+    return granted
+
+
+def _text_map(value: object) -> Any:
+    if isinstance(value, dict) and all(isinstance(v, str) for v in value.values()):
+        return dict(value)
+    return jsonfields.BAD
+
+
+def _text_list(value: object) -> Any:
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return list(value)
+    return jsonfields.BAD
 
 
 def _end(doc: _Doc, command_id: str) -> tuple[End, float | None]:
@@ -484,6 +690,140 @@ def _left_unconfirmed(directory: Path, command_id: str) -> str | None:
         return None
 
 
+def _delivered(directory: Path, command_id: str) -> tuple[float | None, bool]:
+    """
+    When ``delivered.json`` says the asker was first handed the end, or None
+    when there is none that can be read; and whether there is a file under that
+    name that cannot be read, which is a record of a read nobody can date.
+    """
+    try:
+        doc = _doc(directory, DELIVERED_NAME)
+        if doc is None:
+            return None, False
+        _own_id(doc, command_id)
+        at: float = _need(doc.obj, "at", jsonfields.number)
+        return at, False
+    except (OSError, ValueError, RuntimeError):
+        return None, True
+
+
+# A review's file is named for its reviewer's role when the role is a plain name,
+# and for a digest of the reviewer's node when it is not: the name is a path, and
+# what a session calls an agent is not held to a path's rules anywhere else.
+REVIEW_PREFIX = "review-"
+_PLAIN_ROLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# How many agents under one role name a command's reviews hold: the name and
+# ``.2`` to this. A role name is handed out again in each run of a session, so
+# this is the runs that reviewed one command under one name.
+_REVIEW_NAMES = 64
+
+
+def review_name(review: Review) -> str:
+    """The file ``review`` is written under, beside ``request.json``."""
+    if _PLAIN_ROLE.fullmatch(review.role):
+        return f"{REVIEW_PREFIX}{review.role}.json"
+    node = json.dumps([review.reviewer[0], review.reviewer[1]])
+    return f"{REVIEW_PREFIX}agent-{hashlib.sha256(node.encode()).hexdigest()[:16]}.json"
+
+
+def _review_names(review: Review) -> tuple[str, ...]:
+    """
+    Every name ``review`` may be written under, in the order tried: its own
+    (``review_name``), then that name with ``.2``, ``.3`` and on before
+    ``.json``. A plain role holds no ``.``, so no role's own name is another's
+    numbered one.
+    """
+    first = review_name(review)
+    stem = first.removesuffix(".json")
+    return (first, *(f"{stem}.{n}.json" for n in range(2, _REVIEW_NAMES + 1)))
+
+
+def _reviewer_in(directory: Path, name: str) -> tuple[str, str | None] | None:
+    """The reviewer the review file ``name`` names, or None when it names none readably."""
+    try:
+        doc = _doc(directory, name)
+        return None if doc is None else _need(doc.obj, "reviewer", _node)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def write_review(
+    session_id: str, command_id: str, review: Review, root: Path | None = None
+) -> Written | Unwritten:
+    """
+    Record one agent's review of the command ``command_id`` of ``session_id``.
+    Never raises.
+
+    Refused without a ``request.json``, as every file after it is. A review is
+    written once per reviewer: one whose reviewer already has a file under its
+    role's names is ``Unwritten`` and the first stands. **Another agent under
+    the same role name** -- a later run of the session hands role names out
+    again -- takes the next free numbered name (``_review_names``), so a review
+    the store accepted is never lost to a name another agent took.
+    """
+    try:
+        directory = command_dir(session_id, command_id, root)
+        if directory is None:
+            return Unwritten(_no_directory(session_id, command_id))
+        refusal = _refusal_to_add(directory, REQUEST_NAME)
+        if refusal is not None:
+            return Unwritten(refusal)
+        data = _encoded(
+            {
+                "format": FORMAT,
+                "id": command_id,
+                "reviewer": [review.reviewer[0], review.reviewer[1]],
+                "role": review.role,
+                "finding": review.finding,
+                "at": review.at,
+            }
+        )
+        names = _review_names(review)
+        if any(_reviewer_in(directory, name) == review.reviewer for name in names):
+            return Unwritten(ALREADY_RECORDED)
+        return _create_first(directory, names, data)
+    except _WRITE_ERRORS as exc:
+        return _failed(exc)
+
+
+def _reviews(directory: Path, session_id: str, command_id: str) -> tuple[Review, ...]:
+    """
+    The reviews in ``directory``, oldest first, one per reviewer. A review is not
+    needed to read a command, so one that cannot be read -- or names a reviewer
+    of another session -- is left out and makes nothing unreadable, as
+    ``delivered.json`` is.
+    """
+    try:
+        names = sorted(
+            entry.name
+            for entry in os.scandir(directory)
+            if entry.name.startswith(REVIEW_PREFIX) and entry.name.endswith(".json")
+        )
+    except OSError:
+        return ()
+    held: dict[tuple[str, str | None], Review] = {}
+    for name in names:
+        try:
+            doc = _doc(directory, name)
+            if doc is None:
+                continue
+            _own_id(doc, command_id)
+            reviewer = _need(doc.obj, "reviewer", _node)
+            if reviewer[0] != session_id:
+                continue
+            review = Review(
+                reviewer=reviewer,
+                role=_asked(doc.obj, "role"),
+                finding=_asked(doc.obj, "finding"),
+                at=_need(doc.obj, "at", jsonfields.number),
+            )
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if reviewer not in held or review.at < held[reviewer].at:
+            held[reviewer] = review
+    return tuple(sorted(held.values(), key=lambda r: (r.at, r.role)))
+
+
 def _read(session_id: str, command_id: str, root: Path | None) -> tuple[Command | Unreadable, bool]:
     """
     ``read_command``'s answer, and whether any file there is a later build's.
@@ -523,6 +863,10 @@ def _read(session_id: str, command_id: str, root: Path | None) -> tuple[Command 
             asked = _asked(request.obj, "asked")
             reason = _asked(request.obj, "reason")
             expects = _asked(request.obj, "expects")
+            writes, bad_writes = _marked(request.obj, WRITES_KEY, _writes)
+            undo, bad_undo = _marked(
+                request.obj, UNDO_KEY, lambda obj: _optional_asked(obj, UNDO_KEY)
+            )
             asked_at = _need(request.obj, "asked_at", jsonfields.number)
         except ValueError as exc:
             raise _in_file(REQUEST_NAME, request, exc) from None
@@ -553,6 +897,7 @@ def _read(session_id: str, command_id: str, root: Path | None) -> tuple[Command 
         # ``end`` is never None here, which is the property: the record built
         # from files has ended. ``Command`` refuses the pairs of run and end
         # that describe nothing, and that refusal is a reason like any other.
+        delivered_at, spoiled = _delivered(directory, command_id)
         return (
             Command(
                 id=command_id,
@@ -564,6 +909,17 @@ def _read(session_id: str, command_id: str, root: Path | None) -> tuple[Command 
                 run=run,
                 stop_asked_at=stop_asked_at,
                 end=end,
+                first_delivered_at=delivered_at,
+                # Anything but ``true`` is no promise: a build that did not
+                # write the key, or a file nobody of ours wrote.
+                delivery_kept=request.obj.get(READS_RECORDED_KEY) is True and not spoiled,
+                writes=writes,
+                undo=undo,
+                reviews=_reviews(directory, session_id, command_id),
+                unreadable=tuple(
+                    (key, f"{REQUEST_NAME}: {why}")
+                    for key, why in (bad for bad in (bad_writes, bad_undo) if bad is not None)
+                ),
             ),
             newer,
         )
@@ -588,7 +944,11 @@ def read_command(
     refuses to mean anything (an ``end.json`` of a refusal beside a
     ``run.json``). ``output.log`` and ``output.tail`` are not opened.
 
-    ``first_delivered_at`` is not on disk and reads as None. Whether the
+    ``first_delivered_at`` is what ``delivered.json`` says, and None when
+    there is none or it cannot be read. ``delivery_kept`` is True only when
+    ``request.json`` says reads are recorded and no ``delivered.json`` is
+    there unread, so a command whose end was read by a build that did not
+    write the file reads as "no record", never as unread. Whether the
     process of an ``EndUnknown`` is still there is not asked here
     (``EndUnknown.survivor`` is None): that is a fact about the machine and not
     about these files, and ``read_started`` hands over what it takes to ask.
@@ -789,6 +1149,16 @@ def _create(directory: Path, name: str, data: bytes) -> Written | Unwritten:
     return Written(linked.path)
 
 
+def _create_first(directory: Path, names: tuple[str, ...], data: bytes) -> Written | Unwritten:
+    """``_create`` over several names: ``data`` under the first that is free."""
+    try:
+        linked = create_once(directory, names, data)
+    except FileExistsError:
+        return Unwritten(f"every one of the {len(names)} names it may take is taken")
+    sync_directory(directory)
+    return Written(linked.path)
+
+
 def _refusal_to_add(directory: Path, predecessor: str) -> str | None:
     """
     Why nothing may be added to this directory after ``predecessor``, or None.
@@ -812,6 +1182,48 @@ def _failed(exc: BaseException) -> Unwritten:
     return Unwritten(f"{type(exc).__name__}: {exc}")
 
 
+def _request_data(command: Command) -> bytes:
+    request: dict[str, Any] = {
+        "format": FORMAT,
+        "id": command.id,
+        "asker": [command.asker[0], command.asker[1]],
+        "asked": command.asked,
+        "reason": command.reason,
+        "expects": command.expects,
+        "asked_at": command.asked_at,
+        READS_RECORDED_KEY: True,
+    }
+    # Left out when the command does not say, so the file does not say either.
+    if command.writes is not None:
+        request[WRITES_KEY] = _writes_obj(command.writes)
+    if command.undo is not None:
+        request[UNDO_KEY] = command.undo
+    return _encoded(request)
+
+
+def _granted_request(command: Command, root: Path | None) -> str | None:
+    """
+    Why the ``request.json`` of a granted run is not on disk as this run's, or
+    None once it is. Written here, since nothing asked for the run; one already
+    there is this run's only when its bytes are the ones this would write.
+    """
+    written = write_request(command, root)
+    if isinstance(written, Written):
+        return None
+    if written.reason != ALREADY_RECORDED:
+        return f"{REQUEST_NAME} could not be written: {written.reason}"
+    directory = command_dir(command.session_id, command.id, root)
+    if directory is None:
+        return _no_directory(command.session_id, command.id)
+    try:
+        held = read_regular(directory / REQUEST_NAME, MAX_JSON_BYTES)
+    except OSError as exc:
+        return f"{REQUEST_NAME} is there and could not be read: {exc}"
+    if held != _request_data(command):
+        return f"{REQUEST_NAME} is there and is not this granted run's"
+    return None
+
+
 def write_request(command: Command, root: Path | None = None) -> Written | Unwritten:
     """
     Record what was asked. Makes the command's directory, and is the only
@@ -823,17 +1235,7 @@ def write_request(command: Command, root: Path | None = None) -> Written | Unwri
         directory = command_dir(command.session_id, command.id, root)
         if directory is None:
             return Unwritten(_no_directory(command.session_id, command.id))
-        data = _encoded(
-            {
-                "format": FORMAT,
-                "id": command.id,
-                "asker": [command.asker[0], command.asker[1]],
-                "asked": command.asked,
-                "reason": command.reason,
-                "expects": command.expects,
-                "asked_at": command.asked_at,
-            }
-        )
+        data = _request_data(command)
         # 0700: the directory will hold what a command printed, as the operator.
         directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
@@ -849,10 +1251,12 @@ def write_request(command: Command, root: Path | None = None) -> Written | Unwri
 
 def write_run(command: Command, root: Path | None = None) -> Written | Unwritten:
     """
-    Record the operator's approval: ``command.run``. Never raises.
+    Record the approval: ``command.run``. Never raises. A granted run is
+    written as ``GRANTED_FORMAT`` and the operator's as ``FORMAT``.
 
     Refused when there is no ``request.json`` (a run cannot be recorded for a
-    command never requested) and when there is an ``end.json`` (it ended).
+    command never requested) and when there is an ``end.json`` (it ended). A
+    granted run's request is written here first (``_granted_request``).
     """
     try:
         run = command.run
@@ -861,17 +1265,27 @@ def write_run(command: Command, root: Path | None = None) -> Written | Unwritten
         directory = command_dir(command.session_id, command.id, root)
         if directory is None:
             return Unwritten(_no_directory(command.session_id, command.id))
+        if isinstance(run.approval, Granted):
+            unrequested = _granted_request(command, root)
+            if unrequested is not None:
+                return Unwritten(unrequested)
         refusal = _refusal_to_add(directory, REQUEST_NAME)
         if refusal is not None:
             return Unwritten(refusal)
         if os.path.lexists(directory / END_NAME):
             return Unwritten(f"{END_NAME} is there: the command ended, and nothing runs after that")
+        fields: dict[str, Any]
+        match run.approval:
+            case Granted() as granted:
+                # No "text" and no "shell": see "A granted run" in the module's
+                # docstring.
+                fields = {"format": GRANTED_FORMAT, APPROVAL_KEY: _approval_obj(granted)}
+            case _:
+                fields = {"format": FORMAT, "text": run.text, "shell": run.shell}
         data = _encoded(
             {
-                "format": FORMAT,
+                **fields,
                 "id": command.id,
-                "text": run.text,
-                "shell": run.shell,
                 "cwd": run.cwd,
                 "timeout_s": run.timeout_s,
                 "started_at": run.started_at,
@@ -1054,6 +1468,32 @@ def write_unconfirmed(
             {"format": FORMAT, "id": command_id, "reason": reason, "at": at, "pid": pid}
         )
         return _create(directory, UNCONFIRMED_NAME, data)
+    except _WRITE_ERRORS as exc:
+        return _failed(exc)
+
+
+def write_delivered(
+    session_id: str, command_id: str, at: float, root: Path | None = None
+) -> Written | Unwritten:
+    """
+    Record that the asker was first handed how the command ended, at ``at``.
+    Never raises.
+
+    Refused without a ``request.json``. It does not wait for ``end.json``: an
+    end that no process came before is queued by another writer and may land
+    after this, and an end that never lands is read as one all the same
+    (``read_command``). A second write is ``ALREADY_RECORDED`` and the first
+    stamp stands, which is what *first* delivered means.
+    """
+    try:
+        directory = command_dir(session_id, command_id, root)
+        if directory is None:
+            return Unwritten(_no_directory(session_id, command_id))
+        refusal = _refusal_to_add(directory, REQUEST_NAME)
+        if refusal is not None:
+            return Unwritten(refusal)
+        data = _encoded({"format": FORMAT, "id": command_id, "at": at})
+        return _create(directory, DELIVERED_NAME, data)
     except _WRITE_ERRORS as exc:
         return _failed(exc)
 

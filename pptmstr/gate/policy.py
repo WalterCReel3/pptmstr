@@ -68,9 +68,9 @@ class Policy(enum.Enum):
     # judgement rather than a claim that containment buys nothing. What the
     # sandbox bounds is writes and network, which this rung already refuses
     # syntactically. On the read axis it adds exactly one thing: a deny at
-    # `gate.sandbox.DENIED_CREDENTIAL_FILES`' four prefixes, since upstream's sandbox
-    # read policy is the rest of the computer. Four paths against a rung whose
-    # read reach is the filesystem, and whether that key is honoured at all is
+    # the credential paths in `gate.sandbox.DENIED_CREDENTIAL_FILES`, since upstream's
+    # sandbox read policy is the rest of the computer. A short list of paths against a
+    # rung whose read reach is the filesystem, and whether that key is honoured at all is
     # unmeasured -- 2026-09-03 §11 U1's residue, with
     # `scripts/verify_read_bound.py`'s K arms as the instrument and no recorded
     # run. Against that sits a real operator cost: an X server connection and a
@@ -121,16 +121,16 @@ def requires_containment(policy: Policy) -> bool:
     ``PERMISSIVE`` returns False and is not an oversight, but it rests on a cost
     judgement rather than on containment being free of value. What the sandbox bounds
     is writes and network, which that rung already refuses syntactically. Reads are
-    the axis it opens, and containment bounds those only at
-    ``gate.sandbox.DENIED_CREDENTIAL_FILES``' four prefixes -- narrow but not nothing, and
-    itself unmeasured (2026-09-03 §11 U1). Set against an X server connection and a
+    the axis it opens, and containment bounds those only at the credential paths in
+    ``gate.sandbox.DENIED_CREDENTIAL_FILES`` -- narrow but not nothing, and itself
+    unmeasured (2026-09-03 §11 U1). Set against an X server connection and a
     venv interpreter that stop working under the sandbox, the rung declines the trade
     and states its cost rather than claiming there is none.
 
     **The reach this leaves open is real and is recorded at §12 U11**: an admitted
     ``cat`` returns ``/proc/self/environ``, which the CLI's ``Read`` refuses. Flipping
     this to True would not close it, because the sandbox's read policy is the whole
-    computer minus those four prefixes and ``/proc`` is not among them. So U11 is a
+    computer minus those credential paths and ``/proc`` is not among them. So U11 is a
     reason to know what the rung reaches, not a reason to change this answer.
     """
     match policy:

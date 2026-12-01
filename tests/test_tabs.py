@@ -175,19 +175,32 @@ def test_every_focus_call_finds_its_pane() -> None:
     """
     ``begin_frame`` hands ``pending_pane`` to ``focus_dockable_window``, which
     matches the whole label. HEALTH and SESSION are set with a switch to FOCUS,
-    so they are FOCUS's; DETAIL is set in whichever layout is current, so both
-    have it.
+    so they are FOCUS's; DETAIL and BOARD are set in whichever layout is
+    current, so both have them.
     """
     triage, focus = _layouts()
-    for name in ("HEALTH", "SESSION", "DETAIL"):
+    for name in ("HEALTH", "SESSION", "DETAIL", "BOARD"):
         assert focus.dockable_window_of_name(name) is not None
-    assert triage.dockable_window_of_name("DETAIL") is not None
+    for name in ("DETAIL", "BOARD"):
+        assert triage.dockable_window_of_name(name) is not None
     for layout in (triage, focus):
         for window in layout.dockable_windows:
             assert layout.dockable_window_of_name(window.label) is not None
 
 
-def test_app_sets_no_pending_pane_but_health_session_and_detail() -> None:
+def test_app_sets_no_pending_pane_but_health_session_detail_and_board() -> None:
+    """
+    Bringing a pane in front takes it from whatever the operator had there, so
+    the app does it only straight after a press that names the pane's subject:
+    HEALTH and SESSION from a card or a row naming a session, DETAIL from a
+    card's channel line and, in FOCUS, its badge (``_show_owed``), and BOARD
+    from a fleet search hit the operator chose that names a task
+    (``_show_task``, by Enter or a click in ``fleet_find``), and DIGEST from a
+    choice that names a decision or command that has left the queue
+    (``_show_digest``). Nothing that
+    arrives by itself -- an agent's event, a new obligation -- sets it, and a
+    new setter is a new reason this list has to state.
+    """
     source = (ROOT / "pptmstr" / "app.py").read_text(encoding="utf-8")
     sets = [line.strip() for line in source.splitlines() if "pending_pane = " in line]
     assert sets == [
@@ -195,6 +208,9 @@ def test_app_sets_no_pending_pane_but_health_session_and_detail() -> None:
         "state.pending_pane = panes.HEALTH.title",
         "state.pending_pane = panes.SESSION.title",
         "state.pending_pane = panes.DETAIL.title",
+        "state.pending_pane = panes.DETAIL.title",
+        "state.pending_pane = panes.BOARD.title",
+        "state.pending_pane = panes.DIGEST.title",
     ]
 
 

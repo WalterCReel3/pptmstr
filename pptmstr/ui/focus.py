@@ -29,7 +29,7 @@ import enum
 from dataclasses import dataclass
 
 from ..channels.records import Channel, ChannelId
-from ..model import CommandOwed, NodeId, Obligation, Snapshot
+from ..model import CommandOwed, NodeId, Obligation, ObligationKind, Snapshot
 
 
 class Scope(enum.Enum):
@@ -269,14 +269,23 @@ class FocusState:
             None,
         )
 
-    def owed_by(self, snap: Snapshot, node: NodeId, scope: Scope) -> Obligation | None:
-        """The oldest obligation ``node`` answers for under ``scope``, if any."""
-        owed = [o for o in snap.needs_you if covers(scope, node, o.node)]
+    def owed_by(
+        self, snap: Snapshot, node: NodeId, scope: Scope, kind: ObligationKind | None = None
+    ) -> Obligation | None:
+        """
+        The oldest obligation ``node`` answers for under ``scope``, if any; of
+        ``kind`` alone when it is given.
+        """
+        owed = [
+            o
+            for o in snap.needs_you
+            if covers(scope, node, o.node) and (kind is None or o.kind is kind)
+        ]
         return min(owed, key=lambda o: o.since) if owed else None
 
     # -- movement --------------------------------------------------------------
 
-    def settle(self, snap: Snapshot) -> None:
+    def settle(self, snap: Snapshot, *, keep_session: bool = False) -> None:
         """
         Keep the cursor on something real. Called once per frame, before drawing.
 
@@ -306,6 +315,20 @@ class FocusState:
 
         A link target (``OnLink``) is left as it is, whatever arrives and
         whether or not the store still holds its link (``link_gone``).
+
+        **``keep_session`` is FOCUS** (planning/2026-11-20-focus-keeps-the-
+        operator-on-one-session.md). There the operator works one session
+        through DETAIL and nothing on screen lists the other sessions' rows,
+        so landing on "whatever now occupies that position" would swap the
+        session under them unannounced. With it set, nothing here moves the
+        cursor to another session: an obligation that leaves is followed only
+        by another of the same session's, and with none the cursor stays on
+        the session; a session the cursor merely rests on takes its own new
+        work and nobody else's. Passed by the caller from the layout's name,
+        not read off whether NEEDS YOU is drawn (``review.queue_on_screen``):
+        the rule is about the layout the operator chose, and TRIAGE keeps
+        landing on the next row whichever panes are open. A cursor that names
+        nothing still takes the queue's oldest -- no session is held then.
         """
         if isinstance(self.target, OnObligation):
             at = self.index(snap)
@@ -314,6 +337,14 @@ class FocusState:
                 self._seen = snap.needs_you[at]
             elif (left := self._left()) is not None:
                 self.target = OnDeparted(left, tuple(o.key for o in snap.needs_you[self._index :]))
+            elif keep_session and (held := self._held_node()) is not None:
+                # Unpinned, so leaving FOCUS for TRIAGE hands the cursor back to
+                # the queue as a resolve there would have.
+                nearest = self._nearest_in_session(snap, held[0])
+                if nearest is not None:
+                    self.to_obligation(nearest)
+                else:
+                    self.target = OnNode(held)
             elif snap.needs_you:
                 self._index = min(self._index, len(snap.needs_you) - 1)
                 self.to_obligation(snap.needs_you[self._index])
@@ -346,9 +377,13 @@ class FocusState:
                 # card must not infer; see Scope.
                 node = self.target.node
                 owed = self.owed_by(snap, node, Scope.SESSION if node[1] is None else Scope.AGENT)
+                if owed is None and keep_session:
+                    # FOCUS: the session is what is held, so a sub-agent's
+                    # siblings are still in it; another session's rows are not.
+                    owed = self.owed_by(snap, node, Scope.SESSION)
                 if owed is not None:
                     self.to_obligation(owed)
-                else:
+                elif not keep_session:
                     self.target = None
                 at = self.index(snap)
                 self._index = at if at is not None else 0
@@ -366,6 +401,30 @@ class FocusState:
         resolved = self.node(snap)
         if resolved is not None:
             self._last_node = resolved
+
+    def _held_node(self) -> NodeId | None:
+        """
+        The node of the obligation that has just gone from under the cursor:
+        the one ``_seen`` names when it is that obligation, and otherwise the
+        node the cursor last resolved to.
+        """
+        seen = self._seen
+        if seen is not None and isinstance(self.target, OnObligation):
+            if seen.key == self.target.key:
+                return seen.node
+        return self._last_node
+
+    def _nearest_in_session(self, snap: Snapshot, session: str) -> Obligation | None:
+        """
+        ``session``'s row nearest where the cursor sat: the first of its rows at
+        or below that position, and otherwise the last above it -- so a run of
+        one session's rows is worked in queue order, as TRIAGE works the queue.
+        """
+        rows = [(i, o) for i, o in enumerate(snap.needs_you) if o.node[0] == session]
+        below = [o for i, o in rows if i >= self._index]
+        if below:
+            return below[0]
+        return rows[-1][1] if rows else None
 
     def _left(self) -> CommandOwed | None:
         """
@@ -408,6 +467,25 @@ class FocusState:
     def to_link(self, link: Channel, node: NodeId) -> None:
         """Point at ``link``'s thread, from the card of ``node`` (``OnLink``)."""
         self.target = OnLink(link.id, node, link.name)
+
+    def to_kind(self, snap: Snapshot, node: NodeId, kind: ObligationKind, *, scope: Scope) -> bool:
+        """
+        Point at the oldest obligation of ``kind`` that ``node`` answers for under
+        ``scope``: what a click on a card's badge for that kind does. False, and
+        the cursor left where it was, when there is none -- a badge drawn from a
+        snapshot the store has since moved past -- because the badge announced
+        that kind and nothing else may stand in for it.
+
+        An operator act like ``to_node``, so it may change session in FOCUS too
+        (``settle``'s ``keep_session`` holds against what nobody asked for). A
+        command it lands on is not opened: its row stays closed until the
+        operator opens it there (``command_view.CommandViewState``).
+        """
+        owed = self.owed_by(snap, node, scope, kind)
+        if owed is None:
+            return False
+        self.to_obligation(owed)
+        return True
 
     def to_node(self, snap: Snapshot, node: NodeId, *, scope: Scope) -> None:
         """

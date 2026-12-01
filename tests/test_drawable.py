@@ -587,7 +587,11 @@ def test_no_pane_reads_the_arguments_as_sent_except_to_open_the_editor_on_them()
     is the editor's draft, which is JSON and is what approve sends back. The
     other is a Bash command as every approval surface draws it, which is
     ``commandtext.visible`` of the command sent: printable ASCII and newline only,
-    and drawn, never sent.
+    and drawn, never sent. The write-request line matches the call against an
+    open request byte for byte, so against the arguments as sent, and does it
+    outside the panes (``writematch.parked_match``, R4): the pane is handed the
+    match and draws nothing of the arguments but the diff of a near miss, through
+    ``commandtext.visible`` (``inbox.write_request``).
     """
     readers: list[str] = []
     for path in sorted((PACKAGE / "ui").rglob("*.py")):
@@ -598,7 +602,57 @@ def test_no_pane_reads_the_arguments_as_sent_except_to_open_the_editor_on_them()
             for node in ast.walk(function):
                 if isinstance(node, ast.Attribute) and node.attr == "raw_args":
                     readers.append(f"{path.relative_to(PACKAGE)}:{function.name}")
-    assert readers == ["ui/review.py:pretty_args", "ui/review.py:shown_command"]
+    assert readers == [
+        "ui/review.py:pretty_args",
+        "ui/review.py:shown_command",
+    ]
+
+
+def test_the_write_request_line_draws_a_near_miss_holding_what_no_call_takes() -> None:
+    """
+    The one line ``write_request_said`` takes from the arguments as sent is a
+    diff of a near miss, and its drawer hands that through ``commandtext.visible``;
+    every other line it gives is the store's, and drawable as it stands.
+    """
+    from types import MappingProxyType
+
+    from pptmstr.channels.records import Channel, WriteRequest
+    from pptmstr.commandtext import visible
+    from pptmstr.model import ConcernState, Snapshot
+    from pptmstr.ui import inbox
+
+    request = Concern(
+        "c-000000000001",
+        ("hub", None),
+        ("hands", None),
+        "please post",
+        "body",
+        posted_at=1.0,
+        state=ConcernState.DELIVERED,
+        delivered_at=2.0,
+        channel="deploys",
+        link="k1",
+        write=WriteRequest("slack #deploys", "Merged PR 12 :tada:", "PR 12 merged", "dq-1"),
+    )
+    snap = dataclasses.replace(
+        Snapshot.empty(),
+        concerns=MappingProxyType({request.id: request}),
+        channels=MappingProxyType(
+            {"k1": Channel("k1", "deploys", frozenset({"hub", "hands"}), "Hands posts.", 0.5)}
+        ),
+    )
+    sent = f"Merged PR 12 :tada\x00{LOW}\\u0000"
+    call = PendingApproval(
+        "p1", ("hands", None), "mcp__slack__post", "tu", {"text": sent}, "p", 5.0
+    )
+
+    said = inbox.write_request_said(snap, call)
+
+    assert said[0][0] == inbox.WARN
+    diff = [text for who, text in said if who == inbox.DIFF]
+    assert any(sent in line for line in diff), "the diff is of the text as sent"
+    assert all(takes(visible(line)) for line in diff)
+    assert all(takes(text) for who, text in said if who != inbox.DIFF)
 
 
 # -- the transcript's door ----------------------------------------------------------

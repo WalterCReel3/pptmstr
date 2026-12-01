@@ -71,8 +71,12 @@ holds `session.json` and `board/`; any other entry is ignored, which is where `l
 | `policy` | `"strict"`, `"permissive"`, `"autonomous"` | as last granted, live changes included; any other value reads "unknown" |
 | `contained` | bool | |
 | `subagent_cap` | int or null | |
+| `effort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, or null | the level the last started run asked for; null is the model's own default and is written as well as set, so no earlier run's level stands; any other value reads null (eff-1, `807c4e1`) |
+| `from_request` | bool | the session was started from another session's request, so it may not request; written true and never false, so it survives every resume; absent reads false (sreq-resume, `807c4e1`) |
 | `cost_usd` | float or null | an estimate, display only |
 | `error` | str or null | |
+| `tools` | object of str to str, or null | pptmstr's tools as the last started run was served them, name to digest; written at every started run so a resume can name the tools that changed; null reads "may have changed" (sf-a6) |
+| `abandoned` | list of objects, or null | calls whose wait at the gate ended unanswered and the operator has not acknowledged, oldest first; each holds `id`, `agent`, `tool`, `tool_use_id`, `summary` (cut at 1,000 characters), `waited`, `at` (wall seconds), `cause` (`"timeout"`, `"run ended"`, `"cancelled"`; any other reads `"cancelled"`); written whole at every change, read at recall; one malformed entry costs the key (sf-a2b2) |
 
 "Closed" is not stored: at startup every session is closed, and a stored flag would be wrong
 after a crash and under two windows.

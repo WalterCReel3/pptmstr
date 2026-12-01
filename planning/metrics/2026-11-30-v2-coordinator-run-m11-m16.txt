@@ -1,0 +1,649 @@
+# Run metrics
+
+command: scripts/run_metrics.py c175352d-b5a6-4df2-a487-1c754a99b6d9 --out planning/metrics/2026-11-30-v2-coordinator-run-m11-m16.txt
+planning/2026-11-20-what-a-coordinated-run-measures.md (M1-M10) and planning/2026-11-30-decisions-reach-the-operator.md, B.2 (M11-M16); every figure names its record
+G (presence gap): 10.00 minutes
+zone: UTC
+
+## Given
+- sessions: 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c175352d-b5a6-4df2-a487-1c754a99b6d9, c2616b76-7777-489a-8f8e-ed041d21ea1e, c736c415-3996-4c52-8a3d-2e6256404fe9, dc607f5b-364b-420f-bf8d-fff3c27ccbcd, f8e8dc76-7d2e-4560-9816-a6b3d4275e11
+- link chore-worktree-tooling-40fa00/212d1d5c-a711-4224-93ea-6871d45e6671: 14 records
+- link chore-worktree-tooling-850ae5/6f35011c-ae2b-4bce-95f8-636455027118: 12 records
+- link fix-gcc83-defects-docs-361c1b/d7533dae-44b2-4331-a145-3c6b4710285f: 13 records
+- link research-rea-assessment-abbea0/1c008114-6f2e-4702-bc69-223561b46dd6: 7 records
+- link research-rm1x-qy700-d57742/52ba2b6b-a20b-4029-8196-5a863f3239dd: 15 records
+- link steward/1d5f39ed-9975-4554-8d72-8043424bebb2: 107 records
+- link the-future/69ea97ae-0b52-4559-a7a8-32f33a582acd: 26 records
+- session 29e11987-9204-4ad7-8d66-db7e9482fd45: cwd /home/wreel/Source/steward
+- board log 29e11987-9204-4ad7-8d66-db7e9482fd45: none
+- commands 29e11987-9204-4ad7-8d66-db7e9482fd45: none
+- CLI transcript 29e11987-9204-4ad7-8d66-db7e9482fd45: /home/wreel/.claude/projects/-home-wreel-Source-steward/29e11987-9204-4ad7-8d66-db7e9482fd45.jsonl
+- session 47554049-0561-4191-afe4-e15c134cc095: cwd /home/wreel/Source
+- board log 47554049-0561-4191-afe4-e15c134cc095: 195 records
+- commands 47554049-0561-4191-afe4-e15c134cc095: none
+- CLI transcript 47554049-0561-4191-afe4-e15c134cc095: /home/wreel/.claude/projects/-home-wreel-Source/47554049-0561-4191-afe4-e15c134cc095.jsonl
+- sub-agent transcripts 47554049-0561-4191-afe4-e15c134cc095: 41
+- session c175352d-b5a6-4df2-a487-1c754a99b6d9: cwd /home/wreel/Source/coordinator
+- board log c175352d-b5a6-4df2-a487-1c754a99b6d9: none
+- commands c175352d-b5a6-4df2-a487-1c754a99b6d9: 1 commands
+- CLI transcript c175352d-b5a6-4df2-a487-1c754a99b6d9: /home/wreel/.claude/projects/-home-wreel-Source-coordinator/c175352d-b5a6-4df2-a487-1c754a99b6d9.jsonl
+- sub-agent transcripts c175352d-b5a6-4df2-a487-1c754a99b6d9: 5
+- session c2616b76-7777-489a-8f8e-ed041d21ea1e: cwd /home/wreel/.pptmstr/worktrees/rea/research-rea-assessment
+- board log c2616b76-7777-489a-8f8e-ed041d21ea1e: 145 records
+- commands c2616b76-7777-489a-8f8e-ed041d21ea1e: none
+- CLI transcript c2616b76-7777-489a-8f8e-ed041d21ea1e: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-rea-research-rea-assessment/c2616b76-7777-489a-8f8e-ed041d21ea1e.jsonl
+- sub-agent transcripts c2616b76-7777-489a-8f8e-ed041d21ea1e: 23
+- session c736c415-3996-4c52-8a3d-2e6256404fe9: cwd /home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs
+- board log c736c415-3996-4c52-8a3d-2e6256404fe9: 39 records
+- commands c736c415-3996-4c52-8a3d-2e6256404fe9: 3 commands
+- CLI transcript c736c415-3996-4c52-8a3d-2e6256404fe9: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-example-project-fix-gcc83-defects-docs/c736c415-3996-4c52-8a3d-2e6256404fe9.jsonl
+- sub-agent transcripts c736c415-3996-4c52-8a3d-2e6256404fe9: 5
+- session dc607f5b-364b-420f-bf8d-fff3c27ccbcd: cwd /home/wreel/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700
+- board log dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 139 records
+- commands dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 1 commands
+- CLI transcript dc607f5b-364b-420f-bf8d-fff3c27ccbcd: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-yamaha-sequencer-re-research-rm1x-qy700/dc607f5b-364b-420f-bf8d-fff3c27ccbcd.jsonl
+- sub-agent transcripts dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 27
+- session f8e8dc76-7d2e-4560-9816-a6b3d4275e11: cwd /home/wreel/.pptmstr/worktrees/example-project/chore-worktree-tooling
+- board log f8e8dc76-7d2e-4560-9816-a6b3d4275e11: 14 records
+- commands f8e8dc76-7d2e-4560-9816-a6b3d4275e11: 1 commands
+- CLI transcript f8e8dc76-7d2e-4560-9816-a6b3d4275e11: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-example-project-chore-worktree-tooling/f8e8dc76-7d2e-4560-9816-a6b3d4275e11.jsonl
+- PR export: none
+- reading table: none
+- created_at 29e11987-9204-4ad7-8d66-db7e9482fd45: 2026-11-25T14:14:45+00:00
+- created_at 47554049-0561-4191-afe4-e15c134cc095: 2026-11-25T19:04:36+00:00
+- created_at c175352d-b5a6-4df2-a487-1c754a99b6d9: 2026-11-25T14:12:39+00:00
+- created_at c2616b76-7777-489a-8f8e-ed041d21ea1e: 2026-11-25T19:11:20+00:00
+- created_at c736c415-3996-4c52-8a3d-2e6256404fe9: 2026-11-25T20:03:08+00:00
+- created_at dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 2026-11-25T22:06:03+00:00
+- created_at f8e8dc76-7d2e-4560-9816-a6b3d4275e11: 2026-11-25T18:52:40+00:00
+
+## Unplaced records (R8)
+records not placed: 0
+
+## Window
+  start: 2026-11-25T14:12:39+00:00
+  end: 2026-11-30T03:00:33+00:00
+  source: "the earliest member's created_at (session.json) to the latest record inside the members' lifetimes"
+  outside: 0
+
+## M1
+opened: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+per_day: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+days: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+
+## M2
+prompts: 87  [CLI transcripts: user entries with string content, not the CLI's and not pptmstr's]
+decisions: 0  [board logs: decision-answered, decision-dismissed; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+commands: 5  [command directories: run.json the operator approved, a refused end.json, stop_asked_at; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+approvals: no record -- a tool approval the operator granted leaves no record (O1); only those that added writes reach a board log, as task-writes-accrued
+acts: 92  [operator acts: prompts, decisions, commands; tool approvals have no record (O1)]
+  - at=2026-11-25T14:12:40+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript efe6deb7-d5d0-42ac-a56f-e402a61585a7'
+  - at=2026-11-25T14:14:46+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript a03741b5-d206-4c0e-b725-80a363b7355a'
+  - at=2026-11-25T14:18:12+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 93c71a0f-9fb9-4940-830c-4d2203c654f0'
+  - at=2026-11-25T14:20:56+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 5559bb02-adc7-422f-bb78-38bc00470646'
+  - at=2026-11-25T14:23:18+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript a49e25ae-1a2d-4734-8180-135a9912bb16'
+  - at=2026-11-25T14:24:49+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 6450d783-eb38-4a01-8522-f5f0eec4fd65'
+  - at=2026-11-25T14:25:40+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 4cb77d6e-e076-40a5-a393-67310d953b16'
+  - at=2026-11-25T14:40:21+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript ab234f9c-ec8e-4ea1-890f-0dec37814c65'
+  - at=2026-11-25T14:41:45+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript c8e0afe1-5319-46bc-ae11-b3c0b8cac7d8'
+  - at=2026-11-25T14:42:36+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript ac0ff811-5886-4f9a-b0e8-995f0b822850'
+  - at=2026-11-25T14:43:57+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript a2157b6e-1afc-4395-9b0d-baada05f4d54'
+  - at=2026-11-25T14:44:53+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 754749c8-d3c4-489b-bee7-6a383aaaf0cb'
+  - at=2026-11-25T18:41:18+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 3069ccc8-1cae-4ec0-a052-e8b02abe9f97'
+  - at=2026-11-25T18:41:36+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript 6c5fb845-82e3-4b6f-8ffe-833676f05d2f'
+  - at=2026-11-25T18:42:08+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript 52cdabaa-6298-447a-8eea-5806b7f03129'
+  - at=2026-11-25T18:44:20+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript e1d8a7b3-681f-499e-8bab-c9b847791be0'
+  - at=2026-11-25T18:44:46+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript a7abc348-02a0-437c-ba3b-53c16a8d0e71'
+  - at=2026-11-25T18:45:37+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript e6bdd314-3c09-4d22-88ab-fca0d6cd907c'
+  - at=2026-11-25T18:45:45+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript cc25eecf-3036-4297-9737-46c7c196f1b5'
+  - at=2026-11-25T18:46:21+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 1530b4ce-c203-4f02-a4ee-d700e93c22a8'
+  - at=2026-11-25T18:47:14+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 4eada764-ba69-4bce-bd58-a955921f4b4a'
+  - at=2026-11-25T18:51:02+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript 5e489a81-3f4c-4378-b886-98a03782bf2f'
+  - at=2026-11-25T18:52:14+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript c7d3eaa9-32ac-4d6c-8f41-6ee8785f0018'
+  - at=2026-11-25T18:52:40+00:00 session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' kind='prompt' ref='transcript 6b5e4a15-e72c-48bb-a58c-389a594e9338'
+  - at=2026-11-25T18:54:12+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 8665865d-70b3-4102-8372-e201bfe72944'
+  - at=2026-11-25T19:00:05+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 91eb7c24-6a97-42f7-86e2-a4ad78df1cca'
+  - at=2026-11-25T19:00:23+00:00 session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' kind='command refused' ref='cmd-20261125T190001Z-82178c907205 end'
+  - at=2026-11-25T19:01:02+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 416ca380-4960-43b0-9dda-87bff88aeacb'
+  - at=2026-11-25T19:04:36+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript 5f117ef7-4f31-49b7-82a6-9d349bebbf57'
+  - at=2026-11-25T19:06:33+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript d9e5ea99-3899-4b21-9aae-d897edbab070'
+  - at=2026-11-25T19:10:52+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript 009dd770-c015-481a-9eac-19f86a8eaf09'
+  - at=2026-11-25T19:11:21+00:00 session_id='c2616b76-7777-489a-8f8e-ed041d21ea1e' kind='prompt' ref='transcript 1c27aed9-c4da-4f6a-99f0-ce581f200671'
+  - at=2026-11-25T19:12:12+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 176fa7e0-1caa-427e-bebf-d6ee8464431c'
+  - at=2026-11-25T19:14:52+00:00 session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' kind='prompt' ref='transcript b9ef155b-4fba-43e5-9a59-4854d7b5b969'
+  - at=2026-11-25T19:16:18+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript fffad5ef-e5f4-464a-8816-b6176b260c2d'
+  - at=2026-11-25T19:17:49+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript 813f8375-2b18-407f-97fc-1b549f8ad76e'
+  - at=2026-11-25T19:33:43+00:00 session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' kind='prompt' ref='transcript b4bdb9c6-6584-4383-991a-e4ea2c2c7362'
+  - at=2026-11-25T19:33:56+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript 64dadff5-ad6b-42e2-8d0d-77dd7c792807'
+  - at=2026-11-25T19:37:14+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript b37581e7-7920-47e9-84fb-04af9a1ea5d9'
+  - at=2026-11-25T19:37:22+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript 6157370f-28f9-4182-ba01-08f4101be701'
+  - at=2026-11-25T19:53:06+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 056e6357-f4ba-4dda-93ab-2e30822ea5b3'
+  - at=2026-11-25T20:01:21+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 9a5b54a9-b57e-4cad-aca0-b1773b49e27c'
+  - at=2026-11-25T20:03:09+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='prompt' ref='transcript acea09ca-7e57-49ad-bfd0-7c34f043be6f'
+  - at=2026-11-25T20:07:50+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='command run' ref='cmd-20261125T200652Z-90db24650172 run'
+  - at=2026-11-25T20:09:47+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 4a724d23-04c8-48f0-b224-4ef7b61e86a2'
+  - at=2026-11-25T20:16:59+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript ac434847-5b77-4cec-8aed-96f60cb2c37a'
+  - at=2026-11-25T20:22:26+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 990087f5-e760-451d-8dc4-25a6f6109e74'
+  - at=2026-11-25T20:25:23+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 7561c9ca-7f94-46f9-afda-2c7de8dd52de'
+  - at=2026-11-25T20:33:47+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 1a02e598-4607-4a19-bbfd-b82df297e82b'
+  - at=2026-11-25T21:51:46+00:00 session_id='47554049-0561-4191-afe4-e15c134cc095' kind='prompt' ref='transcript c6a05d8f-57ad-4c2b-bc3e-5c2e573b77da'
+  - at=2026-11-25T21:52:35+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript dc303a9b-f3f9-4cda-ad18-3c9c0d48dd9e'
+  - at=2026-11-25T21:54:16+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 103b33cb-6d8c-46c9-ab14-9ab59d6077a8'
+  - at=2026-11-25T21:56:07+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript c050823b-36ec-4bd9-8a01-260a9acb9952'
+  - at=2026-11-25T21:57:04+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript c139d0c0-ceb0-47c1-975c-d660735e5e15'
+  - at=2026-11-25T21:58:28+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript 3705d217-4cc2-4587-a8aa-b86fe55fada7'
+  - at=2026-11-25T22:01:55+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript d45d19a1-4857-4cc0-9b67-bfa180e57fe0'
+  - at=2026-11-25T22:04:19+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='prompt' ref='transcript dd03109d-fb09-4feb-8cb6-6bcc79473e28'
+  - at=2026-11-25T22:04:40+00:00 session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' kind='prompt' ref='transcript 85bb10db-4b91-425f-ab80-075c81a4e348'
+  - at=2026-11-25T22:05:24+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript c99fc736-fc15-45aa-a9e9-0b53b32036e2'
+  - at=2026-11-25T22:06:03+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 1cc467dd-4234-4316-8b27-f5c658ff25bd'
+  - at=2026-11-25T22:06:54+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 40ceb485-048e-4fc3-a5c2-ba381ae8536c'
+  - at=2026-11-25T22:07:24+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript c258fcac-8fda-4661-8c76-62567297ff0e'
+  - at=2026-11-25T22:08:17+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='prompt' ref='transcript 1fd54374-ef71-44e9-8912-93c34c8ccb70'
+  - at=2026-11-25T22:08:47+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='command run' ref='cmd-20261125T220841Z-77a61ad2aeef run'
+  - at=2026-11-25T22:09:24+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 62c8ae24-8af1-43aa-95e2-af0d2233d292'
+  - at=2026-11-25T22:11:33+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript d8f8fd62-930b-4770-a0b7-c6669d230a98'
+  - at=2026-11-25T22:12:12+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript bc58f89a-3658-4d96-a72d-01a0c21759f5'
+  - at=2026-11-25T22:12:20+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='prompt' ref='transcript 468bc9df-2c5d-499f-9cdc-a3dbde2c587a'
+  - at=2026-11-25T22:12:35+00:00 session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' kind='prompt' ref='transcript 3dcf6e3c-6e52-4a84-abfd-63f4400dfef3'
+  - at=2026-11-25T22:13:28+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 7de05c5f-af8d-4c6b-a9e7-69a43c408a90'
+  - at=2026-11-25T22:14:01+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='command run' ref='cmd-20261125T221348Z-9de15c5a6a9e run'
+  - at=2026-11-25T22:14:40+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 07217f90-c253-4f90-bd51-211849c6c1fe'
+  - at=2026-11-25T22:16:22+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript b8164dce-c8c9-4251-ae36-e41acac6f6a2'
+  - at=2026-11-25T22:45:27+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 77f9c96f-192a-46dd-a500-fa33f1ea3102'
+  - at=2026-11-25T22:46:47+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript cfdd847d-605f-4162-9057-48d18a6549ff'
+  - at=2026-11-25T22:47:54+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 2ab3943d-4260-4ffd-9960-47c8b3ae7468'
+  - at=2026-11-25T22:50:14+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 1fa76447-03af-4380-88a0-45afcd4326e4'
+  - at=2026-11-25T22:51:01+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript db826057-7a12-4ff2-8caf-c7f030c4cab2'
+  - at=2026-11-25T22:53:36+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 9bcea662-3c25-4b04-a75e-7038d612ec15'
+  - at=2026-11-25T22:54:55+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript cb805862-8303-4edb-b67a-a53748e30bb3'
+  - at=2026-11-25T22:56:17+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 9d56a406-8d0c-4ef7-9297-1a940fb79e83'
+  - at=2026-11-30T02:33:30+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript eb64bb32-964d-4a06-a7e4-84226bd32e7a'
+  - at=2026-11-30T02:38:22+00:00 session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' kind='prompt' ref='transcript cb9b0cbc-af08-46eb-9945-796a2ad1df45'
+  - at=2026-11-30T02:39:41+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 5ba5f8da-10fd-482c-99bc-4326de5f3b42'
+  - at=2026-11-30T02:41:47+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 1f3ff250-a36e-4ef0-81af-cf0d5fba084f'
+  - at=2026-11-30T02:43:30+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 27585cd0-2f8f-4cbe-94c2-d55c53b9cea5'
+  - at=2026-11-30T02:47:23+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript fec941f2-95e5-4121-9f73-3acd4cd584a2'
+  - at=2026-11-30T02:49:13+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 3d4a2dd5-f6cd-4343-92e3-432efd008dcc'
+  - at=2026-11-30T02:50:14+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='prompt' ref='transcript 8a4364c6-e51c-475e-ad77-8de098bd4734'
+  - at=2026-11-30T02:53:45+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript ca38988f-42b6-4d95-bfc4-3e81fa7c7f57'
+  - at=2026-11-30T02:56:51+00:00 session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' kind='prompt' ref='transcript 2b5f7160-fa7c-42f7-b39a-5dc7f8b4d3b8'
+  - at=2026-11-30T02:58:36+00:00 session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' kind='command run' ref='cmd-20261130T025818Z-c2b69c458980 run'
+presences: 8  [operator acts: prompts, decisions, commands; tool approvals have no record (O1); G = 600 s]
+gap_s: 600.00
+gaps: 91
+  - 7.51
+  - 7.63
+  - 7.97
+  - 13.70
+  - 15.64
+  - 17.73
+  - 17.75
+  - 21.53
+  - 26.20
+  - 26.36
+  - 29.05
+  - 29.99
+  - 30.63
+  - 32.31
+  - 32.65
+  - 35.84
+  - 36.54
+  - 38.77
+  - 38.80
+  - 39.32
+  - 39.47
+  - 43.72
+  - 47.78
+  - 48.93
+  - 50.47
+  - 50.63
+  - 50.75
+  - 51.23
+  - 51.34
+  - 52.72
+  - 52.74
+  - 53.09
+  - 56.37
+  - 57.00
+  - 61.16
+  - 67.22
+  - 71.50
+  - 79.31
+  - 79.55
+  - 79.58
+  - 81.44
+  - 81.54
+  - 84.33
+  - 84.79
+  - 85.74
+  - 91.56
+  - 91.62
+  - 91.85
+  - 101.59
+  - 101.64
+  - 103.72
+  - 104.27
+  - 107.47
+  - 109.85
+  - 110.42
+  - 116.42
+  - 116.77
+  - 125.09
+  - 125.63
+  - 128.71
+  - 131.60
+  - 139.60
+  - 141.18
+  - 144.26
+  - 154.46
+  - 159.85
+  - 164.04
+  - 177.07
+  - 186.52
+  - 197.86
+  - 206.27
+  - 206.77
+  - 210.79
+  - 214.29
+  - 228.96
+  - 232.71
+  - 259.06
+  - 281.10
+  - 291.70
+  - 327.59
+  - 353.18
+  - 432.26
+  - 495.46
+  - 503.87
+  - 880.94
+  - 943.57
+  - 953.49
+  - 1745.42
+  - 4678.31
+  - 14184.86
+  - 358633.53
+per_pr: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+excluded: 4
+  - 'isCompactSummary' 2
+  - 'isMeta' 2
+  - 'origin task-notification' 56
+  - 'pptmstr-authored' 121
+
+## M3
+asked: 6  [command directories: request.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+ran: 4  [command directories: run.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+shellscan_read: 1  [shellscan.is_read_only over command directories: request.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+shellscan_write: 5  [shellscan.is_read_only over command directories: request.json (not read-only: a lower bound for read); command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+reader_read: no input -- a reading table with a command column
+reader_write: no input -- a reading table with a command column
+asker_writes: 5  [command directories: request.json writes:, as the asker stated it (unchecked); command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+asker_nothing: 1  [command directories: request.json writes:, as the asker stated it (unchecked); command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+asker_not_stated: 0  [command directories: request.json with no writes: (the reading table's command column is the write figure); command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+asker_unreadable: 0  [command directories: request.json whose writes: is unreadable in its file; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+rows: 6
+  - command_id='cmd-20261125T221348Z-9de15c5a6a9e' session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' asked='R=/home/wreel/Source/example-project; [ "$(git -C $R rev-parse --short HEAD)" = 37bd1bb ] && [ -z "$(git -C $R status --porcelain)" ] && python3 -I -c \'import json;p="/home/wreel/Source/example-project/.claude/settings.json";d=json.load(open(p));q=d["permissions"];q["ask"].remove("Bash(git commit:*)");q["allow"].insert(q["allow"].index("Bash(git remote:*)")+1,"Bash(git commit:*)");open(p,"w").write(json.dumps(d,indent=2)+"\\n")\' && git -C $R diff && git -C $R add .claude/settings.json && git -C $R commit -q -m "claude: allow git commit for agent sessions" -m "Agent sessions run with permission_mode dontAsk, which turns an ask rule into a silent deny, so no session could commit. git push and docker stay under ask." && git -C $R log -1 --format=\'%h %ai %s\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T200428Z-a28d2d226a73' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='docker run --rm -v "$PWD":/src -w /src wreel-miyoomini bash -c \'set -e; rm -rf build/miyoomini-d34; cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 2>&1 | tee build/miyoomini-d34.log; for t in test_atlas test_animation; do qemu-arm -L "$SYSROOT" build/miyoomini-d34/bin/$t || ./build/miyoomini-d34/bin/$t; done\'' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T200652Z-90db24650172' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='W=/home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs; docker run --rm --ulimit core=0 -v "$W":"$W" -w "$W" -u "$(id -u):$(id -g)" -e HOME=/tmp -e QEMU_LD_PREFIX=/opt/miyoomini-toolchain/usr/arm-linux-gnueabihf/sysroot wreel-miyoomini sh -c \'cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 && ctest --test-dir build/miyoomini-d34 --output-on-failure -R "^test_(atlas|animation)$"\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T220841Z-77a61ad2aeef' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='sh /home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs/commit-groups.sh' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261130T025818Z-c2b69c458980' session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' asked='wc -w /home/wreel/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700/research/YAMAHA-RE-ASSESSMENT.md' ran=True shellscan_read=True reader_writes=None asker_writes=False asker_unreadable=False
+  - command_id='cmd-20261125T190001Z-82178c907205' session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' asked='git -C /home/wreel/.pptmstr/worktrees/example-project/chore-worktree-tooling commit -m "Offline dependency cache and new-worktree.sh: WREEL_DEP_CACHE mirrors, fetch-deps-cache.sh, DEVELOPMENT.md worktrees section"' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+disagreements: (none)
+asker_shellscan_disagreements: (none)
+asker_reader_disagreements: (none)
+said_nothing_read_write: (none)
+unread: (none)
+per_pr: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+
+## M4
+relays: 17  [peer messages (peer-posted, link-message-posted): basis relayed; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; 2 of 113 state no a basis and are not counted]
+relays_read: no input -- a reading table with a relay column
+relay_disagreements: (none)
+supersedes: 0  [peer messages (peer-posted, link-message-posted): a later message whose supersedes names the relay; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+candidates: 3
+  - relay_id='c-416280e19e25' correction_id='c-192442b7bf84' keyword=False from_reading=False field=False
+  - relay_id='c-d281a2e3e2aa' correction_id='c-b4368b5daeef' keyword=False from_reading=False field=False
+  - relay_id='c-d281a2e3e2aa' correction_id='c-7854b618f212' keyword=False from_reading=False field=False
+corrected: 0  [peer messages (peer-posted, link-message-posted): a later message saying SUPERSEDES <relay>; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+corrected_read: no input -- a reading table with a correction column
+built_on: (none)
+built_on_count: 0  [peer messages (peer-posted, link-message-posted), board logs, command directories: the recipient's acts between deliveries; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+
+## M5
+candidates: (none)
+candidate_count: 0  [board logs: decision-answered pairs within 24 h on one link or session; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+reversals_read: no input -- a reading table with a reversal column
+read_not_candidate: (none)
+relayed_candidates: (none)
+relayed: 0  [peer messages: a relayed message naming a dq- id, superseded within 24 h; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+
+## M6
+opened: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+merged: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+to_merge: (none)
+median_hours_to_merge: no input -- a GitHub PR export (gh pr list --json ...), which the operator produces (R7)
+posted: no record -- 'posted for review' is a post in Slack or the ticketing tool; no pptmstr record holds one until des-hands records posts (O4)
+
+## M7
+questions: 37  [peer messages: needs_answer, re, quiet: needs_answer, not withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+withdrawn: 0  [peer messages: needs_answer, re, quiet: needs_answer, withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+answered: 37  [peer messages: needs_answer, re, quiet; pptmstr's answered: any reply (an ack counts); board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+answered_messages: 86/37 = 2.32  [peer messages: needs_answer, re, quiet; pptmstr's answered: any reply (an ack counts); messages on the link, both directions; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+substantive: 29  [peer messages: needs_answer, re, quiet; substantive: the first reply not quiet; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+substantive_messages: 67/29 = 2.31  [peer messages: needs_answer, re, quiet; substantive: the first reply not quiet; messages on the link, both directions; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+substantive_read: no input -- a reading table with an ack column
+substantive_read_messages: no input -- a reading table with an ack column
+rows: 37
+  - message_id='c-04c192ff75d1' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T14:19:07+00:00 answered=Resolution(message_id='c-ec44a823b450', at=1795616380.320959, latency_s=32.53760313987732, messages=2) substantive=Resolution(message_id='c-ec44a823b450', at=1795616380.320959, latency_s=32.53760313987732, messages=2) substantive_read=None
+  - message_id='c-5d5da0479a56' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T14:23:29+00:00 answered=Resolution(message_id='c-026d189698c8', at=1795616640.436167, latency_s=31.05856156349182, messages=2) substantive=Resolution(message_id='c-026d189698c8', at=1795616640.436167, latency_s=31.05856156349182, messages=2) substantive_read=None
+  - message_id='c-8e3d81856528' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T14:42:46+00:00 answered=Resolution(message_id='c-3ed18b68245b', at=1795617792.382527, latency_s=25.890737056732178, messages=2) substantive=Resolution(message_id='c-3ed18b68245b', at=1795617792.382527, latency_s=25.890737056732178, messages=2) substantive_read=None
+  - message_id='c-92614e95949b' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:42:12+00:00 answered=Resolution(message_id='c-871832eef0fe', at=1795632151.4997246, latency_s=19.095090627670288, messages=2) substantive=Resolution(message_id='c-871832eef0fe', at=1795632151.4997246, latency_s=19.095090627670288, messages=2) substantive_read=None
+  - message_id='c-871832eef0fe' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:42:31+00:00 answered=Resolution(message_id='c-1fca8b3849a0', at=1795632218.8561459, latency_s=67.35642123222351, messages=2) substantive=Resolution(message_id='c-1fca8b3849a0', at=1795632218.8561459, latency_s=67.35642123222351, messages=2) substantive_read=None
+  - message_id='c-0cd17e568831' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:46:04+00:00 answered=Resolution(message_id='c-b20d0a2780ef', at=1795632383.7870548, latency_s=19.000574111938477, messages=2) substantive=Resolution(message_id='c-b20d0a2780ef', at=1795632383.7870548, latency_s=19.000574111938477, messages=2) substantive_read=None
+  - message_id='c-b20d0a2780ef' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:46:23+00:00 answered=Resolution(message_id='c-cab66a03e081', at=1795632391.843735, latency_s=8.05668020248413, messages=2) substantive=Resolution(message_id='c-fe2290c4d05a', at=1795632497.6867595, latency_s=113.89970469474792, messages=3) substantive_read=None
+  - message_id='c-fe2290c4d05a' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:48:17+00:00 answered=Resolution(message_id='c-ed183ede1bd5', at=1795632657.545297, latency_s=159.85853743553162, messages=2) substantive=Resolution(message_id='c-ed183ede1bd5', at=1795632657.545297, latency_s=159.85853743553162, messages=2) substantive_read=None
+  - message_id='c-ed183ede1bd5' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T18:50:57+00:00 answered=Resolution(message_id='c-ad8edf917707', at=1795632675.3129656, latency_s=17.76766872406006, messages=2) substantive=Resolution(message_id='c-ad8edf917707', at=1795632675.3129656, latency_s=17.76766872406006, messages=2) substantive_read=None
+  - message_id='c-adf4de138b63' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T19:00:28+00:00 answered=Resolution(message_id='c-ec845ed509a5', at=1795633528.6289418, latency_s=300.2055833339691, messages=3) substantive=Resolution(message_id='c-ec845ed509a5', at=1795633528.6289418, latency_s=300.2055833339691, messages=3) substantive_read=None
+  - message_id='c-e57e2d330006' link='212d1d5c-a711-4224-93ea-6871d45e6671' asked_at=2026-11-25T19:00:35+00:00 answered=Resolution(message_id='c-acd171c484ef', at=1795633250.8585873, latency_s=15.77900218963623, messages=2) substantive=None substantive_read=None
+  - message_id='c-7ea5aba1ef74' link='6f35011c-ae2b-4bce-95f8-636455027118' asked_at=2026-11-25T19:05:29+00:00 answered=Resolution(message_id='c-019fb819a3b5', at=1795633537.7661939, latency_s=7.907314300537109, messages=2) substantive=Resolution(message_id='c-019fb819a3b5', at=1795633537.7661939, latency_s=7.907314300537109, messages=2) substantive_read=None
+  - message_id='c-554ebc01ea19' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T19:07:15+00:00 answered=Resolution(message_id='c-5dee78a72fe1', at=1795633828.3402152, latency_s=192.5562059879303, messages=2) substantive=Resolution(message_id='c-5dee78a72fe1', at=1795633828.3402152, latency_s=192.5562059879303, messages=2) substantive_read=None
+  - message_id='c-878ec3cd772d' link='69ea97ae-0b52-4559-a7a8-32f33a582acd' asked_at=2026-11-25T19:12:28+00:00 answered=Resolution(message_id='c-3d656a558500', at=1795634020.6868007, latency_s=71.68905758857727, messages=2) substantive=Resolution(message_id='c-3d656a558500', at=1795634020.6868007, latency_s=71.68905758857727, messages=2) substantive_read=None
+  - message_id='c-806a68f1ccb6' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T20:02:13+00:00 answered=Resolution(message_id='c-c7ff30febe57', at=1795636996.210514, latency_s=63.08378505706787, messages=2) substantive=None substantive_read=None
+  - message_id='c-d281a2e3e2aa' link='69ea97ae-0b52-4559-a7a8-32f33a582acd' asked_at=2026-11-25T20:25:52+00:00 answered=Resolution(message_id='c-17395a99b495', at=1795643829.030183, latency_s=5476.211856126785, messages=4) substantive=Resolution(message_id='c-17395a99b495', at=1795643829.030183, latency_s=5476.211856126785, messages=4) substantive_read=None
+  - message_id='c-b4368b5daeef' link='69ea97ae-0b52-4559-a7a8-32f33a582acd' asked_at=2026-11-25T20:33:57+00:00 answered=Resolution(message_id='c-7854b618f212', at=1795643830.0394528, latency_s=4992.989741802216, messages=3) substantive=None substantive_read=None
+  - message_id='c-829aa6988efb' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T21:56:43+00:00 answered=Resolution(message_id='c-ec182f390a3a', at=1795643915.9399018, latency_s=112.3046383857727, messages=2) substantive=Resolution(message_id='c-ec182f390a3a', at=1795643915.9399018, latency_s=112.3046383857727, messages=2) substantive_read=None
+  - message_id='c-17395a99b495' link='69ea97ae-0b52-4559-a7a8-32f33a582acd' asked_at=2026-11-25T21:57:09+00:00 answered=Resolution(message_id='c-eb51167e13c6', at=1795644001.0104876, latency_s=171.980304479599, messages=3) substantive=None substantive_read=None
+  - message_id='c-b356d433b90b' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:03:18+00:00 answered=Resolution(message_id='c-a74fa8476b73', at=1795644217.2129698, latency_s=18.26449680328369, messages=2) substantive=Resolution(message_id='c-a74fa8476b73', at=1795644217.2129698, latency_s=18.26449680328369, messages=2) substantive_read=None
+  - message_id='c-a74fa8476b73' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:03:37+00:00 answered=Resolution(message_id='c-23296af21906', at=1795644263.3873343, latency_s=46.17436456680298, messages=2) substantive=None substantive_read=None
+  - message_id='c-2680e60027d8' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:07:51+00:00 answered=Resolution(message_id='c-f8f13675349c', at=1795644593.6781528, latency_s=122.45588779449463, messages=2) substantive=Resolution(message_id='c-f8f13675349c', at=1795644593.6781528, latency_s=122.45588779449463, messages=2) substantive_read=None
+  - message_id='c-f8f13675349c' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:09:53+00:00 answered=Resolution(message_id='c-6a769ceb967b', at=1795644678.268471, latency_s=84.59031820297241, messages=2) substantive=Resolution(message_id='c-6a769ceb967b', at=1795644678.268471, latency_s=84.59031820297241, messages=2) substantive_read=None
+  - message_id='c-f14df1cd5b06' link='d7533dae-44b2-4331-a145-3c6b4710285f' asked_at=2026-11-25T22:11:21+00:00 answered=Resolution(message_id='c-cf7040aff6ea', at=1795644690.3453267, latency_s=8.82239055633545, messages=2) substantive=Resolution(message_id='c-cf7040aff6ea', at=1795644690.3453267, latency_s=8.82239055633545, messages=2) substantive_read=None
+  - message_id='c-78fbc489f9e6' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:11:51+00:00 answered=Resolution(message_id='c-c0bb3295e09a', at=1795644784.9160352, latency_s=73.91519403457642, messages=2) substantive=Resolution(message_id='c-c0bb3295e09a', at=1795644784.9160352, latency_s=73.91519403457642, messages=2) substantive_read=None
+  - message_id='c-c0bb3295e09a' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:13:04+00:00 answered=Resolution(message_id='c-4aa96a7a330e', at=1795644795.9430504, latency_s=11.027015209197998, messages=2) substantive=None substantive_read=None
+  - message_id='c-b515eb418d79' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:46:02+00:00 answered=Resolution(message_id='c-d00e29108d56', at=1795646974.3448524, latency_s=211.60670065879822, messages=2) substantive=Resolution(message_id='c-d00e29108d56', at=1795646974.3448524, latency_s=211.60670065879822, messages=2) substantive_read=None
+  - message_id='c-1843e2187675' link='52ba2b6b-a20b-4029-8196-5a863f3239dd' asked_at=2026-11-25T22:48:33+00:00 answered=Resolution(message_id='c-4c25b83f5df5', at=1795647031.5161428, latency_s=118.1428792476654, messages=2) substantive=Resolution(message_id='c-4c25b83f5df5', at=1795647031.5161428, latency_s=118.1428792476654, messages=2) substantive_read=None
+  - message_id='c-7d169aef63d8' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-25T22:56:31+00:00 answered=Resolution(message_id='c-f23a62a15634', at=1796006446.7831864, latency_s=359055.32879185677, messages=5) substantive=Resolution(message_id='c-f23a62a15634', at=1796006446.7831864, latency_s=359055.32879185677, messages=5) substantive_read=None
+  - message_id='c-0e2358cef08b' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:34:14+00:00 answered=Resolution(message_id='c-1b798fd87cb9', at=1796006174.4042242, latency_s=120.3400821685791, messages=2) substantive=Resolution(message_id='c-1b798fd87cb9', at=1796006174.4042242, latency_s=120.3400821685791, messages=2) substantive_read=None
+  - message_id='c-1b798fd87cb9' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:36:14+00:00 answered=Resolution(message_id='c-0d86edc6f7ec', at=1796006427.0358615, latency_s=252.6316373348236, messages=2) substantive=Resolution(message_id='c-0d86edc6f7ec', at=1796006427.0358615, latency_s=252.6316373348236, messages=2) substantive_read=None
+  - message_id='c-0d86edc6f7ec' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:40:27+00:00 answered=Resolution(message_id='c-3dd333b3490a', at=1796006701.5837557, latency_s=274.54789423942566, messages=4) substantive=Resolution(message_id='c-3dd333b3490a', at=1796006701.5837557, latency_s=274.54789423942566, messages=4) substantive_read=None
+  - message_id='c-f23a62a15634' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:40:46+00:00 answered=Resolution(message_id='c-1873d409d196', at=1796006521.678757, latency_s=74.8955705165863, messages=2) substantive=Resolution(message_id='c-1873d409d196', at=1796006521.678757, latency_s=74.8955705165863, messages=2) substantive_read=None
+  - message_id='c-1873d409d196' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:42:01+00:00 answered=Resolution(message_id='c-c62e17accbdf', at=1796006834.687214, latency_s=313.0084569454193, messages=4) substantive=None substantive_read=None
+  - message_id='c-d248b5ab7698' link='52ba2b6b-a20b-4029-8196-5a863f3239dd' asked_at=2026-11-30T02:44:32+00:00 answered=Resolution(message_id='c-b05cb48e60a0', at=1796006696.1747384, latency_s=23.339473724365234, messages=2) substantive=Resolution(message_id='c-b05cb48e60a0', at=1796006696.1747384, latency_s=23.339473724365234, messages=2) substantive_read=None
+  - message_id='c-b05cb48e60a0' link='52ba2b6b-a20b-4029-8196-5a863f3239dd' asked_at=2026-11-30T02:44:56+00:00 answered=Resolution(message_id='c-b6b5c1df4130', at=1796006793.9088447, latency_s=97.73410630226135, messages=2) substantive=None substantive_read=None
+  - message_id='c-7d1007033d51' link='1d5f39ed-9975-4554-8d72-8043424bebb2' asked_at=2026-11-30T02:47:31+00:00 answered=Resolution(message_id='c-c7e303786bab', at=1796007018.9693968, latency_s=167.3233025074005, messages=2) substantive=Resolution(message_id='c-c7e303786bab', at=1796007018.9693968, latency_s=167.3233025074005, messages=2) substantive_read=None
+ack_disagreements: (none)
+
+## M8
+quiet: 55  [peer messages: quiet, not withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+asked_while_unread: 2  [peer messages: a question back before the quiet message's delivery (concerns-delivered); board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+candidates: 160
+  - quiet_id='c-22109fcd956b' ask_id='c-04c192ff75d1' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-5d5da0479a56' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-8e3d81856528' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-92614e95949b' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-0cd17e568831' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-fe2290c4d05a' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-adf4de138b63' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-554ebc01ea19' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-806a68f1ccb6' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-829aa6988efb' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-a74fa8476b73' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-22109fcd956b' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-871832eef0fe' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-b20d0a2780ef' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-ed183ede1bd5' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-8bfffef2b308' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-871832eef0fe' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-b20d0a2780ef' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-ed183ede1bd5' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-d47e73a22e99' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-871832eef0fe' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-b20d0a2780ef' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-ed183ede1bd5' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-55ecac6d5ac8' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-871832eef0fe' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-b20d0a2780ef' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-ed183ede1bd5' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-43d9f8970247' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-ed183ede1bd5' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-cab66a03e081' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-adf4de138b63' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-554ebc01ea19' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-806a68f1ccb6' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-829aa6988efb' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-a74fa8476b73' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-77ee248d94b3' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-adf4de138b63' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-554ebc01ea19' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-806a68f1ccb6' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-829aa6988efb' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-a74fa8476b73' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-d79430987dcf' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-c6ce89c2a0cd' ask_id='c-7ea5aba1ef74' unread=False
+  - quiet_id='c-952a0d6990c6' ask_id='c-e57e2d330006' unread=True
+  - quiet_id='c-693653a07848' ask_id='c-7ea5aba1ef74' unread=False
+  - quiet_id='c-416280e19e25' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-416280e19e25' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-416280e19e25' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-416280e19e25' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-416280e19e25' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-d1ba57b3765f' ask_id='c-17395a99b495' unread=False
+  - quiet_id='c-8b8a42b2c801' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-8b8a42b2c801' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-8b8a42b2c801' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-8b8a42b2c801' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-8b8a42b2c801' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-c27c5933af21' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-c27c5933af21' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-c27c5933af21' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-c27c5933af21' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-c27c5933af21' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-806a68f1ccb6' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-829aa6988efb' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-a74fa8476b73' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-aac6b2e176c5' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-475fb08fefd2' ask_id='c-17395a99b495' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-829aa6988efb' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-a74fa8476b73' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-c7ff30febe57' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-8054ceb415f9' ask_id='c-f14df1cd5b06' unread=False
+  - quiet_id='c-e51069a08c52' ask_id='c-f14df1cd5b06' unread=False
+  - quiet_id='c-bf4fe1d36f05' ask_id='c-d281a2e3e2aa' unread=False
+  - quiet_id='c-bf4fe1d36f05' ask_id='c-b4368b5daeef' unread=False
+  - quiet_id='c-3613ced0101e' ask_id='c-f14df1cd5b06' unread=False
+  - quiet_id='c-9899d0c2ddca' ask_id='c-17395a99b495' unread=False
+  - quiet_id='c-735e3d4a73b8' ask_id='c-b356d433b90b' unread=False
+  - quiet_id='c-735e3d4a73b8' ask_id='c-f8f13675349c' unread=False
+  - quiet_id='c-735e3d4a73b8' ask_id='c-c0bb3295e09a' unread=False
+  - quiet_id='c-735e3d4a73b8' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-735e3d4a73b8' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-4f2a9dc5c9c1' ask_id='c-f14df1cd5b06' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-23296af21906' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-2680e60027d8' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-78fbc489f9e6' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-b515eb418d79' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-7d169aef63d8' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-0e2358cef08b' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-0d86edc6f7ec' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-1873d409d196' unread=False
+  - quiet_id='c-7b4beea76604' ask_id='c-7d1007033d51' unread=False
+  - quiet_id='c-496affe776d9' ask_id='c-1843e2187675' unread=False
+  - quiet_id='c-496affe776d9' ask_id='c-b05cb48e60a0' unread=False
+  - quiet_id='c-4aa96a7a330e' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-4aa96a7a330e' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-8f86002ba4c0' ask_id='c-1b798fd87cb9' unread=False
+  - quiet_id='c-8f86002ba4c0' ask_id='c-f23a62a15634' unread=False
+  - quiet_id='c-1e14ec7bc54e' ask_id='c-b05cb48e60a0' unread=False
+  - quiet_id='c-c62e17accbdf' ask_id='c-7d1007033d51' unread=True
+reasks_read: no input -- a reading table with a re-ask column
+
+## M9
+leads: 2  [CLI transcripts: compact_boundary]
+subagents: 0  [CLI transcripts: compact_boundary of 101 sub-agents]
+per_day: 1  [CLI transcripts: compact_boundary]
+  - '2026-11-25' 2 0
+rows: 2
+  - session_id='47554049-0561-4191-afe4-e15c134cc095' agent=None at=2026-11-25T19:23:32+00:00 day='2026-11-25' trigger='auto' duration_ms=115939
+  - session_id='47554049-0561-4191-afe4-e15c134cc095' agent=None at=2026-11-25T19:31:59+00:00 day='2026-11-25' trigger='auto' duration_ms=121552
+
+## M10
+proxy: "proxy (R6): from a compact_boundary to the session's first tool use outside the read set, not a measured resume"
+median_minutes: 0.79  [CLI transcripts: proxy (R6): from a compact_boundary to the session's first tool use outside the read set, not a measured resume]
+unresumed: 0  [CLI transcripts: compact_boundary with no non-read tool use before the next or the end]
+rows: 2
+  - session_id='47554049-0561-4191-afe4-e15c134cc095' agent=None compacted_at=2026-11-25T19:23:32+00:00 resumed_at=2026-11-25T19:24:31+00:00 reads=1 first_act='mcp__pptmstr__declare_task'
+  - session_id='47554049-0561-4191-afe4-e15c134cc095' agent=None compacted_at=2026-11-25T19:31:59+00:00 resumed_at=2026-11-25T19:32:36+00:00 reads=5 first_act='Bash'
+restarts: no record -- a session's restarts: session.json keeps only the latest launch, and whether the CLI transcript marks a resume is unchecked (O3)
+
+## M11
+decisions: 0  [board logs: decision-raised; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+commands: 6  [command directories: request.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+approvals: no record -- a tool approval leaves no record (O1); R9's approval journal (appr-log) is not approved for building, so approvals are not counted or guessed
+decisions_per_hour: 0 in 108.80 h = 0.00/h  [board logs: decision-raised; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; over the window (the earliest member's created_at (session.json) to the latest record inside the members' lifetimes)]
+commands_per_hour: 6 in 108.80 h = 0.06/h  [command directories: request.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e; over the window (the earliest member's created_at (session.json) to the latest record inside the members' lifetimes)]
+approvals_per_hour: no record -- a tool approval leaves no record (O1); R9's approval journal (appr-log) is not approved for building, so approvals are not counted or guessed
+per_session: 7  [board logs: decision-raised; command directories: request.json; None where the session's record was not given]
+  - session_id='29e11987-9204-4ad7-8d66-db7e9482fd45' decisions=None commands=None
+  - session_id='47554049-0561-4191-afe4-e15c134cc095' decisions=0 commands=None
+  - session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' decisions=None commands=1
+  - session_id='c2616b76-7777-489a-8f8e-ed041d21ea1e' decisions=0 commands=None
+  - session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' decisions=0 commands=3
+  - session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' decisions=0 commands=1
+  - session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' decisions=0 commands=1
+per_presence: 6/8 = 0.75  [board logs: decision-raised; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; command directories: request.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e; over M2's presences (operator acts: prompts, decisions, commands; tool approvals have no record (O1); G = 600 s)]
+
+## M12
+decisions: 0  [board logs: decision-raised, closed by decision-answered, -dismissed or -withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+decision_median_min: no record -- no request in the run's board logs to wait
+decision_present_h: 0.00  [board logs: decision-raised, closed by decision-answered, -dismissed or -withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; present is inside a presence of M2's acts (operator acts: prompts, decisions, commands; tool approvals have no record (O1)), first act to last]
+decision_away_h: 0.00  [board logs: decision-raised, closed by decision-answered, -dismissed or -withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; present is inside a presence of M2's acts (operator acts: prompts, decisions, commands; tool approvals have no record (O1)), first act to last]
+decisions_censored: 0  [board logs: decision-raised, closed by decision-answered, -dismissed or -withdrawn; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9; open at the end]
+commands: 6  [command directories: request.json asked_at, closed by run.json or end.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+command_median_min: 0.33  [command directories: request.json asked_at, closed by run.json or end.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
+command_present_h: 0.07  [command directories: request.json asked_at, closed by run.json or end.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e; present is inside a presence of M2's acts (operator acts: prompts, decisions, commands; tool approvals have no record (O1)), first act to last]
+command_away_h: 0.00  [command directories: request.json asked_at, closed by run.json or end.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e; present is inside a presence of M2's acts (operator acts: prompts, decisions, commands; tool approvals have no record (O1)), first act to last]
+commands_censored: 0  [command directories: request.json asked_at, closed by run.json or end.json; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e; open at the end]
+approvals: no record -- a tool approval leaves no record (O1); R9's approval journal (appr-log) is not approved for building, so approvals are not counted or guessed
+presences: 8
+  - start=2026-11-25T14:12:40+00:00 end=2026-11-25T14:25:40+00:00
+  - start=2026-11-25T14:40:21+00:00 end=2026-11-25T14:44:53+00:00
+  - start=2026-11-25T18:41:18+00:00 end=2026-11-25T19:17:49+00:00
+  - start=2026-11-25T19:33:43+00:00 end=2026-11-25T19:37:22+00:00
+  - start=2026-11-25T19:53:06+00:00 end=2026-11-25T20:33:47+00:00
+  - start=2026-11-25T21:51:46+00:00 end=2026-11-25T22:16:22+00:00
+  - start=2026-11-25T22:45:27+00:00 end=2026-11-25T22:56:17+00:00
+  - start=2026-11-30T02:33:30+00:00 end=2026-11-30T02:58:36+00:00
+rows: 6
+  - kind='command' ref='cmd-20261125T190001Z-82178c907205' session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' raised_at=2026-11-25T19:00:01+00:00 closed_at=2026-11-25T19:00:23+00:00 how='refused' waited_s=22.03 present_s=22.03 away_s=0.00 censored=False
+  - kind='command' ref='cmd-20261125T200428Z-a28d2d226a73' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' raised_at=2026-11-25T20:04:28+00:00 closed_at=2026-11-25T20:06:48+00:00 how='withdrawn' waited_s=139.88 present_s=139.88 away_s=0.00 censored=False
+  - kind='command' ref='cmd-20261125T200652Z-90db24650172' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' raised_at=2026-11-25T20:06:52+00:00 closed_at=2026-11-25T20:07:50+00:00 how='run' waited_s=57.63 present_s=57.63 away_s=0.00 censored=False
+  - kind='command' ref='cmd-20261125T220841Z-77a61ad2aeef' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' raised_at=2026-11-25T22:08:41+00:00 closed_at=2026-11-25T22:08:47+00:00 how='run' waited_s=6.66 present_s=6.66 away_s=0.00 censored=False
+  - kind='command' ref='cmd-20261125T221348Z-9de15c5a6a9e' session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' raised_at=2026-11-25T22:13:48+00:00 closed_at=2026-11-25T22:14:01+00:00 how='run' waited_s=12.36 present_s=12.36 away_s=0.00 censored=False
+  - kind='command' ref='cmd-20261130T025818Z-c2b69c458980' session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' raised_at=2026-11-30T02:58:18+00:00 closed_at=2026-11-30T02:58:36+00:00 how='run' waited_s=17.49 present_s=17.49 away_s=0.00 censored=False
+
+## M13
+arrivals: 8  [M12's intervals (decisions, commands), at the first act of each presence (M2)]
+deepest: 0  [M12's intervals (decisions, commands), at the first act of each presence (M2)]
+peak_open: 1  [M12's intervals (decisions, commands), at any moment]
+peak_at: 2026-11-25T19:00:01+00:00
+approvals: no record -- a tool approval leaves no record (O1); R9's approval journal (appr-log) is not approved for building, so approvals are not counted or guessed
+rows: 8
+  - at=2026-11-25T14:12:40+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T14:40:21+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T18:41:18+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T19:33:43+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T19:53:06+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T21:51:46+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-25T22:45:27+00:00 decisions_open=0 commands_open=0
+  - at=2026-11-30T02:33:30+00:00 decisions_open=0 commands_open=0
+
+## M14
+answered_with_question: 0  [board logs: decision-answered text with a '?' (a proxy: asking back, or wanting what the asker could not know; reading tells them apart); board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+question_ids: (none)
+reversal_candidates: 0  [board logs: decisions in one of M5's candidate pairs; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+reversal_ids: (none)
+dismissed: 0  [board logs: decision-dismissed; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+dismissed_ids: (none)
+prompts_naming: 0  [CLI transcripts: operator prompts (M2's rule), while a decision-raised was open, naming its id or its asker's session id; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+prompt_rows: (none)
+flagged: (none)
+read: no input -- a reading table with a not_standalone column
+disagreements: (none)
+
+## M15
+refused: 0  [CLI transcripts of the leads and 101 sub-agent(s): tool results starting 'The decision was NOT raised.']
+by_reason: (none)
+refusals: (none)
+errored: 0  [CLI transcripts of the leads and 101 sub-agent(s): raise_decision results marked is_error, not the handler's refusal]
+errors: (none)
+empty_sources_after_peer: 0  [board logs: decision-raised with sources [], its asker handed a peer message (concerns-delivered, link deliveries) in the hour before; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+empty_sources_rows: (none)
+peer_only: 0  [board logs: decision-raised blocking nothing whose every source is a peer message of the run (R8's trace; which session is a coordinator is read); board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+peer_only_ids: (none)
+
+## M16
+candidates: 0  [board logs: task-declared, task-amended and task notes naming a decision id while it was open; candidates until Part C's labelling, whether the work rested on the answer is read, and a re-declaration under a new id is read; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+changed_after: 0  [board logs: task-declared, task-amended and task notes naming a decision id while it was open; candidates until Part C's labelling, whether the work rested on the answer is read, and a re-declaration under a new id is read; then amended, withdrawn or closed after it closed; board log not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, c175352d-b5a6-4df2-a487-1c754a99b6d9]
+rows: (none)

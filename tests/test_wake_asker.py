@@ -214,7 +214,11 @@ async def _nothing() -> None:
 def shell() -> Any:
     bridge = Bridge()
     bridge.start()
-    state = app.AppState(store=_decided(), bridge=bridge, settings=Settings())
+    store = _decided()
+    # The lead raised its decision and ended its turn: the shell wakes only a
+    # session between turns (``app._MID_TURN``).
+    store.apply(StateChanged(dv.ROOT, AgentState.AWAITING_INPUT), now=6.0)
+    state = app.AppState(store=store, bridge=bridge, settings=Settings())
     state.pool = _Pool()  # type: ignore[assignment]
     state.frame_now = 100.0
 
@@ -353,20 +357,45 @@ def test_an_operator_prompt_that_begins_like_a_wake_is_still_the_operators() -> 
 
 
 def test_only_the_wake_writes_a_notice_and_only_the_operators_send_a_prompt() -> None:
-    """Read off the driver's source: each kind has the one writer it says it has."""
+    """
+    Read off the driver's source: each kind has the writers it says it has. A
+    notice is pptmstr's own text, written where a wake (``_wake_now``) or a
+    notice (``_notify_now``) is handed over and nowhere else; a prompt is the
+    operator's text, written by ``send`` and nowhere else, ahead of its hand-over
+    whether it goes at once or is held (its receipt says which).
+    """
+    import ast
+
     from pptmstr import driver
 
-    source = inspect.getsource(driver)
-    assert source.count("append(SegmentKind.NOTICE") == 1
-    assert "append(SegmentKind.NOTICE" in inspect.getsource(AgentSession.wake)
-    assert source.count("append(SegmentKind.SYSTEM") == 1
-    assert "append(SegmentKind.SYSTEM" in inspect.getsource(AgentSession.send)
+    def writers(kind: str) -> set[str]:
+        tree = ast.parse(inspect.getsource(driver))
+        return {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "append"
+                and call.args
+                and ast.unparse(call.args[0]) == f"SegmentKind.{kind}"
+                for call in ast.walk(node)
+            )
+        }
+
+    assert writers("NOTICE") == {"_wake_now", "_notify_now"}
+    assert writers("SYSTEM") == {"send"}
 
 
 # -- the transcript: a wake opens a turn as a prompt does --------------------------------
 
 
-def test_a_notice_opens_a_turn_and_one_sent_mid_turn_waits_for_the_turn_to_end() -> None:
+def test_a_notice_opens_a_turn_and_one_sent_mid_turn_joins_it() -> None:
+    """
+    On CLI 2.1.300 a message handed mid-turn is attached to the running turn and
+    gets no turn of its own (``PROMPT_KINDS``), a notice as much as a prompt.
+    """
     assert PROMPT_KINDS == {SegmentKind.SYSTEM, SegmentKind.NOTICE}
     t = Transcript()
     t.append(SegmentKind.SYSTEM, "\n> build it\n")
@@ -377,9 +406,9 @@ def test_a_notice_opens_a_turn_and_one_sent_mid_turn_waits_for_the_turn_to_end()
     assert t.turn_start() == opened and t.turn_open()
     t.append_tool_call("c", "Bash", {"command": "make"})
     t.append(SegmentKind.NOTICE, "\npptmstr: another\n")
-    assert t.turn_start() == opened, "a notice mid-turn waits, as a prompt does"
+    assert t.turn_start() == opened, "a notice mid-turn joins, as a prompt does"
     t.end_turn()
-    assert t.turn_start() == t.published_length and t.turn_open()
+    assert t.turn() == (opened, False), "and the turn's one end opens nothing"
 
 
 def test_a_call_in_a_turn_a_wake_opened_reads_running(imgui: Any, monkeypatch: Any) -> None:

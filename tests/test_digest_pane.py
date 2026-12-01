@@ -41,8 +41,9 @@ from pptmstr.model import (
     Task,
 )
 from pptmstr.store import Store
-from pptmstr.ui import board_pane, digest_pane, widgets
+from pptmstr.ui import board_pane, digest_pane
 from pptmstr.ui.focus import FocusState, Scope
+from tests.conftest import draw_through
 from tests.test_digest import (
     DEV,
     LEAD,
@@ -133,8 +134,7 @@ def _spoken(
     fake.text_disabled.side_effect = plain
     fake.text.side_effect = plain
     fake.text_wrapped.side_effect = plain
-    for module in (digest_pane, board_pane, widgets):
-        monkeypatch.setattr(module, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(digest_pane, "author", barred(board_pane.author))
     monkeypatch.setattr(digest_pane, "author_inline", barred(board_pane.author_inline))
     monkeypatch.setattr(digest_pane, "draw_history", fake.draw_history)
@@ -276,7 +276,7 @@ def test_the_pane_shows_a_digest_exactly_where_the_board_pane_shows_a_board(monk
     assert not any(line.text == "this session is not a team" for line in lines)
 
     fake = MagicMock()
-    monkeypatch.setattr(board_pane, "imgui", fake)
+    draw_through(monkeypatch, fake)
     monkeypatch.setattr(board_pane, "section", MagicMock())
     board_pane.draw(snap, _at(snap, root), board_pane.BoardState(), Bridge())
     said = [str(a) for call in fake.text_disabled.call_args_list for a in call.args]
@@ -789,7 +789,7 @@ def _screen(monkeypatch, press: frozenset[str] = frozenset()) -> Any:
     from tests import test_decision_view as dv
 
     screen = dv.Screen(monkeypatch, press=press, shut=dv.ASKED_SHUT)
-    monkeypatch.setattr(digest_pane, "imgui", screen.imgui)
+    draw_through(monkeypatch, screen.imgui)
     monkeypatch.setattr(command_view, "draw_ended", MagicMock())
     return screen
 

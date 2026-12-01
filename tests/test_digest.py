@@ -37,12 +37,14 @@ from pptmstr.board.digest import (
 from pptmstr.intents import (
     AgentSpawned,
     ApprovalRequested,
+    ApprovalResolved,
     BoardRestored,
     ConcernPosted,
     ConcernWithdrawn,
     DecisionAnswered,
     DecisionRaised,
     DigestRead,
+    ParkAbandoned,
     TaskAmended,
     TaskClaimRequested,
     TaskCompleted,
@@ -51,6 +53,7 @@ from pptmstr.intents import (
     TaskWithdrawn,
 )
 from pptmstr.model import (
+    AbandonCause,
     Basis,
     Concern,
     ConcernState,
@@ -455,6 +458,55 @@ def test_a_parked_approval_reaches_the_waiting_slot_through_the_store() -> None:
 
     (owed,) = digest(store.snapshot(), S1).waiting
     assert owed == Owed(ObligationKind.APPROVAL, "builder", 30.0, "make dist")
+
+
+@pytest.mark.parametrize("cause", list(AbandonCause), ids=lambda c: c.name)
+def test_an_abandoned_calls_waiting_line_words_its_cause_as_every_other_surface_does(
+    cause: AbandonCause,
+) -> None:
+    """
+    The digest says of an abandoned call what the row and ``read_pending`` say,
+    from the same ``AbandonedCall`` helpers: only the timeout is measured not to
+    have run, and neither other cause claims the CLI gave the call up. The
+    call's own text is the operator's to read and is not on the line.
+    """
+    from pptmstr.board.digesttext import _digest_text
+
+    store = _round()
+    call = PendingApproval(
+        id="p1",
+        node=DEV,
+        tool_name="Bash",
+        tool_use_id="tu",
+        raw_args={"command": "rm -rf build"},
+        summary="rm -rf build",
+        requested_at=30.0,
+    )
+    store.apply(ApprovalRequested(DEV, call), now=30.0)
+    store.apply(ParkAbandoned(DEV, call, 60.0, cause), now=90.0)
+    store.apply(
+        ApprovalResolved(DEV, call.id, approved=False, reason="gone", from_operator=False),
+        now=90.0,
+    )
+
+    (owed,) = digest(store.snapshot(), S1).waiting
+    assert owed.kind is ObligationKind.ABANDONED
+    assert owed.call is not None and owed.call.cause is cause
+    (line,) = [
+        ln
+        for ln in _digest_text(digest(store.snapshot(), S1)).splitlines()
+        if ln.startswith(f"- {ObligationKind.ABANDONED.value}:")
+    ]
+    assert owed.call.ended_said in line
+    assert owed.call.outcome_said in line
+    assert "rm -rf build" not in line
+    if cause is AbandonCause.TIMEOUT:
+        assert "the CLI did not run it" in line
+        assert "not known" not in line
+    else:
+        assert "whether it ran is not known" in line
+        assert "did not run" not in line
+        assert "gave it up" not in line
 
 
 def _asked(did: str, question: str) -> Decision:

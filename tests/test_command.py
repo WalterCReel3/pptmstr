@@ -159,6 +159,12 @@ def test_the_state_and_the_edit_are_read_off_the_parts_and_not_stored() -> None:
         "stop_asked_at",
         "end",
         "first_delivered_at",
+        "delivery_kept",
+        "writes",
+        "undo",
+        "reviews",
+        "unreadable",
+        "scripts",
     }
     assert not names & {"state", "edited", "is_open", "status"}
     assert {f.name for f in dataclasses.fields(End)} == {
@@ -178,6 +184,7 @@ def test_the_state_and_the_edit_are_read_off_the_parts_and_not_stored() -> None:
         "cwd",
         "timeout_s",
         "started_at",
+        "approval",
     }
 
 
@@ -198,6 +205,87 @@ def test_a_replacement_is_held_to_the_same_rule_as_a_first_construction() -> Non
     assert ended.state is CommandState.ENDED and not ended.is_open
     with pytest.raises(dataclasses.FrozenInstanceError):
         ended.end = None  # type: ignore[misc]
+
+
+# -- a granted run ----------------------------------------------------------------
+
+
+def _grant(line: str = "gh pr view {number} --repo acme/api") -> Any:
+    from pptmstr import grant
+
+    template = grant.parse(line)
+    assert isinstance(template, grant.Template), template
+    return grant.Grant(template=template, program="/usr/bin/gh")
+
+
+def _granted(**values: str) -> c.Granted:
+    return c.Granted(grant=_grant(), values=tuple((values or {"number": "15109"}).items()))
+
+
+def _granted_run(granted: c.Granted | None = None, **fields: Any) -> Run:
+    granted = granted or _granted()
+    base: dict[str, Any] = dict(text=granted.text, shell="", approval=granted)
+    return _run(**{**base, **fields})
+
+
+def test_a_run_made_before_grants_is_the_operators() -> None:
+    assert _run().approval == c.BY_OPERATOR
+    assert isinstance(_run().approval, c.ByOperator)
+
+
+def test_a_granted_run_is_its_template_filled_and_its_text_quotes_that_vector() -> None:
+    granted = _granted(number="15109")
+    assert granted.argv == ("/usr/bin/gh", "pr", "view", "15109", "--repo", "acme/api")
+    assert granted.text == "/usr/bin/gh pr view 15109 --repo acme/api"
+    odd = c.Granted(grant=_grant("gh api {path:[a-z'$;]{1,40}}"), values=(("path", "a'$b;c"),))
+    assert odd.argv[-1] == "a'$b;c"
+    import shlex
+
+    assert tuple(shlex.split(odd.text)) == odd.argv
+    run = _granted_run(granted)
+    assert run.text == granted.text and run.shell == "" and run.approval is granted
+
+
+def test_values_are_held_in_one_order_so_equal_runs_are_equal() -> None:
+    grant = _grant("gh run view {run} --repo {repo}")
+    one = c.Granted(grant=grant, values=(("run", "7"), ("repo", "a/b")))
+    two = c.Granted(grant=grant, values=(("repo", "a/b"), ("run", "7")))
+    assert one == two and one.values == (("repo", "a/b"), ("run", "7"))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        (),
+        (("number", "-1"),),
+        (("number", "1 2"),),
+        (("number", "1"), ("other", "2")),
+        (("number", "1"), ("number", "2")),
+    ],
+)
+def test_a_granted_run_that_does_not_fill_its_template_is_refused(
+    values: tuple[tuple[str, str], ...],
+) -> None:
+    with pytest.raises(ValueError):
+        c.Granted(grant=_grant(), values=values)
+
+
+def test_a_granted_run_has_no_shell_and_no_text_but_its_vectors() -> None:
+    with pytest.raises(ValueError, match="no shell"):
+        _granted_run(shell="/bin/bash")
+    with pytest.raises(ValueError, match="argument vector"):
+        _granted_run(text="/usr/bin/gh pr view 15110 --repo acme/api")
+    with pytest.raises(ValueError, match="shell it was given to"):
+        _run(shell="")
+    running = _command(run=_granted_run())
+    with pytest.raises(ValueError):
+        dataclasses.replace(running.run, text="gh pr view 1")  # type: ignore[type-var]
+
+
+def test_a_granted_run_is_never_edited_whatever_was_asked() -> None:
+    run = _granted_run()
+    assert _command(asked="anything at all", run=run).edited is False
+    assert _command(asked=run.text, run=run).edited is False
 
 
 def test_edited_compares_bytes_and_is_false_until_something_ran() -> None:
@@ -514,11 +602,12 @@ def test_the_bounds_agree_with_each_other() -> None:
 
 def test_importing_the_record_imports_only_what_a_command_is_measured_with() -> None:
     # ``model.py`` is where these records will be held, so the record must not
-    # import it at runtime. The two it does import are what a command's block
-    # and breakdown are drawn with -- the bounds are on the string as drawn, and
-    # a second copy of the escaping or of the splitter would be free to drift
-    # from the one the row uses. Both are pure and import nothing else of
-    # pptmstr's, which the list being exactly this long is what holds them to.
+    # import it at runtime. Two it does import are what a command's block and
+    # breakdown are drawn with -- the bounds are on the string as drawn, and a
+    # second copy of the escaping or of the splitter would be free to drift
+    # from the one the row uses. The third is the grant a granted run carries.
+    # All are pure and import nothing else of pptmstr's, which the list being
+    # exactly this long is what holds them to.
     probe = (
         "import sys, pptmstr.command\n"
         "print(sorted(m for m in sys.modules if m.startswith('pptmstr')))\n"
@@ -527,7 +616,8 @@ def test_importing_the_record_imports_only_what_a_command_is_measured_with() -> 
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=60, check=True
     )
     assert result.stdout.strip() == (
-        "['pptmstr', 'pptmstr.command', 'pptmstr.commandtext', 'pptmstr.shellscan']"
+        "['pptmstr', 'pptmstr.command', 'pptmstr.commandtext', 'pptmstr.grant',"
+        " 'pptmstr.shellscan']"
     )
 
 
@@ -1113,3 +1203,125 @@ def test_what_is_owed_comes_in_the_order_the_map_after_holds() -> None:
     assert c.owed_records(
         {second.id: second}, {first.id: first, refused.id: refused}, restoring=False
     ) == (c.RequestOwed(first), c.EndOwed(refused))
+
+
+# -- what a command writes, and how to undo it ------------------------------------
+
+
+def _target(environment: str = "staging", target: str = "users table") -> c.WriteTarget:
+    return c.WriteTarget(environment=environment, target=target)
+
+
+def test_a_request_that_does_not_say_what_it_writes_is_not_stated_and_not_nothing() -> None:
+    """
+    ``writes`` None is a request filed before the field, and the default, so a
+    record built without it can only read as not stated. ``NOTHING`` is a value
+    of its own and never equal to None or to an empty list of targets; an empty
+    list is refused, since it would be neither.
+    """
+    legacy = Command(id="x", asker=("s", None), asked=ASKED, reason="r", expects="e", asked_at=0.0)
+    assert legacy.writes is None and legacy.undo is None
+    assert c.NOTHING is not None and c.NOTHING != ()
+    assert "nothing" not in c.WRITES_NOT_STATED.split(": ", 1)[1].split()
+    with pytest.raises(ValueError):
+        dataclasses.replace(legacy, writes=())
+    # Not refused by the record's own rule: only the bus refuses an agent that leaves it out.
+    assert c.request_refusal(ASKED, "r", "e") is None
+    assert c.request_refusal(ASKED, "r", "e", None, None) is None
+
+
+def test_an_unreadable_key_is_marked_with_nothing_beside_it() -> None:
+    """
+    ``unreadable`` names an optional key its file held unreadable; the key's own
+    field is None beside it, and only ``OPTIONAL_KEYS`` may be named, once each.
+    """
+    base = Command(id="x", asker=("s", None), asked=ASKED, reason="r", expects="e", asked_at=0.0)
+    marked = dataclasses.replace(base, unreadable=(("writes", "request.json: 'writes' is 3"),))
+    assert marked.unreadable_reason("writes") == "request.json: 'writes' is 3"
+    assert marked.unreadable_reason("undo") is None and base.unreadable_reason("writes") is None
+    assert c.UNREADABLE_IN_FILE not in c.WRITES_NOT_STATED and "nothing" not in c.UNREADABLE_IN_FILE
+    for bad in (
+        {"unreadable": (("asked", "why"),)},
+        {"unreadable": (("writes", "a"), ("writes", "b"))},
+        {"unreadable": (("writes", "why"),), "writes": c.NOTHING},
+        {"unreadable": (("undo", "why"),), "undo": "restore"},
+    ):
+        with pytest.raises(ValueError):
+            dataclasses.replace(base, **bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("writes", "undo", "refusal"),
+    [
+        (c.NOTHING, None, None),
+        (c.NOTHING, "nothing to undo", None),
+        ((_target(),), "restore the dump at /backups/x.sql; needs db admin", None),
+        ((_target(),) * c.MAX_WRITES, "none: the mail is sent", None),
+        ((_target(),), "  NONE: deletes are final", None),
+        ((), "x", RequestRefusal.WRITES_EMPTY),
+        ((_target(),) * (c.MAX_WRITES + 1), "x", RequestRefusal.WRITES_TOO_MANY),
+        ((_target(" "),), "x", RequestRefusal.WRITE_BLANK),
+        ((_target(target=""),), "x", RequestRefusal.WRITE_BLANK),
+        ((_target("e" * (c.MAX_WRITE_ENVIRONMENT_CHARS + 1)),), "x", RequestRefusal.WRITE_TOO_LONG),
+        (
+            (_target(target="t" * (c.MAX_WRITE_TARGET_CHARS + 1)),),
+            "x",
+            RequestRefusal.WRITE_TOO_LONG,
+        ),
+        (
+            (_target("e" * c.MAX_WRITE_ENVIRONMENT_CHARS, "t" * c.MAX_WRITE_TARGET_CHARS),),
+            "x",
+            None,
+        ),
+        ((_target(target="a\nb"),), "x", RequestRefusal.WRITE_MULTILINE),
+        ((_target(target="a\x00"),), "x", RequestRefusal.WRITE_NUL),
+        ((_target("\udc80"),), "x", RequestRefusal.WRITE_LONE_SURROGATE),
+        ((_target(),), None, RequestRefusal.UNDO_MISSING),
+        ((_target(),), " \n", RequestRefusal.UNDO_MISSING),
+        ((_target(),), "none:", RequestRefusal.UNDO_NONE_WITHOUT_WHY),
+        ((_target(),), "None:   ", RequestRefusal.UNDO_NONE_WITHOUT_WHY),
+        ((_target(),), "u" * (c.MAX_UNDO_CHARS + 1), RequestRefusal.UNDO_TOO_LONG),
+        ((_target(),), "u\n" * (c.MAX_UNDO_LINES + 1), RequestRefusal.UNDO_TOO_MANY_LINES),
+        ((_target(),), "u\x00", RequestRefusal.UNDO_NUL),
+        ((_target(),), "u\ud800", RequestRefusal.UNDO_LONE_SURROGATE),
+        # An undo is held to its bounds whatever writes says, and when it says nothing.
+        (None, "u\x00", RequestRefusal.UNDO_NUL),
+        (c.NOTHING, "u" * (c.MAX_UNDO_CHARS + 1), RequestRefusal.UNDO_TOO_LONG),
+    ],
+)
+def test_writes_and_undo_are_held_to_the_rules_expects_is(
+    writes: c.Writes | None, undo: str | None, refusal: RequestRefusal | None
+) -> None:
+    assert c.request_refusal(ASKED, "r", "e", writes, undo) is refusal
+    if refusal is not None:
+        assert refusal.sentence.strip()
+
+
+def test_the_command_is_refused_first_whatever_writes_says() -> None:
+    assert c.request_refusal("", "r", "e", (), None) is RequestRefusal.EMPTY
+
+
+def test_none_with_a_reason_is_the_one_undo_drawn_as_cannot_be_undone() -> None:
+    assert c.undo_impossible("none: the email is sent")
+    assert c.undo_impossible("  None: x")
+    assert not c.undo_impossible("git revert HEAD; none: needed")
+    assert not c.undo_impossible("nonetheless, revert it")
+
+
+@pytest.mark.parametrize(
+    ("finding", "refusal"),
+    [
+        ("it runs the Makefile", None),
+        ("x" * c.MAX_REVIEW_CHARS, None),
+        ("", RequestRefusal.REVIEW_EMPTY),
+        (" \n\t", RequestRefusal.REVIEW_EMPTY),
+        ("x" * (c.MAX_REVIEW_CHARS + 1), RequestRefusal.REVIEW_TOO_LONG),
+        ("a\n" * (c.MAX_REVIEW_LINES + 1), RequestRefusal.REVIEW_TOO_MANY_LINES),
+        ("a\x00", RequestRefusal.REVIEW_NUL),
+        ("a\udfff", RequestRefusal.REVIEW_LONE_SURROGATE),
+    ],
+)
+def test_a_reviews_finding_is_held_to_a_reasons_rules_and_is_not_empty(
+    finding: str, refusal: RequestRefusal | None
+) -> None:
+    assert c.review_refusal(finding) is refusal

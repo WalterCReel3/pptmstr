@@ -135,7 +135,7 @@ def _restored(snap: Snapshot, intent: BoardRestored) -> (
     differing: list[NotPlaced] = []
     new_tasks: list[Task] = []
     new_concerns: list[Concern] = []
-    held = [0, 0, 0]
+    held = [0, 0]
 
     logged: set[str] = set()
     for restored_task in board.tasks:
@@ -178,6 +178,13 @@ def _restored(snap: Snapshot, intent: BoardRestored) -> (
 
     filed: set[str] = set()
     for restored_concern in board.concerns:
+        # A peer message an earlier build filed in its sender's log is read past
+        # and never placed: a conversation is its link's
+        # (planning/2026-11-20-a-link-owns-its-conversation.md, D1, R8), restored
+        # from the link's own log, and one from a board log is mail of a link
+        # made before that, which delivers nothing (D2).
+        if restored_concern.channel is not None:
+            continue
         if drawable.undrawable(restored_concern):
             filed.add(restored_concern.id)
             unplaced.append(
@@ -205,13 +212,13 @@ def _restored(snap: Snapshot, intent: BoardRestored) -> (
                 )
             )
         elif _timeless_concern(filed_already) == _timeless_concern(concern):
-            held[2 if concern.is_peer else 1] += 1
+            held[1] += 1
         else:
             differing.append(NotPlaced("concern", concern.id, Unplaced.STORE_DIFFERS))
     differing += [
         NotPlaced("concern", c.id, Unplaced.STORE_ONLY)
         for c in snap.concerns.values()
-        if c.sender[0] == session_id and c.id not in filed
+        if c.sender[0] == session_id and not c.is_peer and c.id not in filed
     ]
 
     decisions = dict(snap.decisions)
@@ -276,7 +283,6 @@ def _restored(snap: Snapshot, intent: BoardRestored) -> (
             at=None if prior is None else prior.at,
             tasks=held[0],
             concerns=held[1],
-            peer_messages=held[2],
             decisions=held_decisions,
             unplaced=(*differing, *withheld, *unplaced),
             parties=MappingProxyType({}) if prior is None else prior.parties,
@@ -294,8 +300,7 @@ def _restored(snap: Snapshot, intent: BoardRestored) -> (
             # side of "before the restore".
             at=clock.monotonic if fresh or prior is None else prior.at,
             tasks=held[0] + len(new_tasks),
-            concerns=held[1] + sum(1 for c in new_concerns if not c.is_peer),
-            peer_messages=held[2] + sum(1 for c in new_concerns if c.is_peer),
+            concerns=held[1] + len(new_concerns),
             decisions=held_decisions + len(new_decisions),
             unplaced=tuple(unplaced),
             parties=MappingProxyType({**({} if prior is None else prior.parties), **parties}),
@@ -473,6 +478,7 @@ def _restored_task(
         held_by=held_by,
         provenance=provenance,
         after_all_writers=logged.after_all_writers,
+        writers_under=normalised_touches(logged.writers_under),
     )
     if (logged.withdrawn_by_lead or logged.withdrawal_edited) and not logged.withdrawn:
         # Facts about a withdrawal, on a task nobody withdrew.
@@ -674,6 +680,10 @@ def _restored_decision(
         first_delivered_at=None if delivered is None else at_of(delivered),
         channel=logged.channel,
         link=logged.link,
+        undo=logged.undo,
+        situation=logged.situation,
+        options=logged.options,
+        sources=logged.sources,
     )
 
 

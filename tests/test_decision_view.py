@@ -23,6 +23,7 @@ import pytest
 from imgui_bundle import imgui as real_imgui
 
 from pptmstr.bridge import Bridge
+from pptmstr.effects import SessionWoken, WakeReason
 from pptmstr.intents import (
     AgentFinished,
     AgentSpawned,
@@ -39,10 +40,12 @@ from pptmstr.intents import (
 )
 from pptmstr.model import (
     MAX_ANSWER_CHARS,
+    RAISED_BEFORE_THE_FIELD,
     AgentState,
     Answered,
     AskerFate,
     Decision,
+    DecisionOption,
     DecisionOwed,
     Dismissed,
     NodeId,
@@ -55,6 +58,7 @@ from pptmstr.store import Store
 from pptmstr.theme import P
 from pptmstr.ui import board_pane, decision_view, widgets
 from pptmstr.ui.decision_view import Act, DecisionState, Line
+from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -68,9 +72,17 @@ BLOCKS_TEXT = "t-4\nt-9"
 IF_UNANSWERED = "its asker says this can be undone"
 EVIDENCE = "EVIDENCE: the tag is already public\nwhat builder recommends -- its view:"
 RECOMMENDATION = "RECOMMENDATION: answered by you 2s ago"
-ASKER_TEXTS = (QUESTION, BLOCKS_TEXT, IF_UNANSWERED, EVIDENCE, RECOMMENDATION)
+# In the order drawn: what happens unanswered stands directly under the question.
+ASKER_TEXTS = (QUESTION, IF_UNANSWERED, BLOCKS_TEXT, EVIDENCE, RECOMMENDATION)
+# The fields a decision raised before them does not have (``Decision.predates``).
+NEW_FIELDS = ("situation", "options", "sources")
 # Pieces of those texts that nothing this application composes contains.
 ONLY_THE_ASKERS = ("git push", "t-4", "EVIDENCE:", "RECOMMENDATION:", "its view:")
+
+
+def _written(parts: tuple[decision_view.Section, ...]) -> list[decision_view.Section]:
+    """The sections with a text in them: a pre-field decision's placeholders left out."""
+    return [part for part in parts if part.text]
 
 
 def decision(did: str = "d-1", **fields: object) -> Decision:
@@ -87,6 +99,11 @@ def decision(did: str = "d-1", **fields: object) -> Decision:
         raised_at=5.0,
     )
     return Decision(**{**base, **fields})  # type: ignore[arg-type]
+
+
+def sections_of(d: Decision) -> tuple[decision_view.Section, ...]:
+    """A decision's sections as ``team()``'s pane draws them for its builder."""
+    return decision_view.sections(team().snapshot(), d, "builder")
 
 
 def team() -> Store:
@@ -137,7 +154,7 @@ def test_every_standing_has_a_line() -> None:
 @pytest.mark.parametrize(
     ("reversible", "line"),
     [
-        (True, Line("its asker says this can be undone")),
+        (True, Line("its asker says this can be undone, and how: below")),
         (False, Line("its asker says this cannot be undone", warn=True)),
         (None, Line("its asker did not say whether this can be undone", dim=True)),
     ],
@@ -146,20 +163,154 @@ def test_reversibility_is_three_statements_and_unstated_is_not_the_reassuring_on
     reversible: bool | None, line: Line
 ) -> None:
     """Only "cannot" is a warning; "did not say" is drawn apart from "can"."""
-    assert decision_view.reversible_line(reversible) == line
+    assert decision_view.reversible_line(reversible, "git revert it") == line
 
 
-def test_only_an_asker_that_is_running_gets_no_line_about_who_will_read_the_answer() -> None:
-    assert decision_view.fate_line(AskerFate.LIVE) is None
+@pytest.mark.parametrize("undo", [None, "", "  \n"])
+def test_reversible_with_no_undo_given_is_shown_as_claimed(undo: str | None) -> None:
+    """
+    Filed, not refused: refusing would teach agents to write filler. The value
+    is not changed either -- ``reversible`` is still True on the record.
+    """
+    claimed = decision(reversible=True, undo=undo)
+    assert claimed.reversible is True and claimed.reversible_claimed
+    line = decision_view.reversible_line(claimed.reversible, claimed.undo)
+    assert line == Line(decision_view.REVERSIBLE_CLAIMED, warn=True)
+    assert line.text == "reversible: claimed, with no undo given"
+    assert line in decision_view.standing_facts(claimed, "builder")
+    # Only a "yes" is claimed; "no" and "did not say" read as they did.
+    for reversible in (False, None):
+        assert decision_view.reversible_line(reversible, undo) == (
+            decision_view.reversible_line(reversible, "x")
+        )
+
+
+def test_an_undo_is_its_own_section_with_the_access_question_before_the_evidence() -> None:
+    undo = "UNDO-TEXT revert the grant; needs the admin role"
+    parts = _written(sections_of(decision(reversible=True, undo=undo)))
+
+    assert [part.text for part in parts] == [*ASKER_TEXTS[:3], undo, *ASKER_TEXTS[3:]]
+    heading = parts[3].heading
+    assert decision_view.UNDO_QUESTION in heading
+    assert heading.endswith("Does this change remove the access its undo needs?")
+    assert "UNDO-TEXT" not in heading
+    assert "recommends" in parts[-1].heading
+    # A decision with no undo has no such section and no question.
+    assert not any(
+        decision_view.UNDO_QUESTION in part.heading
+        for part in sections_of(decision(reversible=True))
+    )
+
+
+@pytest.mark.parametrize("asker", [ROOT, BUILDER])
+def test_only_an_asker_that_is_running_gets_no_line_about_who_will_read_the_answer(
+    asker: NodeId,
+) -> None:
+    assert decision_view.fate_line(AskerFate.LIVE, asker) is None
     lines = {
-        fate: decision_view.fate_line(fate) for fate in AskerFate if fate is not AskerFate.LIVE
+        fate: decision_view.fate_line(fate, asker)
+        for fate in AskerFate
+        if fate is not AskerFate.LIVE
     }
 
-    assert all(line is not None and line.warn for line in lines.values())
+    assert all(line is not None for line in lines.values())
     # A different thing to do next for each, so a different sentence for each.
     assert len({line.text for line in lines.values() if line is not None}) == len(lines)
     gone = lines[AskerFate.GONE]
     assert gone is not None and "dismiss" in gone.text
+
+
+def test_a_lead_whose_turn_has_ended_is_said_to_be_woken_and_is_no_warning() -> None:
+    """
+    The store orders its session woken (``store.decisions._decided``) and the
+    shell sends the wake once the turn is over (``app._send_wakes``), so the
+    answer reaches it by itself.
+    """
+    line = decision_view.fate_line(AskerFate.IDLE, ROOT)
+    assert line == Line(
+        "its asker has ended its turn: answering wakes it, with a message"
+        " from pptmstr naming this decision"
+    )
+    assert "nothing wakes" not in line.text
+    assert decision_view.fate_clause(AskerFate.IDLE, "lead", ROOT) is None
+
+
+def test_a_sub_agent_is_never_said_to_be_woken_and_its_lead_is_named_instead() -> None:
+    """
+    A sub-agent has no turn of its own to wake: the wake goes to its session's
+    lead, which is told to pass the answer on (``waketext._relayed``).
+    """
+    for fate in (AskerFate.IDLE, AskerFate.STOPPED):
+        line = decision_view.fate_line(fate, BUILDER)
+        clause = decision_view.fate_clause(fate, "builder", BUILDER)
+        assert line is not None and line.warn and "lead" in line.text
+        assert "pass" in line.text
+        assert clause is not None and "lead" in clause and "pass this on" in clause
+    idle = decision_view.fate_line(AskerFate.IDLE, BUILDER)
+    assert idle is not None and "is not woken" in idle.text
+
+
+def test_a_failed_or_gone_sub_agent_is_said_not_to_read_it_while_its_lead_can() -> None:
+    """
+    ``_decided`` wakes the asker's session whatever became of the asker, and
+    the root reads every decision of its session (``decisions_readable_by``),
+    so "nothing will read an answer" is true only of a lead.
+    """
+    for fate in (AskerFate.FAILED, AskerFate.GONE):
+        line = decision_view.fate_line(fate, BUILDER)
+        clause = decision_view.fate_clause(fate, "builder", BUILDER)
+        assert line is not None and line.warn
+        assert "will not read an answer" in line.text and "lead" in line.text
+        assert "nothing will read" not in line.text
+        assert clause is not None and "will not read this" in clause and "lead" in clause
+    gone = decision_view.fate_line(AskerFate.GONE, BUILDER)
+    assert gone is not None and "dismiss closes this" in gone.text
+    # A lead's are what they were: nothing else is woken for it.
+    lead_gone = decision_view.fate_line(AskerFate.GONE, ROOT)
+    assert lead_gone is not None and "nothing will read an answer" in lead_gone.text
+    lead_failed = decision_view.fate_line(AskerFate.FAILED, ROOT)
+    assert lead_failed is not None and "nothing wakes it" in lead_failed.text
+
+
+def test_a_lead_that_has_stopped_is_said_not_to_be_woken() -> None:
+    """
+    A done or cancelled root is a session the shell sends no wake to
+    (``app._UNWAKEABLE``), and its own decisions are not named at a resume.
+    """
+    line = decision_view.fate_line(AskerFate.STOPPED, ROOT)
+    clause = decision_view.fate_clause(AskerFate.STOPPED, "lead", ROOT)
+    assert line is not None and line.warn and "nothing wakes it" in line.text
+    assert "resumed" in line.text
+    assert clause is not None and "is not woken" in clause and "resumed" in clause
+
+
+def test_answering_wakes_the_askers_lead_whichever_agent_asked() -> None:
+    """
+    What the lines above rest on, read off the reducer: one wake, for the
+    asker's session, whether a lead or a sub-agent asked.
+    """
+    for asker, did in ((ROOT, "d-lead"), (BUILDER, "d-worker")):
+        store = team()
+        raised(store, did, asker=asker)
+        effects = store.apply(DecisionAnswered(decision_id=did, answer="yes"), now=9.0)
+        assert effects == (SessionWoken(ROOT[0], WakeReason.DECISION_ANSWERED, did),)
+
+
+def test_answering_a_decision_raised_on_a_carrying_channel_wakes_the_lead_across_it() -> None:
+    store = linked_leads()
+    snap = store.snapshot()
+    readers = decision_view.channel_readers(snap, snap.decisions["d-1"])
+
+    effects = store.apply(DecisionAnswered(decision_id="d-1", answer="yes"), now=9.0)
+
+    assert readers == (OTHER[0],)
+    assert effects == (
+        SessionWoken(ROOT[0], WakeReason.DECISION_ANSWERED, "d-1"),
+        SessionWoken(OTHER[0], WakeReason.DECISION_ANSWERED, "d-1"),
+    )
+    # The asker across a channel is a lead like any other: woken, no warning.
+    lead_line = decision_view.fate_line(AskerFate.IDLE, ROOT)
+    assert lead_line is not None and not lead_line.warn
 
 
 def test_the_facts_above_the_body_are_structure_and_hold_none_of_the_askers_text() -> None:
@@ -172,6 +323,7 @@ def test_the_facts_above_the_body_are_structure_and_hold_none_of_the_askers_text
     assert [line.text for line in lines] == [
         "already taken by builder, who asks you to ratify it",
         "its asker says this cannot be undone",
+        "raised before these fields existed: situation, options, sources",
         "its asker recommends an answer: the last block below",
     ]
     assert not any(text in line.text for line in lines for text in ASKER_TEXTS)
@@ -184,14 +336,26 @@ def test_a_stopped_askers_decision_says_so_among_its_facts() -> None:
     row = owed(store.snapshot())
 
     assert row.asker is AskerFate.STOPPED
-    assert decision_view.fate_line(AskerFate.STOPPED) in decision_view.facts(row, "builder")
+    assert decision_view.fate_line(AskerFate.STOPPED, BUILDER) in decision_view.facts(
+        row, "builder"
+    )
+
+
+def test_an_idle_leads_decision_says_among_its_facts_that_answering_wakes_it() -> None:
+    store = team()
+    raised(store, asker=ROOT)
+    store.apply(StateChanged(ROOT, AgentState.AWAITING_INPUT), now=7.0)
+    row = owed(store.snapshot())
+
+    assert row.asker is AskerFate.IDLE
+    assert decision_view.fate_line(AskerFate.IDLE, ROOT) in decision_view.facts(row, "lead")
 
 
 # -- the five texts -----------------------------------------------------------------
 
 
 def test_the_recommendation_is_its_own_section_and_the_last_one() -> None:
-    parts = decision_view.sections(decision(), "builder")
+    parts = _written(sections_of(decision()))
 
     assert [part.text for part in parts] == list(ASKER_TEXTS)
     assert parts[3].text == EVIDENCE and parts[4].text == RECOMMENDATION
@@ -201,8 +365,161 @@ def test_the_recommendation_is_its_own_section_and_the_last_one() -> None:
     assert "recommends" in parts[4].heading and "apart from the evidence" in parts[4].heading
 
 
+# -- the fields raise_decision requires (R1-R4, R7) ------------------------------------
+
+SITUATION = "SITUATION: the key rotation stalled on the tag"
+CHOICES = ("CHOICE-A: force the push", "CHOICE-B: cut a new tag")
+CONSEQUENCES = ("CONSEQUENCE-A: mirrors break", "CONSEQUENCE-B: one more release")
+SOURCES = ("t-9", "notes/rotation.md")
+
+
+def full(did: str = "d-1", **fields: object) -> Decision:
+    """A decision raised with every field ``raise_decision`` now requires."""
+    base: dict[str, object] = dict(
+        situation=SITUATION,
+        options=tuple(DecisionOption(c, k) for c, k in zip(CHOICES, CONSEQUENCES, strict=True)),
+        sources=SOURCES,
+    )
+    return decision(did, **{**base, **fields})
+
+
+def test_the_body_reads_situation_question_default_options_sources_evidence_recommendation() -> (
+    None
+):
+    parts = sections_of(full(reversible=True, undo="UNDO-TEXT"))
+    texts = [part.text for part in parts]
+
+    assert texts == [
+        SITUATION,
+        QUESTION,
+        IF_UNANSWERED,
+        BLOCKS_TEXT,
+        CHOICES[0],
+        CONSEQUENCES[0],
+        CHOICES[1],
+        CONSEQUENCES[1],
+        "UNDO-TEXT",
+        "t-9\nnotes/rotation.md",
+        EVIDENCE,
+        RECOMMENDATION,
+    ]
+    headings = [part.heading for part in parts]
+    assert headings[0].startswith("what is going on")
+    assert headings[2].startswith("if you do not answer")
+    assert "option 1 of 2" in headings[4] and "option 1" in headings[5]
+    assert "option 2 of 2" in headings[6] and "option 2" in headings[7]
+    assert "may not have seen" in headings[9]
+    assert "recommends" in headings[-1] and "apart from the evidence" in headings[-1]
+    # Every heading is the pane's: none holds a word of the asker's.
+    for heading in headings:
+        assert not any(t in heading for t in (*texts, "SITUATION", "CHOICE", "CONSEQUENCE"))
+
+
+def test_the_recommendation_stays_last_behind_the_one_rule_with_every_field_drawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = team()
+    store.apply(DecisionRaised(BUILDER, full()), now=5.0)
+    snap = store.snapshot()
+    screen = Screen(monkeypatch)
+
+    decision_view.draw_body(snap, owed(snap), limit=decision_view.DETAIL_CHARS, rest="elsewhere")
+
+    quoted = screen.quoted()
+    assert quoted[0] == SITUATION and quoted[1] == QUESTION and quoted[2] == IF_UNANSWERED
+    assert quoted[-2:] == [EVIDENCE, RECOMMENDATION]
+    kinds = [line.how for line in screen.said]
+    assert kinds.count("rule") == 1
+    rule = kinds.index("rule")
+    assert [line.text for line in screen.said[rule:] if line.quoted] == [RECOMMENDATION]
+    # Nothing of the asker's is drawn outside the bar.
+    for mark in ("SITUATION:", "CHOICE-", "CONSEQUENCE-", "notes/rotation.md"):
+        assert not any(mark in line for line in screen.own())
+
+
+def test_a_decision_raised_before_the_fields_says_which_and_draws_none_of_them_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = decision()
+    assert old.predates == NEW_FIELDS
+    before = f"({RAISED_BEFORE_THE_FIELD})"
+
+    parts = sections_of(old)
+    placeholders = [p for p in parts if not p.text]
+    assert [p.empty for p in placeholders] == [before] * 3
+
+    line = decision_view.predates_line(old)
+    assert line is not None and "situation, options, sources" in line.text
+    assert line in decision_view.standing_facts(old, "builder")
+    assert decision_view.predates_line(full()) is None
+
+    store = team()
+    raised(store)
+    snap = store.snapshot()
+    screen = Screen(monkeypatch)
+    decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+    assert screen.own().count(before) == 3
+    assert decision_view.NOTHING_WRITTEN not in screen.own()
+    assert line.text in screen.own()
+
+
+def test_only_the_fields_a_decision_lacks_are_said_to_predate_it() -> None:
+    no_sources = full(sources=None)
+    assert no_sources.predates == ("sources",)
+    parts = sections_of(no_sources)
+    assert [p.empty for p in parts if not p.text] == [f"({RAISED_BEFORE_THE_FIELD})"]
+    line = decision_view.predates_line(no_sources)
+    assert line is not None and line.text.endswith(": sources")
+
+
+def test_sources_stated_as_none_are_said_to_be_its_askers_claim_and_not_drawn_empty() -> None:
+    parts = sections_of(full(sources=()))
+    [stated] = [p for p in parts if not p.text]
+    assert stated.empty == decision_view.SOURCES_NONE
+    assert RAISED_BEFORE_THE_FIELD not in stated.empty
+    assert decision_view.predates_line(full(sources=())) is None
+
+
+def test_a_path_among_the_sources_is_said_to_be_named_and_not_checked() -> None:
+    [part] = [p for p in sections_of(full()) if p.ids is not None]
+    assert part.ids == SOURCES
+    assert part.note == "1 of these names a file: named, not checked"
+    [none] = [p for p in sections_of(full(sources=("t-9",))) if p.ids]
+    assert none.note is None
+
+
+def test_a_task_whose_id_has_a_dot_is_not_counted_as_a_file() -> None:
+    """
+    A source is a path only when it resolves to nothing the asker can read
+    (``model.source_kinds``, the bus's rule too): a board task "v1.2-fix" is
+    a task, and an id with a dot after it is not a file either.
+    """
+    store = team()
+    store.apply(TaskDeclared(Task(id="v1.2-fix", title="a task", declared_at=1.0), ROOT), now=1.0)
+    sources = ("v1.2-fix", "notes/v1.2.md", "dq-0123456789ab.")
+    [part] = [
+        p
+        for p in decision_view.sections(store.snapshot(), full(sources=sources), "builder")
+        if p.ids is not None
+    ]
+    assert part.ids == sources
+    assert part.note == "1 of these names a file: named, not checked"
+
+
+def test_the_clipboard_carries_every_new_field_with_the_askers_lines_marked() -> None:
+    store = team()
+    store.apply(DecisionRaised(BUILDER, full()), now=5.0)
+    snap = store.snapshot()
+
+    lines = decision_view.plain_text(snap, owed(snap))
+
+    for text in (SITUATION, *CHOICES, *CONSEQUENCES, "t-9", "notes/rotation.md"):
+        assert f"| {text}" in lines
+    assert "1 of these names a file: named, not checked" in lines
+
+
 def test_no_heading_is_made_of_the_askers_words() -> None:
-    for part in decision_view.sections(decision(), "builder"):
+    for part in sections_of(decision()):
         assert not any(text in part.heading for text in ASKER_TEXTS)
 
 
@@ -261,7 +578,13 @@ def test_an_answer_its_asker_has_not_read_says_so_in_the_warning_colour() -> Non
         "answer not yet read by builder", warn=True
     )
     assert decision_view.delivery_label(read, "builder", 100.0) == Line(
-        "answer first read by builder 30s ago"
+        "answer first handed over 30s ago, to builder or, once builder could no longer run,"
+        " to its lead"
+    )
+    # A root's is stamped by its own read alone, so it is said to be its read.
+    own = dataclasses.replace(read, asker=ROOT)
+    assert decision_view.delivery_label(own, "lead", 100.0) == Line(
+        "answer first read by lead 30s ago"
     )
 
 
@@ -273,7 +596,8 @@ def test_a_dismissal_is_tracked_as_a_dismissal_and_not_as_an_answer() -> None:
         "dismissal not yet read by lead", warn=True
     )
     assert decision_view.delivery_label(read, "lead", 100.0) == Line(
-        "dismissal first read by lead 1m00s ago"
+        "dismissal first handed over 1m00s ago, to lead or, once lead could no longer run,"
+        " to its lead"
     )
 
 
@@ -297,7 +621,8 @@ def test_the_read_stamp_the_store_sets_is_what_the_line_reads() -> None:
         "answer not yet read by builder", warn=True
     )
     assert decision_view.delivery_label(after, "builder", 30.0) == Line(
-        "answer first read by builder 5s ago"
+        "answer first handed over 5s ago, to builder or, once builder could no longer run,"
+        " to its lead"
     )
 
 
@@ -337,33 +662,42 @@ def test_a_draft_with_anything_to_read_in_it_is_sendable(draft: str) -> None:
 
 
 def test_the_second_press_is_told_in_one_plain_line_what_it_does_and_that_it_is_final() -> None:
-    assert decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE) == (
+    assert decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE, BUILDER) == (
         Line("send this to builder? answers can't be changed."),
     )
-    assert decision_view.confirm_lines(Act.DISMISS, "builder", AskerFate.LIVE) == (
+    assert decision_view.confirm_lines(Act.DISMISS, "builder", AskerFate.LIVE, BUILDER) == (
         Line("dismiss without answering? builder is told."),
     )
 
 
+def _reaches_by_itself(fate: AskerFate, asker: NodeId) -> bool:
+    """A running asker, or a lead whose ended turn the answer wakes."""
+    return fate is AskerFate.LIVE or (fate is AskerFate.IDLE and asker[1] is None)
+
+
+@pytest.mark.parametrize("asker", [ROOT, BUILDER])
 @pytest.mark.parametrize("act", list(Act))
-def test_an_asker_that_is_not_running_adds_one_warning_clause_at_the_second_press(
-    act: Act,
+def test_an_answer_that_will_not_reach_its_asker_adds_one_warning_clause_at_the_second_press(
+    act: Act, asker: NodeId
 ) -> None:
     for fate in AskerFate:
-        lines = decision_view.confirm_lines(act, "builder", fate)
-        clause = decision_view.fate_clause(fate, "builder")
-        assert lines[0] == decision_view.confirm_lines(act, "builder", AskerFate.LIVE)[0]
-        if fate is AskerFate.LIVE:
+        lines = decision_view.confirm_lines(act, "builder", fate, asker)
+        clause = decision_view.fate_clause(fate, "builder", asker)
+        assert lines[0] == decision_view.confirm_lines(act, "builder", AskerFate.LIVE, asker)[0]
+        if _reaches_by_itself(fate, asker):
             assert clause is None and len(lines) == 1
         else:
             assert clause is not None and lines[1:] == (Line(clause, warn=True),)
 
 
-def test_each_asker_that_is_not_running_is_a_different_clause_naming_it() -> None:
+@pytest.mark.parametrize("asker", [ROOT, BUILDER])
+def test_each_asker_an_answer_will_not_reach_is_a_different_clause_naming_it(
+    asker: NodeId,
+) -> None:
     clauses = {
-        fate: decision_view.fate_clause(fate, "builder")
+        fate: decision_view.fate_clause(fate, "builder", asker)
         for fate in AskerFate
-        if fate is not AskerFate.LIVE
+        if not _reaches_by_itself(fate, asker)
     }
     assert all(c is not None and c.startswith("builder") for c in clauses.values())
     assert len(set(clauses.values())) == len(clauses)
@@ -547,9 +881,9 @@ class Screen:
         fake.is_key_pressed.return_value = False
         fake.set_clipboard_text.side_effect = self.clipboard.append
         self.imgui = fake
-        monkeypatch.setattr(decision_view, "imgui", fake)
+        # Every module that draws, the author bar's ``widgets`` included.
+        draw_through(monkeypatch, fake)
         monkeypatch.setattr(widgets, "small_button", fake.small_button)
-        monkeypatch.setattr(board_pane, "imgui", fake)
         monkeypatch.setattr(board_pane, "author", author)
         monkeypatch.setattr(decision_view, "multiline_input", box)
 
@@ -749,7 +1083,7 @@ def test_the_second_press_sends_the_draft_byte_for_byte_as_the_operators(
     assert isinstance(intent, DecisionAnswered) and intent.node_id is None
     assert state.confirming is None
     # The second press is told what it does before it is made.
-    (asked,) = decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE)
+    (asked,) = decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE, BUILDER)
     assert asked.text in screen.own()
     # The draft is not cleared here: the store clearing it is what says it landed.
     assert state.drafts["d-1"] == AS_TYPED
@@ -873,7 +1207,7 @@ def test_the_second_press_of_a_stopped_asker_warns_of_that_alone(
 
     screen = _box(monkeypatch, snap, state, outbox)
 
-    assert _warned(screen) == [decision_view.fate_clause(AskerFate.STOPPED, "builder")]
+    assert _warned(screen) == [decision_view.fate_clause(AskerFate.STOPPED, "builder", BUILDER)]
     assert [line.how for line in screen.said] == ["text", "text", "button", "button"]
 
 
@@ -1063,7 +1397,7 @@ def test_a_closed_decision_shows_everything_the_open_one_did(
     assert set(after.quoted()) == {*ASKER_TEXTS, "no"}
     for line in decision_view.standing_facts(snap.decisions["d-1"], "builder"):
         assert line.text in before.own() and line.text in after.own()
-    for part in decision_view.sections(snap.decisions["d-1"], "builder"):
+    for part in decision_view.sections(snap, snap.decisions["d-1"], "builder"):
         assert part.heading in before.own() and part.heading in after.own()
 
 
@@ -1218,8 +1552,8 @@ def test_the_recommendation_line_is_drawn_before_any_text_of_the_askers(
 
 def test_the_tasks_a_decision_blocks_are_drawn_one_to_a_line_as_the_askers() -> None:
     assert decision_view.blocks_text(decision()) == "t-4\nt-9"
-    parts = decision_view.sections(decision(), "builder")
-    assert parts[1].text == "t-4\nt-9" and "blocks" in parts[1].heading
+    [part] = [p for p in sections_of(decision()) if "blocks" in p.heading]
+    assert part.text == "t-4\nt-9"
 
 
 def test_a_task_id_that_carries_a_line_break_is_still_one_line() -> None:
@@ -1335,7 +1669,7 @@ class _Frames:
             note(label)
             return result
 
-        self._monkeypatch.setattr(decision_view, "imgui", Noting())
+        draw_through(self._monkeypatch, Noting())
         self._monkeypatch.setattr(decision_view, "multiline_input", box)
         return self
 
@@ -1519,7 +1853,7 @@ def linked_leads() -> Store:
         )
         store.apply(StateChanged(node, AgentState.THINKING), now=1.0)
     store.apply(
-        ChannelLinked("k1", "brand", frozenset({"s1", "s2"}), "", 1.0, frozenset({"s1", "s2"})),
+        ChannelLinked("k1", "brand", frozenset({"s1", "s2"}), "", 1.0),
         now=1.0,
     )
     store.apply(DecisionRaised(ROOT, decision(asker=ROOT, blocks=()), channel="brand"), now=5.0)
@@ -1649,41 +1983,60 @@ def test_the_clipboard_carries_the_channel_lines_ahead_of_the_facts() -> None:
     assert text[:3] == [RAISED_ON, READ_BY_BOTH.text, "yours to decide: nobody has taken it"]
 
 
-# What ``_snap_with_one``'s decision drew and copied before decisions carried a
-# channel, captured from the tree at HEAD before R4-decision-channel: every line
-# the pane says, every text behind the bar, and the clipboard.
+# Everything ``_snap_with_one``'s decision -- one with no channel, raised before
+# the situation, options and sources fields -- draws and copies: every line the
+# pane says, every text behind the bar, and the clipboard. A channel adds lines
+# ahead of these and changes none of them.
+_BEFORE = "(raised before this field existed)"
 _ORDINARY_OWN = [
     "yours to decide: nobody has taken it",
     "its asker did not say whether this can be undone",
+    "raised before these fields existed: situation, options, sources",
     "its asker recommends an answer: the last block below",
+    "what is going on, as builder tells it:",
+    _BEFORE,
     "what builder asks:",
+    "if you do not answer, what happens, as builder states it:",
     "the tasks it blocks, as builder names them:",
-    "what happens if you do not answer, as builder states it:",
+    "the options builder offers:",
+    _BEFORE,
+    "what this rests on that you may not have seen, as builder names it:",
+    _BEFORE,
     "the evidence builder gives:",
     "----",
     "what builder recommends -- its view, apart from the evidence above:",
 ]
 _ORDINARY_QUOTED = [
     "Bash  git push --force   (approved)",
-    "t-4\nt-9",
     "its asker says this can be undone",
+    "t-4\nt-9",
     "EVIDENCE: the tag is already public\nwhat builder recommends -- its view:",
     "RECOMMENDATION: answered by you 2s ago",
 ]
 _ORDINARY_PLAIN = [
     "yours to decide: nobody has taken it",
     "its asker did not say whether this can be undone",
+    "raised before these fields existed: situation, options, sources",
     "its asker recommends an answer: the last block below",
+    "",
+    "what is going on, as builder tells it:",
+    _BEFORE,
     "",
     "what builder asks:",
     "| Bash  git push --force   (approved)",
+    "",
+    "if you do not answer, what happens, as builder states it:",
+    "| its asker says this can be undone",
     "",
     "the tasks it blocks, as builder names them:",
     "| t-4",
     "| t-9",
     "",
-    "what happens if you do not answer, as builder states it:",
-    "| its asker says this can be undone",
+    "the options builder offers:",
+    _BEFORE,
+    "",
+    "what this rests on that you may not have seen, as builder names it:",
+    _BEFORE,
     "",
     "the evidence builder gives:",
     "| EVIDENCE: the tag is already public",

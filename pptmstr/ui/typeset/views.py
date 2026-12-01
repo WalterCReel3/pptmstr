@@ -58,6 +58,8 @@ handler, so nothing in them is clickable.
 ImGui widgets, scroll in one window with the runs the library sets. A host that
 does not draw one, and every one with no host, is set as the literal part it
 also is, by ImGui. Nothing of it is the library's: it is not searched or selected.
+A part that is the host's alone (``HostOnly``) has no text: it is asked though
+empty, and where it is not drawn it takes no room.
 
 **A fenced diff in a settled document is the library's diff view where a diff
 is** (``diffs.adopted``) **and the fence is an honest one** (``diffs.fence_diff``):
@@ -333,6 +335,20 @@ class Hosted(Part):
     seam reads nothing of it: its kind is the one its text is set as when the
     host declines.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class HostOnly(Hosted):
+    """
+    A ``Hosted`` part with nothing to set: what is there is the host's to draw
+    each frame, and nothing of it is the document's text. Its text is empty, so
+    a copy and ``ViewCache.texts`` give nothing for it. It is handed to the host
+    though it is empty, as no other blank part is, and a host that declines it,
+    or a document with no host, gives it no room.
+    """
+
+    text: str = ""
+    kind: Kind = Kind.LITERAL
 
 
 Host = Callable[[int, Part], bool | None]
@@ -1188,7 +1204,7 @@ def _open(entry: _Entry, parts: tuple[Part, ...], on_link: Callable[[str], None]
         run.clear()
 
     for index, part in enumerate(parts):
-        if not part.text.strip():
+        if not part.text.strip() and not isinstance(part, HostOnly):
             continue
         if part.kind is Kind.MARKDOWN:
             if entry.apart:
@@ -1429,7 +1445,7 @@ def _as_written(entry: _Entry, why: str) -> None:
     entry.segments = [
         _Segment((index,), hosted=isinstance(part, Hosted))
         for index, part in enumerate(entry.parts)
-        if part.text.strip()
+        if part.text.strip() or isinstance(part, HostOnly)
     ]
     entry.read = {}
     entry.pending = []
@@ -2164,7 +2180,7 @@ def _show(
             index = segment.parts[0]
             part = (entry.written or entry.parts)[index]
             drew = host(index, part) if segment.hosted and host is not None else False
-            if drew is None:
+            if drew is None or (not drew and isinstance(part, HostOnly)):
                 segment.band = (top, top)
                 continue
             if not drew:
@@ -2338,6 +2354,9 @@ def _estimate(im: Any, entry: _Entry, wide: float) -> float:
     gap = im.get_style().item_spacing.y
     tall = under = 0.0
     for segment in entry.segments:
+        if segment.view is None and isinstance(entry.parts[segment.parts[0]], HostOnly):
+            # The host's alone, and drawn only once the document is.
+            continue
         # The spacing under a part counts only when another part follows it.
         tall += under
         if segment.view is not None:

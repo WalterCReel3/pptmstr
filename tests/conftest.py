@@ -40,13 +40,17 @@ either mcp major, and a fresh install resolves the newest.
 
 from __future__ import annotations
 
+import functools
+import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -270,6 +274,50 @@ def _no_link_handler_is_inherited(monkeypatch: pytest.MonkeyPatch) -> None:
     module and not through ``follow_links``, which would move the epoch.
     """
     monkeypatch.setattr(views, "_FOLLOW", None)
+
+
+_PACKAGE = Path(__file__).resolve().parent.parent / "pptmstr"
+
+
+@functools.cache
+def drawing_modules() -> tuple[ModuleType, ...]:
+    """
+    Every pptmstr module that binds ``imgui`` at import, imported: the modules
+    whose draws a fake ``imgui`` has to be given to.
+
+    Found from the source and not from ``sys.modules``, so a module no test
+    file has imported yet is still on the list.
+    """
+    found: list[ModuleType] = []
+    for path in sorted(_PACKAGE.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if not re.search(r"^from imgui_bundle import [^\n]*\bimgui\b", source, re.MULTILINE):
+            continue
+        parts = path.relative_to(_PACKAGE.parent).with_suffix("").parts
+        name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        found.append(importlib.import_module(name))
+    return tuple(found)
+
+
+def draw_through(monkeypatch: pytest.MonkeyPatch, fake: object) -> None:
+    """
+    Give ``fake`` every draw pptmstr makes, whichever module makes it.
+
+    A fake set on one module sees that module's draws and nothing else: a draw
+    a shared helper makes (``widgets``, ``launcher.effort_combo``, ``link_form``)
+    goes to the real ImGui unseen, and a test measuring what was drawn measures
+    something else and passes. So the fake goes on every module that binds
+    ``imgui`` (``drawing_modules``), and on ``imgui_bundle`` itself for the
+    modules that import it inside a function (``ui.typeset``). A function that
+    imports ``imgui_bundle.imgui.internal`` by its dotted name
+    (``typeset.figure_host``) still reaches the real one: that import is
+    answered from ``sys.modules``.
+    """
+    import imgui_bundle
+
+    for module in drawing_modules():
+        monkeypatch.setattr(module, "imgui", fake)
+    monkeypatch.setattr(imgui_bundle, "imgui", fake)
 
 
 def needs_the_library(reason: str | None) -> None:

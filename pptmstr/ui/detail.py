@@ -83,17 +83,37 @@ from imgui_bundle import imgui
 
 from .. import drawable
 from ..bridge import Bridge
-from ..channels.records import WITHDRAW_PEER_TOOL, Channel, ThreadMark, ThreadWakeHeld
+from ..channels.records import (
+    THE_OPERATOR,
+    WITHDRAW_PEER_TOOL,
+    Channel,
+    Pause,
+    PauseParty,
+    ThreadMark,
+    ThreadWakeHeld,
+)
+from ..channels.text import charter_edit_lines, message_marks, wall_said
+from ..checkin import check_in_said
 from ..command import CommandId
 from ..effects import peer_identity, peer_text
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, declared_provenance
-from ..gate.tools import PEER_DECISION_TOOL, PEER_MESSAGE_TOOL
+from ..gate.rows import command_shown, declared_provenance, raised_decision
+from ..gate.tools import (
+    PEER_DECISION_TOOL,
+    PEER_FORWARD_TOOL,
+    PEER_MESSAGE_TOOL,
+    PEER_PAUSE_TOOL,
+    PEER_PUBLISH_TOOL,
+)
 from ..ids import is_concern_id
 from ..model import (
     Answered,
     ApprovalNeeded,
+    CallAbandoned,
+    CheckInDue,
     CommandOwed,
+    Concern,
+    ConcernId,
     ConcernState,
     Decision,
     DecisionOwed,
@@ -112,17 +132,29 @@ from ..model import (
     ThreadParked,
     WakeChainHeld,
     Withdrawn,
+    contract_marked,
     stated_flag,
 )
+from ..pending import version_note
+from ..pendingtext import version_words
 from ..theme import OBLIGATION_GLYPH, Color, P
 from ..transcript import SegmentKind, Transcript
-from . import command_view, decision_view, inbox, review, rich_pane, typeset, widgets
+from . import (
+    command_view,
+    decision_view,
+    fleet_find,
+    inbox,
+    review,
+    rich_pane,
+    typeset,
+    widgets,
+)
 from .blocks import Block, BlockCursor
-from .board_pane import author
 from .clip import clip
+from .effort_text import effort_line as effort_line
 from .focus import FocusState, OnLink
 from .session_menu import whose_move_text
-from .widgets import format_elapsed
+from .widgets import author, author_document, clip_lines, format_elapsed
 
 # Bounds. Generous, because a truncating detail pane is a contradiction, and every
 # one of them announces itself in the pane when it bites.
@@ -174,7 +206,12 @@ _KIND_LABEL: dict[ObligationKind, str] = {
     ObligationKind.WAKE_CHAIN: "has a wake held",
     ObligationKind.PEER_QUESTION: "has a peer question unanswered",
     ObligationKind.PEER_HELD: "has peer mail held",
+    ObligationKind.CHECK_IN: "has a pause's check-in due",
+    ObligationKind.ABANDONED: "had a call given up at the gate",
 }
+# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
+# the asker's words in the body ink, this tool's headings and notes apart from them.
+_DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
 # A header tooltip's wrap width, in font heights.
 _TOOLTIP_EMS = 36.0
 # How many of a link's rows its thread draws, the newest kept; the rest are
@@ -194,7 +231,20 @@ DECISION_OPEN = "open, waiting on you; answer it in NEEDS YOU"
 WAKE_FROM_ROW = "release it from its row in the inbox: nothing here acts"
 # What a parked call across a link is, by the name the gate was handed. A
 # withdrawal is said with the message it names (``thread_parked_line``).
-_PARKED_KIND = {PEER_MESSAGE_TOOL: "a message", PEER_DECISION_TOOL: "a decision on this link"}
+_PARKED_KIND = {
+    PEER_MESSAGE_TOOL: "a message",
+    PEER_DECISION_TOOL: "a decision on this link",
+    PEER_PUBLISH_TOOL: "a contract version",
+    PEER_FORWARD_TOOL: "a forwarded contract version",
+    PEER_PAUSE_TOOL: "a pause or its lift",
+}
+# The texts a parked call carries that its lead wrote and the thread quotes
+# under a heading, so a pause's words are never read as a quote with no author.
+_PARKED_WORDS = (
+    ("trigger", "until, in that lead's words:"),
+    ("left_behind", "left behind, in that lead's words:"),
+    ("manifest", "its manifest, in that lead's words:"),
+)
 
 _DIFF_COLOUR = {
     "add": "diff_add",
@@ -276,6 +326,26 @@ class DetailState:
     # The text last handed to the stream, so that a frame in which nothing arrived
     # hands it nothing.
     _saying_text: str | None = None
+    # A link thread's texts as parts, keyed as their views are and pruned with
+    # them: (text, parts), so a frame hands the seam the tuple it was last given
+    # and ``prose_parts`` reads a body once and not once a frame.
+    _thread_parts: dict[Hashable, tuple[str, tuple[typeset.Part, ...]]] = field(
+        default_factory=dict
+    )
+
+    def thread_parts(self, key: Hashable, text: str) -> tuple[typeset.Part, ...]:
+        """``thread_body_parts`` of ``text``, read again only when it changes."""
+        held = self._thread_parts.get(key)
+        if held is None or held[0] != text:
+            held = (text, thread_body_parts(text))
+            self._thread_parts[key] = held
+        return held[1]
+
+    def prune_thread_parts(self, subjects: AbstractSet[object]) -> None:
+        """Let go of the parts of every thread whose link is not a live subject."""
+        stale = [key for key in self._thread_parts if _subject(key) not in subjects]
+        for key in stale:
+            del self._thread_parts[key]
 
     def prose_blocks(self, node: NodeId, transcript: Transcript) -> Sequence[Block]:
         """
@@ -410,9 +480,14 @@ def draw(
     bridge: Bridge | None = None,
     *,
     wrap: bool = True,
+    now_wall: float | None = None,
 ) -> None:
     """
     Render the cursor's obligation in full. Never reads the store.
+
+    ``now_wall`` is ``time.time()`` as the frame read it, against which a link
+    thread measures the age of a message's ``as_of`` (``thread``); None shows
+    the time it resolved to and no age.
 
     ``decisions`` is the inbox's answer drafts and ``commands`` what the inbox
     draws a command's row with, the same objects, so this pane shows the body
@@ -441,8 +516,10 @@ def draw(
         pane.whole = None
     if typeset_on:
         pane.views.prune([key for key in pane.views.keys() if _subject(key) in subjects])
+        pane.prune_thread_parts(subjects)
     elif len(pane.views):
         pane.views.clear()
+        pane.prune_thread_parts(frozenset())
 
     acts = (
         bridge is not None
@@ -455,9 +532,9 @@ def draw(
 
     link = focus.link(snap)
     if link is not None:
-        if _begin_body("##thread", False):
-            imgui.push_text_wrap_pos(0.0)
-            thread(snap, link, now)
+        if _begin_body("##thread", typeset_on):
+            imgui.push_text_wrap_pos(_visible_edge() if typeset_on else 0.0)
+            thread(snap, link, now, pane if typeset_on else None, now_wall)
             imgui.pop_text_wrap_pos()
         imgui.end_child()
         return
@@ -481,7 +558,15 @@ def draw(
         imgui.push_text_wrap_pos(_visible_edge() if typeset_on else 0.0)
         match obligation:
             case ApprovalNeeded():
-                _approval(state, pane, obligation, bridge if acts else None, wrap=wrap)
+                _approval(
+                    state,
+                    pane,
+                    obligation,
+                    bridge if acts else None,
+                    wrap=wrap,
+                    connector=review.parked_connector_line(snap, obligation.approval, now),
+                    snap=snap,
+                )
             case QuestionPending():
                 _question(snap, pane, obligation)
             case SessionFailed():
@@ -505,6 +590,14 @@ def draw(
                 # The summary counts the mail; none of its text is drawn.
                 widgets.section("held peer mail")
                 imgui.text(obligation.summary)
+            case CheckInDue():
+                # Renewed or lifted from the link's menu; nothing dismisses it.
+                widgets.section("check-in due")
+                imgui.text(obligation.summary)
+            case CallAbandoned():
+                # Acknowledged from its row in NEEDS YOU (``inbox._expand_abandoned``).
+                widgets.section("abandoned call")
+                imgui.text(obligation.summary)
             case _:
                 assert_never(obligation)
         imgui.pop_text_wrap_pos()
@@ -524,10 +617,18 @@ def link_gone_text(gone: OnLink) -> str:
     )
 
 
-def thread(snap: Snapshot, link: Channel, now: float) -> None:
+def thread(
+    snap: Snapshot,
+    link: Channel,
+    now: float,
+    pane: DetailState | None = None,
+    now_wall: float | None = None,
+) -> None:
     """
     A link between leads, read from both sides (``Snapshot.thread``): who is on
-    it, its charter and whose move it is, then every message sent over it,
+    it, its charter and each time the operator changed it
+    (``channels.text.charter_edit_lines``), whose move it is and the pause in
+    force on it (``_thread_pause``), then every message sent over it,
     every decision raised on it, every call parked on the operator that acts
     across it and every wake its chain held, in store order. What the
     whose-move line calls the operator's is a row here, and the rows that wait
@@ -538,13 +639,34 @@ def thread(snap: Snapshot, link: Channel, now: float) -> None:
     a lead is handed its mail by its own ``read_peer_messages``, and the
     operator reading the thread here is not that.
 
-    **Everything an agent wrote is drawn through** ``board_pane.author``,
+    **Everything an agent wrote is drawn through** ``widgets.author``,
     behind the bar this application draws beside nothing of its own: a
     subject, a body, a withdrawal's reason, a decision's question. A lead is
     named by ``effects.peer_text``, which quotes its card's title. The
     charter, the operator's, goes behind the same bar. Every other line is
     this pane speaking.
+
+    **A text is read by** ``typeset.prose_parts`` where ``pane`` is given, which
+    is where typeset text is on: the rule every pane that shows a body uses, set
+    inside the same bar (``_ThreadQuote``). With no ``pane`` it is ImGui's text,
+    as written. Under each, a link per id it names says what that id names and
+    opens it (``fleet_find.draw_glosses``), outside the bar.
+
+    **A thread chosen at one message** (``fleet_find.to_open_at``: a message's
+    gloss was clicked) scrolls to that message once; one it does not draw is
+    said on a line of its own.
+
+    **Each message carries the marks every read gives it**
+    (planning/2026-11-20-a-message-says-what-it-supersedes.md, R6, R11): its
+    basis, what it supersedes, its status, its ``as_of`` and its ``source``,
+    each worded as its sender's by ``channels.text.message_marks``, the function
+    the leads' reads use, so DETAIL cannot word them otherwise. A message a later one
+    supersedes says which (``Snapshot.superseded``) and keeps its text whole:
+    only a lead's unread hand-over shortens it. An ``as_of``'s age is measured
+    against ``now_wall``, the wall clock, since its time is wall-clock
+    (``Concern.as_of_wall``).
     """
+    quote = _ThreadQuote(pane, thread_subject(link), snap)
     # The header's whose-move line and the thread's rows read this one index.
     peers = snap.peer_index()
     held = snap.thread(link, peers)
@@ -558,34 +680,100 @@ def thread(snap: Snapshot, link: Channel, now: float) -> None:
 
     widgets.section("charter, as the operator typed it")
     if link.charter.strip():
-        author(link.charter)
+        quote.text(("charter",), link.charter, "")
     else:
         imgui.text_disabled("(no charter)")
+    for line in charter_edit_lines(link):
+        imgui.text_disabled(line)
 
     widgets.section("whose move")
     imgui.text_colored(P.text.vec4, whose_move_text(snap, snap.whose_move(link, peers), ""))
+
+    pause = snap.pause_on(link.id)
+    if pause is not None:
+        _thread_pause(snap, quote, pause)
 
     widgets.section("thread")
     if not held.rows:
         imgui.text_disabled("nothing has been sent on this link, and no decision raised on it")
         return
     rows = held.rows[-_THREAD_ROWS:]
+    later = {old: new.id for old, new in snap.superseded().items()}
     if len(held.rows) > len(rows):
         imgui.text_disabled(f"{len(held.rows) - len(rows)} earlier row(s) on this link not shown")
+    open_at = fleet_find.to_open_at(link.id)
+    if open_at is not None:
+        fleet_find.opened_at()
+        if not any(isinstance(r, ThreadMessage) and r.message.id == open_at for r in rows):
+            imgui.text_disabled(thread_not_shown_line(open_at))
     for row in rows:
         imgui.spacing()
         match row:
             case ThreadMessage():
-                _thread_message(row, now)
+                if row.message.id == open_at:
+                    imgui.set_scroll_here_y(0.0)
+                _thread_message(snap, quote, row, now, later.get(row.message.id), now_wall)
             case ThreadDecision():
-                _thread_decision(row.decision, now)
+                _thread_decision(quote, row.decision, now)
             case ThreadParked():
-                _thread_parked(row.pending, now)
+                _thread_parked(quote, row.pending, now)
             case ThreadWakeHeld():
                 imgui.text_colored(P.text.vec4, thread_wake_line(row, now))
                 imgui.text_disabled(WAKE_FROM_ROW)
             case _:
                 assert_never(row)
+
+
+def _pause_party_text(snap: Snapshot, party: PauseParty) -> str:
+    """A party to a pause as the operator's thread names it: the operator, or a lead."""
+    if party is THE_OPERATOR:
+        return "the operator"
+    assert isinstance(party, str)
+    return f"the lead of {peer_text(peer_identity(snap, party))}"
+
+
+def thread_pause_lines(snap: Snapshot, pause: Pause) -> tuple[str, list[str], str]:
+    """
+    The pane's own words for a pause in force, around the two texts it quotes:
+    the lines before the trigger, the lines between it and what was left
+    behind, and the line heading what was left behind. The setter is named
+    first, and the quoted texts are said to be its words, so an operator-set
+    pause is never read under the default that a quote is an agent's.
+    """
+    setter = _pause_party_text(snap, pause.set_by)
+    head = (
+        f"set by {setter} at {wall_said(pause.set_at)}; what is quoted below is"
+        f" {'the operator' if pause.set_by is THE_OPERATOR else 'that lead'}'s own words"
+    )
+    middle = [
+        f"who waits: {_pause_party_text(snap, pause.paused)}",
+        f"owner, who says when that has happened: {_pause_party_text(snap, pause.owner)}",
+        f"check-in: {check_in_said(pause.check_in)}",
+    ]
+    left = "left behind, in the setter's words:" if pause.left_behind.strip() else ""
+    return head, middle, left
+
+
+def _thread_pause(snap: Snapshot, quote: _ThreadQuote, pause: Pause) -> None:
+    """
+    The pause in force on a thread's link (R9 of
+    planning/2026-11-20-a-lead-reads-what-is-pending.md): who set it and when,
+    then what ends it, who waits, its owner, its check-in and what was left
+    behind. The trigger and what was left behind are the setter's words and go
+    behind the bar; every other line is this pane speaking.
+    """
+    head, middle, left = thread_pause_lines(snap, pause)
+    widgets.section("paused")
+    imgui.text_colored(P.text.vec4, head)
+    imgui.text_colored(P.text_dim.vec4, "until, in the setter's words:")
+    quote.text(("pause", "trigger"), pause.trigger, "(no trigger given)")
+    for line in middle:
+        imgui.text_colored(P.text_dim.vec4, line)
+    if left:
+        imgui.text_colored(P.text_dim.vec4, left)
+        quote.text(("pause", "left behind"), pause.left_behind, "")
+    else:
+        imgui.text_colored(P.text_dim.vec4, "left behind: nothing")
 
 
 def thread_side_text(snap: Snapshot, session: str, held: bool) -> str:
@@ -617,8 +805,22 @@ def thread_message_line(row: ThreadMessage, now: float) -> str:
     return " · ".join(said)
 
 
-def thread_reference_lines(row: ThreadMessage) -> tuple[str, ...]:
-    """What one message answers and what answers it, as the thread says it."""
+def thread_marks_line(c: Concern, now_wall: float | None) -> str:
+    """
+    The sender's marks on one message, as the leads' reads give them
+    (``channels.text.message_marks``), on one line of the pane's own: its basis
+    first, each worded as its sender's, and ``source`` between quotes.
+    """
+    return drawable.text(" · ".join(message_marks(c, now_wall)))
+
+
+def thread_reference_lines(
+    row: ThreadMessage, superseded_by: ConcernId | None = None
+) -> tuple[str, ...]:
+    """
+    What one message answers, what answers it, and the later message of its
+    sender's that supersedes it (``Snapshot.superseded``), as the thread says it.
+    """
     c = row.message
     out: list[str] = []
     if c.re is not None:
@@ -630,19 +832,62 @@ def thread_reference_lines(row: ThreadMessage) -> tuple[str, ...]:
         out.append(line)
     if row.answered_by:
         out.append("answered by message " + ", ".join(drawable.text(r) for r in row.answered_by))
+    if superseded_by is not None:
+        out.append(f"superseded by message {drawable.text(superseded_by)}, from its sender")
     return tuple(out)
 
 
-def _thread_message(row: ThreadMessage, now: float) -> None:
+def thread_contract_line(snap: Snapshot, c: Concern) -> str | None:
+    """
+    The pane's own line for a message announcing a contract version, drawn from
+    the message's mark alone (``Concern.contract``), which only pptmstr's
+    publish and forward paths set, and from the store's copy of the version
+    (``pending.version_note``, worded by ``pendingtext.version_words``, so a
+    change after confirmation reads as ``read_pending`` and the wake line say
+    it). None for a message with no mark, whatever its subject or body says:
+    that is a lead's message and is drawn as one.
+    """
+    marked = None if c.contract is None else contract_marked(c.contract)
+    if marked is None:
+        return None
+    name, number = marked
+    said = f"pptmstr's notice: contract {drawable.text(name)}@v{number} landed on this link"
+    held = snap.contracts.get(c.link or "", {}).get(name)
+    note = None if held is None else version_note(c.link or "", held, number)
+    if note is None:
+        return f"{said} · this store holds no record of that version"
+    return f"{said} · {drawable.text(version_words(note, _head))}"
+
+
+def _thread_message(
+    snap: Snapshot,
+    quote: _ThreadQuote,
+    row: ThreadMessage,
+    now: float,
+    superseded_by: ConcernId | None = None,
+    now_wall: float | None = None,
+) -> None:
+    """
+    One message of a thread. A message announcing a contract version is headed
+    by ``thread_contract_line`` and its subject is not drawn, withdrawn or not:
+    pptmstr wrote that subject, so behind the bar it would read as the
+    publisher's words, and the mark says what it says. Its body stays behind
+    the bar, since the manifest in it is the publisher's.
+    """
     c = row.message
     withdrawn = row.mark in (ThreadMark.WITHDRAWN_UNREAD, ThreadMark.WITHDRAWN_READ)
     imgui.text_colored((P.text_dim if withdrawn else P.text).vec4, thread_message_line(row, now))
     if row.held is not None:
         imgui.text_colored(P.text_dim.vec4, thread_held_line(row.held))
-    for line in thread_reference_lines(row):
+    imgui.text_colored(P.text_dim.vec4, thread_marks_line(c, now_wall))
+    for line in thread_reference_lines(row, superseded_by):
         imgui.text_colored(P.text_dim.vec4, line)
-    _thread_text(c.subject, "")
-    _thread_text(c.body, "(no body)")
+    notice = thread_contract_line(snap, c)
+    if notice is not None:
+        imgui.text_colored(P.text.vec4, notice)
+    else:
+        quote.text((c.id, "subject"), c.subject, "")
+    quote.text((c.id, "body"), c.body, "(no body)")
     if withdrawn:
         # None is a withdrawal restored from a log, which keeps no reason; ""
         # is one in this run that gave none (``Concern.withdrawn_reason``).
@@ -653,7 +898,7 @@ def _thread_message(row: ThreadMessage, now: float) -> None:
             imgui.text_disabled("its sender gave no reason")
         else:
             imgui.text_colored(P.text_dim.vec4, "its reason:")
-            _thread_text(reason, "")
+            quote.text((c.id, "reason"), reason, "")
 
 
 def thread_decision_line(decision: Decision, now: float) -> str:
@@ -679,12 +924,20 @@ def thread_decision_line(decision: Decision, now: float) -> str:
     )
 
 
-def _thread_decision(decision: Decision, now: float) -> None:
+def _thread_decision(quote: _ThreadQuote, decision: Decision, now: float) -> None:
     imgui.text_colored(P.text.vec4, thread_decision_line(decision, now))
-    _thread_text(decision.question, "(no question)")
+    quote.text((decision.id, "question"), decision.question, "(no question)")
     if decision.answer is not None:
         imgui.text_colored(P.text_dim.vec4, "your answer:")
-        _thread_text(decision.answer, "(empty)")
+        quote.text((decision.id, "answer"), decision.answer, "(empty)")
+
+
+def thread_not_shown_line(message: ConcernId) -> str:
+    """
+    What the thread says when it was opened at a message it does not draw: one
+    older than the rows it keeps, or one the store no longer files on this link.
+    """
+    return f"message {drawable.text(message)} is not among the rows shown here"
 
 
 def thread_held_line(why: str) -> str:
@@ -701,9 +954,9 @@ def thread_parked_line(pending: PendingApproval, now: float) -> str:
 
     A send carries the marks a message row's head does (``thread_message_line``)
     as its arguments state them (``stated_flag``): "needs an answer", and the
-    message its ``re`` answers when that is a message id. Not ``quiet``, which
-    only decides whether it wakes. An argument the bus would refuse adds no
-    mark: approving that call sends nothing.
+    message its ``re`` answers and the one it ``supersedes`` when each is a
+    message id. Not ``quiet``, which only decides whether it wakes. An argument
+    the bus would refuse adds no mark: approving that call sends nothing.
     """
     if pending.tool_name == WITHDRAW_PEER_TOOL:
         named = str(pending.args.get("message_id") or "").strip()
@@ -722,10 +975,13 @@ def thread_parked_line(pending: PendingApproval, now: float) -> str:
         cites = pending.args.get("re")
         if isinstance(cites, str) and is_concern_id(cites.strip()):
             said.append(f"answers message {drawable.text(cites.strip())}")
+        replaces = pending.args.get("supersedes")
+        if isinstance(replaces, str) and is_concern_id(replaces.strip()):
+            said.append(f"supersedes message {drawable.text(replaces.strip())}")
     return " · ".join(said)
 
 
-def _thread_parked(pending: PendingApproval, now: float) -> None:
+def _thread_parked(quote: _ThreadQuote, pending: PendingApproval, now: float) -> None:
     """A parked call, and what it would send if approved, behind the bar."""
     imgui.text_colored(P.text.vec4, thread_parked_line(pending, now))
     imgui.text_disabled(PARKED_FROM_ROW)
@@ -733,11 +989,16 @@ def _thread_parked(pending: PendingApproval, now: float) -> None:
     for key in ("subject", "body", "question"):
         value = args.get(key)
         if value is not None:
-            _thread_text(str(value), "")
+            quote.text((pending.id, key), str(value), "")
+    for key, heading in _PARKED_WORDS:
+        value = args.get(key)
+        if value is not None and str(value).strip():
+            imgui.text_colored(P.text_dim.vec4, heading)
+            quote.text((pending.id, key), str(value), "")
     reason = args.get("reason")
     if reason is not None and str(reason).strip():
         imgui.text_colored(P.text_dim.vec4, "its reason:")
-        _thread_text(str(reason), "")
+        quote.text((pending.id, "reason"), str(reason), "")
 
 
 def thread_wake_line(row: ThreadWakeHeld, now: float) -> str:
@@ -751,16 +1012,53 @@ def thread_wake_line(row: ThreadWakeHeld, now: float) -> str:
     )
 
 
-def _thread_text(text: str, empty: str) -> None:
-    """A text someone wrote, behind the bar, bounded, with the bound said."""
-    if not text:
-        if empty:
-            imgui.text_disabled(empty)
-        return
-    kept, dropped = clip(text, _THREAD_BODY_CHARS)
-    author(kept)
-    if dropped:
-        imgui.text_disabled(f"... {dropped} more character(s) not shown")
+def thread_body_parts(text: str) -> tuple[typeset.Part, ...]:
+    """
+    A thread's text as the parts of one document: ``typeset.prose_parts`` of it,
+    made drawable first (``widgets.author_text``), as the native path's ``author``
+    makes it.
+
+    Drawable first because a part the seam does not hand the library -- a
+    paragraph read as a traceback (``Kind.LITERAL``) -- is ImGui's text, and a peer
+    message's body is held as its sender's call carried it, so it can hold a
+    lone surrogate, on which every ImGui text call raises.
+    """
+    return typeset.prose_parts(widgets.author_text(text))
+
+
+@dataclass(frozen=True, slots=True)
+class _ThreadQuote:
+    """
+    How one frame of a thread draws a text somebody wrote: behind the bar, under
+    either renderer, bounded, with the bound said on a line of the pane's own.
+
+    ``pane`` None is ImGui's text (``widgets.author``). Given, it is a typeset
+    document of ``thread_body_parts`` drawn by ``widgets.author_document``, the
+    function the board's own bodies go through: Markdown is set inside the bar and
+    never in place of it. A text whose parts are none -- whitespace alone -- is ImGui's text
+    either way, so even it is drawn behind the bar.
+    """
+
+    pane: DetailState | None
+    subject: Hashable
+    snap: Snapshot
+
+    def text(self, part: tuple[str, ...], text: str, empty: str) -> None:
+        if not text:
+            if empty:
+                imgui.text_disabled(empty)
+            return
+        kept, dropped = clip_lines(text, _THREAD_BODY_CHARS)
+        parts = () if self.pane is None else self.pane.thread_parts((self.subject, *part), kept)
+        if self.pane is None or not parts:
+            author(kept)
+        else:
+            author_document(self.pane.views, (self.subject, *part), parts)
+        if dropped:
+            imgui.text_disabled(f"... {dropped} more character(s) not shown")
+        # Under the text as drawn, in the pane's own link ink and outside the
+        # bar: what each id it names is, read now, never written into it.
+        fleet_find.draw_glosses(self.snap, kept, ":".join(map(str, (self.subject, *part))))
 
 
 def _head(session: str) -> str:
@@ -846,6 +1144,9 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
 
     imgui.text_colored(P.text_dim.vec4, "nothing waiting on you from")
     _title_line(P.text, record.task or "this session")
+    effort = effort_line(record)
+    if effort is not None:
+        imgui.text_disabled(effort)
 
     # is_active is "mid-turn and will emit more", which is the tense this heading
     # needs. An idle or finished session keeps the section and reads in past tense
@@ -1091,6 +1392,8 @@ def _approval(
     bridge: Bridge | None = None,
     *,
     wrap: bool = True,
+    connector: review.ParkedConnector | None = None,
+    snap: Snapshot | None = None,
 ) -> None:
     """
     The change first, the call that produced it second, and with ``bridge`` --
@@ -1103,9 +1406,27 @@ def _approval(
     rather than moving out of the pane -- ``file_path`` is worth a glance and the
     Bash case has nothing else -- but they are the thing you scroll *to*, not the
     thing you scroll *past*.
+
+    ``connector`` is what the call's connector last read as
+    (``review.parked_connector_line``); None draws nothing. ``snap`` is what the
+    write-request line is read from (``inbox.write_request``); None draws no
+    such line.
     """
     pending = obligation.approval
     imgui.text_colored(P.accent.vec4, pending.tool_name)
+    # Its connector's last reading, for a connector call (connectors R5), as the
+    # queue row says it (``review.parked_connector_line``).
+    if connector is not None:
+        imgui.text_colored((P.warn if connector.down else P.text_dim).vec4, connector.text)
+    # The write request the call carries out, matched against the kept edit when
+    # there is one since that is what approve sends, and what a request for a
+    # session was resolved to when it parked, with its hold: both drawn by the
+    # row's own functions so the two surfaces that can approve it say the same
+    # words. Above the editor too: an edit of ``repo`` is read again before it
+    # can lift a hold or launch, and the row says so.
+    if snap is not None:
+        inbox.write_request(snap, pending, state.edits.get(pending.id))
+    inbox.request_resolution(state, pending)
     frame = int(imgui.get_frame_count())
     if bridge is not None and state.editing == pending.id:
         # The draft, in ImGui's own input and all of it: nothing is unset. The
@@ -1141,6 +1462,20 @@ def _approval(
     dropped = inbox.edit_provenance(state, pending) if edited else None
     if dropped is not None:
         imgui.text_colored(P.warn.vec4, dropped)
+    # A decision is laid out as the operator will be asked it, above the
+    # arguments, which still list every field uncut. The agent's words and
+    # this tool's are drawn apart (``DecisionLine.kind``).
+    laid_out = raised_decision(pending.tool_name, pending.args)
+    if laid_out is not None:
+        widgets.section("decision")
+        for line in laid_out:
+            # indent(0.0) is ImGui's default step, not none.
+            step = 12.0 * line.depth
+            if step:
+                imgui.indent(step)
+            imgui.text_colored(getattr(P, _DECISION_INK[line.kind]).vec4, line.text)
+            if step:
+                imgui.unindent(step)
     # A unified string of white space holds no row and is headed as no diff,
     # whoever would have drawn it.
     has_diff = bool(pending.diff and pending.diff.strip())
@@ -1659,13 +1994,25 @@ def live_subjects(snap: Snapshot, focus: FocusState) -> set[object]:
     draws one obligation at a time, and a view dropped on leaving is laid out again
     on coming back -- tens of milliseconds for a diff and its arguments, each way.
     An obligation's views go when it is settled; a node's narration and deliverable,
-    which no obligation holds, go when the cursor leaves the node.
+    which no obligation holds, go when the cursor leaves the node; a link's thread
+    (``thread_subject``) when the cursor leaves the link.
     """
     subjects: set[object] = {obligation.key for obligation in snap.needs_you}
     node = focus.node(snap)
     if node is not None:
         subjects.add(node)
+    link = focus.link(snap)
+    if link is not None:
+        subjects.add(thread_subject(link))
     return subjects
+
+
+def thread_subject(link: Channel) -> tuple[str, str]:
+    """
+    The subject a link's thread keys its views by: its id, tagged so that no
+    obligation's key or node can be equal to it.
+    """
+    return ("thread", link.id)
 
 
 def plain_text(
@@ -1705,7 +2052,13 @@ def plain_text(
             parts += command_view.command_text(
                 command, inbox.command_role(snap, command), restored=command.id in restored
             )
-        case WakeChainHeld() | PeerQuestionUnanswered() | PeerMailHeld():
+        case (
+            WakeChainHeld()
+            | PeerQuestionUnanswered()
+            | PeerMailHeld()
+            | CheckInDue()
+            | CallAbandoned()
+        ):
             parts.append(obligation.summary)
         case _:
             assert_never(obligation)

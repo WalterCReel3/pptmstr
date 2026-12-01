@@ -13,6 +13,9 @@ so the pixel figures are the application's and not those of Dear ImGui's built-i
 
 from __future__ import annotations
 
+import ctypes
+import re
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -22,9 +25,10 @@ from imgui_bundle import imgui
 
 from pptmstr import cli_version, theme
 from pptmstr.gate.policy import Policy
-from pptmstr.ui import launcher, resume_form, widgets
+from pptmstr.ui import launcher, link_form, resume_form, widgets
 from pptmstr.ui.launcher import LauncherState
 from pptmstr.ui.resume_form import ResumeForm, ResumeForms
+from tests.conftest import draw_through
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 
@@ -147,16 +151,26 @@ def test_leaving_the_scope_puts_the_docks_style_back_on_every_way_out(context: N
     assert _style() == dock
 
 
-def test_a_push_left_on_the_stack_is_an_assertion_in_dear_imgui(context: None) -> None:
+def test_a_push_left_on_the_stack_is_an_assertion_in_dear_imgui(
+    context: None, capfd: pytest.CaptureFixture[str]
+) -> None:
     """
     The hazard the scope exists for, shown to be one: this is what a draw that
     pushed and returned early would do to the application.
+
+    Dear ImGui also writes the error to the process's own stdout, which is
+    taken here so a run's log does not show an expected error as a real one.
+    It is C's buffered stdout, written at exit unless flushed, so it is flushed
+    while this test's capture still holds the descriptor.
     """
     imgui.new_frame()
     imgui.begin("a window")
     imgui.push_style_var(imgui.StyleVar_.item_spacing, imgui.ImVec2(1.0, 1.0))
     with pytest.raises(RuntimeError, match="PopStyleVar"):
         imgui.end()
+    ctypes.CDLL(None).fflush(None)
+    said = capfd.readouterr()
+    assert "Missing PopStyleVar()" in said.out + said.err
 
 
 # -- the gaps ------------------------------------------------------------------------
@@ -224,6 +238,35 @@ def test_the_gap_helpers_leave_the_item_spacing_as_they_found_it(context: None) 
 
 # -- both dialogs --------------------------------------------------------------------
 
+# The calls that put an item on the window, by name: Dear ImGui's widgets, and the
+# two ``imgui.internal`` primitives ``widgets`` builds its own from.
+_SUBMITS = re.compile(
+    r"text\w*|label_text|bullet\w*|button|small_button|invisible_button|arrow_button"
+    r"|checkbox\w*|radio_button|combo|begin_combo|input_\w+|slider_\w+|drag_\w+"
+    r"|color_(?:edit|picker|button)\w*|tree_node\w*|collapsing_header|selectable"
+    r"|begin_list_box|list_box|image\w*|progress_bar|separator\w*|menu_item|begin_menu"
+    r"|dummy|begin_child|item_add|button_ex"
+)
+# Items drawn and deliberately not noted, each for a reason that holds of every
+# use in the two dialogs.
+_UNMEASURED = frozenset(
+    {
+        # The room the gap helpers make and the rule a group's gap holds
+        # (``widgets.dialog_group``), which is what a distance between two noted
+        # items measures.
+        "dummy",
+        "separator",
+        # The body's scrolling child: a container, whose items are noted.
+        "begin_child",
+        # Noted a level up, by the ``widgets`` helper that draws through it,
+        # because that is where the label is (``_note_the_box``, ``_note_the_links``).
+        "input_text_multiline",
+        "item_add",
+    }
+)
+# Every ``_Noting`` made in the test running (``_nothing_drawn_goes_unnoted``).
+_NOTINGS: list[_Noting] = []
+
 
 class _Noting:
     """
@@ -251,10 +294,15 @@ class _Noting:
         self.items: list[tuple[str, float, float]] = []
         self.refuse_to_open = False
         self.raise_at_begin = False
+        # Every call that puts an item on the window and is not noted, by name.
+        self.unnoted: set[str] = set()
+        _NOTINGS.append(self)
 
     def __getattr__(self, name: str) -> object:
         real = getattr(imgui, name)
         if name not in self._ITEMS:
+            if _SUBMITS.fullmatch(name) and name not in _UNMEASURED:
+                self.unnoted.add(name)
             return real
 
         def noted(*args: object) -> object:
@@ -315,6 +363,8 @@ class _NotingInternal:
         self.noting = noting
 
     def __getattr__(self, name: str) -> object:
+        if _SUBMITS.fullmatch(name) and name not in _UNMEASURED:
+            self.noting.unnoted.add(f"internal.{name}")
         return getattr(imgui.internal, name)
 
     def button_ex(self, label: str, *args: Any) -> bool:
@@ -373,10 +423,7 @@ def _launcher(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy: Policy = Policy.STRICT
 ) -> _Dialog:
     noting = _Noting()
-    monkeypatch.setattr(launcher, "imgui", noting)
-    # The one line under a control, its question mark and the body's child window
-    # are drawn by ``widgets``.
-    monkeypatch.setattr(widgets, "imgui", noting)
+    draw_through(monkeypatch, noting)
     _note_the_box(monkeypatch, noting)
     _note_the_links(monkeypatch, noting)
     state = LauncherState(task="do the thing\nand why", cwd=str(tmp_path), policy=policy)
@@ -406,8 +453,7 @@ def _launcher(
 
 def _resume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Dialog:
     noting = _Noting()
-    monkeypatch.setattr(resume_form, "imgui", noting)
-    monkeypatch.setattr(widgets, "imgui", noting)
+    draw_through(monkeypatch, noting)
     _note_the_box(monkeypatch, noting)
     _note_the_links(monkeypatch, noting)
     work = tmp_path / "work"
@@ -451,6 +497,38 @@ def dialog(
 ) -> _Dialog:
     made: _Dialog = _DIALOGS[request.param](monkeypatch, tmp_path)
     return made
+
+
+def test_the_fake_is_given_every_draw_and_not_one_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    ``draw_through`` leaves no pptmstr module drawing to the real ImGui, the
+    modules the two dialogs draw through included: a draw moved into a shared
+    module cannot leave the fake's sight.
+    """
+    fake = object()
+    draw_through(monkeypatch, fake)
+
+    real = [
+        name
+        for name, module in sorted(sys.modules.items())
+        if name.startswith("pptmstr") and getattr(module, "imgui", None) is imgui
+    ]
+    assert real == []
+    for module in (launcher, resume_form, widgets, link_form):
+        assert module.imgui is fake, module.__name__
+
+
+@pytest.fixture(autouse=True)
+def _nothing_drawn_goes_unnoted() -> Iterator[None]:
+    """
+    After every test, nothing a dialog drew went unnoted: a distance measured
+    between two noted items is otherwise a distance across an item nobody saw.
+    """
+    _NOTINGS.clear()
+    yield
+    unnoted = sorted({name for noting in _NOTINGS for name in noting.unnoted})
+    _NOTINGS.clear()
+    assert not unnoted, f"drawn and not noted: {unnoted}"
 
 
 def _scope() -> Style:
@@ -600,15 +678,52 @@ def test_the_launcher_is_five_groups_and_each_caption_is_under_its_own_control(
     # Who runs it.
     assert room("model") == ruled
     assert room("team") == item
-    assert dialog.noting.after("team") == caption
-    # The gate: one line under the dial, and what the rung still parks is not drawn.
-    assert room("gate") == ruled
+    # The team row carries "compare teams…" and "link…", which take no line of
+    # their own: each sits inside the combo's band, and nothing is under the row.
+    items = dialog.noting.items
+    team = dialog.noting._at("team")
+    _, team_top, team_foot = items[team]
+    assert [name for name, _, _ in items[team + 1 : team + 3]] == [
+        launcher.COMPARE_TEAMS,
+        launcher.LINK_AFFORDANCE,
+    ]
+    for _, top, foot in items[team + 1 : team + 3]:
+        assert team_top <= top and foot <= team_foot
+    # The gate: a rule under the row, whose foot is the combo's -- the buttons on
+    # it are shorter -- then one line under the dial, and what the rung still
+    # parks is not drawn.
+    assert items[team + 3][0] == "gate"
+    assert items[team + 3][1] - team_foot == ruled
     assert room(dial.adds) == caption
     assert dial.parks not in [name for name, _, _ in dialog.noting.items]
     assert room("sub-agents") == field
     assert room("sub-agents one session may run at once") == caption
     # The buttons.
     assert room("launch") == ruled
+
+
+def test_a_warning_about_teams_is_a_caption_under_the_team_row(
+    context: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    The one line under the team row, drawn only while a file did not load: a
+    caption's distance under the combo's foot, and the gate a rule under it.
+    """
+    from pptmstr.template_files import TemplateRefused
+
+    dialog = _launcher(monkeypatch, tmp_path)
+    assert dialog.launcher is not None
+    dialog.launcher.templates_refused = (TemplateRefused(tmp_path / "x.toml", "not UTF-8"),)
+    dialog.frame(3)
+    caption, _, _, ruled = _distances()
+    items = dialog.noting.items
+    team = dialog.noting._at("team")
+    team_foot = items[team][2]
+    (warned,) = launcher.team_warnings(dialog.launcher)
+    at = dialog.noting._at(warned.line)
+    assert at == team + 3
+    assert items[at][1] - team_foot == caption
+    assert dialog.noting.after(warned.line) == ruled
 
 
 def test_the_top_rung_adds_one_line_under_the_dial_and_no_section(
@@ -618,12 +733,15 @@ def test_the_top_rung_adds_one_line_under_the_dial_and_no_section(
     The alarm is the line under the dial, on a band: the band is a caption's
     distance under the dial and the next field a field's distance under the band,
     which is the frame's padding taller than the line in it at each end. Nothing
-    is ruled off under it, and the body is no taller than the display leaves it.
+    is ruled off under it: the grants and presets the rung asks for are fields of
+    the gate's group. The body is no taller than the display leaves it, and
+    scrolls past that.
     """
     dialog = _launcher(monkeypatch, tmp_path, Policy.AUTONOMOUS)
+    monkeypatch.setattr(_Noting, "_ITEMS", (*_Noting._ITEMS, "checkbox"))
     dialog.frame(4)
     room = dialog.noting.before
-    caption, _, field, ruled = _distances()
+    caption, item, field, ruled = _distances()
     pad = _px(widgets.DIALOG_FRAME_PADDING_EMS[1])
 
     # Its start: this face is wider than the application's, and the line is cut
@@ -638,16 +756,36 @@ def test_the_top_rung_adds_one_line_under_the_dial_and_no_section(
     _, mark_top, mark_foot = items[dialog.noting._at(f"{widgets.HELP_MARK}##")]
     assert top - pad <= mark_top and mark_foot <= foot + pad
     assert mark_foot - mark_top == foot - top
-    assert dialog.noting.after("sub-agents one session may run at once") == ruled
+    # The grants box the rung summons, a field under the cap and inside the gate
+    # group, with its caption under it.
+    assert dialog.noting.after("sub-agents one session may run at once") == field
+    assert room(launcher.GRANTS_ID) == field
+    assert room(launcher.GRANTS_CAPTION) == caption
+    # The presets: their heading a field away from the box's caption and nearer
+    # the rows it heads; each row's lines a caption under its own checkbox, and
+    # the next checkbox a field under them.
+    assert room(launcher.PRESETS_CAPTION) == field
+    assert dialog.launcher is not None
+    rows = dialog.launcher.preset_rows()
+    assert rows
+    for index, row in enumerate(rows):
+        label = f"{row.preset.label}##preset-{row.preset.key}"
+        assert room(label) == (item if index == 0 else field)
+        assert dialog.noting.after(label) == caption
+    # Then the rule: the body scrolls, and at the end of its scroll its last line
+    # is on its foot, a rule above the buttons, which stay on the display.
     (body,) = [
         window
         for window in imgui.get_current_context().windows
         if window.name.startswith(f"{launcher.TITLE}/{launcher.BODY_ID}")
         and window.name.count("/") == 1
     ]
-    assert body.scroll_max.y == 0.0
-    launch_top = dialog.noting.items[dialog.noting._at("launch")][1]
-    assert launch_top - (body.pos.y + body.size.y) == ruled
+    body_foot = body.pos.y + body.size.y
+    launch = dialog.noting._at("launch")
+    _, launch_top, launch_foot = items[launch]
+    assert items[launch - 1][2] - body.scroll_max.y == body_foot
+    assert launch_top - body_foot == ruled
+    assert launch_foot <= imgui.get_io().display_size.y
 
 
 def test_a_failure_notice_is_set_off_from_the_launchers_fields_by_a_rule(
@@ -678,6 +816,7 @@ def test_the_resume_form_is_four_groups_and_each_caption_is_under_its_own_contro
     assert room(dial.adds) == caption
     # What runs it.
     assert room("model") == ruled
+    assert room(launcher.EFFORT_LABEL) == item
     assert room("sub-agents") == item
     # The buttons, set off as the launcher's are.
     assert room("resume") == ruled
@@ -729,8 +868,8 @@ def test_every_combo_and_stepper_of_both_dialogs_is_one_width(
     object.__setattr__(resume.form._facts, "template", resume_form.UnknownTeam())
     in_resume = _widths(resume, monkeypatch)
 
-    assert set(in_launcher) == {"model", "team", "gate", "sub-agents"}
-    assert set(in_resume) == {"##team", "gate", "model", "sub-agents"}
+    assert set(in_launcher) == {"model", launcher.EFFORT_LABEL, "team", "gate", "sub-agents"}
+    assert set(in_resume) == {"##team", "gate", "model", launcher.EFFORT_LABEL, "sub-agents"}
     assert set(in_launcher.values()) | set(in_resume.values()) == {widgets.DIALOG_FIELD_WIDTH}
 
 

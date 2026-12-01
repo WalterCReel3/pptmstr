@@ -13,31 +13,40 @@ import gc
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from pptmstr.bridge import Bridge
+from pptmstr.driver import Sent
 from pptmstr.intents import AgentFinished, AgentSpawned
 from pptmstr.log import LOG, Level
 from pptmstr.model import AgentState
 from pptmstr.pool import SessionPool
+from pptmstr.transcript import Transcript
 
 TIMEOUT = 5.0
 
 
 class StubSession:
-    """Looks enough like AgentSession for the pool: announce(), run(), node_id."""
+    """
+    Looks enough like AgentSession for the pool: announce(), run(), node_id,
+    on_discarded, and the transcript a successor carries undelivered prompts
+    from (``Transcript.carry_given_back``).
+    """
 
     def __init__(self, name: str, hold: asyncio.Event | None = None) -> None:
         self.session_id = name
         self.node_id = (name, None)
         self.task = name
         self.announced = False
+        self.on_discarded: Callable[[], None] | None = None
         self.started = False
         self.finished = False
         self.interrupted = False
         self.sent: list[str] = []
+        self.transcript = Transcript()
         self._hold = hold
 
     def announce(self) -> None:
@@ -54,9 +63,13 @@ class StubSession:
     async def interrupt(self) -> None:
         self.interrupted = True
 
-    async def send(self, text: str) -> bool:
+    async def send(self, text: str, on_handed: Callable[[], None] | None = None) -> Sent:
         self.sent.append(text)
-        return self.takes
+        if not self.takes:
+            return Sent.DROPPED
+        if on_handed is not None:
+            on_handed()
+        return Sent.HANDED
 
     # Whether ``send`` hands the text to a client, as ``AgentSession.send`` answers.
     takes = True
@@ -690,8 +703,11 @@ def test_closing_a_session_held_behind_an_ending_run_means_it_never_starts(
     bridge: Bridge,
 ) -> None:
     """
-    The held session has no row of its own, so closing it says nothing: the run it
-    waited on ends the row they share, once.
+    The held session has no row of its own, and the run it waited on ends the row
+    they share. The close is said for that row as well: the ending run's own end
+    says it was handed over to the held session (``AgentFinished.handed_over``),
+    which a linked lead is told nothing of, and with that session discarded what
+    happened is the operator's close. Both ends are DONE, so the row reads the same.
     """
     pool = SessionPool(bridge, cap=2)
     old = ReportingSession(bridge, "resumed", "old")
@@ -711,7 +727,7 @@ def test_closing_a_session_held_behind_an_ending_run_means_it_never_starts(
 
     run_on(bridge, _set(old.unwound))
     wait_until(lambda: live_run_tasks(bridge) == 0)
-    assert lifecycle(bridge) == ["spawned old", "finished DONE"]
+    assert lifecycle(bridge) == ["spawned old", "finished DONE", "finished DONE"]
     assert not (dropped.announced or dropped.started)
     assert pool.running_count == 0
 
@@ -1296,6 +1312,72 @@ def test_closing_a_held_relaunch_says_that_it_was_discarded(bridge: Bridge) -> N
     wait_until(lambda: live_run_tasks(bridge) == 0)
 
 
+def test_a_held_session_the_pool_drops_is_told_and_one_it_admits_is_not(
+    bridge: Bridge,
+) -> None:
+    """
+    ``on_discarded`` is called for a held session dropped by a second close or by
+    another submit under its id, once each, and never for one admitted at the end
+    of the run it waited on, nor for a running session closed.
+    """
+    pool = SessionPool(bridge, cap=2)
+    old = ReportingSession(bridge, "resumed", "old")
+    closed = ReportingSession(bridge, "resumed", "closed")
+    replaced = ReportingSession(bridge, "resumed", "replaced")
+    last = ReportingSession(bridge, "resumed", "last")
+    told: list[str] = []
+    for session in (old, closed, replaced, last):
+        session.on_discarded = lambda s=session: told.append(s.label)
+
+    async def submit(session: ReportingSession) -> None:
+        pool.submit(session)  # type: ignore[arg-type]
+
+    run_on(bridge, submit(old))
+    wait_until(lambda: old.started)
+    run_on(bridge, submit(closed))
+    wait_until(lambda: old.cancelled)
+    run_on(bridge, pool.close(closed.node_id))
+    assert told == ["closed"]
+
+    run_on(bridge, submit(replaced))
+    run_on(bridge, submit(last))
+    assert told == ["closed", "replaced"]
+
+    run_on(bridge, _set(old.unwound))
+    wait_until(lambda: last.started)
+    run_on(bridge, pool.close(last.node_id))
+    assert told == ["closed", "replaced"]
+
+    run_on(bridge, _set(last.unwound))
+    run_on(bridge, pool.shutdown())
+
+
+def test_an_on_discarded_that_raises_is_logged_and_the_close_goes_on(bridge: Bridge) -> None:
+    pool = SessionPool(bridge, cap=2)
+    old = ReportingSession(bridge, "resumed", "old")
+    held = ReportingSession(bridge, "resumed", "held")
+
+    def boom() -> None:
+        raise RuntimeError("launcher gone")
+
+    held.on_discarded = boom
+
+    async def submit(session: ReportingSession) -> None:
+        pool.submit(session)  # type: ignore[arg-type]
+
+    run_on(bridge, submit(old))
+    wait_until(lambda: old.started)
+    run_on(bridge, submit(held))
+    mark = LOG.snapshot()[1]
+    run_on(bridge, pool.close(held.node_id))
+    said = pool_log_since(mark)
+    assert (Level.ERROR, "on_discarded raised: RuntimeError: launcher gone") in said
+    assert pool.session_for(held.node_id) is None
+
+    run_on(bridge, _set(old.unwound))
+    wait_until(lambda: live_run_tasks(bridge) == 0)
+
+
 # -- a session that waited is asked about its directory when it starts, not before --
 
 
@@ -1501,14 +1583,14 @@ async def _nothing_first(pool: SessionPool, session, client: _OpenClient) -> Non
 
 # How the run ends, what the builder is settled as, and which of the two then owes
 # the operator a failure row. One end is one row: where the root fails the row is
-# the root's and the builder ends with its session, and where the root does not --
-# a stream that closes with no failure standing ends it DONE -- the builder's is
-# the only record that anything went wrong, so it keeps it.
+# the root's and the builder ends with its session. A stream that closes with
+# nobody having asked for the close fails the root too (A1 of
+# planning/2026-11-29-a-session-never-fails-silently.md).
 _RUN_ENDS = {
     "closed by the operator": (_close_the_session, AgentState.CANCELLED, None),
     "relaunched over while live": (_nothing_first, AgentState.CANCELLED, None),
     "cancelled by nobody": (_cancel_unasked, AgentState.CANCELLED, "root"),
-    "the stream closed mid-turn": (_close_the_stream, AgentState.FAILED, "builder"),
+    "the stream closed mid-turn": (_close_the_stream, AgentState.CANCELLED, "root"),
     "the read raised": (_die_in_the_read, AgentState.CANCELLED, "root"),
 }
 
@@ -1589,22 +1671,28 @@ def test_a_builder_still_working_when_its_run_ends_is_settled_and_its_claim_can_
 
 def test_send_says_whether_the_text_was_handed_to_a_client(bridge: Bridge) -> None:
     """
-    The pool's answer is the session's. False is a text that was dropped: no
-    session under the node, or one with no client -- which is also what a
-    relaunch held behind an ending run is, under a row that still reads live.
+    The pool's answer is the session's, and so is the call of ``on_handed``.
+    ``DROPPED`` is a text that was dropped: no session under the node, or one
+    with no client -- which is also what a relaunch held behind an ending run
+    is, under a row that still reads live.
     """
     pool = SessionPool(bridge, cap=2)
     session = StubSession("sess-1", asyncio.Event())
+    handed: list[str] = []
 
     async def submit() -> None:
         pool.submit(session)  # type: ignore[arg-type]
 
     run_on(bridge, submit())
-    assert run_on(bridge, pool.send(("sess-1", "agent-a"), "taken")) is True
+    taken = pool.send(("sess-1", "agent-a"), "taken", lambda: handed.append("taken"))
+    assert run_on(bridge, taken) is Sent.HANDED
     session.takes = False
-    assert run_on(bridge, pool.send(("sess-1", None), "dropped")) is False
-    assert run_on(bridge, pool.send(("nobody", None), "nobody there")) is False
+    dropped = pool.send(("sess-1", None), "dropped", lambda: handed.append("dropped"))
+    assert run_on(bridge, dropped) is Sent.DROPPED
+    nobody = pool.send(("nobody", None), "nobody there", lambda: handed.append("nobody"))
+    assert run_on(bridge, nobody) is Sent.DROPPED
     assert session.sent == ["taken", "dropped"]
+    assert handed == ["taken"]
 
 
 def test_a_run_is_held_while_it_runs_ends_waits_or_queues_and_not_once_it_is_over(

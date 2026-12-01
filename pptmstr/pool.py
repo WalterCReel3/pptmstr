@@ -22,11 +22,12 @@ import asyncio
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
 from .bridge import Bridge
-from .driver import AgentSession
+from .driver import AgentSession, Sent
 from .intents import AgentFinished
 from .log import LOG
 from .model import AgentState, NodeId
@@ -89,6 +90,9 @@ class SessionPool:
     _unwinding: dict[NodeId, asyncio.Task[None]] = field(default_factory=dict)
     # The session to admit under a node id once the run unwinding there has ended.
     _succeeding: dict[NodeId, AgentSession] = field(default_factory=dict)
+    # The session of each run in ``_unwinding``: what its successor takes the
+    # undelivered prompts of (``Transcript.carry_given_back``) once it has ended.
+    _ending: dict[NodeId, AgentSession] = field(default_factory=dict)
     # Run tasks that have been created and have not taken their first step. A
     # task cancelled while it is here never enters ``_run``, so its session never
     # runs and never reports its own end.
@@ -184,12 +188,23 @@ class SessionPool:
         session costs something while it waits: it is the one ``session_for``
         returns, so ``send`` and ``interrupt`` reach a session with no client and
         do nothing, and ``close`` discards it.
+
+        **What the run it replaces never delivered goes with it.** A run that
+        ends gives its undelivered operator prompts back on its own transcript,
+        and a successor that is not a restart has a new one, which its announce
+        puts on the card in the same loop pass as that run's end. So once it is
+        announced the successor takes them, lines and marks, onto its own
+        (``Transcript.carry_given_back``): what no frame has taken yet still
+        reaches the box, and its line is still on the card. Not before: a
+        successor whose announce fails leaves them where they were (``_admit``).
         """
         node_id = session.node_id
         if self._shut:
             LOG.warn("pool", f"{node_id[0]} was submitted during shutdown; not started")
             return False
-        match self._retire(node_id):
+        previous = self.sessions.get(node_id)
+        found = self._retire(node_id, handed_over=True)
+        match found:
             case _Found.RUNNING:
                 LOG.warn("pool", f"{node_id[0]} was still live; ended it for its relaunch")
             case _Found.QUEUED:
@@ -209,7 +224,14 @@ class SessionPool:
             self._succeeding[node_id] = session
             LOG.info("pool", f"{node_id[0]} waits for its previous run to end")
             return True
-        self._admit(session)
+        try:
+            self._admit(session, previous)
+        except BaseException as exc:
+            # A queued session's row was ended as handed over to this one, which
+            # will never run: what did happen is said in its place.
+            if found is _Found.QUEUED:
+                self._successor_failed(node_id, exc)
+            raise
         return True
 
     @property
@@ -224,7 +246,20 @@ class SessionPool:
         """
         return len(self._running) + len(self._succeeding)
 
-    def _admit(self, session: AgentSession) -> None:
+    def _admit(self, session: AgentSession, earlier: AgentSession | None = None) -> None:
+        """
+        Announce ``session`` and start or queue it, taking onto its transcript
+        what ``earlier`` -- the run it replaces under the same node, if any --
+        gave back and nothing has taken (``Transcript.carry_given_back``).
+
+        The carry follows a successful announce and never precedes it. A
+        successor whose announce raises has no row, so the earlier transcript
+        stays on the card, and what it gave back must still be there for the
+        box to take. Either order is otherwise the same to the box, since each
+        prompt goes to whichever of the carry and a frame's settle takes it
+        first, and the record holds one of the two transcripts at a time. It
+        comes before ``_start`` so that the carried lines precede the run's own.
+        """
         try:
             session.announce()
         except BaseException:
@@ -233,6 +268,8 @@ class SessionPool:
             if self.sessions.get(session.node_id) is session:
                 del self.sessions[session.node_id]
             raise
+        if earlier is not None:
+            session.transcript.carry_given_back(earlier.transcript)
         if self._occupied < self.cap:
             self._start(session)
         else:
@@ -301,21 +338,24 @@ class SessionPool:
                 or any(s.node_id == root for s in self._waiting)
             )
 
-    async def send(self, node_id: NodeId, text: str) -> bool:
+    async def send(
+        self, node_id: NodeId, text: str, on_handed: Callable[[], None] | None = None
+    ) -> Sent:
         """
-        Send another prompt to a live session. True when the text was handed to
-        a connected client (``AgentSession.send``), False when it was dropped.
+        Send another prompt to a live session: what ``AgentSession.send`` made
+        of it, whose ``on_handed`` is called once a client has taken the text.
 
         A session with no client drops the text with a log line and nothing else:
-        no transcript entry and no intent, only the False. That is any session
-        before its connect returns, one whose run has ended, and a relaunch held
-        behind a run that is ending -- where the row typed into still looks live
-        and the wait is the earlier subprocess's teardown, seconds and not turns.
+        no transcript entry and no intent, only ``Sent.DROPPED``. That is any
+        session before its connect returns, one whose run has ended, and a
+        relaunch held behind a run that is ending -- where the row typed into
+        still looks live and the wait is the earlier subprocess's teardown,
+        seconds and not turns.
         """
         session = self.session_for(node_id)
         if session is None:
-            return False
-        return await session.send(text)
+            return Sent.DROPPED
+        return await session.send(text, on_handed)
 
     async def wake(self, node_id: NodeId, text: str) -> bool:
         """
@@ -346,8 +386,8 @@ class SessionPool:
         A run is cancelled once and then cannot be reached from here again. While
         a relaunch is held behind a run that is ending, the row is the ending
         run's and the session under its id is the relaunch, so a second close on
-        that row discards the relaunch: it is never announced, and the log line
-        below is the only thing that says so.
+        that row discards the relaunch: it is never announced, and its
+        ``on_discarded`` is called instead (``_retire``).
         """
         if self._retire(node_id) is _Found.HELD:
             LOG.warn(
@@ -355,19 +395,38 @@ class SessionPool:
                 f"{node_id[0]} was closed while its relaunch waited for the "
                 "previous run to end; the relaunch is discarded",
             )
+            # The run ending under this id was handed over to the relaunch, and
+            # its end says so (``AgentFinished.handed_over``); with the relaunch
+            # discarded, what happened is the operator's close. Said whether or
+            # not that end has been emitted yet. If it has not, it reaches the
+            # store after this, and the store drops it: a hand-over end on a
+            # root whose last end was a close says nothing new.
+            self.bridge.emit(AgentFinished(node_id, AgentState.DONE, time.monotonic()))
         self._drain()
 
-    def _retire(self, node_id: NodeId) -> _Found:
+    def _retire(self, node_id: NodeId, *, handed_over: bool = False) -> _Found:
         """
         Take a node's session out of every structure here and cancel its run.
 
         Says what there was. Does not drain: ``submit`` retires a node in order to
         register its successor, and the slot is the successor's to take.
+
+        A session held behind an ending run is never announced once it is
+        retired, so its ``on_discarded`` is called -- what its launcher queued
+        for the announce is said not to have happened -- after the lock is let
+        go, since it is the caller's code.
+
+        ``handed_over`` says a successor is to take the id (``submit``): the
+        run's end says so, and is not told to a linked lead as a close.
         """
         with self._moving:
-            return self._retired(node_id)
+            held = self._succeeding.get(node_id)
+            found = self._retired(node_id, handed_over)
+        if found is _Found.HELD and held is not None:
+            _tell_discarded(held)
+        return found
 
-    def _retired(self, node_id: NodeId) -> _Found:
+    def _retired(self, node_id: NodeId, handed_over: bool) -> _Found:
         found = _Found.NOTHING
         session = self.sessions.pop(node_id, None)
         if session is not None:
@@ -376,6 +435,7 @@ class SessionPool:
             # transport dying under it, and only the first means it is finished
             # rather than broken.
             session.teardown_requested = True
+            session.handed_over = handed_over
             # A session still waiting for a slot has no task to cancel, and left in
             # the queue it would be started later with nothing able to find it.
             # By identity, since the question is which object is queued and not
@@ -385,7 +445,7 @@ class SessionPool:
             if queued:
                 found = _Found.QUEUED
                 self._waiting = deque(s for s in self._waiting if s is not session)
-                self._end_row(node_id)
+                self._end_row(node_id, handed_over)
             # One held behind an ending run was never announced, so there is no row
             # of its own to end: the run it was waiting on ends the one they share.
             if self._succeeding.get(node_id) is session:
@@ -394,13 +454,15 @@ class SessionPool:
         task = self._running.pop(node_id, None)
         if task is not None:
             found = _Found.RUNNING
+            if session is not None:
+                self._ending[node_id] = session
             if task in self._unstarted:
                 # Cancelled before its first step, a task ends without entering
                 # its coroutine. Started and queued are the two ways to be
                 # announced and never run, and a session is in one or the other,
                 # which is what keeps this from saying a queued one's end twice.
                 self._unstarted.discard(task)
-                self._end_row(node_id)
+                self._end_row(node_id, handed_over)
             task.cancel()
             # Kept until it has ended, which is what ``submit`` and ``shutdown``
             # wait on. A done callback and not ``_run``'s finally: a run cancelled
@@ -410,15 +472,37 @@ class SessionPool:
             task.add_done_callback(lambda ended: self._unwound(node_id, ended))
         return found
 
-    def _end_row(self, node_id: NodeId) -> None:
+    def _end_row(self, node_id: NodeId, handed_over: bool) -> None:
         """
-        Say that an announced session which will never run is over.
+        Say that an announced session which will never run is over, and whether
+        it was handed over to a successor (``AgentFinished.handed_over``).
 
         A session that runs reports its own end while it unwinds. One that never
         ran has nothing else to say its announced row is over, and SPAWNING is a
         state that holds the render loop awake.
         """
-        self.bridge.emit(AgentFinished(node_id, AgentState.DONE, time.monotonic()))
+        self.bridge.emit(
+            AgentFinished(node_id, AgentState.DONE, time.monotonic(), handed_over=handed_over)
+        )
+
+    def _successor_failed(self, node_id: NodeId, exc: BaseException) -> None:
+        """
+        Say that the session under ``node_id`` is not running: its run was ended
+        as handed over to a successor, and the successor could not be started.
+        Without this the end said nothing to a linked lead
+        (``AgentFinished.handed_over``), and nothing else would.
+        """
+        self.bridge.emit(
+            AgentFinished(
+                node_id,
+                AgentState.FAILED,
+                time.monotonic(),
+                error=(
+                    "the run that was to replace it could not be started: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+            )
+        )
 
     def _unwound(self, node_id: NodeId, task: asyncio.Task[None]) -> None:
         """A cancelled run has ended: admit whatever was held behind it."""
@@ -428,11 +512,17 @@ class SessionPool:
     def _admit_successor(self, node_id: NodeId, task: asyncio.Task[None]) -> None:
         if self._unwinding.get(node_id) is task:
             del self._unwinding[node_id]
+            earlier = self._ending.pop(node_id, None)
+        else:
+            earlier = None
         successor = self._succeeding.pop(node_id, None)
         if successor is None:
             return
         try:
-            self._admit(successor)
+            # The ended run gave back what it never delivered onto its own
+            # transcript as it unwound, and this announce takes that transcript
+            # off the card in the same loop pass, before any frame need read it.
+            self._admit(successor, earlier)
         except Exception as exc:  # noqa: BLE001 - there is no caller to raise to
             # A done callback's exception goes to the loop's handler and nowhere
             # else, and the launch was reported as started when it was held, so
@@ -442,6 +532,7 @@ class SessionPool:
                 f"{node_id[0]} could not be started once its previous run had "
                 f"ended: {type(exc).__name__}: {exc}",
             )
+            self._successor_failed(node_id, exc)
             # The slot kept for it is nobody's now.
             self._drain()
 
@@ -549,3 +640,19 @@ async def _outlasting(tasks: set[asyncio.Task[None]], timeout: float) -> set[asy
         if not task.cancelled():
             task.exception()
     return pending
+
+
+def _tell_discarded(session: AgentSession) -> None:
+    """
+    Call ``session.on_discarded``: a session held unannounced behind an ending
+    run has been dropped and will never be announced. Its exception is logged
+    and not raised: the caller is ``submit`` or ``close``, which go on to
+    register a successor or drain the queue.
+    """
+    told = session.on_discarded
+    if told is None:
+        return
+    try:
+        told()
+    except Exception as exc:  # noqa: BLE001 - logged; the discard stands
+        LOG.error("pool", f"on_discarded raised: {type(exc).__name__}: {exc}")

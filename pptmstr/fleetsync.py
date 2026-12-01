@@ -90,16 +90,19 @@ a dead mount must not hold the exit, and a write ended midway tears nothing.
 
 from __future__ import annotations
 
+import re
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, assert_never
 
-from . import sessionfile
+from . import boardlog, bus, commandbus, drawable, sessionfile
 from .gate.policy import Policy
 from .intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -113,8 +116,10 @@ from .intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -123,7 +128,10 @@ from .intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -131,11 +139,20 @@ from .intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -159,12 +176,17 @@ from .intents import (
     UsageAccrued,
     WakeChainReleased,
 )
+from .log import LOG
 from .model import (
+    AbandonCause,
+    AbandonedCall,
     AgentRecord,
     AgentState,
     EndedHow,
     LaunchSpec,
+    PendingApproval,
     Recalled,
+    Restart,
     Snapshot,
     TranscriptPresence,
 )
@@ -180,6 +202,11 @@ CLOSE_TIMEOUT = 5.0
 # has no bound of its own, and a file over ``sessionfile.MAX_FILE_BYTES`` is not
 # written at all.
 MAX_ERROR_CHARS = 2_000
+
+# The most of an abandoned call's one-line summary a file is given, for the same
+# reason: a session's file holds every call of it the operator has not
+# acknowledged, and their number has no bound of its own.
+MAX_ABANDONED_SUMMARY = 1_000
 
 _TURN_OVER = frozenset({AgentState.AWAITING_INPUT, AgentState.SUPERVISING})
 
@@ -244,15 +271,17 @@ def changes(
     in the first arm; the ones that cannot are named, and a new member of
     ``Intent`` is a type error at the default until it is put in one.
 
-    ``SessionRecalled`` derives nothing at all. The step it makes -- no record,
-    then a root in DONE -- is an end as far as two snapshots can tell, and
-    reading it as one would rewrite every file at every start with an end this
-    process never saw.
+    ``SessionRecalled`` derives nothing about a run. The step it makes -- no
+    record, then a root in DONE -- is an end as far as two snapshots can tell,
+    and reading it as one would rewrite every file at every start with an end
+    this process never saw. It derives one thing: the session's abandoned calls,
+    whole, when the restore placed any (``_recalled_abandoned``).
     """
     ran: Change | None
     match intent:
         case SessionRecalled():
-            return ()
+            recalled = _recalled_abandoned(before, intent, after, now_wall)
+            return () if recalled is None else (recalled,)
 
         case (
             AgentSpawned()
@@ -272,6 +301,10 @@ def changes(
             | TopicChanged()
             | UsageAccrued()
             | ContextPolled()
+            | ConnectorsPolled()
+            | ConnectorCallEnded()
+            | EffortApplied()
+            | ModelReported()
             | CompactionObserved()
             | SubagentDelivered()
             | AgentRemoved()
@@ -301,13 +334,22 @@ def changes(
             | CommandApproved()
             | CommandRefused()
             | CommandWithdrawn()
+            | GrantsArmed()
+            | CommandGrantedRun()
+            | CommandReviewed()
             | CommandStopAsked()
             | CommandEnded()
             | CommandsRead()
             | CommandsRestored()
             | ChannelLinked()
             | ChannelClosed()
+            | LinkCharterEdited()
+            | LinkPaused()
+            | LinkPauseLifted()
+            | LinkCheckInDue()
             | ChannelsRestored()
+            | LinkSwept()
+            | ContractsRead()
             | SessionSettled()
             | WakeChainReleased()
             | PeerWakeSent()
@@ -320,6 +362,11 @@ def changes(
             # command that brings a session back, are read off the snapshots
             # below.
             ran = None
+
+        case ParkAbandoned() | AbandonedCallAcknowledged():
+            # Nothing about a run either, but the operator's row must outlive
+            # the process: the session's abandoned calls, whole, as they stand.
+            ran = _abandoned_change(before, intent, after, now_wall)
 
         case _:
             assert_never(intent)
@@ -337,6 +384,135 @@ def changes(
             )
         out[ran.session_id] = ran
     return tuple(out.values())
+
+
+def _abandoned_change(
+    before: Snapshot,
+    intent: ParkAbandoned | AbandonedCallAcknowledged,
+    after: Snapshot,
+    now_wall: float,
+) -> Change | None:
+    """
+    The ``abandoned`` key of the file of the session whose abandoned calls the
+    step changed, or None when it changed none.
+
+    Each call's time is the wall time the gate gave it up (``ParkAbandoned.at_wall``),
+    the file's own for a call restored from it, and ``now_wall`` only for a
+    call that came with neither.
+    """
+    if before.abandoned is after.abandoned or before.abandoned == after.abandoned:
+        return None
+    if isinstance(intent, ParkAbandoned):
+        session_id = intent.node_id[0]
+    else:
+        gone = [c for c in before.abandoned if c.approval.id == intent.pending_id]
+        if not gone:
+            return None
+        session_id = gone[0].node[0]
+    return Change(
+        session_id,
+        {"abandoned": [_abandoned_entry(c, now_wall) for c in after.abandoned_by(session_id)]},
+    )
+
+
+def _recalled_abandoned(
+    before: Snapshot, intent: SessionRecalled, after: Snapshot, now_wall: float
+) -> Change | None:
+    """
+    The recalled session's ``abandoned`` key as the store now holds it, when the
+    restore placed calls; None when it placed none.
+
+    **Written even when it holds what the file was read as.** The recall reads
+    the file and then lists every transcript, and a run of the session can beat
+    it: a call of that run abandoned, or acknowledged, in between rewrites the
+    file from a store that did not hold the restored calls yet, and drops them
+    from it. Whether that happened is not in the two snapshots, so the list is
+    written whenever the restore changed it. That is one write at startup per
+    session with an unacknowledged call, and it keeps the rule the other arms
+    keep: the file holds what the store holds.
+    """
+    if before.abandoned is after.abandoned:
+        return None
+    session_id = intent.session_id
+    return Change(
+        session_id,
+        {"abandoned": [_abandoned_entry(c, now_wall) for c in after.abandoned_by(session_id)]},
+    )
+
+
+# A ``\\uXXXX`` that ``drawable.text`` writes: six characters, from its backslash.
+_WRITTEN_ESCAPE = re.compile(r"\\u(?:0000|005c|d[89a-f][0-9a-f]{2})")
+
+
+def _cut(summary: str, most: int) -> str:
+    """
+    ``summary`` in at most ``most`` characters, never ending inside a
+    ``\\uXXXX`` that ``drawable.text`` wrote: a half of one would be read back
+    as a backslash and some letters, which is not what the call held.
+    """
+    if len(summary) <= most:
+        return summary
+    start = summary.rfind("\\", max(0, most - 5), most)
+    if start != -1 and start + 6 > most and _WRITTEN_ESCAPE.match(summary, start):
+        return summary[:start]
+    return summary[:most]
+
+
+def _abandoned_entry(call: AbandonedCall, now_wall: float) -> dict[str, object]:
+    return {
+        "id": call.approval.id,
+        "agent": call.node[1],
+        "tool": call.approval.tool_name,
+        "tool_use_id": call.approval.tool_use_id,
+        # Cut, so that no number of calls takes the file past its size: a file
+        # over ``sessionfile.MAX_FILE_BYTES`` is not written at all.
+        "summary": _cut(call.approval.summary, MAX_ABANDONED_SUMMARY),
+        "waited": call.waited,
+        "at": now_wall if call.wall is None else call.wall,
+        "cause": call.cause.value,
+    }
+
+
+def _restored_calls(
+    held: sessionfile.SessionFile, clock: boardlog.Clock
+) -> tuple[AbandonedCall, ...]:
+    """
+    The file's abandoned calls as the store holds them, on its clock: as long
+    before ``clock`` as the file says. A cause this build does not know reads
+    as ``CANCELLED``, which claims least.
+
+    The texts are the store's own, written drawable, and the store keeps them
+    as they come (``store._VERBATIM``): ``drawable.text`` of its own answer is
+    not that answer. A text that is not drawable was put in the file by hand,
+    since pptmstr never writes one, and only that text is made drawable here.
+    """
+    out = []
+    for entry in held.abandoned or ():
+        entry = {k: _drawn(v) if isinstance(v, str) else v for k, v in entry.items()}
+        at = clock.monotonic_at(entry["at"])
+        try:
+            cause = AbandonCause(entry["cause"])
+        except ValueError:
+            cause = AbandonCause.CANCELLED
+        approval = PendingApproval(
+            id=entry["id"],
+            node=(held.session_id, entry["agent"]),
+            tool_name=entry["tool"],
+            tool_use_id=entry["tool_use_id"],
+            raw_args={},
+            summary=entry["summary"],
+            requested_at=clock.monotonic_at(entry["at"] - entry["waited"]),
+        )
+        out.append(
+            AbandonedCall(
+                approval=approval, waited=entry["waited"], at=at, cause=cause, wall=entry["at"]
+            )
+        )
+    return tuple(out)
+
+
+def _drawn(value: str) -> str:
+    return drawable.text(value) if drawable.undrawable(value) else value
 
 
 def _fleet(before: Snapshot, after: Snapshot) -> dict[str, bool]:
@@ -479,8 +655,9 @@ def launched(
     What a run that reached the CLI adds to the session's file: the things the
     store is not told, and the ones that are facts about a run and not about
     asking for one -- the message it was opened with, its gate, whether it is
-    contained, its model. The directory, team and brief are derived from the
-    root's announce (``changes``), from the record the store built.
+    contained, its model and the effort it asked for. The directory, team and
+    brief are derived from the root's announce (``changes``), from the record
+    the store built.
 
     **For a run that started, and submitted when it has** (``AgentSession.
     on_started``). A launch the pool took and then discarded, or that was
@@ -497,8 +674,13 @@ def launched(
     resume: ``sessionfile`` keeps the first ``task`` a file is given for good,
     and a resume's ``spec.task`` is the session's own task only when the surface
     that resumed it knew one. ``last_message`` is what the run was opened with:
-    ``spec.message`` when the launch has one, and the task otherwise.
-    ``created_at`` is set only where the file has none.
+    ``spec.message`` when the launch has one, and the task otherwise; a
+    ``Restart`` writes none. ``created_at`` is set only where the file has none.
+
+    ``tools`` is the fingerprint of pptmstr's tools as this build defines them
+    (``bus.tools_fingerprint``), written at every started run, so the next
+    resume compares against the tools this run was served and a notice of
+    their change is sent once (``driver.tools_change_notice``).
 
     The end of an earlier run is cleared and the session put on the fleet here
     as well as at the announce: a session resumed from the picker after it was
@@ -511,14 +693,26 @@ def launched(
         "error": None,
         "launched_at": now_wall,
         "last_active": now_wall,
-        "last_message": _message(spec.task if spec.message is None else spec.message),
         "model": spec.model,
+        # Written null as well as set, so a launch at the model's own default
+        # leaves no level an earlier run asked for standing in the file.
+        "effort": spec.effort,
         "policy": policy_granted,
         "contained": contained,
         "subagent_cap": spec.subagent_cap if subagent_cap is None else subagent_cap,
+        "tools": bus.tools_fingerprint(commandbus.TOOLS),
     }
+    # A restart was opened with pptmstr's notice and nothing of the
+    # operator's, so the message the file has is still the last one they sent.
+    if not isinstance(spec.message, Restart):
+        keys["last_message"] = _message(spec.task if spec.message is None else spec.message)
     if spec.resume is None:
         keys["task"] = spec.task
+    # Written true and never false, so a session once started from a request
+    # stays one in its file whatever surface resumes it later: no launch can
+    # clear the mark that bounds requests to one deep.
+    if spec.from_request:
+        keys["from_request"] = True
     return Change(session_id, keys, once={"created_at": now_wall})
 
 
@@ -1026,6 +1220,7 @@ def _transcripts() -> Iterable[SessionRow]:
 def recall(
     root: Path | None = None,
     list_sessions: Callable[[], Iterable[SessionRow]] = _transcripts,
+    clock: boardlog.Clock | None = None,
 ) -> Fleet:
     """
     Read the fleet from disk. **Blocks**: one read per session file, then one
@@ -1043,7 +1238,19 @@ def recall(
     under this one -- is titled from the CLI's own line for it, when it has one,
     and says so (``Recalled.task_recorded``): that line is a title and not a
     prompt to start a session from.
+
+    An abandoned call a file holds and this build cannot read is logged at
+    warning, naming the file, and stays in it (``sessionfile.update``).
+
+    Each recalled session carries the calls its file says are abandoned and
+    unacknowledged (``SessionRecalled.abandoned``), put on the store's clock
+    with ``clock`` -- one reading of both clocks, taken here when None. Only a
+    session on the fleet is recalled, so a detached session's calls are not:
+    detaching is refused while one stands (``DetachRefusal.OWES``), so that
+    takes a file edited by hand.
     """
+    if clock is None:
+        clock = boardlog.Clock(wall=time.time(), monotonic=time.monotonic())
     listing = sessionfile.listing(root)
     rows: dict[str, Any] | None
     unlisted: str | None = None
@@ -1060,6 +1267,12 @@ def recall(
             unreadable.append((session_id, found.reason))
         elif isinstance(found, sessionfile.SessionFile):
             (kept if found.in_fleet else detached).append(found)
+            for reason in found.abandoned_unread:
+                LOG.warn(
+                    "fleet",
+                    f"{sessionfile.file_path(session_id, root)}: an abandoned call there"
+                    f" could not be read and is left in the file as it is ({reason})",
+                )
     kept.sort(key=lambda held: (-_recency(held), held.session_id))
 
     recalled: list[SessionRecalled] = []
@@ -1091,6 +1304,8 @@ def recall(
                 session_base=held.session_base,
                 template=held.template,
                 brief=held.brief,
+                effort=held.effort,
+                abandoned=_restored_calls(held, clock),
             )
         )
     return Fleet(

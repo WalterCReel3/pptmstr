@@ -43,6 +43,7 @@ from typing import Any, assert_never
 
 from imgui_bundle import imgui
 
+from .. import launchrequest
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..command import (
@@ -55,37 +56,62 @@ from ..command import (
     Withdrawn,
 )
 from ..commandrun import environment_changes, kill_line, look_line
+from ..commandtext import visible
 from ..effects import peer_identity, peer_text
 from ..gate import park
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, edited_provenance, is_edit
-from ..gate.tools import states_provenance
-from ..intents import HeldMailDismissed, PeerQuestionDismissed, WakeChainReleased
+from ..gate.rows import command_shown, edited_provenance, is_edit, raised_decision
+from ..gate.tools import PEER_MESSAGE_TOOL, states_provenance
+from ..intents import (
+    AbandonedCallAcknowledged,
+    HeldMailDismissed,
+    PeerQuestionDismissed,
+    WakeChainReleased,
+)
 from ..model import (
+    AbandonCause,
+    AbandonedCall,
     AgentRecord,
     AgentState,
     ApprovalNeeded,
+    CallAbandoned,
+    CheckInDue,
     CommandOwed,
+    Decision,
     DecisionOwed,
     LaunchSpec,
+    NewWorktree,
     NodeId,
     Obligation,
     PeerMailHeld,
     PeerQuestionUnanswered,
     PendingApproval,
+    ProjectRules,
     QuestionPending,
+    RequestedWorktree,
+    RequestHeld,
+    RequestRung,
     SessionFailed,
     Snapshot,
     TranscriptPresence,
     WakeChainHeld,
+    wait_said,
 )
 from ..theme import OBLIGATION_GLYPH, STATE_GLYPH, P, hint_colour
 from ..transcript import Transcript
+from ..writematch import (
+    CarriesNone,
+    CarriesOut,
+    DiffersFrom,
+    open_write_requests,
+    parked_match,
+    parked_task_match,
+    write_match,
+)
 from . import command_view, decision_view, projects, review, typeset, widgets
-from .compose import ComposeState, wants_send
+from .compose import INBOX_BOX, ComposeState, reply_box, said_why, wants_send
 from .focus import FocusState
 from .widgets import (
-    CTRL_ENTER_SUBMITS,
     author_text,
     ellipsis,
     ellipsis_by,
@@ -712,6 +738,7 @@ def draw_command(
         among=among(snap, rows, command),
         restored=command.id in rows.restored,
         presses=enabled,
+        snap=snap,
     )
     if not live:
         imgui.end_disabled()
@@ -821,6 +848,14 @@ def departure_line(snap: Snapshot, left: Obligation, now: float = 0.0) -> str:
                 f"the held mail you were on - #{one_line(left.channel)} for {role} - is no"
                 " longer held: it was handed over, or its link closed, or you dismissed it"
             )
+        case CheckInDue():
+            return (
+                f"the check-in you were on - #{one_line(left.channel)} - is no longer due:"
+                " its pause was renewed or lifted, or its link closed"
+            )
+        case CallAbandoned():
+            tool = one_line(left.call.approval.tool_name)
+            return f"the abandoned call you were on - {tool} from {role} - was acknowledged"
         case _:
             assert_never(left)
 
@@ -1091,6 +1126,10 @@ def keys_hint(current: Obligation | None) -> str:
             )
         case PeerMailHeld():
             return "j/k move · go to the lead or dismiss with the buttons: no key acts here"
+        case CheckInDue():
+            return "j/k move · go to the lead with the button: no key acts here"
+        case CallAbandoned():
+            return "j/k move · go to the session or acknowledge with the buttons: no key acts here"
         case _:
             assert_never(current)
 
@@ -1224,6 +1263,22 @@ def spawn_marker(snap: Snapshot, obligation: Obligation) -> str | None:
     return f"{_ordinal(len(fleet) + ahead + 1)} sub-agent · {running} running"
 
 
+# The headline's short form of ``review.MARKED``. The whole sentence stays in the
+# expanded body; this is what a collapsed row carries, so a batch approve never sends
+# a marked call whose row says nothing about it.
+MARKED_MARKER = "marked read-only by you"
+
+
+def marked_marker(state: review.ReviewState, obligation: Obligation) -> str | None:
+    """
+    ``MARKED_MARKER`` for an approval whose tool the operator marked read-only
+    (``review.marked_read_only``). None for every other obligation.
+    """
+    if not isinstance(obligation, ApprovalNeeded):
+        return None
+    return MARKED_MARKER if review.marked_line(state, obligation.approval) is not None else None
+
+
 def _ordinal(n: int) -> str:
     # 11th, 12th and 13th are the exceptions the last digit gets wrong.
     suffix = "th" if n % 100 in (11, 12, 13) else _SUFFIX.get(n % 10, "th")
@@ -1309,6 +1364,13 @@ def _row(
         imgui.set_cursor_screen_pos(imgui.ImVec2(origin.x + summary_x, origin.y + 3.0))
         imgui.text_colored(P.warn.vec4, channel)
         summary_x += imgui.calc_text_size(channel).x + 10.0
+    # Accent, as in the expanded body. The summary gives up the width: what the call
+    # does is one click away, and that a batch would send it is not.
+    marked = marked_marker(state, obligation)
+    if marked is not None:
+        imgui.set_cursor_screen_pos(imgui.ImVec2(origin.x + summary_x, origin.y + 3.0))
+        imgui.text_colored(P.accent.vec4, marked)
+        summary_x += imgui.calc_text_size(marked).x + 10.0
 
     imgui.set_cursor_screen_pos(imgui.ImVec2(origin.x + summary_x, origin.y + 3.0))
     imgui.text_colored(P.text.vec4, summary_shown(obligation, max(width - summary_x - 12.0, 40.0)))
@@ -1319,12 +1381,27 @@ def _row(
         imgui.indent(10.0)
         match obligation:
             case ApprovalNeeded():
+                # Its connector's last reading, for a connector call (connectors R5).
+                said = review.parked_connector_line(snap, obligation.approval, now)
+                if said is not None:
+                    imgui.text_colored((P.warn if said.down else P.text_dim).vec4, said.text)
+                # Why a batch would send this connector call: the operator's marking.
+                marked = review.marked_line(state, obligation.approval)
+                if marked is not None:
+                    imgui.text_colored(P.accent.vec4, marked)
+                write_request(snap, obligation.approval, state.edits.get(obligation.approval.id))
+                request_resolution(state, obligation.approval)
                 _expand_approval(state, bridge, obligation, wrap=wrap)
             case QuestionPending():
                 _expand_question(snap, compose, actions, obligation, wrap=wrap)
             case SessionFailed():
                 _expand_failure(snap, actions, obligation)
             case DecisionOwed():
+                # Above the body, which scrolls: read whether or not the body is
+                # scrolled down to the sources it counts.
+                counted = sources_line(obligation.decision)
+                if counted is not None:
+                    imgui.text_colored(P.accent.vec4, counted)
                 decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
             case CommandOwed():
                 draw_command(snap, commands, obligation.command, wrap=wrap)
@@ -1334,12 +1411,467 @@ def _row(
                 _expand_peer_question(snap, bridge, actions, obligation)
             case PeerMailHeld():
                 _expand_peer_held(snap, bridge, actions, obligation)
+            case CheckInDue():
+                _expand_check_in(snap, actions, obligation)
+            case CallAbandoned():
+                _expand_abandoned(snap, bridge, actions, obligation)
             case _:
                 assert_never(obligation)
         imgui.unindent(10.0)
         imgui.spacing()
 
     imgui.pop_id()
+
+
+# Who wrote each line ``write_request_said`` gives: this pane, the requester (behind
+# the author bar), the operator (the charter), or the comparison (a diff line).
+PANE, WARN, REQUESTER, OPERATOR, DIFF = "pane", "warn", "requester", "operator", "diff"
+
+
+def sources_line(decision: Decision) -> str | None:
+    """
+    The line a decision's row says about its ``sources``: how many items it
+    rests on that the operator may not have seen, and that DETAIL lists them
+    (planning/2026-11-30-decisions-reach-the-operator.md, A.4).
+
+    The count is ``len(sources)``, which the bus files each once, so it is the
+    number of lines DETAIL's sources section draws. ``None`` for ``()``, the
+    asker's statement that it rests on nothing the operator has not seen, and
+    a sentence with no number for a decision raised before the field: a zero
+    there would claim a statement the asker never made.
+    """
+    if decision.sources is None:
+        return "raised before sources existed: what it rests on was never recorded"
+    count = len(decision.sources)
+    if not count:
+        return None
+    if count == 1:
+        return "rests on 1 item you may not have seen — DETAIL lists it"
+    return f"rests on {count} items you may not have seen — DETAIL lists them"
+
+
+def write_request_said(
+    snap: Snapshot, pending: PendingApproval, draft: str | None = None
+) -> list[tuple[str, str]]:
+    """
+    What a parked call's row says about the write requests open for its session
+    (planning/2026-11-20-a-lead-that-writes-outward.md, R4), as (who, text): which
+    one it carries out, which it differs from and how, or that it carries out none;
+    then that request's ``expects`` and ``approver`` as its requester wrote them,
+    and its link's charter as the operator typed it. Empty for a session with no
+    open request: the row is as it was.
+
+    **It never says a call carries a request out unless the request's text is in
+    the call byte for byte** (``writematch.write_match``), and ``approver`` is
+    labelled as approving nothing: the approve below is the only approval.
+
+    A request for a session is matched on its ``task`` alone and only when it
+    equals the request's text whole (``writematch.task_match``, S14).
+
+    ``draft``, the operator's kept edit, is what approve sends, so for every
+    tool the match is of the draft's arguments, said "as edited", and of the
+    call as sent only when no edit is kept. A draft that does not parse sends
+    nothing, and the row says no match for it.
+    """
+    session = review.is_session_request(pending)
+    edited: dict[str, object] | None = None
+    if draft is not None:
+        edited = review.parse_edit(draft)
+        if edited is None:
+            return (
+                []
+                if not open_write_requests(snap, pending.node[0])
+                else [(PANE, "the edit is not valid JSON, so no write request is matched")]
+            )
+    if session:
+        match = parked_task_match(snap, pending, edited)
+    elif edited is not None:
+        match = write_match(open_write_requests(snap, pending.node[0]), edited)
+    else:
+        match = parked_match(snap, pending)
+    if match is None:
+        return []
+    edit = "as edited, " if edited is not None else ""
+    if isinstance(match, CarriesNone):
+        if session:
+            return [(PANE, f"{edit}task is the text of no write request open for this session")]
+        return [(PANE, f"{edit}carries out no write request open for this session")]
+    request = match.request
+    assert request.write is not None
+    peer = peer_text(peer_identity(snap, request.sender[0]), title_chars=0, project=False)
+    link = snap.channels.get(request.link or "")
+    on = f"#{one_line(request.channel or '')}"
+    said: list[tuple[str, str]]
+    if isinstance(match, CarriesOut) and session:
+        said = [(PANE, f"{edit}task identical to {request.id} from the lead of {peer} on {on}")]
+    elif isinstance(match, CarriesOut):
+        said = [
+            (
+                PANE,
+                f"{edit}carries out {request.id} from the lead of {peer} on {on}; text identical",
+            )
+        ]
+    elif session:
+        assert isinstance(match, DiffersFrom)
+        said = [
+            (
+                WARN,
+                f"{edit}task differs from {request.id} from the lead of {peer} on {on}: "
+                "the brief this request carries is not the write request's text. The "
+                "difference, the write request first:",
+            ),
+            *((DIFF, line) for line in match.diff),
+        ]
+    else:
+        assert isinstance(match, DiffersFrom)
+        said = [
+            (
+                WARN,
+                f"{edit}differs from {request.id} from the lead of {peer} on {on}: the text this "
+                "call carries is not the request's. The difference, the request first:",
+            ),
+            *((DIFF, line) for line in match.diff),
+        ]
+    said += [
+        (PANE, "what the requester expects to hold, re-read live before writing:"),
+        (REQUESTER, request.write.expects),
+        (PANE, "approver, as the requester wrote it -- shown only, it approves nothing:"),
+        (REQUESTER, request.write.approver),
+    ]
+    if link is not None and link.charter.strip():
+        said += [
+            (PANE, f"the charter of {on}, as the operator typed it:"),
+            (OPERATOR, link.charter),
+        ]
+    return said
+
+
+def request_links_said(
+    snap: Snapshot, pending: PendingApproval, draft: str | None = None
+) -> list[tuple[str, str]]:
+    """
+    The peer each link of a parked ``request_session`` reaches, as (who, text)
+    in ``write_request_said``'s terms: "link #steward → session 8d938753, card
+    ...; made as #feat-x-1a2b3c". Empty for every other call.
+
+    A link's name is the requester's, and was read as the peer itself; so each
+    is resolved here, in ``snap``, by ``launchrequest.resolve_links`` -- what the
+    release asks of the store -- for the kept edit ``draft`` when it parses,
+    since that is what approve sends, with the agent's own arguments, as a pane
+    may read them (``PendingApproval.args``), as what it wrote. The peer is
+    named as every lead is told it (``lead_named``). A link that cannot be made
+    is one warning in the refusal's whole words, which are the operator's to
+    read: approve would start nothing.
+    """
+    if not review.is_session_request(pending):
+        return []
+    edited = review.parse_edit(draft) if draft is not None else None
+    args = edited if edited is not None else pending.args
+    named = launchrequest.links_stated(args.get("links"))
+    if isinstance(named, str):
+        return [(WARN, f"links: approve would start nothing: {visible(named)}")]
+    branch = args.get("branch")
+    links = launchrequest.resolve_links(
+        named,
+        snap=snap,
+        requester=pending.node[0],
+        request_id=pending.id,
+        branch=branch.strip() if isinstance(branch, str) else "",
+        written=launchrequest.links_written(pending.args),
+    )
+    if isinstance(links, launchrequest.LinksRefused):
+        return [
+            (WARN, f"links: approve would start nothing as they stand: {visible(links.detail)}")
+        ]
+    entries = (launchrequest.Itself(),) if named is None else named
+    said: list[tuple[str, str]] = []
+    for entry, link in zip(entries, links, strict=True):
+        match entry:
+            case launchrequest.Itself():
+                through = f"{launchrequest.SELF} (the requester)"
+            case launchrequest.ByLink(name=name):
+                through = f"#{name}"
+            case launchrequest.ToSession():
+                through = "added on this row"
+            case _:
+                assert_never(entry)
+        said.append(
+            (
+                PANE,
+                f"link {through} → {lead_named(snap, link.link.peer)}; made as "
+                f"#{link.link.name}",
+            )
+        )
+    return said
+
+
+def write_request(snap: Snapshot, pending: PendingApproval, draft: str | None = None) -> None:
+    """
+    ``write_request_said``, drawn: each hand in its own colour, a requester's text
+    behind the author bar, then the peer each link of a request for a session
+    reaches (``request_links_said``). The inbox row and DETAIL both draw it, with
+    the kept edit as ``draft``.
+    """
+    said = write_request_said(snap, pending, draft)
+    said += request_links_said(snap, pending, draft)
+    for who, text in said:
+        match who:
+            case "requester":
+                widgets.author(text)
+            case "operator":
+                imgui.text_colored(P.text.vec4, author_text(text))
+            case "diff":
+                imgui.text_colored(P.text_dim.vec4, visible(text))
+            case "warn":
+                _warning(text)
+            case _:
+                imgui.text_colored(P.text_dim.vec4, text)
+
+
+def request_said(
+    pending: PendingApproval,
+    draft: str | None = None,
+    state: review.ReviewState | None = None,
+) -> list[tuple[str, str]]:
+    """
+    What a request for a session's row says of what pptmstr resolved it to
+    when it parked (S11), as (who, text) in ``write_request_said``'s terms.
+    Empty for every other call.
+
+    The rung it runs under and whether it is sandboxed (``runs_said``), second,
+    for the operator's kept edit ``draft`` when there is one, since that is
+    what approve sends. Then what its committed project settings will deny
+    (``project_rules_said``), so the approve is not where it is learned.
+
+    The placed path and the base commit, pinned at park, so a commit the
+    requester makes while it waits does not change what is approved; the main
+    repository, **shown as a claim**, since for a linked worktree it is what the
+    requester's own ``.git`` names and nobody typed it; that the session can
+    write that repository's git directory (``git_reach_said``); the checkout it is
+    made from, **shown as the operator's to judge**, since the requester chose
+    it whether it named it as ``repo`` or left it to its own directory -- and the
+    pane reads no argument to tell which (tests/test_drawable.py); and that
+    uncommitted changes are asked only after the approve. A hold is said in its own words,
+    and ``review.withheld`` holds the approve on it. Paths are drawn through
+    ``visible``: they are the disk's and the requester's, not this program's.
+
+    Given ``state``, what is said is ``review.request_reading``'s: once the
+    operator's edit names another ``repo``, the reading of that checkout, and
+    until there is one, that it is being read and approve is held. Without it,
+    the reading taken at park.
+    """
+    if not review.is_session_request(pending):
+        return []
+    resolved = pending.resolved if state is None else review.request_reading(state, pending)
+    if isinstance(resolved, review.Rereading):
+        where = "the requester's own directory" if resolved.repo is None else visible(resolved.repo)
+        doing = (
+            "being read now"
+            if resolved.asked
+            else "read when approve is pressed or the editor is closed"
+        )
+        if not resolved.repo_edited:
+            doing = (
+                "being read again now"
+                if resolved.asked
+                else "read again when approve is pressed or the editor is closed"
+            )
+            said = [
+                (
+                    WARN,
+                    f"request edited: it is {doing}, and approve is held until this "
+                    "row shows what it resolves to",
+                )
+            ]
+        else:
+            said = [
+                (
+                    WARN,
+                    f"repo edited to {where}: that checkout is {doing}, and approve is "
+                    "held until this row shows what it resolves to",
+                )
+            ]
+        # The rung the draft asks for is pure to say, so it is said while the rest
+        # is read: from the park's reading of the requester, as before any re-read.
+        if isinstance(pending.resolved, RequestedWorktree):
+            said.append(runs_said(pending.resolved.rung, draft))
+        return said
+    if isinstance(resolved, RequestHeld):
+        return [
+            (
+                WARN,
+                f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
+            )
+        ]
+    if not isinstance(resolved, NewWorktree):
+        return [
+            (
+                WARN,
+                "no worktree was read for this request when it parked: approving it "
+                "starts nothing",
+            )
+        ]
+    runs = (
+        runs_said(resolved.rung, draft)
+        if isinstance(resolved, RequestedWorktree)
+        else (
+            WARN,
+            "the rung it runs under and whether it is sandboxed were not measured "
+            "when it parked",
+        )
+    )
+    rules = (
+        project_rules_said(resolved.project_rules)
+        if isinstance(resolved, RequestedWorktree)
+        else [
+            (
+                WARN,
+                "what its committed project settings will deny was not read when it parked",
+            )
+        ]
+    )
+    return [
+        (
+            WARN,
+            f"made from the checkout the requester chose, yours to judge: "
+            f"{visible(resolved.run_in)}",
+        ),
+        runs,
+        *rules,
+        (PANE, f"worktree: {visible(resolved.path)}"),
+        (
+            PANE,
+            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, read when it "
+            "parked; a commit made since refuses the launch rather than moving the base",
+        ),
+        (
+            WARN,
+            f"main repository, as the requester's checkout claims it: "
+            f"{visible(resolved.main_root)}",
+        ),
+        git_reach_said(resolved.main_root),
+        (
+            PANE,
+            "uncommitted changes in the checkout are asked only after approve, and "
+            "hold the launch then",
+        ),
+    ]
+
+
+# Why an ask rule is a denial here, and what does and does not let a call through.
+# The user's own settings load too and are not read by the row, so it says so.
+_DENY_RULES_WHY = (
+    "Every pptmstr session runs in the CLI's don't-ask mode, so an ask rule refuses "
+    "and nobody is asked, and neither the gate nor an approval overrides either kind; "
+    "only a commit that removes the rule lets those calls through. Rules in your own "
+    "user settings apply too and are not listed here"
+)
+
+
+def project_rules_said(rules: ProjectRules) -> list[tuple[str, str]]:
+    """
+    What a requested session's committed project settings will deny, as (who,
+    text) in ``write_request_said``'s terms: each ask and deny rule with the file
+    it is in, why an ask rule is a denial under ``dontAsk`` and what lets a call
+    through. One line that the settings carry none when they carry none, so a
+    row that lists nothing has still said it looked. Rules and paths are the
+    requester's text, drawn through ``visible``.
+    """
+    listed = [
+        f"{visible(rule)} ({kind}, {visible(path)})"
+        for kind, entries in (("ask", rules.ask), ("deny", rules.deny))
+        for path, rule in entries
+    ]
+    said: list[tuple[str, str]] = []
+    if listed:
+        said.append(
+            (
+                WARN,
+                f"this session's project settings will deny: {'; '.join(listed)}. "
+                f"{_DENY_RULES_WHY}",
+            )
+        )
+    else:
+        said.append(
+            (
+                PANE,
+                "its committed project settings carry no ask or deny rules; rules in "
+                "your own user settings apply too and are not listed here",
+            )
+        )
+    return said
+
+
+def git_reach_said(main_root: str) -> tuple[str, str]:
+    """
+    What a requested session can write outside its own worktree, as (who, text):
+    the git directory it shares with ``main_root``, sandboxed or not.
+
+    A linked worktree shares its main repository's git directory, and the
+    sandbox admits it (``launcher.session_writable``); a contained session in
+    one was measured moving the main checkout's branch, rewriting its ``HEAD``
+    and index, deleting objects and writing another worktree's admin directory
+    (``planning/2026-10-07-a-session-can-run-in-its-own-worktree.md`` D2). So
+    the approve can grant a reach into a repository the requester itself cannot
+    write, and nothing else on the row says it. A warning, unconditionally: an
+    unsandboxed session reaches it too.
+    """
+    shared = os.path.join(main_root, ".git")
+    return (
+        WARN,
+        f"the session can write the main repository's git directory, sandboxed or not: "
+        f"{visible(shared)} (refs and HEAD, the index, objects, other worktrees' "
+        "admin directories)",
+    )
+
+
+def runs_said(rung: RequestRung, draft: str | None) -> tuple[str, str]:
+    """
+    The rung a requested session runs under and whether it is sandboxed, as
+    (who, text): "runs: autonomous, sandboxed (autonomous needs it)".
+
+    Whether it is sandboxed is ``launchrequest.contained``'s answer, the rule
+    the launch applies, and it is the rung's alone (S19): measured at park for
+    the call as sent, and asked again here of a kept edit ``draft`` that names
+    another rung, which is pure. A draft the handler would refuse says so.
+
+    A warning when the session is sandboxed and its requester is not: an X
+    server and a venv interpreter stop working under the sandbox
+    (``gate.policy.requires_containment``).
+    """
+    policy, contained, edit = rung.asked, rung.contained, ""
+    edited = review.parse_edit(draft) if draft is not None else None
+    if edited is not None:
+        asked = launchrequest.stated(edited)
+        if isinstance(asked, str):
+            return (WARN, f"as edited, the request would be refused at approve: {visible(asked)}")
+        if asked.policy is not rung.asked:
+            policy, contained = asked.policy, launchrequest.contained(asked)
+            edit = "as edited, "
+    if not contained:
+        return (PANE, f"{edit}runs: {policy.value}, not sandboxed")
+    who = PANE if rung.requester_contained else WARN
+    return (who, f"{edit}runs: {policy.value}, sandboxed ({policy.value} needs it)")
+
+
+def request_resolution(state: review.ReviewState, pending: PendingApproval) -> None:
+    """
+    ``request_said``, drawn, for the operator's kept edit and the reading it
+    asked for. The inbox row and DETAIL both draw it, so the two surfaces that
+    can approve a request say the same words; both are handed ``state``, so
+    neither can leave the edit out.
+
+    With the editor closed, a kept edit of ``repo`` is read here
+    (``review.ask_reread``), so the row shows what the approve would launch
+    before it is pressed.
+    """
+    if state.editing != pending.id:
+        review.ask_reread(state, pending)
+    for who, text in request_said(pending, state.edits.get(pending.id), state):
+        if who == WARN:
+            _warning(text)
+        else:
+            imgui.text_colored(P.text_dim.vec4, text)
 
 
 def _expand_approval(
@@ -1383,6 +1915,7 @@ def _expand_approval(
             _warning(f"may not apply: {reason}")
         for said in shown_as_new(pending.texts):
             _warning(said)
+        draw_raised_decision(pending)
         if typeset.enabled(typeset.Pane.INBOX):
             unset = _typeset_body(state, pending, obligation.key)
         else:
@@ -1391,6 +1924,38 @@ def _expand_approval(
     # on the next frame and this row's own button on this one.
     state.body_shown(review.INBOX, pending.id, unset, int(imgui.get_frame_count()))
     approval_controls(state, bridge, pending, unset)
+
+
+# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
+# the asker's words in the body ink, this tool's headings and notes apart from them.
+DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
+
+
+def draw_raised_decision(pending: PendingApproval) -> None:
+    """
+    A parked ``raise_decision`` laid out as the operator will be asked it
+    (``gate.rows.raised_decision``), under a "decision" heading; nothing for
+    any other call. The row draws it above the body, which still lists every
+    argument uncut, so approving from here shows what DETAIL shows.
+
+    Wrapped and not clipped, unlike the rest of the row: every line is a text
+    being approved, and the asker's words are kept whole by the gate.
+    """
+    laid_out = raised_decision(pending.tool_name, pending.args)
+    if laid_out is None:
+        return
+    widgets.section("decision")
+    imgui.push_text_wrap_pos(0.0)
+    for line in laid_out:
+        # indent(0.0) is ImGui's default step, not none.
+        step = 12.0 * line.depth
+        if step:
+            imgui.indent(step)
+        imgui.text_colored(getattr(P, DECISION_INK[line.kind]).vec4, line.text)
+        if step:
+            imgui.unindent(step)
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
 
 
 def approval_controls(
@@ -1428,7 +1993,7 @@ def approval_controls(
     # Not clickable while this row's body is not on screen, which is the button
     # showing what ``review.resolve`` would answer; the decision is made there,
     # for the click as for the ``a`` key.
-    imgui.begin_disabled(unset > 0)
+    imgui.begin_disabled(unset > 0 or review.approve_held(state, pending))
     if imgui.button("approve"):
         review.resolve(bridge, state, pending, approved=True)
     imgui.end_disabled()
@@ -1445,6 +2010,7 @@ def approval_controls(
             # gone approve sends the agent's call, whose body this row has not
             # drawn since: there is no reading of that until the next frame.
             state.bodies.pop(pending.id, None)
+            state.whole_since.pop(pending.id, None)
     elif imgui.button("edit"):
         state.editing = pending.id
         state.edits.setdefault(pending.id, review.pretty_args(pending))
@@ -2329,32 +2895,24 @@ def _reply(
     The composer under a question's preview, and the ways out of the turn.
     """
     imgui.spacing()
-    draft = compose.replies.get(node, "")
-    if compose.focus_reply:
-        imgui.set_keyboard_focus_here()
-        compose.focus_reply = False
-    submitted, draft = multiline_input(
-        "##reply",
-        draft,
-        imgui.ImVec2(-8.0, 54.0),
-        wrap=wrap,
-        flags=int(imgui.InputTextFlags_.allow_tab_input) | CTRL_ENTER_SUBMITS,
+    said_why(compose, node)
+    # The same draft and the same given-back text as SESSION's box, so the same
+    # box (``compose.reply_box``): it reloads what comes back while the caret is
+    # in it, and Escape here never changes the draft.
+    submitted, draft, fresh = reply_box(
+        compose, node, INBOX_BOX, imgui.ImVec2(-8.0, 54.0), wrap=wrap
     )
-    # Stored every frame: CTRL_ENTER_SUBMITS makes the returned bool mean "sent",
-    # so there is no per-keystroke signal left to gate the draft on. Every frame
-    # but the one Escape is pressed in: Escape hands back the text the box held
-    # when the caret entered it, and storing that is Escape deleting the reply.
-    if imgui.is_key_pressed(imgui.Key.escape):
-        draft = compose.replies.get(node, "")
-    compose.replies[node] = draft
     _small()
     imgui.text_colored(P.text_dim.vec4, "Ctrl+Enter sends, Enter for a new line")
     _normal()
 
     if wants_send(submitted, imgui.button("send"), draft):
-        actions.send(node, draft.strip())
-        compose.replies[node] = ""
-        compose.focus_reply = True
+        if fresh:
+            # Held: the text that came back is on screen from this frame.
+            compose.focus_reply = True
+        else:
+            actions.send(node, draft.strip())
+            compose.sent(node)
     imgui.same_line()
     if imgui.button("interrupt"):
         actions.interrupt(node)
@@ -2626,6 +3184,127 @@ def _expand_peer_held(
     _normal()
 
 
+def check_in_body(snap: Snapshot, obligation: CheckInDue) -> str:
+    """
+    What a due check-in's row says when it opens: whose pause it is, that its
+    check-in passed with nobody but the operator to tell, and what ends it.
+    Nothing a lead wrote: the trigger and what was left behind are read where
+    the pause is drawn, quoted as the setter's.
+    """
+    channel = one_line(obligation.channel)
+    pause = snap.pause_on(obligation.link)
+    if pause is None:
+        return f"The pause on #{channel} is no longer in force."
+    owner = pause.owner
+    whose = (
+        "You own it, so it is yours to say whether what it waits for has happened."
+        if not isinstance(owner, str)
+        else (
+            f"Its owner is the lead of {lead_named(snap, owner)}, which could not be woken"
+            " for it: its session was not running, or its wakes on this link were held."
+        )
+    )
+    return (
+        f"The pause on #{channel}, on the lead of {lead_named(snap, pause.paused)}, has"
+        f" reached its check-in. {whose} pptmstr tells a check-in once. This row ends"
+        " when the pause is renewed with a new check-in or lifted, from the link's menu"
+        " or by either lead, or when the link closes; it cannot be dismissed."
+    )
+
+
+def _expand_check_in(snap: Snapshot, actions: InboxActions, obligation: CheckInDue) -> None:
+    """
+    A due check-in: what is due and what ends it, and "go to" the lead the row
+    names. Renewing and lifting are the link's menu's, where the pause is set.
+    """
+    imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)
+    imgui.text_colored(P.text.vec4, check_in_body(snap, obligation))
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
+    _go_to(snap, actions, obligation.node)
+
+
+def abandoned_body(snap: Snapshot, obligation: CallAbandoned) -> str:
+    """
+    What an abandoned call's row says when it opens: that it waited with
+    nobody answering until its wait ended, how it ended as far as pptmstr can
+    tell, what is known of whether it ran and how the operator can check, and
+    whether its session reads as unhealthy until this is acknowledged.
+
+    Only what the operator can reach is pointed at: a link's history is in its
+    pane, and ``read_peer_history`` is an agent's tool.
+    """
+    call = obligation.call
+    if call.cause is AbandonCause.TIMEOUT:
+        how = f"so the CLI gave it up {call.ended_said}"
+    else:
+        how = f"and its wait ended {call.ended_said}"
+    said = [
+        f"This call waited {wait_said(call.waited)} at the gate and nobody answered it,"
+        f" {how}. Its row left the queue then. Of the call, {call.outcome_said}."
+    ]
+    if call.ran is None and call.approval.tool_name == PEER_MESSAGE_TOOL:
+        said.append(
+            "The link's history in its pane shows whether the message arrived, and the"
+            " lead it was for can check too."
+        )
+    elif call.ran is None:
+        said.append("Check whether it took effect before having it made again.")
+    said.append(_told_said(call))
+    if (call.node[0], None) not in snap.nodes:
+        said.append(f"It was made in session {call.node[0]}, which has no card in this window.")
+    if call.marks_unhealthy:
+        said.append(
+            "Until you acknowledge it, its session reads as unhealthy to itself and to"
+            " the leads linked to it."
+        )
+    else:
+        said.append(
+            "Its run ended under it, which its linked leads are told as a stop, so it"
+            " marks the session as nothing more."
+        )
+    return " ".join(said)
+
+
+def _told_said(call: AbandonedCall) -> str:
+    """
+    What the call's agent was told of it, as far as pptmstr knows: the CLI's
+    words at a timeout; at a cancel, whatever the CLI said, if it said
+    anything; and at a run's end possibly nothing, the CLI having gone with it.
+    """
+    if call.cause is AbandonCause.TIMEOUT:
+        return "Its agent was told only the CLI's words, and was not told of this row."
+    if call.cause is AbandonCause.RUN_ENDED:
+        return (
+            "Its run ended with the call waiting, so its agent may have been told"
+            " nothing of it, and was not told of this row."
+        )
+    return "Its agent was told whatever the CLI said of the cancel, and was not told of this row."
+
+
+def _expand_abandoned(
+    snap: Snapshot, bridge: Bridge, actions: InboxActions, obligation: CallAbandoned
+) -> None:
+    """
+    A call whose wait at the gate ended unanswered: what is known of it, and the
+    acts the row takes; the call itself is the row's summary. Acknowledging drops
+    the row and any unhealthy mark and resends nothing, so it is one press.
+    """
+    imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)
+    imgui.text_colored(P.text.vec4, abandoned_body(snap, obligation))
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
+    _go_to(snap, actions, obligation.node)
+    imgui.same_line()
+    if imgui.button("acknowledge"):
+        bridge.emit(AbandonedCallAcknowledged(pending_id=obligation.call.approval.id))
+    imgui.same_line()
+    _small()
+    dropped = "the row and the unhealthy mark" if obligation.call.marks_unhealthy else "the row"
+    imgui.text_colored(P.text_dim.vec4, f"drops {dropped}; nothing is resent")
+    _normal()
+
+
 def _batch_controls(
     snap: Snapshot, focus: FocusState, state: review.ReviewState, bridge: Bridge
 ) -> None:
@@ -2650,9 +3329,20 @@ def _batch_controls(
     )
     if refusal is not None and not on_row:
         _warning(refusal.text)
+    # The counts are of what a batch would send: connector calls are left parked
+    # by both forms unless the operator marked the tool read-only
+    # (``review.batch_split``), and the line below says how many.
+    sendable, held = review.batch_split(approvals, state.read_only)
+    if held:
+        _small()
+        imgui.text_colored(P.text_dim.vec4, review.held_back(len(held), review.requests_in(held)))
+        _normal()
+    if not sendable:
+        state.confirming_global = False
+        return
     node = focus.node(snap)
     if node is not None:
-        scoped = sum(1 for p in approvals if p.node == node)
+        scoped = sum(1 for p in sendable if p.node == node)
         if scoped:
             record = snap.nodes.get(node)
             label = (record.agent_type if record else None) or "this agent"
@@ -2660,7 +3350,7 @@ def _batch_controls(
                 review.approve_all_for_node(bridge, snap, state, node)
             imgui.same_line()
 
-    total = len(approvals)
+    total = len(sendable)
     if state.confirming_global:
         imgui.text_colored(P.danger.vec4, f"approve all {total} without reading them?")
         imgui.same_line()

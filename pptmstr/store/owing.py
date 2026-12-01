@@ -337,6 +337,9 @@ _STANDING_TEXT = {
 
 
 _REVERSIBLE_TEXT = {True: "yes", False: "no", None: "not stated"}
+# A "yes" with no undo given, worded as the row and the replies word it
+# (``ui.decision_view.REVERSIBLE_CLAIMED``, ``decisiontext.REVERSIBLE_CLAIMED``).
+_REVERSIBLE_CLAIMED = "claimed, with no undo given"
 
 
 _FATE_TEXT: dict[AskerFate, str | None] = {
@@ -372,7 +375,12 @@ def _decision_summary(world: Snapshot, decision: Decision) -> str:
     """
     parts = [
         _STANDING_TEXT[decision.standing],
-        f"reversible: {_REVERSIBLE_TEXT[decision.reversible]}",
+        "reversible: "
+        + (
+            _REVERSIBLE_CLAIMED
+            if decision.reversible_claimed
+            else _REVERSIBLE_TEXT[decision.reversible]
+        ),
         _blocks_text(world, decision),
     ]
     fate = _FATE_TEXT[_asker_fate(world, decision.asker)]

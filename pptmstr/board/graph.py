@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import enum
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -391,7 +392,9 @@ class DryRun:
     (``model.ALL_WRITERS``), the writers it would wait on now
     (``Task.writers``): waits that are not in ``depends_on`` and so not edges
     here, and that a later writer joins. ``chain`` is ``why_blocked`` of the
-    task as it would land.
+    task as it would land. ``under`` is the prefixes a scoped gate landed with,
+    rebased as the arm rebases them (``store.tasks._as_asked``), and
+    ``outside`` the writers it would not wait on (``outside_scope``).
 
     On a refusal nothing would land, so ``task_id`` is the id asked, ``edges``,
     ``added`` and ``already_behind`` are empty, ``chain`` is None, and
@@ -411,6 +414,36 @@ class DryRun:
     held_off_fleet: str | None = None
     cycle: tuple[TaskId, ...] = ()
     writers: tuple[TaskId, ...] = ()
+    under: tuple[str, ...] = ()
+    outside: tuple[TaskId, ...] = ()
+
+
+def outside_scope(gate: Task, tasks: Mapping[TaskId, Task]) -> tuple[TaskId, ...]:
+    """
+    The unfinished writers on ``gate``'s board that a scoped gate does not wait
+    on: those with ``touches`` and none under any of its prefixes
+    (``Task.writers_under``), in declaration order. Empty for a plain gate, a
+    task that is no gate, and a finished one.
+
+    What a declaration's reply lists, so a writer whose ``touches`` name the
+    gate's tree under another spelling -- relative to a worktree rather than to
+    the launch directory, say -- is on the screen of the agent that declared
+    the gate rather than silently left out of it.
+    """
+    if not gate.writers_under or gate.state is TaskState.COMPLETED or gate.declared_by is None:
+        return ()
+    session_id = gate.declared_by[0]
+    waited = set(gate.writers(tasks))
+    found = [
+        t
+        for t in tasks.values()
+        if t.id != gate.id
+        and t.id not in waited
+        and t.state is not TaskState.COMPLETED
+        and t.touches
+        and t.belongs_to(session_id)
+    ]
+    return tuple(t.id for t in sorted(found, key=lambda t: (t.declared_at, t.id)))
 
 
 def dry_run_declare(
@@ -457,4 +490,6 @@ def dry_run_declare(
         chain=why_blocked(after, session_id, landed_id),
         claimable=landed.is_claimable(after.tasks),
         writers=landed.writers(after.tasks),
+        under=landed.writers_under,
+        outside=outside_scope(landed, after.tasks),
     )

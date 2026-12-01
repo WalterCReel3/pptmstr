@@ -19,12 +19,60 @@ a link withheld at startup -- which never reaches the store, and so is never
 closed there -- stops counting against the name once the operator links it
 again, and no failure leaves a name that can never be linked again.
 
+**A link's conversation is kept beside its log, not in it**, at
+``<link-id>/messages/`` (``MESSAGES``): every message between its leads, every
+delivery and every withdrawal (``facts.Message``), numbered as the link's own
+records are. Not among them, because ``~/.config/pptmstr`` is shared by every
+checkout, and a build from before messages reads the same links: its relink
+sweep closes a link whose log holds a kind it does not know (``owes_close``).
+That build's reader takes only names spelled as a record
+(``journal.files._ordinals``) and its listing looks no deeper than a link's id,
+so the subdirectory is invisible to it. A link made by this build has the
+subdirectory from its creation on, so "no message yet" is told apart from "made
+before conversations were kept" (``facts.Conversation.kept``).
+
+**A link's published contracts are kept beside it too**, at ``<link-id>/contracts/``
+(``contracts.CONTRACTS``): one directory per contract, holding its journal and its
+versions' copied bytes (``channels.contracts``). It is a subdirectory for the same
+reason ``messages/`` is: nothing here, and nothing in a build from before
+contracts, reads, lists or sweeps it, so a link holding one is read exactly as a
+link without one. It is made by the first publish and not at the link's creation:
+no contract is the ordinary case, and a link from before contracts has none.
+
+**A link's pause is kept beside it as well**, at ``<link-id>/pauses/`` (``PAUSES``):
+every pause set on it and every lift (``facts.PauseFact``), numbered as its
+records are (planning/2026-11-20-a-lead-reads-what-is-pending.md, R12). Apart from
+the log for ``messages/``'s reason, and apart from the conversation so link-1's
+reader never meets a kind it does not read. Made by the first pause, under a link
+whose directory is there already: a pause never makes a link's directory, which a
+listing would then find holding no link.
+
+**A link's charter edits are kept beside it too**, at ``<link-id>/charter/``
+(``CHARTERS``): every edit the operator made after linking (``facts.CharterEdited``,
+operator ruling dq-4ca87edbada5), for ``pauses/``'s reasons and made the way
+``pauses/`` is, by the first edit under a link that is there. The charter a link was
+made with stays on its creation record; the latest edit is its charter now
+(``facts.chartered``), applied at startup before the link reaches the store.
+
+**Who of a closed link's leads is still to be told it closed is kept beside it**,
+at ``<link-id>/told/`` (``TOLD``): that a close left mail on it and whom it names,
+and each lead told on its read (``facts.LinkLeftUntold``, ``facts.LinkCloseTold``),
+so a lead down at the close is told after a restart (``facts.untold``). For
+``pauses/``'s reasons, and made the way ``pauses/`` is, by the first such close
+under a link that is there. A relink's sweep writes one for an earlier link it
+closes whose conversation leaves mail (``ChannelWriter._sweep``). Who of a live
+link's leads is still to be told of a lift, and the latest check-in told, are
+kept there too (``facts.LinkLiftUntold``, ``facts.LinkLiftTold``,
+``facts.LinkCheckInTold``), so neither is told twice across a restart
+(``facts.remembered``).
+
 **A link whose log is not whole restores as not live** (``restore_all``): a log
 that was not read whole, holds a fact this build cannot place, or says its
 writer stopped is not trusted to hold the link's close, so the link is not
 trusted as open. That is "unlink wins", and it is why a close behind damage --
-written, and never read back -- cannot leave a link open. The cost is that one
-failed write closes a live link at the next start, and the operator links again.
+written, and never read back -- cannot leave a link open. A stop marker is
+read and never written by this build: its writer keeps a fact that did not
+land and tries it again (``ChannelWriter``).
 
 **The seam is an append-only, ordered sequence of typed facts keyed by link**
 (``ChannelLog``): append a fact, read every fact in order with where the read
@@ -56,40 +104,64 @@ directory.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import stat
 import threading
 import time
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Final, Protocol, overload
 
 from .. import boardlog, serialworker, settings
 from ..journal import codec, files
-from ..journal.codec import RecordingStopped
 
 # Re-exported: the seam's "could not look", which the shell matches on.
 from ..journal.files import Unlisted as Unlisted
+from ..model import LeftOn
 from ..serialworker import SerialWorker
 from .facts import (
     ChannelState,
+    CharterEdited,
+    Chartering,
+    CharterRead,
+    Conversation,
     Fact,
     LinkClosed,
     LinkCreated,
     LinkKey,
+    LinkLeftUntold,
     Malformed,
+    Message,
+    PauseFact,
+    PauseRead,
+    Pausing,
     Read,
+    Said,
     Short,
     Stopped,
+    TellFact,
+    Telling,
+    TellRead,
     Whole,
     assess,
+    conversation,
     decode,
+    decode_charter,
+    decode_message,
+    decode_pause,
+    decode_tell,
     encode,
     judge,
+    left_at_close,
     owes_close,
     restore,
 )
+
+# Re-exported: what ``behind`` reports, which the shell names as the log's.
+from .records import Behind as Behind
 from .records import Channel, ChannelId, is_channel_name
 
 # The longest charter a link is made with, in characters (``app.link_leads``).
@@ -97,6 +169,29 @@ from .records import Channel, ChannelId, is_channel_name
 # ``\\uXXXX`` escapes -- so a charter this long is under a tenth of
 # ``files.MAX_RECORD_BYTES``, and its link's first fact always fits.
 CHARTER_CHARS = 8192
+
+# The subdirectory of a link's directory its conversation is kept in. Not a
+# record's name (``files._ordinals``), so a link's own read never takes it.
+MESSAGES = "messages"
+
+# The subdirectory of a link's directory its pauses are kept in, for ``MESSAGES``'s
+# reason.
+PAUSES = "pauses"
+
+# The subdirectory of a link's directory its charter edits are kept in, for
+# ``MESSAGES``'s reason.
+CHARTERS = "charter"
+
+# The subdirectory of a link's directory its tell facts are kept in, for
+# ``MESSAGES``'s reason.
+TOLD = "told"
+
+# How long the writer waits between tries of a link's facts that did not land.
+RETRY_SECONDS = 2.0
+
+# Everything the writer appends: a link's facts, kept in its log, and its
+# conversation's, its pauses', its charter edits' and its tells', kept beside it.
+Item = Fact | Message | PauseFact | CharterEdited | TellFact
 
 
 def root() -> Path:
@@ -118,7 +213,25 @@ class Appended:
 
 @dataclass(frozen=True, slots=True)
 class NotAppended:
-    """A fact is not in the log where a read will find it, and why."""
+    """
+    A fact is not in the log where a read will find it, and why.
+
+    ``retry`` says another try may land it: true for a failure of the disk,
+    which may pass. False when no try can: a fact no record can hold, a key
+    that has no log, or a fact written behind a break, which is on disk where
+    no read reaches it and would be there twice if tried again.
+    """
+
+    reason: str
+    retry: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Deferred:
+    """
+    A fact is not in the log yet, and why: the writer keeps it and tries it
+    again, ahead of every later fact for its link (``ChannelWriter``).
+    """
 
     reason: str
 
@@ -126,15 +239,29 @@ class NotAppended:
 class ChannelLog(Protocol):
     """
     Where link facts are kept: an append-only, ordered sequence of typed facts
-    per link (``LinkKey``). Every implementation passes
-    ``tests/test_channels.py``'s contract.
+    per link (``LinkKey``), and beside it the link's conversation, another.
+    Every implementation passes ``tests/test_channels.py``'s contract.
 
     - ``append`` never overwrites a fact, whoever else is appending: one that
       loses a race for a position takes the next, and two writers lose nothing.
       It keeps a fact as appended -- never reordered by its time, never merged
-      with an equal one.
+      with an equal one. A message fact goes to the conversation, a pause fact
+      to the link's pauses, every other to the log; a creation makes the
+      conversation, empty, before it lands. A pause fact for a link with no
+      directory is not appended, and no try can land it; a charter edit goes to
+      the link's charter directory, and a tell fact to its told directory,
+      under the same rule.
     - ``read`` is every fact up to the first that cannot be read, in the order
       appended, and the reason it stopped early; a link with no log is empty.
+      It never holds a message fact.
+    - ``conversation`` is ``read``'s answer for the conversation, and whether
+      the link keeps one (``facts.Conversation``).
+    - ``pauses`` is ``read``'s answer for the link's pauses
+      (``facts.PauseRead``); a link never paused has none.
+    - ``charters`` is ``read``'s answer for the link's charter edits
+      (``facts.CharterRead``); a link whose charter was never edited has none.
+    - ``told`` is ``read``'s answer for the link's tell facts
+      (``facts.TellRead``); a link never closed with mail on it has none.
     - ``state`` is ``judge`` of ``read``: whether the read is the whole of the
       log, and why not. Startup asks ``read`` alone, so a log's links and its
       state come from one read.
@@ -147,9 +274,17 @@ class ChannelLog(Protocol):
 
     def links(self, name: str | None = None) -> tuple[LinkKey, ...] | Unlisted: ...
 
-    def append(self, link: LinkKey, fact: Fact) -> Appended | NotAppended: ...
+    def append(self, link: LinkKey, fact: Item) -> Appended | NotAppended: ...
 
     def read(self, link: LinkKey) -> Read: ...
+
+    def conversation(self, link: LinkKey) -> Conversation: ...
+
+    def pauses(self, link: LinkKey) -> PauseRead: ...
+
+    def charters(self, link: LinkKey) -> CharterRead: ...
+
+    def told(self, link: LinkKey) -> TellRead: ...
 
     def state(self, link: LinkKey) -> ChannelState: ...
 
@@ -227,16 +362,48 @@ class FileChannels:
             return Unlisted(f"{self.root / name}: {type(exc).__name__}: {exc}")
         return [LinkKey(name, i) for i in ids if is_channel_name(i)]
 
-    def append(self, link: LinkKey, fact: Fact) -> Appended | NotAppended:
+    def append(self, link: LinkKey, fact: Item) -> Appended | NotAppended:
         directory = self._directory(link)
         if directory is None:
-            return NotAppended(_NOT_A_KEY)
-        written = files.append(directory, encode(fact))
+            return NotAppended(_NOT_A_KEY, retry=False)
+        record = encode(fact)
+        try:
+            size = len(codec.encode(record).encode("utf-8"))
+        except ValueError as exc:
+            return NotAppended(f"{type(exc).__name__}: {exc}", retry=False)
+        if size > files.MAX_RECORD_BYTES:
+            return NotAppended(
+                f"{size} bytes, over the {files.MAX_RECORD_BYTES} a record may be", retry=False
+            )
+        if isinstance(fact, LinkCreated):
+            unmade = _keep_conversation(directory)
+            if unmade is not None:
+                return NotAppended(f"its conversation's directory could not be made: {unmade}")
+        beside = (
+            PAUSES
+            if isinstance(fact, PauseFact)
+            else (
+                CHARTERS
+                if isinstance(fact, CharterEdited)
+                else TOLD if isinstance(fact, TellFact) else None
+            )
+        )
+        if beside is not None:
+            refused = _keep_beside(directory, beside)
+            if refused is not None:
+                return refused
+        where = (
+            directory / MESSAGES
+            if isinstance(fact, Message)
+            else directory / beside if beside is not None else directory
+        )
+        written = files.append(where, record)
         if isinstance(written, files.Unwritten):
             return NotAppended(written.reason)
         if written.gap is not None:
             return NotAppended(
-                f"written behind a break at ordinal {written.gap}, where a read stops"
+                f"written behind a break at ordinal {written.gap}, where a read stops",
+                retry=False,
             )
         return Appended()
 
@@ -244,40 +411,165 @@ class FileChannels:
         directory = self._directory(link)
         if directory is None:
             return Read(broken=_NOT_A_KEY)
-        log = files.read(directory, boardlog.KINDS)
-        if log.damage is not None and not log.records and log.damage.ordinal == 0:
-            # ``files.read`` says a directory it cannot list and a first
-            # record it cannot read alike; asked again, the listing tells them
-            # apart.
-            try:
-                os.listdir(directory)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                return Read(broken=f"its directory cannot be listed: {type(exc).__name__}: {exc}")
-        facts: list[Fact] = []
-        for position, record in enumerate(log.records):
-            fact = decode(record)
-            if isinstance(fact, Malformed):
-                return Read(
-                    tuple(facts),
-                    _broken(position, fact.reason, _withheld_after(position, log)),
-                    damaged=True,
-                )
-            facts.append(fact)
-        if log.damage is None:
-            return Read(tuple(facts))
-        damaged = log.damage.reason == "missing" or not _cannot_be_read(
-            directory / files.name(log.damage.ordinal)
-        )
-        return Read(
-            tuple(facts),
-            _broken(log.damage.ordinal, log.damage.reason, log.damage.unread),
-            damaged,
-        )
+        facts, broken, damaged = _read(directory, decode)
+        return Read(facts, broken, damaged)
+
+    def conversation(self, link: LinkKey) -> Conversation:
+        """
+        A conversation that cannot be looked for -- its link's directory not
+        listable -- is ``kept``, and broken: it may be there.
+        """
+        directory = self._directory(link)
+        if directory is None:
+            return Conversation(kept=False, broken=_NOT_A_KEY)
+        where = directory / MESSAGES
+        try:
+            mode = os.stat(where).st_mode
+        except FileNotFoundError:
+            return Conversation(kept=False)
+        except OSError as exc:
+            return Conversation(kept=True, broken=f"{MESSAGES}: {type(exc).__name__}: {exc}")
+        if not stat.S_ISDIR(mode):
+            return Conversation(kept=True, broken=f"{MESSAGES} is not a directory", damaged=True)
+        said, broken, damaged = _read(where, decode_message)
+        return Conversation(True, said, broken, damaged)
+
+    def pauses(self, link: LinkKey) -> PauseRead:
+        directory = self._directory(link)
+        if directory is None:
+            return PauseRead(broken=_NOT_A_KEY)
+        said, broken, damaged = _read(directory / PAUSES, decode_pause)
+        return PauseRead(said, broken, damaged)
+
+    def charters(self, link: LinkKey) -> CharterRead:
+        directory = self._directory(link)
+        if directory is None:
+            return CharterRead(broken=_NOT_A_KEY)
+        said, broken, damaged = _read(directory / CHARTERS, decode_charter)
+        return CharterRead(said, broken, damaged)
+
+    def told(self, link: LinkKey) -> TellRead:
+        directory = self._directory(link)
+        if directory is None:
+            return TellRead(broken=_NOT_A_KEY)
+        said, broken, damaged = _read(directory / TOLD, decode_tell)
+        return TellRead(said, broken, damaged)
 
     def state(self, link: LinkKey) -> ChannelState:
         return judge(link, self.read(link))
+
+
+# The decoders share ``Unrecognised`` in what they return, which mypy takes for an
+# overlap; each call passes one of them, and gets its own facts back.
+@overload
+def _read(  # type: ignore[overload-overlap]
+    directory: Path, decoder: Callable[[boardlog.Record], Fact | Malformed]
+) -> tuple[tuple[Fact, ...], str | None, bool]: ...
+
+
+@overload
+def _read(  # type: ignore[overload-overlap]
+    directory: Path, decoder: Callable[[boardlog.Record], Said | Malformed]
+) -> tuple[tuple[Said, ...], str | None, bool]: ...
+
+
+@overload
+def _read(  # type: ignore[overload-overlap]
+    directory: Path, decoder: Callable[[boardlog.Record], Pausing | Malformed]
+) -> tuple[tuple[Pausing, ...], str | None, bool]: ...
+
+
+@overload
+def _read(  # type: ignore[overload-overlap]
+    directory: Path, decoder: Callable[[boardlog.Record], Chartering | Malformed]
+) -> tuple[tuple[Chartering, ...], str | None, bool]: ...
+
+
+@overload
+def _read(
+    directory: Path, decoder: Callable[[boardlog.Record], Telling | Malformed]
+) -> tuple[tuple[Telling, ...], str | None, bool]: ...
+
+
+def _read(
+    directory: Path, decoder: Callable[[boardlog.Record], Any]
+) -> tuple[tuple[Any, ...], str | None, bool]:
+    """
+    Every fact ``decoder`` reads from the records in ``directory``, up to the
+    first that cannot be read; where the read broke, if it did; and whether
+    the break is damage (``facts.Read.damaged``).
+    """
+    log = files.read(directory, boardlog.KINDS)
+    if log.damage is not None and not log.records and log.damage.ordinal == 0:
+        # ``files.read`` says a directory it cannot list and a first record it
+        # cannot read alike; asked again, the listing tells them apart.
+        try:
+            os.listdir(directory)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            return (), f"its directory cannot be listed: {type(exc).__name__}: {exc}", False
+    facts: list[Any] = []
+    for position, record in enumerate(log.records):
+        fact = decoder(record)
+        if isinstance(fact, Malformed):
+            return (
+                tuple(facts),
+                _broken(position, fact.reason, _withheld_after(position, log)),
+                True,
+            )
+        facts.append(fact)
+    if log.damage is None:
+        return tuple(facts), None, False
+    damaged = log.damage.reason == "missing" or not _cannot_be_read(
+        directory / files.name(log.damage.ordinal)
+    )
+    return (
+        tuple(facts),
+        _broken(log.damage.ordinal, log.damage.reason, log.damage.unread),
+        damaged,
+    )
+
+
+def _keep_conversation(directory: Path) -> str | None:
+    """
+    Make the conversation directory of the link at ``directory``, and flush
+    the link's directory so the entry outlives the machine as its creation
+    record will; None when it is there, or why it is not.
+
+    Made before the creation lands, so a link whose creation reads back has its
+    conversation. The flush is what keeps a crash from leaving the creation and
+    not the directory, which would read as a link made before this build.
+    """
+    try:
+        (directory / MESSAGES).mkdir(parents=True, exist_ok=True)
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
+def _keep_beside(directory: Path, beside: str) -> NotAppended | None:
+    """
+    Make the ``beside`` directory (``PAUSES``, ``CHARTERS``, ``TOLD``) of the link at
+    ``directory``, which must be there already; None when it is made or was, and
+    why not otherwise.
+
+    A link with no directory has no log, and no try lands a pause or an edit on
+    it: the writer appends a link's facts in order, so its creation is ahead of
+    any fact kept beside it. Any other failure is the disk's, which may pass.
+    """
+    try:
+        (directory / beside).mkdir(exist_ok=True)
+    except FileNotFoundError:
+        return NotAppended(f"the link has no log, so its {beside} has nowhere to go", retry=False)
+    except OSError as exc:
+        return NotAppended(f"its {beside} directory could not be made: {type(exc).__name__}: {exc}")
+    return None
 
 
 def _cannot_be_read(path: Path) -> bool:
@@ -392,15 +684,23 @@ def restore_all(log: ChannelLog) -> tuple[Restored, ...] | Unlisted:
 @dataclass(frozen=True, slots=True)
 class Outcome:
     """
-    What became of one fact the writer was submitted. ``marker`` is set on the
-    fact whose failure stopped the link's recording: what became of the stop
-    marker tried after it. A close the sweep made is never one: it is a
-    ``SweptClose``, inside the ``Swept`` report of the link that owed it.
+    What became of one fact the writer was submitted.
+
+    **A fact that did not land at once has two**: ``Deferred`` when it was
+    kept to be tried again, then ``Appended`` when a later try lands it, or
+    ``NotAppended`` when the writer closed first or no try can land it. A
+    consumer counting facts counts the last outcome of each.
+
+    ``marker`` is always None from this writer, which writes no stop marker;
+    a log's marker is from a build before it. A close the sweep made is never
+    an ``Outcome`` while its first try is reported: it is a ``SweptClose``,
+    inside the ``Swept`` report of the link that owed it, and only a later
+    try of it is an ``Outcome``.
     """
 
     link: LinkKey
-    fact: Fact
-    result: Appended | NotAppended
+    fact: Item
+    result: Appended | NotAppended | Deferred
     marker: Appended | NotAppended | None = None
 
 
@@ -412,12 +712,25 @@ class SweptClose:
     log read, or None when the read showed none; ``result`` and ``marker`` are
     as an ``Outcome``'s. The fact appended is a ``LinkClosed`` of ``link``,
     the same record an operator's close writes.
+
+    ``left`` is what the closed link's conversation leaves each member that
+    nothing will hand over or answer (``facts.left_at_close``), empty for none
+    or for a close that did not land; ``unknown`` says the conversation could
+    not be read whole, so ``left`` is empty and is not a count. ``told`` is
+    what became of the ``LinkLeftUntold`` written for it, None when none was.
+    ``channel`` is the link as the close leaves it, closed at the close's
+    time, set exactly when ``left`` is or ``unknown``: what the shell hands
+    the store so its members are told in this run (``intents.LinkSwept``).
     """
 
     link: LinkKey
     created_at: float | None
-    result: Appended | NotAppended
+    result: Appended | NotAppended | Deferred
     marker: Appended | NotAppended | None = None
+    left: tuple[LeftOn, ...] = ()
+    told: Appended | NotAppended | Deferred | None = None
+    channel: Channel | None = None
+    unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,10 +758,6 @@ class Swept:
 Report = Outcome | Swept
 
 
-def _given_up(link: LinkKey, fact: Fact, reason: str) -> Outcome:
-    return Outcome(link, fact, NotAppended(reason))
-
-
 @dataclass(frozen=True, slots=True)
 class Refused:
     """An operator's act the shell did not emit, and why."""
@@ -456,19 +765,57 @@ class Refused:
     reason: str
 
 
+class _Retry:
+    """The worker's turn to try every link's held facts again."""
+
+
+_RETRY: Final = _Retry()
+
+
+def _given_up(link: LinkKey | None, item: Item | _Retry, reason: str) -> Report | None:
+    if isinstance(item, _Retry):
+        return None
+    assert link is not None
+    return Outcome(link, item, NotAppended(reason, retry=False))
+
+
+@dataclass
+class _Held:
+    """
+    The facts the writer holds for one link, oldest first, and why; and the
+    earlier links under its name whose held closes must land before any of
+    them is tried.
+    """
+
+    since: float
+    reason: str
+    facts: deque[Item] = field(default_factory=deque)
+    after: frozenset[LinkKey] = frozenset()
+
+
 class ChannelWriter:
     """
-    The one appender of link facts in a process. ``submit`` from any thread,
-    ``drain`` on the owner's schedule, ``close`` once at shutdown.
+    The one appender of link facts and conversations in a process: the one
+    window there is (``planning/2026-11-20-a-link-owns-its-conversation.md``,
+    scope). ``submit`` from any thread, ``drain`` on the owner's schedule --
+    every frame -- and ``close`` once at shutdown.
 
     **An append never runs on the thread that asked for it.** It costs a
     durable flush and a listing, and a mount that hangs would hold the frame.
 
-    **A fact that does not land stops that link's recording for the process**:
-    the writer refuses every later fact for the link, a close included, since a
-    log missing a fact from its middle restores as a different history. It
-    tries once to append a ``RecordingStopped`` saying why, which makes the log
-    stopped and the link not live at the next start.
+    **A fact that does not land is held and tried again; recording a link never
+    ends for the run.** The writer keeps it, reports it ``Deferred``, and holds
+    every later fact for the link behind it, so the log is never missing a
+    fact from its middle -- which would restore as a different history. The
+    held facts are tried again when the link's next fact is submitted, and
+    every ``RETRY_SECONDS`` while any is held, on the ``drain`` that finds the
+    time has come. ``behind`` says, from any thread, how far a link's log is
+    behind. Each fact held is reported again when it lands. One no try can
+    land (``NotAppended.retry`` false) is reported ``NotAppended`` and the
+    link's later facts go on past it: holding them behind a fact that will
+    never land would end the link's recording, and the fact is lost either
+    way. A fact still held at ``close`` is tried once more within its bound,
+    then reported not written.
 
     **A link's creation first closes every earlier link under its name that
     could ever be live again**, and then appends the creation (``_sweep``). A
@@ -491,22 +838,31 @@ class ChannelWriter:
     shape, a missing ordinal), since no read gets past it to a close appended
     behind it; one that holds a stop marker, a close of its link, a second
     creation or a fact about another link, since none of those is ever read
-    as live again; and one that holds no link. That covers a link this process
-    stopped writing whose marker landed, which reads stopped; one whose marker
-    did not land may read whole and live, and is closed. A close appended to
-    none of those adds nothing but a record, at every relink of the name.
+    as live again; and one that holds no link. A close appended to none of
+    those adds nothing but a record, at every relink of the name.
 
     A close is never unsafe ("unlink wins"): it can only take a link out of
-    view, so it is appended even to a link whose recording stopped in this
-    process, past ``refusal``, and whatever history it leaves, it never leaves
-    a link live that was not. It is stamped no earlier than its link's
-    creation. A close that does not land stops that link's recording, as any
-    fact does, and is reported; the new link is appended either way. A sweep
-    close lost without a report, to a kill, is made at the next link of the
-    name. An operator's own close lost that way is not: its link reads live at
-    the next start and is in the store, so the name is refused as live, and it
-    is the operator's close of it then that lands. A window that still shows
-    a link closed by another window's sweep keeps it for its run, and it
+    view, and whatever history it leaves, it never leaves a link live that
+    was not. It is stamped no earlier than its link's creation. A close that
+    does not land is held for its link as any fact is, and the sweep reports
+    it ``Deferred``.
+
+    **The new link's creation is held until every close its sweep held has
+    landed**, and is reported ``Deferred`` meanwhile. Appended at once, it
+    would read live at the next start beside the earlier link whose close
+    never landed, and the next start withholds every link of a name with two
+    live -- both, where holding it costs only the new one, and only until the
+    earlier log takes its close. Its own later facts wait behind it as behind
+    any held fact. When the earlier close never lands, the earlier link is
+    the one that reads live at the next start, as an operator's lost close
+    leaves it (below).
+
+    A sweep close lost without a report, to a kill, is made at the next link
+    of the name. An
+    operator's own close lost that way is not: its link reads live at the
+    next start and is in the store, so the name is refused as live, and it is
+    the operator's close of it then that lands. A window that still shows a
+    link closed by another window's sweep keeps it for its run, and it
     restores closed.
 
     **What a sweep costs**: one listing of the name's directory, and one read
@@ -523,29 +879,36 @@ class ChannelWriter:
 
     def __init__(self, log: ChannelLog) -> None:
         self.log = log
-        self._serial: SerialWorker[LinkKey, Fact, Report] = SerialWorker(
+        self._serial: SerialWorker[LinkKey | None, Item | _Retry, Report | None] = SerialWorker(
             "channels", self._settle, _given_up
         )
-        # Written by the worker alone, read by ``refusal`` from any thread, and
-        # held under ``_stopping``: the links whose recording stopped in this
-        # process, and why.
-        self._stopping = threading.Lock()
-        self._stopped: dict[LinkKey, str] = {}
+        # Everything below is held under ``_lock``. ``_held`` is written by the
+        # worker, and taken whole by ``close``; ``behind`` reads it from any
+        # thread.
+        self._lock = threading.Lock()
+        self._held: dict[LinkKey, _Held] = {}
+        # When the held facts are next tried (``time.monotonic``), whether a
+        # try is queued, whether ``close`` has taken the held facts, and the
+        # held fact whose append is running, if one is.
+        self._retry_at = 0.0
+        self._retry_queued = False
+        self._closing = False
+        self._trying: tuple[LinkKey, Item] | None = None
         # The worker's alone: earlier links no sweep will ever close.
         self._settled: set[LinkKey] = set()
 
-    def refusal(self, link: LinkKey) -> str | None:
+    def behind(self, link: LinkKey) -> Behind | None:
         """
-        Why a fact for ``link`` would be refused now, or None when it would be
-        appended. Performs no IO; callable from any thread.
+        How far ``link``'s log is behind what was submitted for it, or None
+        when nothing is held for it. Performs no IO; callable from any thread.
         """
-        with self._stopping:
-            stopped = self._stopped.get(link)
-        if stopped is not None:
-            return f"this link stopped being recorded at an earlier fact ({stopped})"
-        return None
+        with self._lock:
+            held = self._held.get(link)
+            if held is None:
+                return None
+            return Behind(len(held.facts), held.since, held.reason)
 
-    def submit(self, link: LinkKey, fact: Fact) -> None:
+    def submit(self, link: LinkKey, fact: Item) -> None:
         """
         Queue one fact and return. Performs no IO. After ``close`` the fact is
         not queued, and its outcome says so.
@@ -553,37 +916,111 @@ class ChannelWriter:
         self._serial.submit(link, fact)
 
     def drain(self) -> tuple[Report, ...]:
-        """Everything settled since the last call, oldest first. Never waits."""
-        return self._serial.drain()
+        """
+        Everything settled since the last call, oldest first. Never waits.
+        Queues a try of the held facts when one is due.
+        """
+        with self._lock:
+            due = (
+                bool(self._held)
+                and not self._retry_queued
+                and not self._closing
+                and time.monotonic() >= self._retry_at
+            )
+            if due:
+                self._retry_queued = True
+        if due:
+            self._serial.submit(None, _RETRY)
+        return tuple(r for r in self._serial.drain() if r is not None)
 
     @property
     def outstanding(self) -> int:
-        """How many submitted facts have no outcome yet."""
+        """How many submitted facts, and tries queued, have no outcome yet."""
         return self._serial.outstanding
 
     def close(self, timeout: float = serialworker.CLOSE_TIMEOUT) -> tuple[Report, ...]:
         """
-        Stop taking facts, wait at most ``timeout`` seconds for the queued ones,
-        and return everything not yet drained.
+        Stop taking facts, try the held ones once more, wait at most
+        ``timeout`` seconds for the queued ones, and return everything not yet
+        drained.
 
         A fact still queued when the wait ends is given up and reported as not
-        appended, and the worker appends nothing further for it. The one fact
-        the worker had already begun is reported the same way, and it alone may
-        still reach disk afterwards: its reason says so.
+        appended, and the worker appends nothing further for it. So is every
+        fact still held. The one fact the worker had already begun is reported
+        the same way, and it alone may still reach disk afterwards: its reason
+        says so.
         """
-        return self._serial.close(timeout)
+        # A fact still queued may yet be held, so the try goes behind whatever
+        # is queued. A fact is held only while one is queued or after, so with
+        # neither there is nothing to try and no thread is started for it.
+        with self._lock:
+            again = bool(self._held) or self._serial.outstanding > 0
+        if again:
+            self._serial.submit(None, _RETRY)
+        reports = [r for r in self._serial.close(timeout) if r is not None]
+        with self._lock:
+            self._closing = True
+            held, self._held = self._held, {}
+            trying = self._trying
+        for link, each in held.items():
+            for fact in each.facts:
+                reason = (
+                    serialworker.IN_FLIGHT
+                    if trying is not None and trying[0] == link and trying[1] is fact
+                    else "held when the writer closed, and not written; it last failed:"
+                    f" {each.reason}"
+                )
+                reports.append(Outcome(link, fact, NotAppended(reason, retry=False)))
+        return tuple(reports)
 
-    def _settle(self, link: LinkKey, fact: Fact) -> tuple[Report, ...]:
+    def _settle(self, link: LinkKey | None, item: Item | _Retry) -> tuple[Report | None, ...]:
         """
-        What became of ``fact``, after the closes a creation owes the earlier
-        links under its name.
+        What became of ``item``, after the held facts tried ahead of it and
+        the closes a creation owes the earlier links under its name.
         """
-        refused = self.refusal(link)
-        if refused is not None:
-            return (Outcome(link, fact, NotAppended(refused)),)
-        swept = self._sweep(link) if isinstance(fact, LinkCreated) else None
-        recorded = self._record(link, fact)
-        return (recorded,) if swept is None else (swept, recorded)
+        if isinstance(item, _Retry):
+            with self._lock:
+                self._retry_queued = False
+                links = list(self._held)
+            reports: list[Report | None] = []
+            for each in links:
+                reports.extend(self._flush(each))
+            return tuple(reports)
+        assert link is not None
+        flushed = self._flush(link)
+        swept = self._sweep(link) if isinstance(item, LinkCreated) else None
+        recorded = self._record(link, item, after=_held_closes(swept))
+        return (*flushed, *(() if swept is None else (swept,)), recorded)
+
+    def _flush(self, link: LinkKey) -> list[Report]:
+        """
+        Try ``link``'s held facts in order, until one fails that another try
+        may land, and say each that is settled.
+        """
+        reports: list[Report] = []
+        while True:
+            with self._lock:
+                held = self._held.get(link)
+                if held is None or self._closing:
+                    return reports
+                if any(earlier in self._held for earlier in held.after):
+                    return reports
+                held.after = frozenset()
+                fact = held.facts[0]
+                self._trying = (link, fact)
+            result = self._append(link, fact)
+            with self._lock:
+                self._trying = None
+                if self._closing:
+                    return reports
+                if isinstance(result, NotAppended) and result.retry:
+                    held.reason = result.reason
+                    self._retry_at = time.monotonic() + RETRY_SECONDS
+                    return reports
+                held.facts.popleft()
+                if not held.facts:
+                    del self._held[link]
+            reports.append(Outcome(link, fact, result))
 
     def _sweep(self, made: LinkKey) -> Swept | None:
         """
@@ -614,27 +1051,89 @@ class ChannelWriter:
             if isinstance(closing.result, Appended):
                 self._settled.add(earlier)
             made_at = None if created is None else created.created_at
-            swept.append(SweptClose(earlier, made_at, closing.result, closing.marker))
+            left: tuple[LeftOn, ...] | None = ()
+            told: Appended | NotAppended | Deferred | None = None
+            shut: Channel | None = None
+            if created is not None and not isinstance(closing.result, NotAppended):
+                left = self._left(earlier, created)
+            if created is not None and left != ():
+                untold = LinkLeftUntold(
+                    at,
+                    earlier.link_id,
+                    tuple(sorted(created.members)),
+                    swept=True,
+                    unknown=left is None,
+                )
+                told = self._record(earlier, untold).result
+                shut = dataclasses.replace(created, closed_at=at)
+            swept.append(
+                SweptClose(
+                    earlier,
+                    made_at,
+                    closing.result,
+                    left=left or (),
+                    told=told,
+                    channel=shut,
+                    unknown=left is None,
+                )
+            )
         return Swept(made, tuple(swept)) if swept else None
 
-    def _record(self, link: LinkKey, fact: Fact) -> Outcome:
-        """Append ``fact``, and stop ``link``'s recording if it does not land."""
-        result = self._append(link, fact)
-        if isinstance(result, Appended):
-            return Outcome(link, fact, result)
-        with self._stopping:
-            self._stopped[link] = result.reason
-        marker = self._append(
-            link,
-            RecordingStopped(at=time.time(), reason=result.reason[: codec.MARKER_REASON_CHARS]),
-        )
-        return Outcome(link, fact, result, marker)
+    def _left(self, link: LinkKey, channel: Channel) -> tuple[LeftOn, ...] | None:
+        """
+        What ``link``'s conversation leaves its members once the sweep closes
+        it, or None when it is not known: the conversation could not be read,
+        or its read stopped at a break, so mail past the break could not be
+        counted. A link that keeps no conversation (``Conversation.kept``
+        False: no ``messages`` directory, as a build from before conversations
+        made it) leaves nothing.
+        """
+        try:
+            read = self.log.conversation(link)
+        except Exception:  # noqa: BLE001 - ``_read``'s reason
+            return None
+        if not read.kept:
+            return ()
+        if read.broken is not None:
+            return None
+        clock = boardlog.Clock(wall=time.time(), monotonic=time.monotonic())
+        return left_at_close(channel, conversation(link, read.said, clock).messages)
 
-    def _append(self, link: LinkKey, fact: Fact) -> Appended | NotAppended:
+    def _record(
+        self, link: LinkKey, fact: Item, after: frozenset[LinkKey] = frozenset()
+    ) -> Outcome:
+        """
+        Append ``fact``, or hold it for ``link`` behind the facts already held,
+        until the held facts of the links ``after`` names have landed, or when
+        another try may land it.
+        """
+        with self._lock:
+            ahead = self._held.get(link)
+            if ahead is not None:
+                ahead.facts.append(fact)
+                return Outcome(link, fact, Deferred(_held_behind(len(ahead.facts) - 1, ahead)))
+            waiting = sorted(
+                (earlier for earlier in after if earlier in self._held),
+                key=lambda earlier: earlier.link_id,
+            )
+            if waiting:
+                reason = _held_for(waiting, self._held[waiting[0]])
+                self._held[link] = _Held(time.time(), reason, deque((fact,)), frozenset(waiting))
+                return Outcome(link, fact, Deferred(reason))
+        result = self._append(link, fact)
+        if not isinstance(result, NotAppended) or not result.retry:
+            return Outcome(link, fact, result)
+        with self._lock:
+            self._held[link] = _Held(time.time(), result.reason, deque((fact,)))
+            self._retry_at = time.monotonic() + RETRY_SECONDS
+        return Outcome(link, fact, Deferred(result.reason))
+
+    def _append(self, link: LinkKey, fact: Item) -> Appended | NotAppended:
         try:
             return self.log.append(link, fact)
-        # Whatever an append raises is this fact's outcome: the worker ending on
-        # it would drop every later fact without a word.
+        # Whatever an append raises is this fact's outcome, and another try may
+        # land it: the worker ending on it would drop every later fact without a
+        # word.
         except Exception as exc:  # noqa: BLE001
             return NotAppended(f"{type(exc).__name__}: {exc}")
 
@@ -653,3 +1152,24 @@ class ChannelWriter:
             return self.log.read(link)
         except Exception as exc:  # noqa: BLE001
             return Read(broken=f"{type(exc).__name__}: {exc}")
+
+
+def _held_closes(swept: Swept | None) -> frozenset[LinkKey]:
+    """The earlier links whose close ``swept`` holds."""
+    if swept is None or isinstance(swept.closes, Unlisted):
+        return frozenset()
+    return frozenset(c.link for c in swept.closes if isinstance(c.result, Deferred))
+
+
+def _held_for(earlier: list[LinkKey], held: _Held) -> str:
+    """Why a creation is held until the closes of ``earlier`` links land."""
+    named = ", ".join(link.link_id for link in earlier)
+    return (
+        f"held until the close of earlier link(s) {named} under #{earlier[0].name} lands,"
+        f" so the two are never live at once: {held.reason}"
+    )
+
+
+def _held_behind(earlier: int, held: _Held) -> str:
+    """Why a fact is held behind ``earlier`` facts its link holds already."""
+    return f"held behind {earlier} earlier fact(s) of its link that did not land: {held.reason}"

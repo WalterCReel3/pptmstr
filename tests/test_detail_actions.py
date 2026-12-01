@@ -42,6 +42,7 @@ from pptmstr.ui.command_view import Actions
 from pptmstr.ui.focus import FocusState
 from tests import test_command_rows as cr
 from tests import test_decision_view as dv
+from tests.conftest import draw_through
 from tests.test_inbox_rail import approval
 
 DETAIL, QUEUE = "detail", "needs you"
@@ -123,8 +124,7 @@ class Desk:
             desk.at.setdefault((desk.pane, label.split("##")[0]), centre())
             return bool(pressed)
 
-        for module in (inbox, detail, command_view, decision_view):
-            monkeypatch.setattr(module, "imgui", Recording())
+        draw_through(monkeypatch, Recording())
         monkeypatch.setattr(widgets, "small_button", small_button)
 
     def close(self) -> None:

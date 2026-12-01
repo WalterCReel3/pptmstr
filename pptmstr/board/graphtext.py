@@ -14,11 +14,23 @@ from collections.abc import Sequence
 from typing import assert_never
 
 from ..effects import between_quotes
-from ..model import ALL_WRITERS, Snapshot, TaskId, TaskState
+from ..model import (
+    ALL_WRITERS,
+    Snapshot,
+    TaskId,
+    TaskState,
+    all_writers_scope,
+    is_all_writers_word,
+)
 from ..replies import _MAX_BOARD_CHARS, _QUOTE_LEGEND, _named
 from .graph import DryRun, Edge, Hop, Ready, Root, RootKind, Verdict, WhyBlocked, is_open
-from .rows import BoardTask
-from .text import _already_behind_text, _auto_depends_text, _declare_refusal_text
+from .rows import BoardTask, writers_scope_label
+from .text import (
+    _already_behind_text,
+    _auto_depends_text,
+    _declare_refusal_text,
+    _outside_scope_text,
+)
 
 # What a cut result or list ends with, at most. Reserved out of
 # ``bus.MAX_TEXT_CHARS`` so the text and the sentence saying it was cut are
@@ -30,15 +42,16 @@ def _loop_has_a_gate(
     cycle: tuple[TaskId, ...], named: Sequence[TaskId], snap: Snapshot | None
 ) -> bool:
     """
-    Whether a task on ``cycle`` waits on every writer: the one being declared,
-    by ``named`` holding ``ALL_WRITERS``, or one already on the board.
+    Whether a task on ``cycle`` waits on writers: the one being declared, by
+    ``named`` holding ``ALL_WRITERS`` or the scoped word, or one already on the
+    board.
 
     True when ``snap`` is None, a board read the store never answered: the
     sentence it decides is a true rule about the word, and leaving it out of a
     loop that does run through a gate would hide the edge the declarer cannot
     see in any ``depends_on``.
     """
-    if ALL_WRITERS in named:
+    if any(is_all_writers_word(d) for d in named):
         return True
     if snap is None:
         return True
@@ -177,7 +190,19 @@ def _why_blocked_text(answer: WhyBlocked, snap: Snapshot) -> str:
             )
         case _:  # pragma: no cover - mypy's exhaustiveness check, not a runtime path
             assert_never(answer.verdict)
-    return "\n".join([head, *_chain_lines(answer, snap)])
+    return "\n".join([head, *_chain_lines(answer, snap), *_scope_lines(answer, snap)])
+
+
+def _scope_lines(answer: WhyBlocked, snap: Snapshot) -> list[str]:
+    """
+    For a gate declared with the scoped word, which writers it waits on, so a
+    reader is not left to guess why a writer elsewhere on the board is not in
+    its chain. Nothing for any other task, a plain gate included.
+    """
+    asked = snap.tasks.get(answer.task_id)
+    if asked is None or not asked.after_all_writers or not asked.writers_under:
+        return []
+    return [f"It waits on {writers_scope_label(asked.writers_under)}, declared before or after it."]
 
 
 def _ready_text(ready: Sequence[Ready], rows: Sequence[BoardTask]) -> str:
@@ -235,10 +260,11 @@ def _dry_run_text(
     about those edges and no others, since narrowing cannot remove an edge the
     declarer wrote -- then whether it could be claimed at once, and its chain.
 
-    ``named`` is the declaration's ``depends_on``, the word ``ALL_WRITERS``
-    included when it was given.
+    ``named`` is the declaration's ``depends_on``, the word ``ALL_WRITERS`` or
+    its scoped form included when it was given, read as the arm reads it
+    (``model.all_writers_scope``).
     """
-    gate = ALL_WRITERS in named
+    gate, _ = all_writers_scope(named)
     opening = "DRY RUN: nothing was declared, and the board is unchanged."
     if dry.refusal is not None:
         why = _declare_refusal_text(
@@ -261,11 +287,22 @@ def _dry_run_text(
     if gate:
         now = ", ".join(_named(w) for w in dry.writers[:_MAX_ROOTS_LISTED]) or "none unfinished"
         more = len(dry.writers) - _MAX_ROOTS_LISTED
+        # The prefixes as the arm landed them, rebased onto the launch directory,
+        # and not as written: an absolute one the arm could not place is a plain gate.
+        which = (
+            f"every unfinished writer on this board ({ALL_WRITERS!r})"
+            if not dry.under
+            else f"every unfinished writer on this board under {' or '.join(dry.under)}"
+        )
         lines.append(
-            f"It would also wait on every unfinished writer on this board ({ALL_WRITERS!r}), "
+            f"It would also wait on {which}, "
             f"declared before or after it (now: {now}"
             f"{f', and {more} more' if more > 0 else ''})."
         )
+        outside = [t for t in (snap.tasks.get(w) for w in dry.outside) if t is not None]
+        said = _outside_scope_text(dry.under, outside)
+        if said:
+            lines.append(f"The real reply would say: {said}")
     if dry.added:
         lines.append(f"The real reply would say: {_auto_depends_text(dry.added)}")
     if dry.already_behind:

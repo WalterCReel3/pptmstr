@@ -28,7 +28,15 @@ compared after the identity.
 **No case scans the board for an intent that arrives at a high rate.** The cases
 that return nothing look at nothing. A claim that names no task, an inbox read and
 a resolved approval each look across the tasks or the concerns once, as the
-reducer arm they follow does.
+reducer arm they follow does; an approve that carries ``seen_at`` also looks
+across the parked calls once, for the one it resolved.
+
+**A seen record is the operator's approve and nothing else's**
+(``boardlog.Seen``): only an ``ApprovalResolved`` from the operator, approved,
+carrying ``seen_at`` -- which ``ui.review.resolve`` sets on a call's own row
+with its body whole on screen and on no other path -- for a call the store held
+parked under a connector tool (``gate.tools.connector``). Of the call's
+arguments only their digest is in it.
 
 **A fact goes to one session's log**, and ``Fact`` says which: a task's is its
 declarer's, the session whose board shows it (``Task.belongs_to``), and a
@@ -36,6 +44,12 @@ concern's is its sender's (``board.rows.board_concerns``), and a decision's is i
 asker's (``Decision.session_id``), whichever agent of the session asked and
 whoever ended it. A task with no declarer is on no board and has no log to go
 to, so nothing is derived for it.
+
+**A peer message is in no board log.** Its conversation belongs to its link
+(planning/2026-11-20-a-link-owns-its-conversation.md, D1) and is written there
+(``channels.facts.outcomes``); a board log holds team mail only, so nothing
+here is derived for a concern with a channel -- its posting, edit, delivery or
+withdrawal.
 
 **Times are the store's.** A record built here carries the monotonic stamp the
 reducer used, so that it can be compared with the snapshot it came from.
@@ -45,14 +59,18 @@ reducer used, so that it can be compared with the snapshot it came from.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypeVar, assert_never
+from typing import Any, TypeVar, assert_never
 
 from . import boardlog
 from .addresses import address_in_session
 from .boardlog import Clock, Record
+from .gate.tools import connector
 from .intents import (
+    AbandonedCallAcknowledged,
     AgentFinished,
     AgentRemoved,
     AgentResumed,
@@ -66,8 +84,10 @@ from .intents import (
     ChannelsRestored,
     CommandApproved,
     CommandEnded,
+    CommandGrantedRun,
     CommandRefused,
     CommandRequested,
+    CommandReviewed,
     CommandsRead,
     CommandsRestored,
     CommandStopAsked,
@@ -76,7 +96,10 @@ from .intents import (
     ConcernEdited,
     ConcernPosted,
     ConcernWithdrawn,
+    ConnectorCallEnded,
+    ConnectorsPolled,
     ContextPolled,
+    ContractsRead,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -84,11 +107,20 @@ from .intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     DigestRead,
+    EffortApplied,
     FailedSessionClosed,
     FailureAcknowledged,
+    GrantsArmed,
     HeldMailDismissed,
     InboxRead,
     Intent,
+    LinkCharterEdited,
+    LinkCheckInDue,
+    LinkPaused,
+    LinkPauseLifted,
+    LinkSwept,
+    ModelReported,
+    ParkAbandoned,
     PeerInboxRead,
     PeerQuestionAged,
     PeerQuestionDismissed,
@@ -170,6 +202,10 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             | TopicChanged()
             | UsageAccrued()
             | ContextPolled()
+            | ConnectorsPolled()
+            | ConnectorCallEnded()
+            | EffortApplied()
+            | ModelReported()
             | CompactionObserved()
             | ApprovalRequested()
             | AgentFinished()
@@ -203,6 +239,12 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                         asker_id=_node(raised.asker),
                         channel=raised.channel,
                         link=raised.link,
+                        undo=raised.undo,
+                        situation=raised.situation,
+                        choices=tuple(o.choice for o in raised.options),
+                        consequences=tuple(o.consequence for o in raised.options),
+                        sources=raised.sources or (),
+                        sources_stated=raised.sources is not None,
                     ),
                 ),
             )
@@ -244,6 +286,9 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             | CommandApproved()
             | CommandRefused()
             | CommandWithdrawn()
+            | GrantsArmed()
+            | CommandGrantedRun()
+            | CommandReviewed()
             | CommandStopAsked()
             | CommandEnded()
             | CommandsRead()
@@ -259,9 +304,19 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             # after it failed, keeps its board as it stands.
             return ()
 
-        case ChannelLinked() | ChannelClosed() | ChannelsRestored():
+        case (
+            ChannelLinked()
+            | ChannelClosed()
+            | LinkCharterEdited()
+            | LinkPaused()
+            | LinkPauseLifted()
+            | LinkCheckInDue()
+            | ChannelsRestored()
+            | LinkSwept()
+        ):
             # A link is not a board fact. Its record is the channel's own log
-            # (``channels.facts.outcomes``), never a member's board.
+            # (``channels.facts.outcomes``, ``channels.facts.paused_facts``),
+            # never a member's board.
             return ()
 
         case SessionSettled() | WakeChainReleased() | PeerWakeSent() | DecisionWakeSent():
@@ -269,10 +324,18 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             # holds it.
             return ()
 
-        case PeerQuestionAged() | HeldMailDismissed() | PeerQuestionDismissed():
-            # This run's alone as well: the shell measures a question's age
-            # again from its logged delivery after a restart, and a dismissed
-            # row of held mail or of a question is raised again then.
+        case (
+            PeerQuestionAged()
+            | HeldMailDismissed()
+            | PeerQuestionDismissed()
+            | ParkAbandoned()
+            | AbandonedCallAcknowledged()
+        ):
+            # None is a board fact. The first three are this run's alone: the
+            # shell measures a question's age again from its logged delivery
+            # after a restart, and a dismissed row of held mail or of a
+            # question is raised again then. An abandoned call is kept in its
+            # session's file and no board log (``fleetsync.changes``).
             return ()
 
         case BoardRestored():
@@ -302,6 +365,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                     re=None if provenance is None else provenance.re,
                     inside_charter=None if provenance is None else provenance.inside_charter.value,
                     after_all_writers=landed.after_all_writers,
+                    writers_under=landed.writers_under,
                 ),
             )
 
@@ -463,29 +527,9 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             )
 
         case ApprovalResolved():
-            # The arm measures the write against the one task the caller holds
-            # open, and replaces that task whether or not there was anything to
-            # add. Which task it was is found the way the arm found it.
             if not intent.approved:
                 return ()
-            for held in after.tasks.values():
-                if held.state is not TaskState.CLAIMED or held.claimed_by != intent.node_id:
-                    continue
-                prior = before.tasks.get(held.id)
-                if prior is None or held is prior or held.writes == prior.writes:
-                    continue
-                return _about(
-                    held,
-                    boardlog.WritesAccrued(
-                        at=now,
-                        task_id=held.id,
-                        paths=_added(prior.writes.paths, held.writes.paths),
-                        unplaced=_added(prior.writes.unplaced, held.writes.unplaced),
-                        lines_added=held.writes.lines_added - prior.writes.lines_added,
-                        lines_removed=held.writes.lines_removed - prior.writes.lines_removed,
-                    ),
-                )
-            return ()
+            return (*_seen(before, intent, now), *_writes_accrued(before, intent, after, now))
 
         case ConcernPosted():
             filed = after.concerns.get(intent.concern.id)
@@ -495,37 +539,24 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
 
         case ConcernEdited():
             edited = _changed(before.concerns, after.concerns, intent.concern_id)
-            if edited is None:
+            if edited is None or edited.is_peer:
                 return ()
             return (Fact(edited.sender[0], boardlog.Edited(now, edited.id, edited.body)),)
 
         case ConcernWithdrawn():
             stopped = _changed(before.concerns, after.concerns, intent.concern_id)
-            if stopped is None:
+            if stopped is None or stopped.is_peer:
                 return ()
-            # Withdrawn after its lead was handed it, which only a peer message
-            # is: a kind of its own, since a ``concern-withdrawn`` after a
-            # delivery restores as contested (``boardlog.PeerRetracted``).
-            if stopped.delivered_at is not None:
-                return (Fact(stopped.sender[0], boardlog.PeerRetracted(now, stopped.id)),)
             return (Fact(stopped.sender[0], boardlog.Withdrawn(now, stopped.id)),)
 
         case InboxRead():
             return _delivered(before.inbox_of(intent.node_id), after, intent.at)
 
-        case PeerSent():
-            # Filed by the same rule as a concern: a message with a channel is
-            # ``peer-posted``, in its sender's log if that session was recording
-            # its board when it was sent.
-            sent = after.concerns.get(intent.concern_id)
-            if sent is None or intent.concern_id in before.concerns:
-                return ()
-            return _filed(after, sent)
-
-        case PeerInboxRead():
-            return _delivered(
-                before.peer_inbox_named(intent.node_id, intent.channel), after, intent.at
-            )
+        case PeerSent() | PeerInboxRead() | ContractsRead():
+            # A peer message and its delivery are its link's
+            # (``channels.facts.outcomes``), and a contract its own journal's,
+            # never a board's.
+            return ()
 
         case _:
             assert_never(intent)
@@ -536,12 +567,12 @@ def _delivered(waiting: Sequence[Concern], after: Snapshot, at: float) -> tuple[
     The deliveries a read made of ``waiting``, the concerns it could hand over:
     those the step changed. One read can hand over concerns from more than one
     sender's session, and each session's log is told about its own. A peer
-    message a closed link held back is unchanged, so no delivery is filed for it.
+    message is its link's, and no delivery of one is filed here.
     """
     handed: dict[str, list[str]] = {}
     for posted in waiting:
         delivered = after.concerns.get(posted.id)
-        if delivered is not None and delivered is not posted:
+        if delivered is not None and delivered is not posted and not delivered.is_peer:
             handed.setdefault(delivered.sender[0], []).append(delivered.id)
     return tuple(
         Fact(session_id, boardlog.Delivered(at, tuple(ids))) for session_id, ids in handed.items()
@@ -559,6 +590,81 @@ def _changed(before: Mapping[str, _T], after: Mapping[str, _T], key: str) -> _T 
     if now is None or now is was or now == was:
         return None
     return now
+
+
+def args_digest(args: Mapping[str, Any]) -> str:
+    """
+    The SHA-256, as hex, of a call's arguments as one canonical JSON text: keys
+    sorted, no spaces, every character as itself. A lone surrogate is a ``str``
+    the arguments can hold and UTF-8 cannot encode, so it is encoded as the
+    surrogate's own code unit (``surrogatepass``) and two different arguments
+    never digest alike for holding one.
+    """
+    text = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _seen(before: Snapshot, intent: ApprovalResolved, now: float) -> tuple[Fact, ...]:
+    """
+    The seen record for a connector call the operator approved on its own row
+    with its body whole on screen (``ApprovalResolved.seen_at``), or nothing.
+
+    Every field but the digest comes from the store and the intent: the parked
+    call in ``before`` gives the tool and the arguments it was parked with, and
+    the operator's edit, where there was one, is what ran instead. A call the
+    store does not hold parked is not recorded: nothing would say what was seen.
+    """
+    if intent.seen_at is None or not intent.from_operator:
+        return ()
+    parked = next(
+        (p for p in before.approvals if p.id == intent.pending_id and p.node == intent.node_id),
+        None,
+    )
+    if parked is None or not connector(parked.tool_name):
+        return ()
+    ran = parked.raw_args if intent.edited_args is None else intent.edited_args
+    return (
+        Fact(
+            intent.node_id[0],
+            boardlog.Seen(
+                at=now,
+                pending_id=parked.id,
+                tool=parked.tool_name,
+                digest=args_digest(ran),
+                edited=intent.edited_args is not None,
+                seen_at=intent.seen_at,
+                caller_id=_node(intent.node_id),
+            ),
+        ),
+    )
+
+
+def _writes_accrued(
+    before: Snapshot, intent: ApprovalResolved, after: Snapshot, now: float
+) -> tuple[Fact, ...]:
+    """
+    The arm measures the write against the one task the caller holds open, and
+    replaces that task whether or not there was anything to add. Which task it
+    was is found the way the arm found it.
+    """
+    for held in after.tasks.values():
+        if held.state is not TaskState.CLAIMED or held.claimed_by != intent.node_id:
+            continue
+        prior = before.tasks.get(held.id)
+        if prior is None or held is prior or held.writes == prior.writes:
+            continue
+        return _about(
+            held,
+            boardlog.WritesAccrued(
+                at=now,
+                task_id=held.id,
+                paths=_added(prior.writes.paths, held.writes.paths),
+                unplaced=_added(prior.writes.unplaced, held.writes.unplaced),
+                lines_added=held.writes.lines_added - prior.writes.lines_added,
+                lines_removed=held.writes.lines_removed - prior.writes.lines_removed,
+            ),
+        )
+    return ()
 
 
 def _about(task: Task, record: Record) -> tuple[Fact, ...]:
@@ -590,21 +696,18 @@ def _reason(result: str, label: str) -> str:
 
 def _filed(snap: Snapshot, concern: Concern) -> tuple[Fact, ...]:
     """
-    A concern as the store filed it.
+    A concern as the store filed it, or nothing for a peer message, which is
+    its link's.
 
     The store files the record it is handed, and the bus hands it one that is
     waiting and untouched. A caller that hands over one already rewritten, handed
     on or stopped has that filed too, so what became of it is derived with it and
     a restore reads the concern the store holds.
-
-    A concern with a channel is filed as ``boardlog.PeerPosted``, which a build
-    that predates peer messages cannot read as team mail; one without is a
-    ``boardlog.Posted``.
     """
-    session_id = concern.sender[0]
-    posted: Record
-    if concern.channel is None:
-        posted = boardlog.Posted(
+    if concern.is_peer:
+        return ()
+    records: list[Record] = [
+        boardlog.Posted(
             at=concern.posted_at,
             concern_id=concern.id,
             sender=_address(snap, concern.sender),
@@ -617,39 +720,14 @@ def _filed(snap: Snapshot, concern: Concern) -> tuple[Fact, ...]:
             sender_id=_node(concern.sender),
             recipient_id=_node(concern.recipient),
         )
-    else:
-        posted = boardlog.PeerPosted(
-            at=concern.posted_at,
-            concern_id=concern.id,
-            sender=_address(snap, concern.sender),
-            recipient=_address(snap, concern.recipient),
-            subject=concern.subject,
-            body=concern.body,
-            channel=concern.channel,
-            # Set wherever a channel is (``model.Concern``); "" only for a
-            # concern no store step builds, which a restore refuses.
-            link=concern.link or "",
-            task_id=concern.task_id,
-            basis=_stated(concern.basis),
-            incident=concern.incident,
-            sender_id=_node(concern.sender),
-            recipient_id=_node(concern.recipient),
-            needs_answer=concern.needs_answer,
-            re=concern.re,
-            quiet=concern.quiet,
-        )
-    records: list[Record] = [posted]
+    ]
     if concern.edited:
         records.append(boardlog.Edited(concern.posted_at, concern.id, concern.body))
     if concern.delivered_at is not None and concern.state is not ConcernState.POSTED:
         records.append(boardlog.Delivered(concern.delivered_at, (concern.id,)))
     if concern.state is ConcernState.WITHDRAWN:
-        records.append(
-            boardlog.Withdrawn(concern.posted_at, concern.id)
-            if concern.delivered_at is None
-            else boardlog.PeerRetracted(concern.delivered_at, concern.id)
-        )
-    return tuple(Fact(session_id, record) for record in records)
+        records.append(boardlog.Withdrawn(concern.posted_at, concern.id))
+    return tuple(Fact(concern.sender[0], record) for record in records)
 
 
 def _node(node: NodeId | None) -> tuple[str, ...]:

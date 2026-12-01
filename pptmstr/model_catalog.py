@@ -66,7 +66,17 @@ __all__ = [
 # What the launcher offers before the probe answers, and after it fails. Ordered
 # newest-first to match what a successful probe returns, so the list does not visibly
 # reshuffle when one arrives.
+#
+# Checked 2026-11-20 against platform.claude.com/docs/en/about-claude/models/overview
+# ("Latest models": claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5,
+# claude-haiku-5-5) and .../about-claude/model-deprecations, where every id below is
+# "Active". The older ids are kept because none is deprecated or retired. Neither
+# page gives release dates, so the order is inferred from each model's earliest
+# retirement date, newest first. A probe has not confirmed it.
 FALLBACK_MODELS: tuple[str, ...] = (
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
     "claude-opus-5-5",
     "claude-opus-5",
     "claude-sonnet-5",
@@ -78,7 +88,7 @@ FALLBACK_MODELS: tuple[str, ...] = (
 # or ``models[0]``: the probed order is the API's, so a position would hand the choice of
 # default -- and its price -- to whichever model shipped most recently. Same reasoning as
 # ``launcher.LauncherState.policy`` holding a ``Policy`` rather than an index.
-DEFAULT_MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "claude-sonnet-5-5"
 
 # Left unexpanded for the same reason ``gate.sandbox.DENIED_CREDENTIAL_FILES`` leaves it so:
 # expanding it here would put an environment read inside a module-level constant.
