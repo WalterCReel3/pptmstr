@@ -145,8 +145,26 @@ def unarranged(source: str) -> list[int]:
     )
 
 
-def _scripts() -> list[Path]:
-    return sorted(SCRIPTS.glob("*.py"))
+def _scripts(root: Path = SCRIPTS) -> list[Path]:
+    """
+    Every script under ``root``, in subdirectories too: an archived script is
+    still one a person can run on their own configuration.
+    """
+    return sorted(root.rglob("*.py"))
+
+
+def _name(script: Path) -> str:
+    return script.relative_to(SCRIPTS).as_posix()
+
+
+def test_the_walk_descends_into_subdirectories(tmp_path: Path) -> None:
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "top.py").write_text("")
+    (tmp_path / "archive" / "old.py").write_text("")
+    assert [p.relative_to(tmp_path).as_posix() for p in _scripts(tmp_path)] == [
+        "archive/old.py",
+        "top.py",
+    ]
 
 
 def test_the_walk_finds_the_scripts_known_to_start_the_application() -> None:
@@ -154,7 +172,7 @@ def test_the_walk_finds_the_scripts_known_to_start_the_application() -> None:
     assert starting >= set(STARTS_THE_APP)
 
 
-@pytest.mark.parametrize("script", _scripts(), ids=lambda p: p.name)
+@pytest.mark.parametrize("script", _scripts(), ids=_name)
 def test_no_script_starts_the_application_before_moving_its_configuration(script: Path) -> None:
     assert unarranged(script.read_text()) == []
 
