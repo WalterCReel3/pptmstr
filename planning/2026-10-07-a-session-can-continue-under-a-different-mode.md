@@ -399,13 +399,16 @@ after the opening can be queued beside an operator prompt and merged the same wa
 *2026-11-22, sb-5/sb-6: the probe again, on the outbox build.* sb-5 moved the hold above into one
 place, `driver.Outbox`, which every prompt into a session goes through: a prompt of one author is
 not handed over while one of the other's may still be waiting in the CLI's queue. sb-3's probe
-(`scripts/verify_notice_then_opening.py`) ran against that build as operator command
+(`scripts/verify_notice_then_opening.py`, removed; in git history at `3e8ea21`; it ran two
+`AgentSession` launches, a seed and a resume that sent the notice and the opening back to back, and
+read the verdict from the resume leg's raw messages) ran against that build as operator command
 cmd-20261122T161825Z-596e926ff383. As lead read its output (relayed, not re-read here), it exited 0
 with the verdict **TWO-TURNS-IN-ORDER**: notice
 answered first, opening second, both clean. The log shows "operator prompt held until the CLI's
 queue is clear", turn 1 answering the notice, and turn 2 answering only the opening's canary. The
 run before sb-4 had printed MERGED. This covers the resume-notice path at connect only. The
-mid-run notice (`_tell_policy`, the scenario sb-5 fixed) has had no real-CLI probe; only the fake
+mid-run notice (`_tell_policy`, the scenario sb-5 fixed) has had no real-CLI probe, and the CLI
+version of this second run is not recorded; only the fake
 client in `tests/test_driver.py` covers it.
 - The probe's turn summary prints turn 2's text as "BANANA BANANA" while the stream shows one
   BANANA. That is the probe's own join, not the CLI's: `Turn.text()` joins the assistant text
@@ -596,7 +599,7 @@ None is edited by this record.
 - [`2026-08-22-session-controls-and-the-mode-dial.md`](2026-08-22-session-controls-and-the-mode-dial.md)
   — D1 (the dial is over gate policy) is the reason the seam is a relaunch; D2 and D3 are engaged
   above; D5's surfaces are found unbuilt; D8's vocabulary collisions are extended in O8.
-- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
+- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
   — D2/D3 are why the session id is not an open question here; D6 is why an authored first
   message can land in the brief. Its two unresolved picker items (the `"."` default and the
   stale-directory scan) are neighbours of O1 and are not the same defect: those are about which

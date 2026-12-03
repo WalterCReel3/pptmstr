@@ -38,7 +38,7 @@ second, once; ``typeset``'s docstring has the measurement), and the line beside 
 says so.
 
 What is deliberately not here is in
-``planning/2026-10-08-settings-have-one-place.md``: line spacing, the metrics path,
+``planning/archive/2026-10-08-settings-have-one-place.md``: line spacing, the metrics path,
 caps and wrap modes are constants in code.
 """
 

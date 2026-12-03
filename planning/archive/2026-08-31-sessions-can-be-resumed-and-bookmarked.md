@@ -3,7 +3,7 @@
 **Dated:** 2026-08-31 · **Status:** built and green — `pptmstr/sessions.py`,
 `pptmstr/driver.py`, `pptmstr/ui/launcher.py`, `pptmstr/app.py` and their tests ·
 **Supersedes in part:**
-[`2026-08-22-session-controls-and-the-mode-dial.md`](2026-08-22-session-controls-and-the-mode-dial.md)
+[`2026-08-22-session-controls-and-the-mode-dial.md`](../2026-08-22-session-controls-and-the-mode-dial.md)
 D8 — its attribution finding is reversed, its blocking unknown is routed around ·
 **Found by:** operator request — "find and resume sessions from yesterday"
 
@@ -322,14 +322,14 @@ bug. It is documented on the dataclass and nothing enforces it at the boundary.
 
 ## Records this one corrects
 
-- [`2026-08-22-session-controls-and-the-mode-dial.md`](2026-08-22-session-controls-and-the-mode-dial.md)
+- [`2026-08-22-session-controls-and-the-mode-dial.md`](../2026-08-22-session-controls-and-the-mode-dial.md)
   **D8** — its attribution constraint is reversed (D1 above), its blocking unknown is
   routed around rather than answered (D3), and its `tag_session` trigger is stated for
   the wrong reason (D4). Its other four constraints stand. Its sequencing — "Probe 2,
   then resume" — was not followed, and D3 is the argument for why the probe stopped being
   on the critical path.
-- [`2026-08-22-four-items-buy-back-session-time.md`](2026-08-22-four-items-buy-back-session-time.md)
+- [`2026-08-22-four-items-buy-back-session-time.md`](../2026-08-22-four-items-buy-back-session-time.md)
   and
-  [`2026-08-21-a-lead-is-already-free-while-its-workers-run.md`](2026-08-21-a-lead-is-already-free-while-its-workers-run.md)
+  [`2026-08-21-a-lead-is-already-free-while-its-workers-run.md`](../2026-08-21-a-lead-is-already-free-while-its-workers-run.md)
   both cite a splash test that no longer exists. Corrected in place; the finding is
   `builder-7`'s, made while trying to confirm a failure it had been told to expect.

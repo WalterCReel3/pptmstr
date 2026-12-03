@@ -72,7 +72,7 @@ connector's call is gated at every policy and no rung auto-approves it, but unde
 (`gate/classify.py`, the final fallthrough), and `AgentSession`'s gate then denies it through
 `_no_reviewer_reason` (`driver.py`) with "needs approval and this session is running
 unattended by choice" before `_park` is reached, per
-[2026-09-03-a-dangerously-autonomous-mode.md](2026-09-03-a-dangerously-autonomous-mode.md) §12
+[2026-09-03-a-dangerously-autonomous-mode.md](../2026-09-03-a-dangerously-autonomous-mode.md) §12
 ("a call that still needs approval is denied with a reason rather than parked at a human who
 is not there"). The same function also refuses it in a headless session with no operator
 attached. It parks only where an operator is attached and the policy is not `AUTONOMOUS`.

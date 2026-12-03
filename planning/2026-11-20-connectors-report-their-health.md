@@ -5,7 +5,7 @@ builder's and not agreed until the operator reads them. · **Found by:** invento
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md),
 from the retrospective's §7 item 11 (`~/Documents/pptmstr-coordinator-retrospective-2026-11.md`),
 and the Outstanding list of
-[`2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`](2026-09-27-containment-took-the-operators-mcp-tools-with-it.md).
+[`2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`](archive/2026-09-27-containment-took-the-operators-mcp-tools-with-it.md).
 · **Evidence:** HEAD `a28f951` plus the working tree of this round. The SDK facts are **read**
 from the installed `claude_agent_sdk` 0.2.167 (bundled CLI 2.1.300, `_cli_version.py`), resolved
 through this worktree's composite `.venv` to `~/Source/pptmstr/.venv`. pptmstr facts are **read**

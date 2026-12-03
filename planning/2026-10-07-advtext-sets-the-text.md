@@ -10,7 +10,7 @@ and one policy in `pyproject.toml` (§4) ·
 **Takes up:** [`2026-09-08-the-toolkit-was-never-the-constraint.md`](archive/2026-09-08-the-toolkit-was-never-the-constraint.md)
 §6, by adoption (§5) ·
 **Read with:** [`2026-10-07-font-survey.md`](2026-10-07-font-survey.md) and
-[`2026-10-07-which-fonts-ship.md`](2026-10-07-which-fonts-ship.md), which hold the font
+[`2026-10-07-which-fonts-ship.md`](archive/2026-10-07-which-fonts-ship.md), which hold the font
 decisions and are not repeated here ·
 **Authoritative for the surface and its costs:** the module docstring of
 `pptmstr/ui/typeset.py`. Where this record and that docstring disagree, the docstring
@@ -570,7 +570,7 @@ yet, which is one frame.
 - **`README.md` had no section naming a renderer.** One was added, with the
   `ADVTEXT_SRC` requirement that `bootstrap.sh` now enforces.
 - The `fonts` task's write list names `scripts/font_survey.py`. The script is
-  `scripts/survey_fonts.py`.
+  `scripts/survey_fonts.py` (since removed; see `2026-10-07-font-survey.md`).
 - `fix-transcript`'s specification speaks of `_TYPESET_WINDOW = 200`. The tree has 400,
   with the measurement that chose it on the constant.
 - The module docstring gives the width-change worst frames as 52 / 53 / 74 ms; the

@@ -1,7 +1,7 @@
 # Two journals share one serial worker
 
 **Dated:** 2026-11-07 · **Status:** built: `serialworker.py` is held by both `BoardWriter` and `ChannelWriter`. This is B3 of
-[the refactor plan](2026-11-06-modules-are-named-for-what-they-require.md), round 3 (board task
+[the refactor plan](../2026-11-06-modules-are-named-for-what-they-require.md), round 3 (board task
 `r3-b3`). · **Asked by:** the operator, through the round-3 build rounds
 (premises `001-build-rounds.md`). · **Evidence:** difflib over both classes at **66af79e**, run
 2026-11-07 with `.venv/bin/python -I` (the scripts were in `$TMPDIR` and are not kept; the method
@@ -308,10 +308,12 @@ mutation-checked against the **current** line (STYLE §2).
 5. Docstrings and plans:
    - `app.py:5216` and `:5230` cite `serialworker.CLOSE_TIMEOUT`.
    - `store.py:3418` cites `ChannelWriter._sweep`, which stays where it is: no change.
-   - Under D-b, append a rename table to `planning/2026-10-17-sqlite-inspection/q1-fit.md` (P13
-     cites `BoardWriter.submit`/`_run` at boardsync.py:557-573, 650-669) and to `q4-comparison.md`
-     (`BoardWriter.close` waits `CLOSE_TIMEOUT`). `channel-topology/r1-code-cost.md` cites only
-     `BoardWriter.submit`, which stays.
+   - Under D-b, append a rename table to the sqlite-inspection evidence in
+     `planning/2026-10-17-two-leads-in-one-window-share-a-channel.md` (its Q1 axiom P13 cites
+     `BoardWriter.submit`/`_run` at boardsync.py:557-573, 650-669, and its Q4 notes that
+     `BoardWriter.close` waits `CLOSE_TIMEOUT`). The channel-topology evidence (R1) cites only
+     `BoardWriter.submit`, which stays. The bundles those citations came from were removed from
+     the tree and are in git history at `1513a23`.
 6. `make check` against the round's baseline.
 
 **`tests/conftest.py` does not move.** Its writer-related patches (`conftest.py:605-607`:
