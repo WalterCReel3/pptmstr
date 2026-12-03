@@ -152,7 +152,7 @@ from .waketext import PPTMSTR_SAYS
 # (planning/2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md, decision
 # 1). HookMatcher.timeout defaults to 60s and the CLI enforces it with a per-hook
 # abort (design §5.2.1; on CLI 2.1.300 the cancel arrives exactly at the timeout,
-# scripts/verify_hook_timeout.last.txt).
+# scripts/verify_hook_timeout.py measures it).
 #
 # It is not what detects a dead host. Host death ends the CLI with it (P2, recorded
 # in planning/2026-08-22-four-items-buy-back-session-time.md), and the drain watchdog
@@ -1677,8 +1677,8 @@ class Outbox:
 
     **Rule D: where a mid-turn prompt lands is settled by what follows it**
     (measured on CLI 2.1.300, 2026-11-30, ``scripts/verify_mid_turn_query.py
-    --mode order`` and ``--mode last-reply``, logs in
-    ``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``). Handed
+    --mode order`` and ``--mode last-reply``, quoted in
+    ``planning/2026-11-29-a-session-never-fails-silently.md``, A4). Handed
     during a tool call, the CLI puts it beside that call's result, and the
     turn's one result covers it: a root tool result read after the hand-over
     moves it into the turn. Handed during the turn's last reply, with no tool
@@ -1690,8 +1690,8 @@ class Outbox:
     during a turn the CLI injected by itself (a task-notification) is settled
     by rule D like any other: it joined that turn, or it runs next. Measured on
     CLI 2.1.300 (2026-11-30, ``scripts/verify_mid_turn_query.py --mode
-    injected``, cmd-20261130T195428Z-fe2a4b99b24a, log in
-    ``scripts/verify_mid_turn_query.injected.last.txt``): a prompt handed after
+    injected``, cmd-20261130T195428Z-fe2a4b99b24a, quoted in
+    ``planning/2026-11-29-a-session-never-fails-silently.md``, A4): a prompt handed after
     a task-notification turn's ``init`` and before its tool call joined that
     turn, and the one result that came back carried the injected ``origin``.
     Kept by origin, that prompt would be owed a result forever. Not measured: a
