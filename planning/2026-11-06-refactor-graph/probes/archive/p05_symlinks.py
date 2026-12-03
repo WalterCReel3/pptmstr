@@ -1,4 +1,8 @@
 """
+Archived: this does not run. It imports ``pptmstr.requests``, which was cut (git
+history holds it), and ``_common``, which sits one directory up. Its output is in
+``../results.txt``.
+
 Claim 5: boardlog._file_bytes and channels._cannot_be_read follow a symlink placed
 under a record name; commandfile._file_bytes, sessionfile._file_bytes and
 requests._contents refuse one.

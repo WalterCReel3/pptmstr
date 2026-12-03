@@ -528,7 +528,9 @@ These are not refactor scope. Round 1 takes the first four.
     was found by reading, not reproduced. No single-instance lock exists: `sessionfile.py:47` says
     "Nothing locks". The cross-window lock is still owed by
     `2026-10-13-a-fleet-that-survives-the-window.md`.
-- **Symlinks are followed on record reads** (run, p05).
+- **Symlinks are followed on record reads** (run, p05, archived at
+  `planning/2026-11-06-refactor-graph/probes/archive/p05_symlinks.py` because it imports the
+  since-cut `requests`).
   - `boardlog.read` returns a record planted through a symlink as entry 0. commandfile,
     sessionfile and requests refuse the same setup.
   - Channel reads go through `boardlog.read`, so they are affected too.

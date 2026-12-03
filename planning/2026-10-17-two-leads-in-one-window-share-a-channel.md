@@ -129,6 +129,8 @@ with or without the channel.
   unversioned record digest, and the Q3 address scheme. If it is built later, channel names
   (operator-given) should be the addresses, not session ids, so a resumed session keeps its
   channel.
+  **2026-12-02:** `pptmstr/requests.py` and its test were deleted as unwired code. Git history
+  keeps them. The item stays deferred and its blockers stand.
 - **A general `watch(source, filter)` on the bus:** the only case that mattered today, a peer
   message, is covered by the wake on delivery.
 

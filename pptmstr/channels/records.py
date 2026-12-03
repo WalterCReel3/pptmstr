@@ -113,9 +113,9 @@ def _channel_refusal(name: str) -> str | None:
     ``Brand`` and ``brand`` are not two channels on a filesystem that folds
     case and one on another.
 
-    A name that passes is also one ``requests.address_refusal`` takes -- no
-    separator, no NUL, no leading dot, encodable, short of an entry's length --
-    and is its own drawable form (``drawable.text``), so the name checked is
+    A name that passes is also usable as one directory name -- no separator, no
+    NUL, no leading dot, encodable, short of an entry's length -- and is its own
+    drawable form (``drawable.text``), so the name checked is
     the name the store keeps and the log writes. Both follow from the pattern
     and are not checked again here (this module imports nothing from pptmstr); a test
     keeps the two rules in step.
