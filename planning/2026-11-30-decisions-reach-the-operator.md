@@ -230,7 +230,7 @@ That is layer 1's to brief ("never a bare label: say the record and what it is")
 count (M14's reading table).
 
 **Planning-record names** are not glossed in the first build. In this tree a record's file name is
-already a sentence (`2026-11-30-where-the-silent-failures-came-from.md`), and a title read from disk
+already a sentence (`2026-11-29-a-session-never-fails-silently.md`), and a title read from disk
 on the frame path is the kind of IO `2026-11-09-ui-saves-leave-the-frame.md` moved off it. A record
 name in prose becomes openable (it opens the file), which is the half of the ask that needs no read.
 

@@ -1,11 +1,14 @@
 # A session never fails silently
 
-**Dated:** 2026-11-29 (written 2026-11-30) · **Status:** built in `e9502f8` ·
+**Dated:** 2026-11-29 (written 2026-11-30) · **Status:** built in `e9502f8`; the git
+findings of 2026-11-30 (board task sf-regress), once a record of their own, are folded
+in at the end ("Where each item came from") ·
 **Board task:** fb-a-design2 ·
 **Sources (relayed):** the brief's group A,
 `/home/wreel/Source/coordinator/briefs/pptmstr-coordinator-feedback-2026-11-29.md`, and
 its evidence log, `/home/wreel/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md`.
-**Engages:** [`2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md`](2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md),
+**Engages:** [`2026-11-29-the-second-dogfood-brief.md`](2026-11-29-the-second-dogfood-brief.md),
+[`2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md`](2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md),
 [`2026-08-22-four-items-buy-back-session-time.md`](2026-08-22-four-items-buy-back-session-time.md) (its P1/P2 addendum),
 [`2026-10-16-an-answer-wakes-its-asker.md`](2026-10-16-an-answer-wakes-its-asker.md),
 [`2026-10-18-building-the-inter-lead-channel.md`](2026-10-18-building-the-inter-lead-channel.md).
@@ -20,9 +23,9 @@ changed (A6).
 **Basis key.** Every claim carries one. **run**: executed here and the output read.
 **read**: established by reading code or records here; nothing executed.
 **relayed**: from the brief, the evidence log or the lead's trace, not checked here.
-Symbols are cited, not line numbers. This task executed nothing but reads (`grep`,
-`sed`, `git log`), so nothing below is marked run except where it says a string was
-found in a binary by `grep`.
+Symbols are cited, not line numbers. The design sections executed nothing but reads
+(`grep`, `sed`, `git log`); what is marked run is a `grep` of the bundled binary, the
+probe measurements added on 2026-11-30, and the git history read in the last section.
 
 ---
 
@@ -229,8 +232,8 @@ design question". It is read, not run.
   store").
 
 **Measured on CLI 2.1.300: a failed hook fails closed (run, 2026-11-30,
-`scripts/verify_hook_timeout.py --suite failopen`, log in
-`scripts/verify_hook_timeout.failopen.last.txt`).** Each case ran in a session set up
+`scripts/verify_hook_timeout.py --suite failopen`; the log was not committed, and what it
+showed is quoted here).** Each case ran in a session set up
 as pptmstr sets one up: `dontAsk`, no `allowed_tools`, and an in-process server named
 `pptmstr`. The operator's settings held no allow rule for Bash or `mcp__` tools.
 - If the hook exceeds its timeout, a Bash call and a `mcp__pptmstr__` call both come
@@ -378,8 +381,8 @@ The store needs no change: a read already lets the session's pending wake go
 - *(c) Send, and have the wake text say "may already be read".* That costs the turn
   the wake window exists to save.
 
-**Measured on CLI 2.1.300 (run, 2026-11-30, `scripts/verify_mid_turn_query.py`,
-log in `scripts/verify_mid_turn_query.last.txt`):** a query sent mid-turn joins the
+**Measured on CLI 2.1.300 (run, 2026-11-30, `scripts/verify_mid_turn_query.py`;
+the log was not committed, and what it showed is quoted here):** a query sent mid-turn joins the
 running turn. The CLI queues it (`queue-operation` enqueue), attaches it to the next
 request beside the tool result as "The user sent a new message while you were
 working", and removes it from the queue. It gets no turn of its own. In the probe the
@@ -400,7 +403,7 @@ other way.
 
 **Measured again, CLI 2.1.300: where the prompt lands decides it (run, 2026-11-30,
 `verify_mid_turn_query.py --mode last-reply` and `--mode order`, cmd-20261130T154732Z-
-ccc5e6ec3c34, logs in `scripts/verify_mid_turn_query.{last-reply,order}.last.txt`).**
+ccc5e6ec3c34, logs not committed; what they showed is quoted here).**
 - *Handed during a tool call* (`order`): the prompt joins the turn beside the tool
   result, and one ResultMessage comes back. In SDK order, after the hand-over: the tool
   result's UserMessage, then a root AssistantMessage, then the result. No UserMessage
@@ -417,7 +420,7 @@ either way, because in the last-reply case it is the same reply still streaming.
 
 **Measured, CLI 2.1.300: a turn the CLI starts itself behaves the same (run,
 2026-11-30, `verify_mid_turn_query.py --mode injected`, cmd-20261130T195428Z-
-fe2a4b99b24a, log in `scripts/verify_mid_turn_query.injected.last.txt`).** A
+fe2a4b99b24a, log not committed; what it showed is quoted here).** A
 background sub-agent's task-notification started a turn; a prompt was handed just
 after that turn's init and before its first tool call. The model then made a tool
 call, the prompt was attached to that turn (`queue-operation` enqueue and remove,
@@ -518,9 +521,8 @@ Moderate confidence that this is the CLI replaying recorded definitions. It is a
 inference, consistent with every observation. The probe below confirmed it.
 
 **Measured (run by the operator, command cmd-20261130T125353Z-0a9c7ccdf099, CLI
-2.1.300, `scripts/verify_tool_replay_on_resume.py`, output in
-`scripts/verify_tool_replay_on_resume.last.txt`; relayed by the lead, and the
-output file read here):**
+2.1.300, `scripts/verify_tool_replay_on_resume.py`; relayed by the lead, and the
+output file, not committed, read here):**
 - Run 1 loaded `request_session` through `ToolSearch`. `bus.TOOLS` was then
   patched in memory with a marker sentence, and the run-2 server was built from
   the patched table (`build_server` reads the global `TOOLS` at call time).
@@ -582,8 +584,8 @@ fresh session: "(a) is the right choice." (b) is declined because it loses the
 conversation.
 
 **Measured, CLI 2.1.300: the replayed schema does not gate the call (run,
-2026-11-30, `scripts/verify_tool_replay_on_resume.py --mode schema`, log in
-`scripts/verify_tool_replay_on_resume.schema.last.txt`).** Between run 1 and the
+2026-11-30, `scripts/verify_tool_replay_on_resume.py --mode schema`; log not
+committed, what it showed is quoted here).** Between run 1 and the
 resume, `why_blocked` was given a new `probe_marker: string` argument in memory, in
 one case optional and in the other also required. Asked to pass it, the resumed
 model did, and both cases came back ACCEPTED: the handler received `probe_marker`
@@ -645,19 +647,153 @@ unknown, and nothing here assumes either.
 4. A3 and A6 last. Both are in `driver.py`, and A6 needs the operator's probe
    first.
 
+## Where each item came from (git, run, 2026-11-30)
+
+The operator asked whether A1-A6 are a regression. **No item is a regression in the
+strict sense.** Every core mechanism was already in the tree at `a28f951` (the last
+merged HEAD, 2026-11-20), most since August or October. The round's first commit,
+`807c4e1`, **widened** A2 (more calls that always park), widened A3 and A4 (the `Outbox`
+adds a held state that is silent), and **added the surface that made A5 misleading**
+(the per-peer "running" sentence). Nothing committed after the dogfood can have caused
+what the dogfood saw.
+
+**Method.** Read-only git: `show`, `log -S`, `log -L`, `blame`, and `grep` over `git
+show` output; each commit below can be found again from the symbol named. Committed
+history only, through `27f07bb`; the uncommitted `pptmstr/app.py` edits (another task's
+A4 work) are not covered.
+
+**The timeline that bounds every answer.** The dogfood ran from 2026-11-25 to
+2026-11-29 (relayed from the second dogfood brief: the V2 coordinator lead, session
+c175352d).
+- **`a28f951` and before:** merged before the dogfood.
+- **`4100346`..`e685207`:** fourteen commits with the identical timestamp 11-29 22:28.
+  This is the round's work, committed in one batch after the dogfood had run on it
+  uncommitted, so git cannot say which build the dogfood ran. The brief ties at least
+  one piece to the run window: "op-nomemory (implementation in `807c4e1`...) decided by
+  the operator on 2026-11-25" (brief line 264, relayed).
+- **`c4a6534`..`27f07bb`:** written in answer to the brief. That includes mode restarts
+  (`c4a6534`, `4f7155a`, `53e2d13`, `2d14012`) and the double-announce fix (`1363106`).
+  None can have caused an observation from the dogfood; they can only change future
+  frequency.
+
+**The coordinator's check, confirmed.** At `a28f951`, `send_to_peer` was already
+reviewed (`_BUS_PEER`, in `gate/tools.py`), and `WAKE_WINDOW_S`, `_send_wakes` and
+`_still_to_read` existed in `app.py`. The comment above `_BUS_PEER`'s place in the
+reviewed set read: "a lead on a reviewed rung parks its send here whatever rung the
+other lead is on".
+
+### A1 origin: present since links existed
+
+- **At `a28f951`: yes.** A stream end with no failure emits DONE without checking
+  `teardown_requested` (DONE line `6919662`, 2026-08-15; first `d6f0c96`, 2026-08-09).
+  `WakeReason` had no stop member then and has none now; the one member added since is
+  `CHECK_IN` (`807c4e1`). Peer links, the precondition for a peer to need telling,
+  arrived in `720b406` (2026-10-18).
+- **After:** not widened. `807c4e1` added the polled sentence "its session is not
+  running in this window" (`channels/text.py`), a partial mitigation, and no stop
+  notice. Requested sessions (`807c4e1`) add linked peers, so more links on which a
+  stop can go untold. Mode restarts take a peer out of the window briefly, but they
+  post-date the dogfood. Git cannot measure a rate.
+
+### A2 origin: old gap, widened by five tools
+
+- **At `a28f951`: all of it.** The 6 h hook timeout (`6141639`, 2026-08-09; the veto
+  coupling `SUBAGENT_CALL_VETO_S = APPROVAL_TIMEOUT_S` in `ece619a`, 2026-08-16), the
+  cancel arm that only logs (`3699a68`, 2026-08-22), the `ApprovalResolved(from_operator=
+  False)` that clears the row (`91d4426`, 2026-10-20), and `send_to_peer` in the reviewed
+  set (`720b406`, 2026-10-18).
+- **After: widened by `807c4e1`.** `publish_contract`, `forward_contract` and
+  `pause_link` joined `REVIEW`; `read_contract` with `into` is classified with
+  `_BUS_PEER`; `request_session` is `REQUIRE_APPROVAL` ahead of every rung, AUTONOMOUS
+  included. Each can sit 6 h and be abandoned the same silent way. `_park`'s cancel arm
+  is untouched since. The steward parking `send_to_peer` at STRICT is the 2026-10-18
+  rule, unchanged; the steward role and requested sessions are new. Long unattended
+  sessions (`807c4e1`, `cdc0147`) make an overnight park likelier, which git cannot
+  measure.
+- **A comment that disagrees with its code.** At `a28f951` `_park`'s cancel arm says
+  "The reason reaches the operator's queue and the log, not the model". `3699a68`
+  wrote that comment and the `LOG.error` together. The reason reaches the log; in the
+  queue the store's `ApprovalResolved` arm removes the row, so the reason reaches it
+  only as the row going away. The comment overstated the code the day it was written.
+
+### A3 origin: DROPPED is August's, HELD is new
+
+- **At `a28f951`: the DROPPED case.** With no client, `send` logs "cannot send: session
+  is not connected" and returns False; `app._send` draws nothing and the compose box is
+  cleared on the same frame (both `d6f0c96`, 2026-08-09).
+- **After: widened by `807c4e1`.** It added `Outbox`, `Sent.HELD`, `Sent.DROPPED` and
+  `_drop_held`; a prompt held behind a pptmstr notice writes nothing "until then", a new
+  silent state. `app._send` went from `if await pool.send(node, text): state.last_sent[
+  ...] = text` to `await pool.send(node, text, on_handed=handed)`, discarding the result.
+  HELD can occur only while a pptmstr notice is in the CLI's queue (a wake, a check-in
+  new in `807c4e1`, or a restart notice from `4f7155a`, post-dogfood), so more wakes
+  mean more held prompts.
+- The dc607f5b observation fits DROPPED or HELD. Git cannot say which.
+
+### A4 origin: October's, made worse
+
+- **At `a28f951`: yes.** `_send_wakes` and `WAKE_WINDOW_S` came in `32fb3d3`
+  (2026-10-16); peer wakes, `_still_to_read` and "sent means handed to the pool" in
+  `91d4426` (2026-10-20). `_send_wakes` itself is unchanged since `ae8b1d0`
+  (2026-11-07).
+- **After: widened by `807c4e1`.** Before it, `AgentSession.wake` called
+  `await client.query(text)` directly. Now it goes through the `Outbox`: `sent = await
+  self._offer(_Held(Author.PPTMSTR, lambda: self._wake_now(text), None))`, then `return
+  sent is not Sent.DROPPED`, so frozen text can be held past a turn and handed later,
+  and a held wake counts as sent. `CHECK_IN` wakes and requested sessions add volume;
+  the rate is not measurable from git.
+
+### A5 origin: the fact is old, the word is this round's
+
+- **At `a28f951`: the facts only.** `Snapshot.wakeable` (`fbb612e`, 2026-10-25) and
+  `AgentRecord.state_since` with no activity time (`2a8efa7`, 2026-08-10). A lead was
+  told nothing per peer about liveness; the send reply said only "If their session is
+  running, pptmstr wakes that lead..." (`91d4426`).
+- **After: introduced by `807c4e1`.** The first per-peer "its session is running in this
+  window", equating running with `wakeable`, and `pendingtext.py` (`read_pending`), both
+  new there. The 99-hour "running" the steward showed was read through a surface this
+  round added. **The missing fact is old; the misleading word is a regression in what a
+  lead is told.**
+
+### A6 origin: old gap, exposed by frequent tool edits
+
+- **At `a28f951`: yes.** A fresh in-process server per run (`create_sdk_mcp_server`,
+  `eccaa24`, 2026-08-12) with `resume=` (`d8f1dcd`, 2026-09-01), and no tool
+  fingerprint: no commit ever had one.
+- **After:** no mechanism change. The trigger is a tool's text changing between runs:
+  `807c4e1` added `request_session` and other tools (0 mentions at `a28f951`), and
+  `c7b0fbb` and `d8046b7` changed `bus.py` descriptions. The coordinator saw the old
+  `request_session` text 13 times (relayed); `c7b0fbb` (11-29 23:45) post-dates the
+  run, so the text it saw was a pre-commit edit that git cannot show. Mode restarts
+  resume too, but `bus.TOOLS` is identical within one process, so **a restart alone does
+  not trigger A6** (read).
+
+### The examples the operator named
+
+| Example | Finding | Basis |
+|---|---|---|
+| Steward parks `send_to_peer` at STRICT | The 2026-10-18 rule (`720b406`), present at `a28f951`. The steward role is new (`807c4e1`, `templates.py`). | run |
+| Requested sessions | New in `807c4e1`. `request_session` always parks (`classify.py`), which widens A2; its links widen A1 and A4. | run |
+| Long unattended sessions | Raise the odds of A2 (overnight park) and A5 (a long stale "running"). | not settleable by git |
+| Mode restarts | All post-dogfood, so they cause nothing observed. Going forward a restart notice can hold prompts (A3) and briefly drop a peer from the window (A1). They do not trigger A6. | run (dates), read (effect) |
+| Double announce (fixed in `1363106`) | **Pre-existing at `a28f951`**: `pool._admit` called `session.announce()` and `run` called `self.announce()` unguarded (`on_announced` dates from `91d4426`), duplicating emissions. Not one of A1-A6's mechanisms; git shows no link to them. | run |
+
 ## Verification boundary
 
-**Executed here:**
+**Executed:**
 - reads of the tree with `grep` and `sed`;
 - `grep` over the bundled CLI binary at
   `/home/wreel/Source/pptmstr/.venv/lib/python3.11/site-packages/claude_agent_sdk/_bundled/claude`
   for the abort text and the `deferred_tools_delta` and `replacedNames` paths;
-- `git log --oneline`.
+- the git reads of the last section.
 
 **Not run:**
-- any test (none exists yet; each is designed above);
-- any live CLI probe: A2's 2.1.300 abort re-run and P4, A4's mid-turn query, A6's
-  transcript and ToolSearch check;
-- whether a non-zero CLI exit's `ProcessError` reaches `AgentSession.run` through
-  the SDK's query reader;
-- the session logs behind the evidence, which are read-denied to this sandbox.
+- any test (none existed when this was designed; each is specified above);
+- the live CLI probes still listed under "For the operator to run": A2's 2.1.300 abort
+  re-run and P4, A4's mid-turn query, A6's transcript and ToolSearch check;
+- whether a non-zero CLI exit's `ProcessError` reaches `AgentSession.run` through the
+  SDK's query reader;
+- the session logs behind the evidence, which are read-denied to this sandbox;
+- which uncommitted build the dogfood ran between 11-25 and 11-29, which git has no
+  record of;
+- frequencies: "more frequent" above means more exposure in code, not a measured rate.
