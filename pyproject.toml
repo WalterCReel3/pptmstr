@@ -89,10 +89,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The ruff floor is deliberately recent: `make lint` runs `ruff format --check`,
-# and the formatter's output shifts between minor versions, so an older ruff
-# reports diffs on code that is correctly formatted for a newer one. An
-# unpinned formatter behind a --check gate is a latent failure with a timer on it.
+# The ruff floor is deliberately recent: `make lint` runs `ruff check` and
+# `black --check`, and a linter's findings shift between minor versions, so an
+# older ruff reports (or misses) findings that a newer one does not. black is the
+# formatter and is not run through ruff. An unpinned tool behind a --check gate is
+# a latent failure with a timer on it.
 dev = [
     "ruff>=0.16",
     "mypy>=1.11",
