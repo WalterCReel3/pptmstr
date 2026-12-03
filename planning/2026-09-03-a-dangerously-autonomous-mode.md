@@ -82,7 +82,7 @@ Consequences worth stating before building:
 
 **The sampling trigger works in a solo session — measured, 2026-09-04, on the
 bundled CLI, 2.1.226 (§11's correction of §8c's version applies to this run too).**
-`scripts/archive/verify_root_tool_bracket.py` settles the design's declared weakest step. A root-session
+`scripts/verify_root_tool_bracket.py` (removed; in git history at `4f4f3cc`) settled the design's declared weakest step. A root-session
 tool call **does** get a closing hook: three of three paired exactly by `tool_use_id`, with the
 failing `Bash` arriving as `PostToolUseFailure` and the two successes as `PostToolUse`. The
 sub-agent control arm fired identically and carried an `agent_id` on every event, so the root-side
@@ -520,7 +520,7 @@ agents out of one file, mechanical and unbypassable."*
 
 With the gate on, a human sees every write and the declaration is a second line of defence. Under
 option C with a fleet, `_auto_depends` is the **only** thing keeping two agents out of one file —
-and `scripts/verify_declaration_units.py` demonstrated this session that it silently misses the
+and `scripts/verify_declaration_units.py` (removed; in git history at `870423b`; its result is restated in `2026-09-04-two-mainline-defects-the-autonomous-mode-exposed.md`) demonstrated this session that it silently misses the
 collision between `pptmstr/store.py` and `store.py` when a session's cwd is not the repository
 root. The control case collides; the mismatched-units pair does not. **The units defect is
 therefore a precondition of option C, not an unrelated bug**, and the mandatory-clone requirement

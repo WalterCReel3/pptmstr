@@ -210,6 +210,7 @@ These untracked items sit in the worktree:
 - the probe logs (`scripts/*.last.txt`).
 
 The probe logs are quoted in the planning records. The probe scripts that produce
-them are committed.
+them are committed, except the ones the lean-cleanup branch removed after writing
+their results into the records.
 
 Status: for the operator.

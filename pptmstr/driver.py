@@ -3507,7 +3507,7 @@ class AgentSession:
         # SDK MCP handler for root and sub-agent calls alike; and
         # scripts/verify_bus_live.py saw a concern's sender resolve from FROM_KEY,
         # a two-item list, through this gate and the bus server (same record, no
-        # CLI version given). scripts/probe_request_stamps.py, run by the
+        # CLI version given). A probe of the real gate and bus, run by the
         # operator as cmd-20261125T020554Z-4f5168a1a915 on 2026-11-25 (CLI
         # 2.1.251, SDK 0.2.167, haiku, STRICT; planning/2026-11-24-a-lead-
         # proposes-a-session.md, Probe commands), had a bool (EDITED_KEY, False

@@ -16,11 +16,15 @@ quietly drops every caption in a stream.
 
     scripts/xvfb_shot.sh -- .venv/bin/python scripts/math_probe.py
 
+`scripts/math_probe.py` (895 lines) is removed; it is in git history at `66af79e`. This note
+holds every result it measured.
+
 - imscribe 0.2.0 and imtypeset 0.4.3.192900 from the worktree `.venv`, Mesa
   llvmpipe under Xvfb.
 - Output: `shots/math-probe/results.json` holds every number below, and the
   screenshots are `shots/math-probe/*.png`. `/shots/` is git-ignored, so
-  re-running the command is how they are regenerated.
+  they exist only where the probe was run; regenerating them means restoring the script from
+  `66af79e` and running the command above.
 - Run five times. The last three used the script as it stands now. Timings moved
   by up to 15% between runs. Every other result was the same each time.
 - The working tree had another task's uncommitted mermaid changes in

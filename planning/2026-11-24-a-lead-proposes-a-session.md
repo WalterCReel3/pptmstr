@@ -726,7 +726,7 @@ a union that can grow a variant for the research mode without the operator's var
     and skill frontmatter accept `hooks`, and skill and command `!` lines run as shell, checked
     against permission rules. pptmstr's own `HEAD`
     commits nothing under `.claude` and is not held (**run**, `git ls-tree`).
-    **Run, relayed** (`scripts/probe_project_settings.py`, `cmd-20261125T005318Z-ed723bc0a071`,
+    **Run, relayed** (`scripts/probe_project_settings.py`, removed and in git history at `4fa82dc`; `cmd-20261125T005318Z-ed723bc0a071`,
     the SDK's CLI 2.1.300 per the init message, relayed, haiku, containment; Probe commands):
     under pptmstr's options
     a committed `SessionStart` hook ran outside any bwrap and saw the committed `env`, so
@@ -954,7 +954,7 @@ command only to the agent that asked and to the lead), so a verdict below is **r
 the lead's reading of the output.
 
 - `cmd-20261125T020554Z-4f5168a1a915` — `.venv/bin/python scripts/probe_request_stamps.py`
-  (sreq-probe, with sreq-probe2's link edit). Run by the operator on 2026-11-25: exit 0, 17.8 s,
+  (removed; in git history at `4fa82dc`) (sreq-probe, with sreq-probe2's link edit). Run by the operator on 2026-11-25: exit 0, 17.8 s,
   `claude` on PATH 2.1.251 (the script's `claude --version`, `_cli_version`), `claude_agent_sdk`
   0.2.167, model haiku, `Policy.STRICT`. The verdict was taken on the CLI the SDK spawned, not the
   one on PATH, and this probe did not print that CLI's version: 2.1.300 is likely (it is the
@@ -979,7 +979,7 @@ the lead's reading of the output.
   the run above: inconclusive, because its approve was refused by the 0.6 s dwell (S12)
   (relayed).
 - `cmd-20261125T005318Z-ed723bc0a071` — `.venv/bin/python scripts/probe_project_settings.py`
-  (asked by sreq-projsettings). Six variants: a committed `SessionStart` hook and `env` under
+  (removed; in git history at `4fa82dc`) (asked by sreq-projsettings). Six variants: a committed `SessionStart` hook and `env` under
   pptmstr's options, under `setting_sources=["user", "local"]`, and with `disableAllHooks`
   (whether the hook runs and in which mount namespace, whether the SDK `PreToolUse` callback
   still fires, whether `CLAUDE.md` loads); and (sreq-widen) an agent with frontmatter hooks, a
