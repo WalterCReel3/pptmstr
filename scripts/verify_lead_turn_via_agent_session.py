@@ -2,12 +2,11 @@
 """
 Does pptmstr's own wait loop forward a turn the CLI is known to dispatch?
 
-``scripts/archive/verify_lead_turn_during_subagents.py`` settled the transport: the CLI
-dispatches a user message that arrives while a background task is outstanding
-(two runs, both ANSWERED, 2026-08-21). But that probe drives ``ClaudeSDKClient``
-directly and never enters ``AgentSession``. The planning record it fed
-(``planning/2026-08-21-a-lead-is-already-free-while-its-workers-run.md``) names
-the remaining step: the same probe through ``AgentSession`` against a real
+The CLI dispatches a user message that arrives while a background task is outstanding
+(two runs, both ANSWERED, 2026-08-21), but the probe that showed it drove
+``ClaudeSDKClient`` directly and never entered ``AgentSession``.
+``planning/2026-08-21-a-lead-is-already-free-while-its-workers-run.md`` records it and
+names the remaining step: the same probe through ``AgentSession`` against a real
 ``Bridge``, watching for the canary's segments in the root ``Transcript``.
 
 The shape is the CLI probe's; the harness is ``verify_bus_live.py``'s frame loop
