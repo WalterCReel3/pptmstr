@@ -50,8 +50,8 @@ those the script lists the mechanical candidates and a reading table settles the
 
 ## Precedents
 
-- **r3** ([`2026-10-17-channel-topology/r3-run-evidence.md`](2026-10-17-channel-topology/r3-run-evidence.md),
-  `r3_count.py`): a script over a run's files, run twice with byte-identical output, a reading
+- **r3** (R3 in [the topology evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-channel-topology-research-r1-r5);
+  `r3_count.py`, in git history at `1513a23`): a script over a run's files, run twice with byte-identical output, a reading
   table beside a mechanical keyword count, and every disagreement printed. Its R5 revision is the
   lesson this record leans on hardest: "an 'answered' derived as 'a reply with `re == id`' … would
   let an ack discharge a needs-answer". The store derives answered exactly that way today
