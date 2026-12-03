@@ -8,7 +8,10 @@ bundled already but even checking installed in order to find an open font we cou
 ourselves may be worthwhile."* ·
 **Engages with:** `planning/archive/2026-08-10-transcript-markdown.md` — *"Emphasis is a
 colour shift, not a slant"*, and its rejection of *"Vendoring a 4-face family"* ·
-**Measured with:** `scripts/survey_fonts.py`, fontTools 4.66.0, imgui-bundle 1.92.900,
+**Measured with:** `scripts/survey_fonts.py` (removed from the tree; in git history at
+`2de2328`, `git show 2de2328:scripts/survey_fonts.py`; the run was of an earlier state of
+it, repaired onto the new layer on 2026-10-13 without changing what it measures),
+fontTools 4.66.0, imgui-bundle 1.92.900,
 Debian 12 font packages at the versions in §2 ·
 **Looked at:** 17 PNGs under `shots/`, rasterised by FreeType 2.13.3 and drawn by
 llvmpipe on Xvfb — not a GPU, not a physical display (§5)
@@ -38,12 +41,30 @@ read.
 ## 2. What was surveyed
 
 fontconfig lists 554 families here (the 2,416 in the task is `fc-list`'s line count, one
-per file and style). `scripts/survey_fonts.py` keeps a family that has an upright regular
+per file and style). The script kept a family that has an upright regular
 and an upright bold at normal width in a `.ttf`/`.otf` — 161 — and whose regular face maps
 at least 200 Latin letters — 39. Of those, 16 are measured; the other 23 are named in the
-script's `SET_ASIDE` with the reason (Arabic, Uyghur and Thai families carrying a companion
-Latin; display cuts; clones sharing a package and licence with a measured family). A family
-that passes on another machine and is in neither list prints as `UNCLASSIFIED`.
+script's `SET_ASIDE` with the reason, copied here because the script is gone:
+
+| set aside | reason |
+|---|---|
+| Amiri, Mashq | Arabic families; their Latin is a companion |
+| UKIJ | Uyghur families; their Latin is a companion |
+| Laksaman | a Thai family; its Latin is a companion |
+| Noto Sans Display, Noto Serif Display | display cuts of Noto Sans and Noto Serif, drawn for large sizes |
+| Quicksand | a geometric display face with no italic |
+| Rasa | Yrsa's Gujarati sibling; no italic |
+| C059, P052 | Century Schoolbook and Palatino clones; same package and licence as Nimbus |
+| FreeSerif | a Times clone; same package and licence as FreeSans |
+| Nimbus Roman | a Times clone; same package and licence as Nimbus Sans |
+| Nimbus Sans Narrow | a condensed cut of Nimbus Sans |
+| URW Gothic | an Avant Garde clone, book and demi only; same package as Nimbus |
+| Liberation Sans Narrow | a condensed cut, and only in the Liberation 1 package |
+
+The 16 measured were Hack, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono, FreeMono,
+Nimbus Mono PS, Noto Sans, DejaVu Sans, Liberation Sans, Andika, FreeSans, Nimbus Sans,
+Noto Serif, DejaVu Serif, Liberation Serif and Yrsa. A family that passed on another
+machine and was in neither list printed as `UNCLASSIFIED`.
 
 Added to the lead's shortlist: Andika, FreeMono, FreeSans, Nimbus Mono PS, Nimbus Sans,
 Yrsa. Confirmed absent: Inter, IBM Plex, JetBrains Mono, Source*.
@@ -143,7 +164,7 @@ renders the two were not distinguishable to this reader at this size. DejaVu San
 ## 5. What was looked at
 
 `XVFB_SHOT_SCREEN=1600x1300x24 scripts/xvfb_shot.sh -- .venv/bin/python scripts/survey_fonts.py --render`
-wrote `shots/fonts-<family>.png` for Roboto and the 16 candidates, each beside a
+(the script as of `2de2328`) wrote `shots/fonts-<family>.png` for Roboto and the 16 candidates, each beside a
 `-zoom.png` (the top 330 rows, 3× nearest-neighbour). One fixed markdown document — two
 headings, a paragraph with bold, italic, bold-italic and inline code, a list, a python
 fence, a table, a line of symbols — in two 370 px panes: the candidate on the left, and on

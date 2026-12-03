@@ -165,7 +165,8 @@ def test_the_reply_box_asks_this_imgui_to_wrap_a_draft_unless_told_not_to(
 # -- the composer between the log's text edges ---------------------------------------
 
 # SESSION's window width in FOCUS at each app window size, as
-# scripts/probe_pane_layout.py measured it (shots/composer-margins/probe-before):
+# scripts/probe_pane_layout.py measured it (removed; in git history at 32fb3d3, method in
+# notes/2026-10-16-pane-margins-and-launcher-placement.md; shots/composer-margins/probe-before):
 # the scrollback runs 324-1181 at 1500x900 and 324-961 at 1280x800, inside the
 # pane's 8 px padding.
 _PANE_WIDTHS = {"1500x900": 873.0, "1280x800": 653.0}

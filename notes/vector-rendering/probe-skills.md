@@ -24,7 +24,9 @@ Costs and the open choices are at the end.
 
 ## How it was run
 
-Script: `scripts/skill_probe.py`. It builds stub plugins and a stand-in project
+Script: `scripts/skill_probe.py`, **removed from the tree; in git history at `fae81fe`**
+(`git show fae81fe:scripts/skill_probe.py`). The runs below, with their command ids and
+the versions in the next paragraph, are the record. It builds stub plugins and a stand-in project
 under `--out`, runs each scenario through `ClaudeSDKClient` in pptmstr's own
 shape (`permission_mode="dontAsk"`, `strict_mcp_config=True`, and a
 `PreToolUse` hook that records each call and allows only `Skill`/`Agent`), and
