@@ -2,7 +2,8 @@
 
 **Dated:** 2026-10-08 · **Status:** a proposal for advtext's author; nothing in
 `/home/wreel/Source/imgui-adv-text` was written and nothing in `pptmstr/` was changed ·
-**Deliverable:** [`patches/advtext-hinting.patch`](patches/advtext-hinting.patch) ·
+**Deliverable:** `planning/patches/advtext-hinting.patch`, removed from the tree and kept in
+git history at `af8598e` (§12 summarises it) ·
 **Extends** [`2026-10-07-advtext-sets-the-text.md`](2026-10-07-advtext-sets-the-text.md)
 §13's line "Font-file metrics against ImGui's hinted advances", which named the symptom
 and not the cause.
@@ -340,8 +341,9 @@ or without the uncommitted work.
 
 ```sh
 cd /home/wreel/Source/imgui-adv-text
-git apply --check /path/to/pptmstr/planning/patches/advtext-hinting.patch
-git apply         /path/to/pptmstr/planning/patches/advtext-hinting.patch
+git -C /path/to/pptmstr show af8598e:planning/patches/advtext-hinting.patch > /tmp/advtext-hinting.patch
+git apply --check /tmp/advtext-hinting.patch
+git apply         /tmp/advtext-hinting.patch
 make check
 .venv/bin/python scripts/pen_rules.py --hinting --pixel-height 16
 .venv/bin/python scripts/ink_by_path.py
@@ -535,3 +537,98 @@ for face in (Face.PROSE, Face.PROSE_BOLD, Face.PROSE_ITALIC, Face.CODE, Face.MAT
             )
         print(" | ".join(row))
 ```
+
+---
+
+## 12. Evidence: the patch (removed from the tree; in git history at `af8598e`)
+
+`planning/patches/advtext-hinting.patch` (2,033 lines) was deleted once its design, its
+measurements and its tests were all recorded in §§1-11. What remains of it here is a
+description, so that nothing the file alone carried is lost. To read or apply it:
+`git show af8598e:planning/patches/advtext-hinting.patch`. It was never applied: it
+targets advtext's core as it stood at `a3c589a1ea150182cc7d7deefa0eccff680a5b7b`, and
+`HANDOFF-advtext.md` records that core as since deleted (replaced by imtypeset;
+`2026-10-11-the-seam-is-re-adopted-not-ported.md`), so it applies to nothing now.
+Every figure below is **read** from the patch and §§1-11; none was re-run when it was
+removed.
+
+**Shape (read).** Twelve files, +1,712 / -35 as `git diff --stat` counted it (§4's table
+lists them): `advtext/ui/fonts.py` (the bulk of the code: about 470 diff lines),
+`advtext/backends/imgui_draw.py` (`check_advances`), `advtext/__init__.py` and
+`advtext/fontmetrics.py` (facade names; the out-of-scope line reworded), `tests/test_hinting.py`
+(641 lines, new), `scripts/pen_rules.py` (`--hinting`, `--pixel-height`),
+`scripts/ink_by_path.py` (194 lines, new), and prose in `docs/advance-rule.md`,
+`docs/subpixel.md`, `docs/decisions.md`, `docs/guide/tex.md`, `docs/guide/future.md`.
+`draw`, `_RigidSpan` and the layout core are not touched; no default changes.
+
+**What the code does (read; the design reasons are §3 and §5).**
+- `Hinting` is an `enum.Enum` of `DEFAULT`, `LIGHT`, `NONE`, with `loader_flags` read from
+  `{DEFAULT: 0, LIGHT: 1 << 3, NONE: 1 << 0}`. The bits are written out because
+  imgui-bundle binds `ImFontConfig.font_loader_flags` as a bare `int` and does not bind
+  `ImGuiFreeTypeLoaderFlags_`. A build whose loader is stb_truetype ignores the field.
+- `atlas_loader(..., hinting=)` builds an `ImFontConfig` per face and sets the flag on it,
+  not on the atlas (whose `font_loader_flags` are shared with the host's own fonts). Under
+  `DEFAULT` it builds no config and makes the call it always made.
+- `LoadedFaces(..., hinting=)` records the mode; `.metrics(px_per_inch)` returns
+  `fontlib_metrics` under `NONE` and one `BakedMetrics` per density otherwise.
+- `BakedFaceMetrics` takes `advance` from `ImFontBaked.get_char_advance` at
+  `baked_size_px(...)`, caches each answer as a float (the `ImFontBaked` is not held,
+  because ImGui discards an unused baked size), and takes ascent, descent, x-height,
+  coverage and boxes from the file. A codepoint the face lacks, and a role with no face,
+  take the file's advance. `kern` is the file's, snapped to the pixel only when the advance
+  before it is a whole pixel (§5).
+- `BakedMetrics` memoises per font key, drops an entry when `fonts(face)` answers with a
+  different `ImFont` (compared by identity), answers `Face.MATH` from the file, and has
+  `clear()` for an atlas rebuilt under the same `ImFont`.
+- `check_advances(cmds, *, fonts, metrics, px_per_inch) -> AdvanceCheck(glyphs,
+  disagreeing, worst_px)` compares, per distinct (font key, codepoint) pair drawn, the
+  laid-out advance with the baked one. Two allowances: `ADVANCE_TOLERANCE_PX = 1/64`
+  (FreeType's 26.6 grid; the worst unhinted pair the tests saw was under 0.01 px) and the
+  proportion by which the baked size differs from the requested one (`_baked` draws an
+  18.75 px height from the 19 px raster, 1.3%). It needs a current ImGui context with
+  `renderer_has_textures`, no frame, and costs two calls per distinct glyph, so `draw`
+  does not run it.
+
+**The tests (read; run in the patched copy, 36 passed).** Three groups. (1) The
+rasteriser, pinned against a real `ImFontAtlas`: the atlas is FreeType; hinted advances are
+whole pixels and are not the file's; unhinted advances are the file's; hinted monospace is
+not the file's for any glyph; light hinting is the file's advance rounded and the default
+is not. (2) The loader and the resolver: `DEFAULT` hands the atlas no config; a mode is set
+on the face's own config; a host's own loader is told nothing and the mode is still
+recorded; the advance is the atlas's at the size `draw` asks for; the rest is the file's;
+a missing glyph or role takes the file's advance; an advance is read once; kern rule both
+ways; a reloaded face is measured from its new font; `MATH` from the file; `metrics()` is
+`fontlib_metrics` when nothing was hinted and one baked resolver per density when it was.
+(3) The pairing: a word laid out from the baked resolver is drawn at the width it was laid
+out at; `check_advances` flags a file layout against hinted faces and not against unhinted
+ones, never flags the resolver `load` returns, agrees for a baked resolver over unhinted
+faces, and skips glyphs with no raster. A mutation of the layout to `fontlib_metrics`
+turned 6 of them red (run, in the session that wrote the patch).
+
+**The docs hunks (read).** `docs/advance-rule.md` §2 is corrected (ImGui does not round an
+advance; it accumulates the atlas's, which a hinter made whole; the flag has no effect on
+its own text path under a hinted atlas); a new §2a carries two seven-row tables (at a 16 px em and
+at a 16 px height; the second is §2 here); §7's anomaly is rewritten as §6 here describes.
+`docs/subpixel.md` §4 gets a CORRECTION block (the atlas is FreeType, so 4.1's "not hinted"
+does not describe it, 4.3 is wrong for this build, 3.3's "fractional advances, hinting off"
+is one flag). `docs/decisions.md` §4 gets an AMENDMENT marked as proposed: the advance is
+the exception to "measure through fontTools", pair kerns, vertical metrics, coverage,
+outlines and `MATH` still come from fontTools, and round-once stands. `docs/guide/future.md`
+§6 and `docs/guide/tex.md` lose the claims that the rasteriser was stb_truetype and did no
+hinting.
+
+**`scripts/pen_rules.py --hinting`** loads the faces once under each mode, lays
+`demo/sample.md` out from the file and from the atlas, measures the shipped `advance`
+rule against the baked advances, and prints where ImGui's own `add_text` puts each glyph in
+each mode; `--pixel-height 16` sizes the body as a host does. It also carried `_FileKerns`,
+the file-kern alternative that §5 decided against, so the decision could be re-measured.
+**`scripts/ink_by_path.py`** puts one word on a draw list five ways (`add_text` at 16, 19
+and 18.75 px; `draw` laid out at a 16 px em and a 16 px height) under each mode, composites
+each on the CPU from the vertex buffer and the atlas with bilinear filtering, and takes
+`scripts/visual_diff.py`'s `ink_profile`; §6 here is its result and its limits.
+
+**Cannot be re-derived from the tree now.** Everything in the patch's tables needs advtext's
+pre-deletion core (`advtext.ui.fonts`, `draw`, `Theme.at_pixel_height` as they were) and
+imgui-bundle 1.92.900 with FreeType 2.13.3; the surveys in §1 and §2 need the throwaway
+probe kept in §11, which is the one instrument that survives as text. The 36 tests and both
+scripts exist only inside the patch.
