@@ -77,7 +77,9 @@ Scoring tests for a layout, each checked against existing doctrine:
 ## What the graph says (run), and what it does not
 
 `planning/2026-11-06-refactor-graph/graph.py` is stdlib-only and runs in about 11 s from the repo
-root. `tables.md` and the CSV/JSON files beside it are its output. The narrative its author wrote
+root. `tables.md` and the CSV/JSON files beside it are its output; the files no record cites
+(the per-module import and reference tables and the per-monolith edge lists) were deleted later
+and are in git history, and `graph.py` regenerates them. The narrative its author wrote
 is on the board task `graph`. Its `findings.md` was not written because the harness refused it.
 This section stands in for it.
 
