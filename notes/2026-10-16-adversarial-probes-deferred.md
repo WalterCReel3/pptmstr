@@ -14,7 +14,7 @@ and why it was wanted.
 
 - **Credentials:** its own auth (a throwaway `CLAUDE_CODE_OAUTH_TOKEN` or API key) and its own
   `CLAUDE_CONFIG_DIR`. The operator's `~/.claude` is never read or written. The
-  `--operator-login` flag on `scripts/probe_unprompted_turn.py` exists only because the scratch
+  `--operator-login` flag on `scripts/archive/probe_unprompted_turn.py` exists only because the scratch
   default could not authenticate, and it must not be used.
 - **Isolation:** a container or VM whose only network route is the API, with no access to the
   operator's home.
@@ -27,7 +27,7 @@ and why it was wanted.
 
 ## The probes
 
-1. **Does the CLI start a root turn nobody sent?** `scripts/probe_unprompted_turn.py`, task
+1. **Does the CLI start a root turn nobody sent?** `scripts/archive/probe_unprompted_turn.py`, task
    unprompted-turn-probe. Its plan, arms and command lines are in
    `notes/2026-10-16-does-the-cli-start-turns-unprompted.md`. Why: turn-boundary opens a turn only
    on a send (a SYSTEM line, and NOTICE once wake-asker lands). If the CLI starts turns on its

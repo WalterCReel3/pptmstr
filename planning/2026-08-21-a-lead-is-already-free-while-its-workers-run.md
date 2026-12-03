@@ -7,7 +7,7 @@
 Nothing else. What this ran into and did not pursue is listed at the bottom.
 
 **Yes, measured.** Two runs of
-[`scripts/verify_lead_turn_during_subagents.py`](../scripts/verify_lead_turn_during_subagents.py).
+[`scripts/archive/verify_lead_turn_during_subagents.py`](../scripts/archive/verify_lead_turn_during_subagents.py).
 The capability needs no code change. The reason it looked absent is that
 `THINKING` is what the code displays either way, so the thing the operator was
 looking at could not have shown the answer.
@@ -76,7 +76,7 @@ that was asked, which is answered.
 
 ## Verification boundary
 
-**Executed:** `scripts/verify_lead_turn_during_subagents.py`, twice, timelines
+**Executed:** `scripts/archive/verify_lead_turn_during_subagents.py`, twice, timelines
 above. `make check` — ruff and mypy clean; one splash test failed, in splash work
 already dirty in the tree before this and untouched by it.
 

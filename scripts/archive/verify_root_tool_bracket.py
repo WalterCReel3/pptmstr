@@ -44,7 +44,7 @@ non-zero. The failing one is included because `_post_tool_use`'s own docstring r
 that a failed tool fires PostToolUseFailure and not PostToolUse, so an arm watching
 only the latter would under-report by a third.
 
-Usage:  .venv/bin/python scripts/verify_root_tool_bracket.py
+Usage:  .venv/bin/python scripts/archive/verify_root_tool_bracket.py
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from claude_agent_sdk import (  # noqa: E402

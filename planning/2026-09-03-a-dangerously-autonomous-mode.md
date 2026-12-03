@@ -80,8 +80,9 @@ Consequences worth stating before building:
   beside `Transcript` and `Bridge` on `STYLE.md` §1's exception list, with its own reason written
   down, and it must not go on the frame path.
 
-**The sampling trigger works in a solo session — measured, 2026-09-04.**
-`scripts/verify_root_tool_bracket.py` settles the design's declared weakest step. A root-session
+**The sampling trigger works in a solo session — measured, 2026-09-04, on the
+bundled CLI, 2.1.226 (§11's correction of §8c's version applies to this run too).**
+`scripts/archive/verify_root_tool_bracket.py` settles the design's declared weakest step. A root-session
 tool call **does** get a closing hook: three of three paired exactly by `tool_use_id`, with the
 failing `Bash` arriving as `PostToolUseFailure` and the two successes as `PostToolUse`. The
 sub-agent control arm fired identically and carried an `agent_id` on every event, so the root-side

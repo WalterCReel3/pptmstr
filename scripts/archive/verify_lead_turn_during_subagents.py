@@ -23,7 +23,7 @@ question is whether that word comes back before SubagentStop or only after it.
 
 Everything is auto-allowed: this is an observation run, not a gate test.
 
-Usage:  .venv/bin/python scripts/verify_lead_turn_during_subagents.py
+Usage:  .venv/bin/python scripts/archive/verify_lead_turn_during_subagents.py
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from claude_agent_sdk import (  # noqa: E402

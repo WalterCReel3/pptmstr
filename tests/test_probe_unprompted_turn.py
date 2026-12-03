@@ -1,5 +1,5 @@
 """
-scripts/probe_unprompted_turn.py's parsing: SDK messages to log lines, log lines to
+scripts/archive/probe_unprompted_turn.py's parsing: SDK messages to log lines, log lines to
 turns, turns to a verdict.
 
 The probe's "no" is only as good as its classifier, so the hazard each test names is
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load() -> ModuleType:
-    path = ROOT / "scripts" / "probe_unprompted_turn.py"
+    path = ROOT / "scripts" / "archive" / "probe_unprompted_turn.py"
     spec = importlib.util.spec_from_file_location("probe_unprompted_turn", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

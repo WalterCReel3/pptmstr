@@ -2,7 +2,7 @@
 """
 Does pptmstr's own wait loop forward a turn the CLI is known to dispatch?
 
-``scripts/verify_lead_turn_during_subagents.py`` settled the transport: the CLI
+``scripts/archive/verify_lead_turn_during_subagents.py`` settled the transport: the CLI
 dispatches a user message that arrives while a background task is outstanding
 (two runs, both ANSWERED, 2026-08-21). But that probe drives ``ClaudeSDKClient``
 directly and never enters ``AgentSession``. The planning record it fed

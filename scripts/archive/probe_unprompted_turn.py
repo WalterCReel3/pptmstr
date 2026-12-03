@@ -77,7 +77,7 @@ starts, and an uncontained launch needs no bubblewrap.
 about these three triggers as prompted here; it is not a proof that no trigger
 exists.
 
-Usage:  .venv/bin/python scripts/probe_unprompted_turn.py [--arms a,b] [--repeat N]
+Usage:  .venv/bin/python scripts/archive/probe_unprompted_turn.py [--arms a,b] [--repeat N]
             [--model ID] [--self-check] [--dry-run] [--base DIR] [--operator-login]
 
     --self-check  classify a built-in recorded log and print it; starts no CLI.
@@ -100,7 +100,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 
 # Origin kinds that mean "the consumer's own prompt". Anything else -- including a
 # kind newer than this list -- is an injected turn, which is the reading the SDK
