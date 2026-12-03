@@ -2058,8 +2058,9 @@ nothing exercises is a second renderer to keep correct by hand.
   substitution.
 - `scripts/displaylist_proto.py`'s `run` mode compared native drawing with the
   raster widget and imported resvg_py and numpy through `scripts/figure_probe.py`.
-  It is marked historical: it says so and exits, its code kept as the record of
-  how §11's window numbers were taken. `selftest` and `dump` still run.
+  It was marked historical, then cut: `selftest` and `dump` still run, and the
+  mode is in git history (`git show 6d89070:scripts/displaylist_proto.py`) as the
+  record of how §11's window numbers were taken.
   `scripts/figure_probe.py` and `scripts/figure_render_probe.py` are the probes
   T1, M1, R1 and R2 this record cites; they import resvg_py, numpy and Pillow and
   are left as they are, historical, rerunnable only with those installed by hand.
