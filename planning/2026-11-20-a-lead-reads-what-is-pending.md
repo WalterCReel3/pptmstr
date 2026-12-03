@@ -1,6 +1,7 @@
 # A lead reads what is pending in one call, and a link can be paused
 
-**Dated:** 2026-11-20 · **Status:** design, not built. Nothing here is decided by the operator
+**Dated:** 2026-11-20 · **Status:** built in `807c4e1` (`read_pending`, the pause records, `pause_link`
+and the briefing's `read_pending()` step); the O items below are as written. Nothing here is decided by the operator
 except what is quoted under "What the operator has said"; every R is the builder's proposal and
 every O is open. · **Found by:** inventory items B4 and B5 of
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md),

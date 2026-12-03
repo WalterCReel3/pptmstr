@@ -1,7 +1,9 @@
 # A decision reaches the operator standing on its own
 
-**Dated:** 2026-11-30 · **Status:** design, nothing built. Every R below is the builder's proposal;
-nothing in it is the operator's ruling except what is quoted as theirs. · **Board task:**
+**Dated:** 2026-11-30 · **Status:** R1–R8 built in `e9502f8`; R9 (the approval journal) is not built
+(`runmetrics._NO_APPROVALS` says it is not approved for building) and R10 is a briefing change not checked
+against the tree. Every R below was the builder's proposal; nothing in it is the operator's ruling
+except what is quoted as theirs. · **Board task:**
 `des-decide` (this design record) · **Requested by:** the operator, relayed by the coordinator in
 message `c-5dfeceff91fe` (the request for this record) on the link `#coordinator-feature`; this
 builder could not open that message and works from the task's copy of it (**relayed**).

@@ -1,6 +1,6 @@
 # Commands can be granted in advance, say what they write, and carry an undo path
 
-**Dated:** 2026-11-20 · **Status:** design, not built, nothing boarded. Every **R** below is the
+**Dated:** 2026-11-20 · **Status:** built in `807c4e1` (`GRANTED_TOOLS` in `bus.py`). Every **R** below is the
 builder's proposal and is not agreed; the only operator words are under "What was said". ·
 **Found by:** board task `des-cmd`, items D2 and D3 of
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md)

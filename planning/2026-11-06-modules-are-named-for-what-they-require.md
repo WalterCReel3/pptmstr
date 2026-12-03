@@ -1,7 +1,9 @@
 # Modules are named for what they require, not for the noun they share
 
-**Dated:** 2026-11-06 · **Status:** research complete and scrubbed by execution. Nothing is
-built yet; the three build rounds are set out under "Build rounds", and the operator approved them.
+**Dated:** 2026-11-06 · **Status:** research complete and scrubbed by execution. Round 2
+is built (its outcomes are under "Round 2 outcomes"), and the channels, board, store and gate
+packages landed in `513f947`, `5ee8517`, `870423b`, `5a547fb` and `e2cbf78`; the three build rounds are
+set out under "Build rounds", and the operator approved them.
 Decisions D-a, D-b and D-c are decided. · **Asked by:** the operator: "a lot of modules with
 shared prefixes ... a hint of a need to refactor", read through Stepanov's algorithmic taxonomy and
 Norvig's compression. · **Evidence:** a seven-task read-only investigation (doctrine, four cluster

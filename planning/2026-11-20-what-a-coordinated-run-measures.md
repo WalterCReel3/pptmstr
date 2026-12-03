@@ -1,6 +1,7 @@
 # What a coordinated run measures
 
-**Dated:** 2026-11-20 · **Status:** design, not built. Nothing here is decided by the operator; every
+**Dated:** 2026-11-20 · **Status:** partly built: `runmetrics.py` and `scripts/run_metrics.py` compute M1–M10 (`439c96f`);
+met-3, met-4 and sb-1 are not checked against the tree. Nothing here is decided by the operator; every
 R is the builder's proposal and every O is open. · **Found by:** inventory item F8 of
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md),
 from `~/Documents/pptmstr-coordinator-retrospective-2026-11.md` §9. · **Evidence:** the tree as it

@@ -1,6 +1,6 @@
 # A session never fails silently
 
-**Dated:** 2026-11-29 (written 2026-11-30) · **Status:** designed; nothing built ·
+**Dated:** 2026-11-29 (written 2026-11-30) · **Status:** built in `e9502f8` ·
 **Board task:** fb-a-design2 ·
 **Sources (relayed):** the brief's group A,
 `/home/wreel/Source/coordinator/briefs/pptmstr-coordinator-feedback-2026-11-29.md`, and

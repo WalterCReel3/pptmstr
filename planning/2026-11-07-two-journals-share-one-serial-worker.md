@@ -1,6 +1,6 @@
 # Two journals share one serial worker
 
-**Dated:** 2026-11-07 · **Status:** design only. Nothing is built. This is B3 of
+**Dated:** 2026-11-07 · **Status:** built: `serialworker.py` is held by both `BoardWriter` and `ChannelWriter`. This is B3 of
 [the refactor plan](2026-11-06-modules-are-named-for-what-they-require.md), round 3 (board task
 `r3-b3`). · **Asked by:** the operator, through the round-3 build rounds
 (premises `001-build-rounds.md`). · **Evidence:** difflib over both classes at **66af79e**, run

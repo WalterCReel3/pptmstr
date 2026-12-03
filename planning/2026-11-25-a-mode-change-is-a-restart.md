@@ -1,6 +1,6 @@
 # A mode change is a restart
 
-**Dated:** 2026-11-25 · **Status:** design, nothing built, nothing boarded. · **Found by:** board
+**Dated:** 2026-11-25 · **Status:** built in `53e2d13` (`app._restart_as`). · **Found by:** board
 task `op-mode-restart-design`. · **Decision it serves (relayed from the task text, not heard):** the
 operator, 2026-11-25, "mode changes should always flow through a full restart." · **Evidence:**
 HEAD `a28f951`, with a working tree that carries other agents' uncommitted builds, among them
