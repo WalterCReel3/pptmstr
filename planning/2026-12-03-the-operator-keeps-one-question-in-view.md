@@ -749,6 +749,36 @@ guidance does the limiting, and a cap would turn into a refusal an agent retries
   lines of what the press does above its button, and a hint line under a greyed send. That is
   the operator's own action in progress, and the box does not move for what arrives.
 
+**Built by `guidance`, and where it chose** (all reversible; read from the diff, not seen run by an agent):
+
+- One paragraph, `templates._asking_lines` ("## Asking the operator"), follows the going-ahead
+  paragraph in every lead's briefing, solo, requested and team. The going-ahead paragraph itself
+  is unchanged, so "every session kind gets the identical going-ahead paragraph" still holds. A
+  worker has no conversation to ask in and is told only `_raise_when_lines` (one at a time,
+  nothing it can settle, ids kept to the evidence), in its raise paragraph beside the lead's.
+- It narrows what is **asked**, never what the gate holds: "within the going-ahead rule" bounds
+  "do not ask what you can settle", and the last sentence says a held call is the operator's to
+  approve. The channel rule says what the card does only as built: a raised decision is pinned
+  above the input with a count behind it; a question asked in a reply is the transcript's, so
+  the asker keeps it in front of the operator with one line at the end of each reply. A raised
+  one is not re-asked in replies, because the card keeps it.
+- The unattended paragraph's "asked at once with `raise_decision`" gains "unless the operator is
+  in the conversation" for `AUTONOMOUS` only, where the next paragraph already says the operator
+  may write; a headless session has no such pane. This closes §24.1's two sentences pointing two
+  ways without a second wording of the skill's rule.
+- `read_digest`'s bullet no longer lists "what is waiting on them" as report content: the digest
+  counts it and describes none, and the card holds the question. The banner (6.1) is not named
+  in any agent text, because an agent cannot act on it.
+- `SEND_TO_PEER`: `subject` and `body` carry their limits and an example (§23), and
+  `_stated_peer_message` collects every problem in the arguments' own shape into one refusal.
+  The marks and the write request are still read after, since they take `quiet` as stated.
+  Follow-up, not done: a missing required field is refused by the server's schema check before
+  the handler, one at a time, in words that do not name the field (the bus transport is not
+  ours to touch), and `request_command`'s refusals in `commandbus` stop at the first problem.
+- Tool descriptions: `RAISE_DECISION` says when it is the channel, one at a time, the operator's
+  terms and an example with its limits; `tests/test_bus.py::_ANNOUNCED_DIGEST` was recomputed.
+  The going-ahead skill gained one bullet and its length bound moved from 240 to 370 words.
+
 **Not verified, and the gate must say so:** no oversized or hostile body was drawn in a real
 window; the heights in Part 1.6 are not measured; the card, the banner and every typeset draw
 have only the faked-`imgui` tests this record names. `gate`'s manual check is the first time

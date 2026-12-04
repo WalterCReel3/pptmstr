@@ -991,52 +991,68 @@ def _stated_peer_message(args: Mapping[str, Any]) -> _PeerMessage | str:
     not that lead; taking ``incident=false`` would teach a sender the argument
     exists here.
     """
+    # Every problem with the arguments' own shape is collected and reported in one
+    # refusal, so a sender corrects them in one round trip. The marks and the write
+    # request below are read only once these hold: they take ``quiet`` as stated.
+    problems: list[str] = []
     if "incident" in args:
-        return (
+        problems.append(
             "send_to_peer takes no incident: an incident reports something that went "
             "wrong inside your own team, to your own lead or the operator. Leave the "
             "argument out, and report a slip with post_concern(incident=true)."
         )
     channel = str(args.get("channel") or "").strip()
     if not channel:
-        return "channel is the name of a link the operator made, and none was given."
-    bad = channel_refusal(channel)
-    if bad is not None:
-        return bad
+        problems.append("channel is the name of a link the operator made, and none was given.")
+    else:
+        bad = channel_refusal(channel)
+        if bad is not None:
+            problems.append(bad)
+    basis: Basis | None = None
     try:
         # Refused, as ``post_concern`` refuses it: nothing is held yet, so the
         # sender corrects the word and sends again, and a basis is never
         # dropped or coerced to the nearest member.
         basis = _stated_basis(dict(args))
     except InvalidBasis as wrong:
-        return str(wrong)
+        problems.append(str(wrong))
     flags: dict[str, bool] = {}
     for key in ("needs_answer", "quiet"):
         flag = stated_flag(args.get(key))
         if flag is None:
-            return f"{key} is {str(args.get(key))[:32]!r}, which is neither true nor false."
-        flags[key] = flag
-    if flags["needs_answer"] and flags["quiet"]:
-        return (
+            problems.append(
+                f"{key} is {str(args.get(key))[:32]!r}, which is neither true nor false."
+            )
+        else:
+            flags[key] = flag
+    if flags.get("needs_answer") and flags.get("quiet"):
+        problems.append(
             "quiet and needs_answer cannot both be set: a message that needs an answer "
             "is one the other lead should be told about. Drop quiet."
         )
     re_raw = args.get("re")
+    answers: ConcernId | None = None
     if re_raw is not None and not isinstance(re_raw, str):
-        return "re is not text. It is a message id: give it as a string, or omit it."
-    answers = (re_raw or "").strip() or None
-    if answers is not None and not ids.is_concern_id(answers):
-        return (
-            "re is not a message id. A peer message's id is the one the bus gave it: "
-            "c- and 12 hex digits, as read_peer_messages shows it."
-        )
+        problems.append("re is not text. It is a message id: give it as a string, or omit it.")
+    else:
+        answers = (re_raw or "").strip() or None
+        if answers is not None and not ids.is_concern_id(answers):
+            problems.append(
+                "re is not a message id. A peer message's id is the one the bus gave it: "
+                "c- and 12 hex digits, as read_peer_messages shows it."
+            )
     subject = str(args.get("subject", "")).strip()
     body = str(args.get("body", ""))
-    too_long = _length_refusal(
-        "subject", subject, MAX_LINE_CHARS, "It is one line; put the rest in body."
-    ) or _length_refusal("body", body, MAX_TEXT_CHARS)
-    if too_long is not None:
-        return too_long
+    for too_long in (
+        _length_refusal(
+            "subject", subject, MAX_LINE_CHARS, "It is one line; put the rest in body."
+        ),
+        _length_refusal("body", body, MAX_TEXT_CHARS),
+    ):
+        if too_long is not None:
+            problems.append(too_long)
+    if problems:
+        return " ".join(problems)
     stated = _stated_message_marks(args, flags["quiet"])
     if isinstance(stated, str):
         return stated
@@ -1711,7 +1727,11 @@ SEND_TO_PEER = Tool(
     "re to the id of the message you are answering, and quiet for an "
     "acknowledgement or a status line that needs nothing back; quiet and "
     "needs_answer cannot both be set. Give basis as on post_concern: the other "
-    "lead is shown it beside your text. " + link_rule_text("send_to_peer"),
+    "lead is shown it beside your text. Every problem with a call is reported "
+    'in one refusal. Example: channel "api-team", subject "Branch is ready '
+    'to merge", body "feat/auth passes its tests and is rebased on main. '
+    'Merge it when you can; nothing of yours depends on it.", needs_answer '
+    'false, basis "run". ' + link_rule_text("send_to_peer"),
     _schema(
         {
             "channel": {
@@ -1721,8 +1741,22 @@ SEND_TO_PEER = Tool(
                     "and the other lead's, without the '#'."
                 ),
             },
-            "subject": {"type": "string"},
-            "body": {"type": "string"},
+            "subject": {
+                "type": "string",
+                "description": (
+                    "One line of at most "
+                    f"{MAX_LINE_CHARS} characters, shown as the message's heading, "
+                    'for example "Branch is ready to merge". The rest goes in body.'
+                ),
+            },
+            "body": {
+                "type": "string",
+                "description": (
+                    f"The message, at most {MAX_TEXT_CHARS} characters (it is body, "
+                    "not message). Write it for a lead who has not seen your work: "
+                    "what you ask or tell, and what it rests on."
+                ),
+            },
             "needs_answer": {
                 **_FLAG_TYPE,
                 "description": "Set true when you need the other lead to answer.",
@@ -3629,8 +3663,15 @@ RAISE_DECISION = Tool(
     "Put a decision in front of the operator as a record they answer in their "
     "own pane, and keep working: nothing waits on the answer. Use "
     "it for what only the operator can decide -- a tradeoff the task did not "
-    "settle, or a choice you already took and want ratified. For something "
-    "another agent can answer, post a concern instead. The answer is handed to "
+    "settle, or a choice you already took and want ratified -- when nobody is "
+    "in the conversation or the ask must outlive it. While the operator is "
+    "writing to you, ask in your reply instead. For something "
+    "another agent can answer, post a concern instead, and do not ask what you "
+    "can settle yourself. The operator's attention is the scarce thing: they see "
+    "one question at a time, pinned above their input with a count of those "
+    "behind it, so raise the next only when the open one is answered or "
+    "withdrawn, write for them in their terms with ids and internal names kept "
+    "to the evidence, and do not repeat it in a report. The answer is handed to "
     "you, the agent that asked, when you call read_decisions with the id this "
     "returns, in the operator's words; your session's lead can read it too, and "
     "no other agent can. The operator reads it without having seen your work: "
@@ -3641,7 +3682,13 @@ RAISE_DECISION = Tool(
     "It is a question and not a document: body is at "
     f"most {MAX_DECISION_BODY_CHARS} characters and question {MAX_DECISION_QUESTION_CHARS}, "
     "so put the long form in a file and name its path. Every problem with a call is "
-    f"reported in one refusal. You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
+    'reported in one refusal. Example: question "Merge the migration before '
+    'Friday\'s freeze?", body "The migration is ready and tested. **Merge now**: '
+    "it ships with the release, and a rollback needs a restore. **Wait**: no "
+    "release risk, and the feature slips a week. I would merge now, because the "
+    'restore is rehearsed. Evidence: PR #42, task migrate.", standing '
+    '"operators", options ["Merge now", "Wait"]. '
+    f"You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
     "pptmstr once your session is resumed. A session's lead may raise "
     "one on a channel, a link the operator made to another team's lead: that "

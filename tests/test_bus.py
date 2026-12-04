@@ -8111,8 +8111,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "148f8f3787111e2645326b0a3105e9793142db7c4bc78c5c0539989a1554b582",
-    True: "2665bd278f308e0657eba3a36963f53bf7d74f400db3f08e23b6a64c1599af16",
+    False: "b80e8a83d0a35d115650c0231e97cab10dd9f6487f4113621ed9350f4778f826",
+    True: "3fd8f0e52dcf44ea1e1cbc8b9ca32dcd8da0b837411fb65226caf2cc1d2906b4",
 }
 
 

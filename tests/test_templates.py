@@ -59,7 +59,11 @@ def test_an_attended_solo_session_briefs_the_going_ahead_paragraph_and_its_comma
     is; an uncontained one's briefing is the paragraph alone, as before.
     """
     assert lead_briefing(SOLO, policy, contained) == "\n".join(
-        [*templates._going_ahead_lines(contained), *templates._command_lines(contained)]
+        [
+            *templates._going_ahead_lines(contained),
+            *templates._asking_lines(),
+            *templates._command_lines(contained),
+        ]
     )
 
 
@@ -85,6 +89,7 @@ def test_an_unattended_solo_session_briefs_the_paragraph_then_the_unattended_rul
         == "\n".join(
             [
                 *templates._going_ahead_lines(contained),
+                *templates._asking_lines(),
                 *templates._unattended_rule_lines(policy),
                 *templates._unattended_environment_lines(policy, contained),
                 *templates._capacity_lines(policy, spawns=True),
@@ -406,6 +411,7 @@ def test_a_requested_solo_lead_is_briefed_on_its_check_in_and_nothing_else(
                 *templates._practice_lines(contained),
                 "",
                 *templates._going_ahead_lines(contained),
+                *templates._asking_lines(),
                 *(
                     [
                         *templates._unattended_rule_lines(policy),
@@ -516,6 +522,10 @@ _ALLOWED_COUNTS = (
     "read-only file system",
     # When an operator-only question is asked, which counts nothing.
     "is asked at once with",
+    # How many questions the operator is asked at a time and how long an answer to a
+    # status nudge is: they count questions and lines, and say nothing of agents.
+    "one question at a time",
+    "in one line",
 )
 
 
@@ -1385,9 +1395,12 @@ The first agent in a role is addressed by the bare role name, the second as
   marked `INCIDENT` reports something that went wrong; a concern without
   the mark does not say nothing did.
 - `read_digest()` is your report to the operator: what changed since you
-  last read it, what is waiting on them, what nobody said was run, and
-  what went wrong. Report from it at the end of a round, not at each
-  worker's return, and pass on its UNVERIFIED and INCIDENTS slots in full.
+  last read it, what nobody said was run, and what went wrong. Report
+  from it at the end of a round, not at each worker's return, and pass on
+  its UNVERIFIED and INCIDENTS slots in full. What waits on the operator
+  it counts and does not describe: they see each item in their own pane,
+  the open question pinned above their input, so a report names no
+  question's text and does not re-list what is open.
 - `release_task(task_id)` gives back a task you hold. You can also release a
   task whose holder is an agent of an earlier run of this session — from
   before pptmstr was restarted or the session was resumed — and is not
@@ -1400,8 +1413,10 @@ The first agent in a role is addressed by the bare role name, the second as
 - `raise_decision(question, body, standing, options, sources,
   if_unanswered, blocks, reversible)` puts a
   decision in front of the operator, who answers it in their own pane. Use it
-  for what the operator alone can settle; for what another agent can answer,
-  post a concern. Work continues while it waits — nothing is parked.
+  for what the operator alone can settle, when nobody is in the conversation
+  or the ask must outlive it, and while the operator is writing to you ask
+  in your reply instead; for what another agent can answer, post a concern.
+  Work continues while it waits — nothing is parked.
   The operator reads it without having seen your work, so `body` is Markdown
   that says in plain words what is going on, each option with what choosing it
   changes, and what you would choose, and `question` is what you ask, in a
@@ -1409,6 +1424,11 @@ The first agent in a role is addressed by the bare role name, the second as
   buttons, and `sources` name what it rests on that the operator may not have
   seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. `question`,
   `body` and `standing` are required, and the rest are optional.
+  The operator answers one question at a time, with a count of those behind it,
+  so raise the next only when the open one is answered or withdrawn, and not
+  what you can settle yourself within what you are allowed to settle. Write for
+  the operator in their terms: ids and internal names belong in `sources` and in
+  the evidence at the end of `body`, and not in `question`.
   `blocks` is a list of task ids from the board and nothing else.
   `read_decisions()` lists every decision raised in your session, your
   workers' included, each marked with who raised it;
@@ -1669,6 +1689,22 @@ make.** It says what goes ahead while a question to the operator is open, and
 what does not. Except when your session opens by telling you to wait, as a
 restart that narrowed its mode does: that is a hold, so load nothing, make no
 call and let nothing go ahead until the operator writes again.
+
+## Asking the operator
+
+The operator's attention is the scarce thing here, and a question is not done
+when you send it but when it is answered. While the operator is in the
+conversation, ask in your reply, in Markdown they can read without having seen
+your work, in their terms, with ids and internal names kept to the evidence.
+`raise_decision` is for when nobody is in the conversation or the ask must
+outlive it: it is pinned above the operator's input until answered. Ask one
+question at a time, and not what you can settle yourself within the going-ahead
+rule. While a question you asked in a reply is open, end every reply with it in
+one line; do not stack another on it, re-list a queue or bury it under a report.
+A decision you raised is already in front of the operator, so a report does not
+repeat it. When a message asks you to say what you are doing, answer in one
+line, not a recap. None of this narrows what your gate asks: a call it holds is
+the operator's to approve.
 
 Break the work into tasks and put them on the board, then start the workers
 the board needs — one per independent task, not one per role. Then **wait**
@@ -3356,7 +3392,9 @@ def test_unattended_is_the_rows_and_not_the_conversation(template: WorkTemplate)
     ):
         assert said in told, said
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
-        assert "in the conversation" not in lead_briefing(template, policy)
+        assert "It does not mean nobody is in the conversation" not in lead_briefing(
+            template, policy
+        )
 
 
 @pytest.mark.parametrize("contained", [False, True])
@@ -3856,7 +3894,7 @@ def test_the_unattended_block_settles_only_what_is_already_approved(
         for said in (
             _SETTLED,
             "settle it, record the decision and the reason where the next reader will meet it",
-            "Anything else, new behaviour above all, is asked at once with raise_decision, "
+            "Anything else, new behaviour above all, is asked at once with raise_decision",
             "and the work that waits on it waits while the rest goes on",
             "make it something that is yours to settle",
             "being on the board does not approve it",
