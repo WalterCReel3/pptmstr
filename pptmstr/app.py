@@ -3182,6 +3182,7 @@ def begin_frame(state: AppState) -> None:
     _check_for_unstarted_runs(state)
     _read_survivor_checks(state)
     _feed_read_only(state)
+    _feed_grants(state)
     # Shortcuts are handled once per frame, before any panel draws, so they behave
     # the same whichever pane happens to have focus.
     _handle_keys(state)
@@ -3195,6 +3196,15 @@ def _feed_read_only(state: AppState) -> None:
     and an edit to them counts from the next frame.
     """
     state.review.read_only = frozenset(state.settings.read_only_connector_tools)
+
+
+def _feed_grants(state: AppState) -> None:
+    """
+    Hand New Task and the resume forms whether grants are offered
+    (``Settings.launch_grants``), once a frame before either is drawn or pressed.
+    """
+    state.launcher.grants_enabled = state.settings.launch_grants
+    state.resume.allow_grants(state.settings.launch_grants)
 
 
 def _handle_keys(state: AppState) -> None:
@@ -4345,6 +4355,10 @@ async def _start_launch(
     # a granted run, so grants on any other launch are refused outright.
     writable: commandrun.SessionWritable | None = None
     if spec.grants:
+        # Whatever built the spec: ``Settings.launch_grants`` is what lets a launch
+        # arm a grant, and this is the one place every launch passes.
+        if not state.settings.launch_grants:
+            return LaunchRefused("grants are switched off: launch_grants in settings.json")
         if spec.containment is None:
             return LaunchRefused("grants were given to a launch that is not contained")
         writable = await asyncio.to_thread(launcher.launch_writable, spec.cwd)

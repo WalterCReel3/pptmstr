@@ -208,6 +208,26 @@ class Settings:
     # default. Read when a question is handed over, or measured again after a
     # restart, so a change reaches the questions handed over after it.
     peer_answer_age_s: float = 900.0
+    # Whether New Task offers grants (``grant``): the grants box, the built-in
+    # presets, and, in the resume forms, the grants a session was launched with
+    # to confirm again. Off, none of those is drawn, ``LauncherState.grants_hold``
+    # never holds Launch, and no launch arms a grant: ``LauncherState.spec``
+    # builds ``grants=()``, ``resume_form.press`` arms none of the kept ones, and
+    # ``app._launch`` refuses a spec that carries any.
+    #
+    # **Grants kept by a session launched with this on are not armed by its resume
+    # while this is off.** The choice is to fail closed: a resume is a launch, and
+    # a grant arms ``run_granted`` for the session it is armed on
+    # (``commandbus.RUN_GRANTED``), which an operator who has this off has not
+    # chosen to offer. Nothing is lost: the file stays (``grantfile``) and the
+    # resume form shows the grants again, to confirm, once this is on. A session
+    # already running keeps the grants it was launched with; this is read at a
+    # launch and by nothing in the gate.
+    #
+    # Read like every key but ``board_log``: a value that is not a JSON ``true``
+    # or ``false`` is the default, and nothing is refused over it. Edited in this
+    # file, and fed to the screens once a frame, so a change reaches the next draw.
+    launch_grants: bool = False
 
     def merged(self, **changes: Any) -> Settings:
         return replace(self, **changes)

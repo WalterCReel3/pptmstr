@@ -788,6 +788,25 @@ def test_ended_subagents_are_hidden_unless_the_file_says_otherwise(tmp_path: Pat
     assert load(path).hide_ended_subagents is False
 
 
+def test_launch_grants_are_off_unless_the_file_says_true(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    assert Settings().launch_grants is False
+    assert load(path).launch_grants is False
+
+    path.write_text(json.dumps({"launch_grants": True}))
+    assert load(path).launch_grants is True
+
+    save(Settings(launch_grants=True), path, unread=None)
+    assert load(path).launch_grants is True
+
+
+@pytest.mark.parametrize("value", ["true", "yes", 1, None, [], {}])
+def test_a_malformed_launch_grants_is_off(tmp_path: Path, value: object) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": value}))
+    assert load(path).launch_grants is False
+
+
 @pytest.mark.parametrize("value", ["false", "no", 0, 1, None, [], {}])
 def test_a_malformed_hide_ended_subagents_is_the_default_and_nothing_else_is_refused(
     tmp_path: Path, value: object

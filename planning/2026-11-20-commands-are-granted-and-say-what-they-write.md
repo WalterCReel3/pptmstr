@@ -403,3 +403,14 @@ build wrote, arms nothing and the form says so. A resume from New Task's session
 Two open points: a session's own Write or Edit to its grants file is parked for the operator
 rather than refused (gate-grants makes it refused), and a built-in preset whose line doesn't
 re-parse is refused at every resume (cmd-G6p keeps presets by key).
+
+*Switched off by default (2026-12-03, `Settings.launch_grants`):* New Task's grants box and presets
+and the resume form's kept-grants section are drawn only where the setting is on, and it is off
+unless `settings.json` says `true`. Off, `LauncherState.shown_grants` offers none (so
+`grants_hold` never holds Launch), `LauncherState.spec` builds `grants=()`, `resume_form.press`
+arms no kept grant even where one was confirmed, and `app._launch` refuses a spec that carries any.
+**A grant a session was launched with is not armed by its resume while the setting is off**: a
+resume is a launch, and arming one arms `run_granted` for a session the operator has not chosen
+to offer it to. Nothing is lost: `grants.json` stays and the resume form offers the grants again,
+to confirm, when the setting is on. A session already running keeps what it was launched with, and
+the gate reads none of this. All grant code, the presets and their tests stay.

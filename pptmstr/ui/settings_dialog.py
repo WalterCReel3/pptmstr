@@ -137,7 +137,12 @@ Which fields of ``Settings`` each section owns: what its ``defaults`` button res
 and what its rows edit. Every field is in exactly one section or in ``READ_ONLY``.
 """
 
-READ_ONLY: tuple[str, ...] = ("read_only_connector_tools", "admitted_connectors", "board_log")
+READ_ONLY: tuple[str, ...] = (
+    "read_only_connector_tools",
+    "admitted_connectors",
+    "board_log",
+    "launch_grants",
+)
 """
 Fields the dialog shows and does not edit, and that no ``defaults`` button restores.
 MCP connectors are records -- a name, a URL and an account identifier -- and
@@ -147,7 +152,9 @@ a hand edit for the same kind of reason: it lets the batch approves send that
 tool's calls unopened, a tool is named whole and only a running server knows its
 tools' names, and this dialog has no text field. ``board_log`` is edited only in the
 file too, and is read once at startup: a ``defaults`` that restored it would switch
-board recording back on over the operator's hand edit.
+board recording back on over the operator's hand edit. ``launch_grants`` is the same
+for the other direction: it widens what a launch may arm, so it is a hand edit, and a
+``defaults`` that restored it would never be the one to switch grants on.
 """
 
 _SCALARS = frozenset(name for owned in SECTIONS.values() for name in owned) - {
