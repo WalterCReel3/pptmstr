@@ -29,7 +29,7 @@ brackets; the sections "Built by …" at the end say where each chose):
 - `74ed6f4` the composer's state line and its given-back reason are one line each [`composer`]
 - `19211a6` a decision is raised as one Markdown body under a one-line question; the older
   shape still draws [`body`]; `657401a` the approval row for a held `raise_decision` draws the
-  body and changes nothing the gate decides [`body`]
+  body and changes nothing the gate decides [`gaterow`]
 - `4e72d86` a decision's texts are typeset in the inbox row and DETAIL [`decview`]
 - `ae412f4` the open question is pinned above the composer until answered [`card`]
 - `0d12f15` command rows, `fc065f9` the digest (with its own `Pane.DIGEST` switch), `028fcc2`
