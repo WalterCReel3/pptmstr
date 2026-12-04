@@ -313,6 +313,69 @@ def test_the_digests_ended_commands_are_drawn_in_its_own_pane(
     assert handed.call_args.kwargs["pane"] is typeset.Pane.DIGEST  # type: ignore[attr-defined]
 
 
+# -- a write request's requester texts ----------------------------------------------
+
+
+def _requester_frame(
+    monkeypatch: pytest.MonkeyPatch, *, on: bool, views: AuthorViews | None = None
+) -> tuple[Drawn, list[str]]:
+    from pptmstr.ui import inbox
+    from tests.test_detail_request import _hands
+
+    snap, parked = _hands()
+    said = inbox.write_request_said(snap, parked.approval)
+    requesters = [text for who, text in said if who == inbox.REQUESTER]
+    assert requesters, "the scenario has a requester text to draw"
+    fake = MagicMock()
+    fake.get_frame_count.return_value = 1
+    draw_through(monkeypatch, fake)
+    drawn = Drawn(monkeypatch, on=on)
+    inbox.draw_write_request(
+        snap, parked.approval, None, AuthorViews() if views is None else views, typeset_on=on
+    )
+    return drawn, requesters
+
+
+def test_a_requesters_text_is_a_document_behind_the_bar_where_the_pane_is_typeset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn, requesters = _requester_frame(monkeypatch, on=True)
+
+    assert drawn.texts() == requesters
+    assert drawn.raw == []
+    assert [key[1] for _, key, _ in drawn.documents] == sorted(
+        {key[1] for _, key, _ in drawn.documents}
+    ), "one key to a text, in order"
+
+
+def test_a_requesters_text_is_drawn_whole_behind_the_bar_where_it_is_not_typeset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn, requesters = _requester_frame(monkeypatch, on=False)
+
+    assert drawn.documents == [] and drawn.raw == requesters
+
+
+def test_the_inbox_row_and_detail_hold_a_set_of_views_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.ui import detail, inbox
+
+    assert inbox._REQUESTERS is not detail._REQUESTERS
+    assert inbox._REQUESTERS.views is not detail._REQUESTERS.views
+
+
+def test_each_surface_asks_for_its_own_pane_when_it_draws_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import inspect
+
+    from pptmstr.ui import detail, inbox
+
+    assert "typeset.enabled(typeset.Pane.INBOX)" in inspect.getsource(inbox.write_request)
+    assert "typeset.enabled(typeset.Pane.DETAIL)" in inspect.getsource(detail._approval)
+
+
 # -- the ratchet ----------------------------------------------------------------------
 
 # Every file under ``pptmstr/ui`` that draws an agent's text through
@@ -332,3 +395,24 @@ def test_the_raw_author_draws_left_in_the_command_view_are_the_ones_named() -> N
     for name, expected in _RAW_AUTHOR_CALLS.items():
         source = (root / name).read_text()
         assert len(re.findall(r"\b(?:board_pane|widgets)\.author\(", source)) == expected, name
+
+
+# The files that hold a set of ``AuthorViews``, each for one pane. A new holder
+# fails here, and whoever adds it says which pane's switch it asks and where it
+# is read off the source (``test_each_pane_asks_whether_it_is_switched_on_for_itself``).
+_HOLDERS = {
+    "pptmstr/ui/command_view.py",
+    "pptmstr/ui/detail.py",
+    "pptmstr/ui/digest_pane.py",
+    "pptmstr/ui/inbox.py",
+}
+
+
+def test_the_files_that_hold_views_of_an_agents_text_are_the_ones_named() -> None:
+    root = Path(__file__).resolve().parent.parent
+    found = {
+        str(path.relative_to(root))
+        for path in (root / "pptmstr" / "ui").glob("*.py")
+        if path.name != "author_views.py" and re.search(r"\bAuthorViews\(", path.read_text())
+    }
+    assert found == _HOLDERS
