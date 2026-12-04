@@ -749,6 +749,33 @@ guidance does the limiting, and a cap would turn into a refusal an agent retries
   lines of what the press does above its button, and a hint line under a greyed send. That is
   the operator's own action in progress, and the box does not move for what arrives.
 
+**Built by `banner`, and where it chose** (all reversible; read from the diff, not seen drawn):
+
+- `ui/attention_banner.py`: `banner(snap, session_id, now)` reads `Snapshot.needs_you` (6.1) and
+  returns the one line and the oldest row it counts; `draw` is a one-line `selectable` with a
+  fixed id (`###attention-banner`), clipped with an ellipsis, the whole line and the click hint
+  in a tooltip. A click is `focus.to_obligation(oldest)` then `_show_owed` (DETAIL in FOCUS),
+  as a rail badge click does. `app.session_pane` draws it directly above the card.
+- Each kind is "count, oldest age" ("3 approvals, oldest 8h45m · 1 link wake held, oldest
+  5h00m"), listed held-for-the-operator first (approvals, wakes, mail, check-ins, commands,
+  then other sessions' questions, peer questions, ended turns, failures, abandoned calls). Every
+  `ObligationKind` has a name and a test holds it, so a new kind cannot be counted by the status
+  bar and silently missing from the line. It quotes no agent text (a test).
+- **Deviation from 6.1, which excluded only the card's question:** the focused session's own
+  ended turn (`QuestionPending`) is excluded as well. Counted, every idle session the operator
+  talks to carries a permanent "1 session waiting for a reply" under the composer that exists to
+  answer it, which is the line the operator learns not to read. Another session's ended turn
+  counts. The focused session's approvals and holds still count: neither the card nor the composer
+  shows them.
+- Hidden when empty, as 6.1 says; so it appears and leaves with one line of the composer's
+  position each time, like the card. Not reserved: a permanent blank line would be the cost of
+  never moving, and the operator's §12 complaint was the state line changing height every frame.
+  The gate's manual check should look at whether one move per arrival is acceptable.
+- `selectable` returns `(clicked, selected)`; a test that faked it as a bare bool hid a
+  tuple-is-always-true click until the real-ImGui session-pane tests drew it. The mock now
+  returns the tuple, and one test draws it in a real frame.
+- The overnight batch (6.2) is unchanged and unbuilt.
+
 **Built by `guidance`, and where it chose** (all reversible; read from the diff, not seen run by an agent):
 
 - One paragraph, `templates._asking_lines` ("## Asking the operator"), follows the going-ahead

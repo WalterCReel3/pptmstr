@@ -147,6 +147,7 @@ from .store import Observer, Store
 from .theme import P
 from .transcript import Receipt, SegmentKind, Transcript, receipt_line
 from .ui import (
+    attention_banner,
     board_pane,
     brief_pane,
     charter_form,
@@ -7363,6 +7364,13 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
         imgui.end_child()
         below = imgui.get_content_region_avail().y
         if session is not None:
+            attention_banner.draw(
+                state.frame_snap,
+                state.focus,
+                session[0],
+                state.frame_now,
+                opened=lambda: _show_owed(state),
+            )
             question_card.draw(
                 state.frame_snap,
                 state.question_card,
