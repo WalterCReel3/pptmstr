@@ -74,11 +74,13 @@ from ..model import (
     AgentRecord,
     AgentState,
     ApprovalNeeded,
+    ByHand,
     CallAbandoned,
     CheckInDue,
     CommandOwed,
     Decision,
     DecisionOwed,
+    Edit,
     InPlace,
     LaunchSpec,
     NewWorktree,
@@ -89,6 +91,8 @@ from ..model import (
     PendingApproval,
     ProjectRules,
     QuestionPending,
+    ReadAgain,
+    Remedy,
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
@@ -1699,12 +1703,16 @@ def request_said(
             said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
-        return [
+        stood = [
             (
                 WARN,
                 f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
             )
         ]
+        way = _way_forward(resolved.remedy)
+        if way is not None:
+            stood.append((PANE, way))
+        return stood
     if isinstance(resolved, InPlace):
         return in_place_said(resolved, draft)
     if not isinstance(resolved, NewWorktree):
@@ -1736,6 +1744,7 @@ def request_said(
     )
     named = resolved.base_ref is not None
     return [
+        plan_said(resolved, runs),
         (
             WARN,
             (
@@ -1747,17 +1756,14 @@ def request_said(
         ),
         runs,
         *rules,
-        plan_said(resolved, runs),
-        (PANE, f"worktree: {visible(resolved.path)}"),
         (
             PANE,
-            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, "
-            + (
-                f"which {visible(resolved.base_ref or '')} was in the main repository when "
-                "it parked: the commit is pinned, so nothing made since moves it"
+            (
+                f"the base is pinned: {visible(resolved.base_ref or '')} was that commit in "
+                "the main repository when it parked, so nothing made since moves it"
                 if named
-                else "read when it parked; a commit made since refuses the launch rather "
-                "than moving the base"
+                else "the base is read from the checkout's HEAD when it parked; a commit made "
+                "since refuses the launch rather than moving the base"
             ),
         ),
         (
@@ -1772,11 +1778,23 @@ def request_said(
                 "no checkout's HEAD or uncommitted changes are asked: the base is the "
                 "pinned commit"
                 if named
-                else "uncommitted changes in the checkout are asked only after approve, "
-                "and hold the launch then"
+                else "the checkout had no uncommitted changes to tracked files when it "
+                "parked; they are asked again after approve, and hold the launch then"
             ),
         ),
     ]
+
+
+def _way_forward(remedy: Remedy | None) -> str | None:
+    """
+    The line a hold's body gives for a remedy that is not a button: what the operator
+    does elsewhere (``ByHand``). An ``Edit`` and ``ReadAgain`` are the buttons
+    ``approval_controls`` draws, and a hold with none says nothing here, since its
+    reason is the requester's to act on.
+    """
+    if isinstance(remedy, ByHand):
+        return f"way forward: {visible(remedy.how)}"
+    return None
 
 
 def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
@@ -2209,6 +2227,30 @@ def approval_controls(
     _normal()
     if unset > 0:
         _warning(_NOT_ON_SCREEN)
+    held = review.approve_line(state, pending)
+    if held is not None:
+        _held_beside(state, bridge, pending, held)
+
+
+def _held_beside(
+    state: review.ReviewState, bridge: Bridge, pending: PendingApproval, held: review.HeldLine
+) -> None:
+    """
+    Why approve is disabled, in the one line under the buttons, and the way forward
+    on the same line: the remedy a hold offers as a button of its own (``Edit``,
+    ``ReadAgain``), or the words of one that is done elsewhere (``ByHand``). A held
+    approve is never disabled with nothing said.
+    """
+    remedy = held.remedy
+    if isinstance(remedy, Edit | ReadAgain):
+        label = remedy.label
+        if imgui.button(f"{visible(label)}##remedy"):
+            review.apply_remedy(bridge, state, pending, remedy)
+        imgui.same_line()
+    text = f"held: {visible(held.text)}"
+    if isinstance(remedy, ByHand):
+        text += f" -- {visible(remedy.how)}"
+    _warning(text)
 
 
 def _warning(text: str) -> None:

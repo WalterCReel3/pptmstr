@@ -1925,17 +1925,104 @@ class InPlace:
     head: str | BaseNotACommit | GitFailed | None = None
 
 
+class HoldKind(enum.Enum):
+    """
+    What a ``RequestHeld`` is held for, so that a row, a test and a remedy can tell
+    holds apart by something other than their sentences.
+
+    - ``REFUSED``: the call as stated would be refused at release (its arguments,
+      its length, the requester's ceiling, its links) or names a directory that is no
+      place to start in; the requester states it again.
+    - ``NO_CHECKOUT``: git places no checkout to make a worktree from, or to start
+      in: no repository, not a top level, a submodule or a bare repository, a
+      repository with no commit.
+    - ``BELOW_REQUESTER``: the checkout lies below the requester's own directory,
+      whose files it can rewrite while the launch is made.
+    - ``WORKTREE_AS_REPO``: a linked worktree named as ``repo`` whose main
+      repository does not list it, or that was not placed for its repository.
+    - ``OWN_REPO``: pptmstr's own repository at a rung that writes unattended.
+    - ``IN_USE``: the branch or the placed path is taken.
+    - ``UNCOMMITTED``: the checkout a default base is read from has uncommitted
+      changes to tracked files that the worktree will not have.
+    - ``BASE``: the base a request names is no commit in the main repository.
+    - ``PROJECT``: the project settings, includes or filters a launch would load
+      (``launchrequest.project_hold``), or that cannot be read.
+    - ``UNREAD``: git could not answer, or the reading was never made.
+    - ``UNAVAILABLE``: nothing here can start or read a requested session.
+    """
+
+    REFUSED = "refused"
+    NO_CHECKOUT = "no_checkout"
+    BELOW_REQUESTER = "below_requester"
+    WORKTREE_AS_REPO = "worktree_as_repo"
+    OWN_REPO = "own_repo"
+    IN_USE = "in_use"
+    UNCOMMITTED = "uncommitted"
+    BASE = "base"
+    PROJECT = "project"
+    UNREAD = "unread"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class Edit:
+    """
+    A remedy the row can apply: set the named arguments of the call to these values,
+    with ``label`` as the words of its button. ``approves`` is for the remedy that
+    changes only what the operator is asked to approve and nothing git was asked
+    about (``HoldKind.OWN_REPO``'s rung): the press is the edit and the approve, since
+    the hold keeps its plan and the edit needs no new reading. Every other edit is
+    followed by the reading it asks for, and approved separately.
+    """
+
+    label: str
+    set: tuple[tuple[str, str], ...]
+    approves: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ReadAgain:
+    """A remedy for a hold that git could not answer: read the same call again."""
+
+    label: str = "read again"
+
+
+@dataclass(frozen=True, slots=True)
+class ByHand:
+    """
+    A remedy nothing on the row can apply: ``how`` says what the operator does
+    elsewhere, such as starting the session from New Task.
+    """
+
+    how: str
+
+
+Remedy = Edit | ReadAgain | ByHand
+
+
 @dataclass(frozen=True, slots=True)
 class RequestHeld:
     """
     Why no worktree can be planned for a parked ``request_session``, in the
     launcher's words (``launcher.WorktreeHeld``) or the request's own refusal:
-    the approve is held on it (``ui.review.withheld``). Not the uncommitted-
-    changes hold, which is asked only after the press (``launcher.read_checkout``
-    says why).
+    the approve is held on it (``ui.review.withheld``).
+
+    ``kind`` is what it is held for and is given by every site that holds, none
+    leaving it to a default. ``line`` is the short form the row draws beside the
+    disabled approve button (``reason`` when None), ``remedy`` the way forward the
+    row offers beside it, or None where only the requester can change the call.
+
+    ``plan`` is the worktree or directory the request resolves to when only the
+    hold's own cause is set aside, kept by the holds a pure edit of the call lifts
+    (``HoldKind.OWN_REPO``): the reading is not asked for again, and the release
+    plans from the reading taken at park (``app._measure_request``).
     """
 
     reason: str
+    kind: HoldKind
+    remedy: Remedy | None = None
+    line: str | None = None
+    plan: NewWorktree | InPlace | None = None
 
 
 @dataclass(frozen=True, slots=True)

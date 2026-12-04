@@ -30,7 +30,7 @@ import pytest
 from pptmstr import app, launchrequest, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Request, Requester
-from pptmstr.model import LaunchSpec, NewWorktree, NodeId, RequestHeld
+from pptmstr.model import HoldKind, LaunchSpec, NewWorktree, NodeId, RequestHeld
 from pptmstr.ui import launcher
 
 _HERE = Path(__file__).resolve().parent.parent
@@ -303,7 +303,8 @@ def test_a_repo_swapped_inside_after_the_first_look_is_held_by_gits_answer(
     read = launcher.read_checkout(str(nested))
     named_as = dataclasses.replace(read, directory=str(tmp_path / "x"))
     said = app._unusable_repo(named_as, str(steward))
-    assert said is not None and "lies inside your session's directory" in said
+    assert said is not None and "lies inside your session's directory" in said.reason
+    assert said.kind is HoldKind.BELOW_REQUESTER
 
 
 def test_the_requesters_own_checkout_is_still_a_requests_checkout(

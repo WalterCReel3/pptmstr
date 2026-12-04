@@ -54,6 +54,7 @@ from ..gate.policy import Disposition, Policy, requires_containment
 from ..model import (
     EFFORT_LEVELS,
     Effort,
+    HoldKind,
     InPlace,
     LaunchSpec,
     LinkAsked,
@@ -1640,9 +1641,14 @@ class CheckoutReading:
 
 @dataclass(frozen=True, slots=True)
 class WorktreeHeld:
-    """A branch is typed and no worktree can be planned yet, and why."""
+    """
+    A branch is typed and no worktree can be planned yet, and why. ``kind`` is what
+    it is held for (``HoldKind``), which a request's row reads to offer the way
+    forward; New Task draws ``reason`` alone.
+    """
 
     reason: str
+    kind: HoldKind
 
 
 # Beside the button when a reason ``plan_worktree`` gives has no line of its own
@@ -1690,7 +1696,7 @@ def plan_in_place(read: CheckoutRead | None) -> InPlace | WorktreeHeld:
     only while the directory has not been read.
     """
     if read is None:
-        return WorktreeHeld(_HOLD_READING)
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
     return InPlace(directory=read.directory, layout=read.checkout, head=read.head)
 
 
@@ -1733,22 +1739,25 @@ def plan_worktree(
     operator typed the directory, which is the ground for taking it.
     """
     if read is None:
-        return WorktreeHeld(_HOLD_READING)
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
     if read.in_place:
-        return WorktreeHeld(_HOLD_IN_PLACE_READ)
+        return WorktreeHeld(_HOLD_IN_PLACE_READ, HoldKind.UNREAD)
     checkout = read.checkout
     match checkout:
         case worktree_mod.NotARepository():
-            return WorktreeHeld(_HOLD_NOT_A_REPO)
+            return WorktreeHeld(_HOLD_NOT_A_REPO, HoldKind.NO_CHECKOUT)
         case worktree_mod.Unclassified(reason=reason):
-            return WorktreeHeld(f"no worktree can be made from this directory: {reason}")
+            return WorktreeHeld(
+                f"no worktree can be made from this directory: {reason}", HoldKind.NO_CHECKOUT
+            )
         case worktree_mod.MainCheckout() | worktree_mod.LinkedWorktree():
             placed = worktree_mod.place(checkout, branch)
         case _:
             assert_never(checkout)
     if isinstance(placed, worktree_mod.NothingToName):
         return WorktreeHeld(
-            f"the branch {branch!r} has no letter or digit to name a directory after"
+            f"the branch {branch!r} has no letter or digit to name a directory after",
+            HoldKind.REFUSED,
         )
     # The base is the checkout's HEAD, or the commit a named base was in the main
     # repository, and git is run where that was read.
@@ -1760,22 +1769,27 @@ def plan_worktree(
         if named is not None:
             return WorktreeHeld(
                 f"the base {named!r} is not a commit in {placed.main_root}, the main "
-                "repository: name a branch or a commit that exists there"
+                "repository: name a branch or a commit that exists there",
+                HoldKind.BASE,
             )
         return WorktreeHeld(
-            "the checkout's HEAD is not a commit -- a repository with no commits reads this way"
+            "the checkout's HEAD is not a commit -- a repository with no commits reads this way",
+            HoldKind.NO_CHECKOUT,
         )
     if isinstance(base, worktree_mod.GitFailed):
         what = "the checkout's HEAD" if named is None else f"the base {named!r}"
-        return WorktreeHeld(f"{what} could not be read: {base.detail}")
+        return WorktreeHeld(f"{what} could not be read: {base.detail}", HoldKind.UNREAD)
     if isinstance(entries, worktree_mod.GitFailed):
-        return WorktreeHeld(f"the worktrees git has registered could not be read: {entries.detail}")
+        return WorktreeHeld(
+            f"the worktrees git has registered could not be read: {entries.detail}",
+            HoldKind.UNREAD,
+        )
     if base is None or read.placed_in is None:
-        return WorktreeHeld(_HOLD_READING)
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
     path = os.path.join(read.placed_in, os.path.basename(placed.path))
     there = _registered(entries, path, placed.branch)
     if there is not None:
-        return WorktreeHeld(_already_there(there, unfinished or {}))
+        return WorktreeHeld(_already_there(there, unfinished or {}), HoldKind.IN_USE)
     return NewWorktree(
         run_in=run_in,
         main_root=placed.main_root,
@@ -2244,7 +2258,7 @@ def _checked(
 # What ``worktree.create`` and ``preflight`` answer when the placed path or the
 # branch is taken: by a branch, a directory, a registered worktree, or another
 # worktree's transcript directory.
-_IN_USE = (
+IN_USE = (
     worktree_mod.BranchExists,
     worktree_mod.PathExists,
     worktree_mod.PathRegistered,
@@ -2260,7 +2274,7 @@ def _refused(outcome: worktree_mod.CreateOutcome, plan: NewWorktree) -> Worktree
     reason = worktree_refusal(outcome, plan.branch, plan.path)
     if reason is None:
         return None
-    return WorktreeRefused(reason, in_use=isinstance(outcome, _IN_USE))
+    return WorktreeRefused(reason, in_use=isinstance(outcome, IN_USE))
 
 
 @dataclass(frozen=True, slots=True)

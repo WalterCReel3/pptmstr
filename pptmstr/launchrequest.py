@@ -245,6 +245,33 @@ def rung(policy: Policy) -> int:
     assert_never(policy)
 
 
+# The rungs, highest first: what ``highest_allowed`` walks down.
+_RUNGS_DOWN = tuple(sorted(Policy, key=rung, reverse=True))
+
+
+def holds_own(policy: Policy, own: bool) -> bool:
+    """
+    Whether a session at ``policy`` is held for starting in pptmstr's own
+    repository, ``own`` being whether the repository (or directory) it would start
+    from is that: a rung that writes unattended (``requires_containment``) there.
+    The one predicate the refusals (``app._holds_own_repository``) and the rung the
+    row offers instead (``highest_allowed``) both read, so the two cannot drift.
+    """
+    return own and requires_containment(policy)
+
+
+def highest_allowed(asked: Policy, own: bool) -> Policy:
+    """
+    The highest rung at or below ``asked`` that ``holds_own`` does not hold: ``asked``
+    itself when it is not held. Pure; ``app`` supplies ``own``. Today that is
+    ``PERMISSIVE`` for an own repository asked for ``AUTONOMOUS``, and ``asked`` for
+    every other rung; ``STRICT`` is held for nothing, so there is always an answer.
+    """
+    return next(
+        each for each in _RUNGS_DOWN if rung(each) <= rung(asked) and not holds_own(each, own)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Asked:
     """

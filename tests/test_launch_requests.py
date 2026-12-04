@@ -39,7 +39,7 @@ from pptmstr.launchrequest import (
     Request,
     Requester,
 )
-from pptmstr.model import NewWorktree, NodeId, Snapshot
+from pptmstr.model import HoldKind, NewWorktree, NodeId, Snapshot
 from pptmstr.store import Store
 
 ROOT: NodeId = ("sess-requester", None)
@@ -59,6 +59,18 @@ PLAN = NewWorktree(
     path="/home/me/.pptmstr/worktrees/repo/feat-x",
     base="0123456789abcdef0123456789abcdef01234567",
 )
+
+
+def clear_park_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The two questions the park asks of a planned worktree (``app._park_holds``): the
+    branch and the path are free, and the checkout has no uncommitted changes. For a
+    test whose plan is stood in for and names a repository that is not on the disk.
+    """
+    from pptmstr import worktree
+
+    monkeypatch.setattr(worktree, "preflight", lambda placement, base: worktree.Cleared(base))
+    monkeypatch.setattr(worktree, "uncommitted", lambda directory, **kw: False)
 
 
 def _planned_like_plan(
@@ -659,7 +671,9 @@ def test_a_worktree_that_cannot_be_planned_is_refused_with_the_launchers_words(
     from pptmstr.ui import launcher
 
     monkeypatch.setattr(
-        launcher, "plan_worktree", lambda read, branch, unfinished: launcher.WorktreeHeld("taken")
+        launcher,
+        "plan_worktree",
+        lambda read, branch, unfinished: launcher.WorktreeHeld("taken", HoldKind.IN_USE),
     )
     request = _request()
     request = Request(

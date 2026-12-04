@@ -19,8 +19,9 @@ what is rendered is always what the agent actually saw, never an optimistic gues
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from imgui_bundle import imgui
@@ -31,8 +32,16 @@ from ..gate.rows import command_shown
 from ..gate.tools import SESSION_REQUEST_TOOL, connector, markable
 from ..model import (
     ApprovalNeeded,
+    Edit,
+    HoldKind,
+    InPlace,
+    NewWorktree,
     NodeId,
     PendingApproval,
+    ReadAgain,
+    Remedy,
+    RequestedInPlace,
+    RequestedWorktree,
     RequestHeld,
     RequestResolution,
     Snapshot,
@@ -521,6 +530,9 @@ def request_reading(
     read = kept.args if kept is not None else _released_args_as_sent(pending)
     in_flight = kept is not None and kept.future is not None and not kept.future.done()
     if released is not None and read is not None and released != read:
+        lifted = _lifted_by_remedy(released, read, _last_reading(pending, kept))
+        if lifted is not None:
+            return lifted
         repo, was = _repo_of(released), _repo_of(read)
         edited = not isinstance(repo, _Unread) and not isinstance(was, _Unread) and repo != was
         return Rereading(None if isinstance(repo, _Unread) else repo, in_flight, edited)
@@ -529,7 +541,8 @@ def request_reading(
     if kept.future is None:
         return RequestHeld(
             "the edited repository could not be read: nothing here can read it for the "
-            "session that asked"
+            "session that asked",
+            HoldKind.UNAVAILABLE,
         )
     if in_flight:
         return Rereading(kept.repo, True, kept.repo_edited)
@@ -538,7 +551,68 @@ def request_reading(
     try:
         return kept.future.result()
     except Exception as exc:  # noqa: BLE001 - a hold, so the approve stays held
-        return RequestHeld(f"the edited repository could not be read: {exc}")
+        return RequestHeld(
+            f"the edited repository could not be read: {exc}", HoldKind.UNREAD, ReadAgain()
+        )
+
+
+def _last_reading(pending: PendingApproval, kept: Reread | None) -> RequestResolution | None:
+    """
+    The reading the call as last read resolved to, if it is there: the park's for
+    a call not read again, the answer of the last reading otherwise, and None while
+    one is in flight or when it ended in an error.
+    """
+    if kept is None:
+        return pending.resolved
+    if kept.future is None or not kept.future.done():
+        return None
+    try:
+        return kept.future.result()
+    except Exception:  # noqa: BLE001 - no reading, so no remedy is judged against it
+        return None
+
+
+def _lifted_by_remedy(
+    released: Mapping[str, object],
+    read: Mapping[str, object],
+    last: RequestResolution | None,
+) -> NewWorktree | InPlace | None:
+    """
+    What the call ``released`` resolves to when it differs from the call ``read``
+    only by the remedy a hold offered as one press (``Edit.approves``), judged
+    without reading anything again, or None for every other edit.
+
+    The one hold of that kind is pptmstr's own repository at a rung that writes
+    unattended (``HoldKind.OWN_REPO``). What git was asked at park does not depend on
+    the rung, so the plan the hold kept stands, with the rung it is now asked at, and
+    the sandbox the rung needs (``launchrequest.contained``). Only the remedy's own
+    fields, set to exactly the remedy's own values: any other edit, or the same
+    field to another value, is read again like any edit. The release asks the
+    hold again of the rung as released (``app._launch_from_request``), so this is
+    what the row shows and not what lets the launch through.
+    """
+    if not (
+        isinstance(last, RequestHeld)
+        and last.kind is HoldKind.OWN_REPO
+        and last.plan is not None
+        and isinstance(last.remedy, Edit)
+        and last.remedy.approves
+    ):
+        return None
+    changed = {key for key in released.keys() | read.keys() if released.get(key) != read.get(key)}
+    wanted = dict(last.remedy.set)
+    if changed != set(wanted) or any(released.get(key) != value for key, value in wanted.items()):
+        return None
+    asked = launchrequest.stated(released)
+    if isinstance(asked, str) or launchrequest.holds_own(asked.policy, True):
+        return None
+    plan = last.plan
+    if isinstance(plan, RequestedWorktree | RequestedInPlace):
+        rung = dataclasses.replace(
+            plan.rung, asked=asked.policy, contained=launchrequest.contained(asked)
+        )
+        return dataclasses.replace(plan, rung=rung)
+    return plan
 
 
 def _released_args_as_sent(pending: PendingApproval) -> dict[str, object] | None:
@@ -559,6 +633,84 @@ def approve_held(state: ReviewState, pending: PendingApproval) -> bool:
     if isinstance(reading, Rereading):
         return reading.asked
     return isinstance(reading, RequestHeld)
+
+
+@dataclass(frozen=True)
+class HeldLine:
+    """
+    The one line a row draws beside a disabled approve, and the way forward it offers:
+    ``remedy`` is None where only the requester can change the call.
+    """
+
+    text: str
+    remedy: Remedy | None = None
+
+
+def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | None:
+    """
+    Why approve is disabled on this row (``approve_held``), in one line, with the
+    remedy a hold offers; None when approve is not held. **Every row whose approve
+    is held has a line** (``tests/test_spinoff_holds.py`` asks it of each way a
+    request is held), so a disabled button never stands with nothing beside it.
+    """
+    if not is_session_request(pending):
+        return None
+    reading = request_reading(state, pending, note=False)
+    if isinstance(reading, Rereading):
+        if not reading.asked:
+            return None
+        return HeldLine("the edited request is being read; approve is held until the row shows it")
+    if isinstance(reading, RequestHeld):
+        return HeldLine(reading.line or reading.reason, reading.remedy)
+    return None
+
+
+def apply_remedy(
+    bridge: Bridge, state: ReviewState, pending: PendingApproval, remedy: Edit | ReadAgain
+) -> None:
+    """
+    The press of a hold's remedy button. An ``Edit`` sets its fields in the operator's
+    draft of the call (the one approve would send, as the editor holds it) and the
+    row reads the edited call again like any edit; an ``Edit`` that ``approves`` is
+    then approved at once, through ``resolve``, so the body must be whole and the
+    dwell run as for any approve (``withheld``) and a refusal is left on the row.
+    ``ReadAgain`` reads the same call once more. The edit stamp is the gate's, set
+    when approve sends arguments that differ from the agent's.
+    """
+    match remedy:
+        case ReadAgain():
+            read_again(state, pending)
+        case Edit(set=fields, approves=approves):
+            import json
+
+            args = _released_args(state, pending)
+            if args is None:
+                state.edit_error = "arguments are not valid JSON - not edited"
+                return
+            state.edits[pending.id] = json.dumps({**args, **dict(fields)}, indent=2, sort_keys=True)
+            state.refusal = None
+            if approves:
+                resolve(bridge, state, pending, approved=True)
+
+
+def read_again(state: ReviewState, pending: PendingApproval) -> None:
+    """
+    Read the call approve would send once more, though it is unchanged: for a hold
+    git could not answer (``ReadAgain``). One at a time, as ``ask_reread`` is.
+    """
+    kept = state.rereads.get(pending.id)
+    if kept is not None and kept.future is not None and not kept.future.done():
+        return
+    args = _released_args(state, pending)
+    if args is None or state.reread is None:
+        return
+    repo = _repo_of(args)
+    state.rereads[pending.id] = Reread(
+        None if isinstance(repo, _Unread) else repo,
+        state.reread(pending, args),
+        args=dict(args),
+        repo_edited=False,
+    )
 
 
 def ask_reread(state: ReviewState, pending: PendingApproval) -> None:

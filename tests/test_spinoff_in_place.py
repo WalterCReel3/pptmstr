@@ -33,6 +33,7 @@ from pptmstr.intents import AgentSpawned, StateChanged
 from pptmstr.launchrequest import Request, Requester
 from pptmstr.model import (
     AgentState,
+    HoldKind,
     InPlace,
     LaunchSpec,
     LinkAsked,
@@ -634,11 +635,15 @@ def test_a_typed_branch_is_still_a_worktree_and_a_directory_read_is_not_one(
     assert isinstance(launcher.plan_launch(full, "b"), NewWorktree)
 
     light = launcher.read_checkout(str(project), in_place=True)
-    assert launcher.plan_launch(light, "b") == launcher.WorktreeHeld(launcher._HOLD_IN_PLACE_READ)
+    assert launcher.plan_launch(light, "b") == launcher.WorktreeHeld(
+        launcher._HOLD_IN_PLACE_READ, HoldKind.UNREAD
+    )
 
 
 def test_the_plan_is_held_only_while_the_directory_is_unread() -> None:
-    assert launcher.plan_launch(None, "") == launcher.WorktreeHeld(launcher._HOLD_READING)
+    assert launcher.plan_launch(None, "") == launcher.WorktreeHeld(
+        launcher._HOLD_READING, HoldKind.UNREAD
+    )
 
 
 def test_every_route_calls_the_one_function_that_plans_a_session_in_place(
@@ -654,14 +659,14 @@ def test_every_route_calls_the_one_function_that_plans_a_session_in_place(
 
     def stub(read: Any) -> launcher.WorktreeHeld:
         calls.append(read.directory)
-        return launcher.WorktreeHeld("stubbed")
+        return launcher.WorktreeHeld("stubbed", HoldKind.UNREAD)
 
     monkeypatch.setattr(launcher, "plan_in_place", stub)
 
     assert "stubbed" in held(park(_state(), steward, here(project)))
     assert release(state, steward, here(project)).endswith("stubbed")
     assert launcher.plan_launch(launcher.read_checkout(str(project)), "") == launcher.WorktreeHeld(
-        "stubbed"
+        "stubbed", HoldKind.UNREAD
     )
     assert calls == [str(project)] * 3
 

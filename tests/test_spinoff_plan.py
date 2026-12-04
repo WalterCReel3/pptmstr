@@ -28,6 +28,7 @@ from pptmstr import bus, launchrequest, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import (
+    HoldKind,
     NewWorktree,
     NodeId,
     PendingApproval,
@@ -378,7 +379,7 @@ def test_both_routes_call_the_one_planning_function(
 
     def stub(read: Any, branch: str, unfinished: Any = None) -> launcher.WorktreeHeld:
         calls.append(branch)
-        return launcher.WorktreeHeld("stubbed")
+        return launcher.WorktreeHeld("stubbed", HoldKind.UNREAD)
 
     monkeypatch.setattr(launcher, "plan_worktree", stub)
 
@@ -389,7 +390,7 @@ def test_both_routes_call_the_one_planning_function(
     )
     draft = launcher.LauncherState(task="x", cwd=str(project), branch="b")
     draft.checkout.read = launcher.read_checkout(str(project))
-    assert draft.worktree_plan() == launcher.WorktreeHeld("stubbed")
+    assert draft.worktree_plan() == launcher.WorktreeHeld("stubbed", HoldKind.UNREAD)
     assert calls == [BRANCH, BRANCH, "b"]
 
 
@@ -431,7 +432,8 @@ def test_the_row_says_repository_base_path_and_policy_on_one_line(
     said = _row(_requested(plan, Policy.AUTONOMOUS, True))
 
     (line,) = [text for _, text in said if text.startswith("will make ")]
-    assert said[[t for _, t in said].index(line) + 1] == (inbox.PANE, f"worktree: {plan.path}")
+    assert said[0][1] == line
+    assert not any(text.startswith("worktree: ") for _, text in said)
     assert line == (
         f"will make {placed / BRANCH}, a worktree of {project}, on new branch {BRANCH} "
         f"from {stacked[:12]} ({STACKED}); policy autonomous, sandboxed (autonomous needs it)"
@@ -452,7 +454,7 @@ def test_the_row_of_a_default_base_says_it_is_the_checkouts_head(
     assert f"from {plan.base[:12]} (HEAD of the checkout); policy strict, not sandboxed" in line
     texts = [text for _, text in said]
     assert any("a commit made since refuses the launch" in text for text in texts)
-    assert any("asked only after approve" in text for text in texts)
+    assert any("asked again after approve" in text for text in texts)
 
 
 def test_the_line_says_so_when_the_rung_was_not_measured(steward: Path, project: Path) -> None:

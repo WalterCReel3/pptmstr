@@ -129,8 +129,10 @@ from .model import (
     ConnectorReading,
     ContextSnapshot,
     Effort,
+    HoldKind,
     NodeId,
     PendingApproval,
+    ReadAgain,
     RequestHeld,
     RequestResolution,
     Restart,
@@ -3843,7 +3845,9 @@ class AgentSession:
                 resolved = await self.measure_request(pending_id, self.cwd, dict(tool_input), node)
             except Exception as exc:  # noqa: BLE001 - a hold, so the row still parks
                 LOG.error("gate", f"a session request could not be resolved: {exc!r}")
-                resolved = RequestHeld(f"the request could not be resolved: {exc}")
+                resolved = RequestHeld(
+                    f"the request could not be resolved: {exc}", HoldKind.UNREAD, ReadAgain()
+                )
         pending = PendingApproval(
             id=pending_id,
             node=node,
