@@ -45,8 +45,11 @@ that marks it as the operator's: WRAP's wrapped lines, and in TYPESET ImGui's wr
 text in the library's prose face (``typeset.prompt_parts`` says why it is not the
 library's), outside any selection of the library's. **A NOTICE run is not a
 prompt**: pptmstr writes it (``AgentSession.wake``) to tell the session that
-something it waited on has arrived, and it is drawn as the literal it is, in its
-own ink and with no ``>``, so it never reads as the operator's.
+something it waited on has arrived. Every mode shows every character of it, read
+as no markup, and every mode breaks it at the pane's width (``_notice``: the
+monospace face it was always in, and in TYPESET never the library's to scroll),
+in its own ink and with no ``>``, so it never reads as the operator's: not the
+operator's dim ink, not the prose face, no mark.
 
 **Receipts.** Under a prompt's run, every mode draws the receipt of each prompt
 in it (``Transcript.receipts``, ``receipt_mark``): what pptmstr saw become of it,
@@ -376,6 +379,7 @@ class OpenRun:
     lines: int = 0
     _literal: tuple[str, str] = ("", "")
     _prompt: tuple[str, tuple[typeset.Part, ...]] = ("", ())
+    _notice: tuple[str, tuple[typeset.Part, ...]] = ("", ())
     _hosted: tuple[str, tuple[typeset.Part, ...]] = ("", ())
     _marked: tuple[tuple[typeset.Part, ...], tuple[Mark, ...], tuple[typeset.Part, ...]] = (
         (),
@@ -417,6 +421,17 @@ class OpenRun:
         if self._prompt[0] is not text:
             self._prompt = (text, _prompt(text))
         return self._prompt[1]
+
+    @property
+    def notice(self) -> tuple[typeset.Part, ...]:
+        """
+        The text as a notice is set (``_notice``); the same tuple until more
+        arrives, as ``prompt`` is.
+        """
+        text = self.text
+        if self._notice[0] is not text:
+            self._notice = (text, _notice(text))
+        return self._notice[1]
 
     def marked(self, marks: tuple[Mark, ...]) -> tuple[typeset.Part, ...]:
         """
@@ -550,6 +565,8 @@ def _closed(run: OpenRun, hosted: bool = False) -> ClosedRun:
     if kind is SegmentKind.SYSTEM:
         text = run.literal
         return ClosedRun(run.run, kind, text, run.prompt, run.lines)
+    if kind is SegmentKind.NOTICE:
+        return ClosedRun(run.run, kind, run.literal, run.notice, run.lines)
     if hosted and kind in _TOOL_KINDS:
         return ClosedRun(run.run, kind, run.literal, run.hosted, run.lines)
     if kind is SegmentKind.OUTPUT:
@@ -569,6 +586,20 @@ def _hosted(literal: str, kind: SegmentKind) -> tuple[typeset.Part, ...]:
     literal part it also is.
     """
     return (Hosted(literal, typeset.Kind.LITERAL, colour=_KIND_COLOUR[kind]),)
+
+
+def _notice(text: str) -> tuple[typeset.Part, ...]:
+    """
+    A notice of pptmstr's as the log sets it: every character of it, as written,
+    broken at the pane's edge in the monospace face it has always had and the
+    notice ink. It is the prompt's wrapping (``typeset.prompt_parts``) without the
+    prompt's prose face and dim ink, so that a notice cannot be taken for the
+    operator's message, and a long paragraph of it never widens the log.
+    """
+    text = _literal(text)
+    if not text.strip():
+        return ()
+    return (typeset.Part(text, typeset.Kind.WRAPPED_EXACT, _KIND_COLOUR[SegmentKind.NOTICE]),)
 
 
 def _prompt(text: str) -> tuple[typeset.Part, ...]:
@@ -2046,6 +2077,9 @@ def _draw_run(
             host=lambda index, part: blocks.draw_run(number),
         )
         return
+    if run.kind is SegmentKind.NOTICE:
+        typeset.document(views, key, run.notice, apart=True, literal=True)
+        return
     if run.kind not in _MARKDOWN_KINDS:
         typeset.plain(views, key, run.literal, colour=ink, literal=True)
         return
@@ -2079,7 +2113,8 @@ def _draw_typeset(
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
 ) -> None:
-    # Literal runs are never broken, hence the horizontal scrollbar.
+    # A tool's lines are literal text, never broken: their columns are content,
+    # hence the horizontal scrollbar. Prose, prompts and notices break at the edge.
     log = _begin_log(state, typeset.body_px(), imgui.WindowFlags_.horizontal_scrollbar.value)
     if log is None:
         imgui.end_child()
