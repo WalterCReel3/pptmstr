@@ -319,8 +319,8 @@ B1 and B2 are independent. B3 needs both. B4 and B5 need B3. B7 needs B3 and can
 ## B7 measured (run)
 
 The operator ran `scripts/verify_mode_restart.py --arm both` on 2026-11-30
-(cmd-20261130T050701Z-23f4983da4ba, exit 0, about 4 min, CLI 2.1.300). The output is in
-`scripts/verify_mode_restart.last.txt`. Nothing can park under `AUTONOMOUS`, so the probe has
+(cmd-20261130T050701Z-23f4983da4ba, exit 0, about 4 min, CLI 2.1.300). The output was not
+kept as a log; what it showed is quoted below. Nothing can park under `AUTONOMOUS`, so the probe has
 two arms, as builder-222 corrected:
 - **contained** (AUTONOMOUS, sandboxed) with a `sleep` call in flight and a worker, narrowed to STRICT;
 - **parked** (PERMISSIVE) with a `Write` parked at the gate and a worker, narrowed to STRICT.
