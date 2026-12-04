@@ -1498,7 +1498,8 @@ def test_the_inbox_keeps_a_draft_across_frames_and_rows_and_drops_it_once_answer
 
     store = _team_with_a_decision()
     drafts = decision_view.DecisionState(
-        drafts={"d-1": "  half an answer "}, confirming=("d-1", decision_view.Act.SEND)
+        drafts={"d-1": "  half an answer "},
+        confirming={decision_view.Surface.ROW: ("d-1", decision_view.Act.SEND)},
     )
     monkeypatch.setattr(inbox, "imgui", MagicMock())
     monkeypatch.setattr(inbox, "_header", MagicMock())
@@ -1523,12 +1524,12 @@ def test_the_inbox_keeps_a_draft_across_frames_and_rows_and_drops_it_once_answer
     frame(on_it)
     frame(on_it)
     assert drafts.drafts == {"d-1": "  half an answer "}
-    assert drafts.confirming == ("d-1", decision_view.Act.SEND)
+    assert drafts.armed() == ("d-1", decision_view.Act.SEND)
 
     # The cursor leaves the row: the draft stays, the armed send does not.
     elsewhere = FocusState()
     frame(elsewhere)
-    assert drafts.drafts == {"d-1": "  half an answer "} and drafts.confirming is None
+    assert drafts.drafts == {"d-1": "  half an answer "} and drafts.armed() is None
 
     store.apply(DecisionAnswered("d-1", "  half an answer "), now=9.0)
     frame(on_it)

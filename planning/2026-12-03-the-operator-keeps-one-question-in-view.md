@@ -713,6 +713,42 @@ guidance does the limiting, and a cap would turn into a refusal an agent retries
 - The row's box gains `horizontal_scrollbar`: until imscribe scrolls a wide block inside itself
   (Part 8), the box is what a wide table scrolls inside.
 
+**Built by `card`, and where it chose** (all reversible; read from the diff, not seen drawn):
+
+- `ui/question_card.py` holds the pure half (`card`, `open_questions`, `answers`, `header`,
+  `option_label`, `flow`) and the draw. The draw is `decision_view.draw_body` in a fixed-height
+  child (`CARD_BODY_LINES`, vertical and sideways scroll) in `Pane.CONTEXT`'s switch, so the
+  facts lines and every section are the row's and DETAIL's, not a second layout; the card adds
+  its own header line, the option buttons, `draw_answer_box`, and the composer note. The facts
+  are therefore inside the scrolling child and not a line of their own under it as 1.3 had
+  them: one body, drawn once, is what keeps the three surfaces from wording a standing
+  differently.
+- `DecisionState.confirming` is `dict[Surface, ...]` with `Surface` = `ROW` and `CARD`. The plan
+  names three (`ROW`, `DETAIL`, `CARD`); DETAIL is attended by the same `inbox.attend` call
+  as the row (`detail.draw`), follows the same cursor, and so has always shared the row's armed
+  press. Splitting it would need `inbox.py` to pass a surface through, and nothing is gained
+  by it. `attend`, `arm`, `armed`, `disarm`, `pending` and `draw_answer_box` default to `ROW`.
+- `AppState.question_card` is `CardState.pinned: dict[session_id, decision_id]`, per session
+  so a pin on one session's question is not lost when the focus visits another.
+- **Restored against live ordering, checked** (1.2): `store.restore.at_of` clamps a restored
+  decision's time to strictly before the reading, so one restored sorts ahead of every
+  decision raised after it, and a log time in the future cannot sort after one. A restore is
+  withheld whole when the store holds a decision of the session the log lacks
+  (`Unplaced.STORE_ONLY`), so a restore can only add an older question beside a live one when
+  the log holds that live one too; then it sorts first and the pin is what keeps the live one.
+  Both are tests.
+- **Not built, against 1.2's last bullet:** a withdrawn question with an unsent draft is not on
+  the card. The task's own list says withdrawn is excluded; the draft stays in
+  `DecisionState.drafts` and DETAIL's closed list shows it with copy and discard
+  (`decision_view._unsent`). The card hiding it is a draft the operator can still find, not a
+  lost one; showing it on the card would give `card` a third input (the drafts) for the one case.
+- An option button shows its words cut at `LABEL_CHARS`, with a tooltip of the whole; a choice
+  that could not be sent as an answer (`sendable`) has no button. Buttons wrap by width
+  (`flow`). The row is one line high when there are none.
+- The card's height is not fixed during the second press: `draw_answer_box` puts one or two
+  lines of what the press does above its button, and a hint line under a greyed send. That is
+  the operator's own action in progress, and the box does not move for what arrives.
+
 **Not verified, and the gate must say so:** no oversized or hostile body was drawn in a real
 window; the heights in Part 1.6 are not measured; the card, the banner and every typeset draw
 have only the faked-`imgui` tests this record names. `gate`'s manual check is the first time

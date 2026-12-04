@@ -150,6 +150,20 @@ class Act(enum.Enum):
     DISMISS = "dismiss"
 
 
+class Surface(enum.Enum):
+    """
+    Where an answer box is drawn, for the one thing that belongs to the surface and
+    not to the decision: an act waiting for its second press.
+
+    ``ROW`` is the inbox row and DETAIL, which follow one cursor and are attended by
+    the one call (``inbox.attend``). ``CARD`` is the pinned question above the
+    composer (``question_card``), which is not under that cursor.
+    """
+
+    ROW = "row"
+    CARD = "card"
+
+
 @dataclass
 class DecisionState:
     """
@@ -161,10 +175,14 @@ class DecisionState:
     """
 
     drafts: dict[DecisionId, str] = field(default_factory=dict)
-    # The act waiting for its second press, and the decision it is on.
-    confirming: tuple[DecisionId, Act] | None = None
+    # The act waiting for its second press, and the decision it is on, per surface:
+    # the inbox attends every frame with the row under its cursor, and one armed
+    # press shared with the card would be disarmed by it before it could be pressed.
+    confirming: dict[Surface, tuple[DecisionId, Act]] = field(default_factory=dict)
 
-    def attend(self, snap: Snapshot, focused: DecisionId | None) -> None:
+    def attend(
+        self, snap: Snapshot, focused: DecisionId | None, surface: Surface = Surface.ROW
+    ) -> None:
         """
         Once per frame, before a decision row is drawn.
 
@@ -173,23 +191,37 @@ class DecisionState:
         keeps its draft -- the operator did not choose that ending, and the text
         may be worth more than the question was.
 
-        An act waits for its second press only while its row is the one under
-        the cursor. Left armed across a change of row, the second press would be
-        made by somebody who had since read something else.
+        An act waits for its second press only while its decision is the one the
+        ``surface`` is on (``focused``). Left armed across a change of row, the
+        second press would be made by somebody who had since read something else.
+        Another surface's armed act is not this call's to disarm.
         """
         for decision_id in [d for d in self.drafts if not _keeps_draft(snap, d)]:
             del self.drafts[decision_id]
         _forget(snap)
-        if self.confirming is not None:
-            decision = snap.decisions.get(self.confirming[0])
-            if decision is None or not decision.is_open or self.confirming[0] != focused:
-                self.confirming = None
+        armed = self.confirming.get(surface)
+        if armed is not None:
+            decision = snap.decisions.get(armed[0])
+            if decision is None or not decision.is_open or armed[0] != focused:
+                del self.confirming[surface]
 
-    def pending(self, decision_id: DecisionId) -> Act | None:
-        """The act waiting for its second press on this decision, if one is."""
-        if self.confirming is None or self.confirming[0] != decision_id:
+    def armed(self, surface: Surface = Surface.ROW) -> tuple[DecisionId, Act] | None:
+        """The act waiting for its second press on ``surface``, and its decision."""
+        return self.confirming.get(surface)
+
+    def arm(self, decision_id: DecisionId, act: Act, surface: Surface = Surface.ROW) -> None:
+        """Wait for the second press of ``act`` on ``decision_id`` at ``surface``."""
+        self.confirming[surface] = (decision_id, act)
+
+    def disarm(self, surface: Surface = Surface.ROW) -> None:
+        self.confirming.pop(surface, None)
+
+    def pending(self, decision_id: DecisionId, surface: Surface = Surface.ROW) -> Act | None:
+        """The act waiting for its second press on this decision at ``surface``, if one is."""
+        armed = self.confirming.get(surface)
+        if armed is None or armed[0] != decision_id:
             return None
-        return self.confirming[1]
+        return armed[1]
 
 
 def _keeps_draft(snap: Snapshot, decision_id: DecisionId) -> bool:
@@ -1124,6 +1156,7 @@ def draw_answer_box(
     owed: DecisionOwed,
     *,
     wrap: bool = True,
+    surface: Surface = Surface.ROW,
 ) -> None:
     """
     The draft, and the two presses that end the decision.
@@ -1135,7 +1168,7 @@ def draw_answer_box(
     """
     decision = owed.decision
     role = asker_role(snap, decision)
-    pending = state.pending(decision.id)
+    pending = state.pending(decision.id, surface)
     draft = state.drafts.get(decision.id, "")
 
     imgui.push_id(f"decision:{decision.id}")
@@ -1160,12 +1193,12 @@ def draw_answer_box(
         # ``ready`` and not the click alone: a disabled button is greyed, and the
         # rule must not rest on what a greyed button reports.
         if imgui.button(SEND) and ready:
-            state.confirming = (decision.id, Act.SEND)
+            state.arm(decision.id, Act.SEND, surface)
         if not ready:
             imgui.end_disabled()
         imgui.same_line()
         if imgui.button(DISMISS):
-            state.confirming = (decision.id, Act.DISMISS)
+            state.arm(decision.id, Act.DISMISS, surface)
         # Nothing under a sendable draft: that an answer is final is said once,
         # at the second press. Under one that is not, why send is greyed.
         if not ready and draft.strip():
@@ -1184,10 +1217,10 @@ def draw_answer_box(
                 bridge.emit(DecisionAnswered(decision_id=decision.id, answer=draft))
             else:
                 bridge.emit(DecisionDismissed(decision_id=decision.id))
-            state.confirming = None
+            state.disarm(surface)
         imgui.same_line()
         if imgui.button(BACK):
-            state.confirming = None
+            state.disarm(surface)
     imgui.pop_text_wrap_pos()
     imgui.pop_id()
 

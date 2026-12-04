@@ -162,6 +162,7 @@ from .ui import (
     main_menu,
     panes,
     pause_form,
+    question_card,
     rail,
     resume_form,
     review,
@@ -967,6 +968,9 @@ class AppState:
     # The operator's unsent answers to decisions, typed at the inbox row and read
     # by DETAIL: one object, so the two panes cannot hold different drafts.
     decisions: decision_view.DecisionState = field(default_factory=decision_view.DecisionState)
+    # The question each session's pinned card showed last frame, so an older one
+    # that turns up cannot displace the one being answered.
+    question_card: question_card.CardState = field(default_factory=question_card.CardState)
     # What the operator is part-way through on a break-glass command's row: an
     # edit, a timeout, an armed press. One object for the inbox and DETAIL.
     commands: command_view.CommandViewState = field(default_factory=command_view.CommandViewState)
@@ -7358,6 +7362,16 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
             log = _log_text_edges()
         imgui.end_child()
         below = imgui.get_content_region_avail().y
+        if session is not None:
+            question_card.draw(
+                state.frame_snap,
+                state.question_card,
+                state.decisions,
+                state.bridge,
+                session[0],
+                state.frame_now,
+                wrap=state.settings.wrap_inputs,
+            )
         imgui.separator()
         compose.draw_conversation(
             state.frame_snap,

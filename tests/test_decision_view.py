@@ -57,7 +57,7 @@ from pptmstr.model import (
 from pptmstr.store import Store
 from pptmstr.theme import P
 from pptmstr.ui import board_pane, decision_view, typeset, widgets
-from pptmstr.ui.decision_view import Act, DecisionState, Line
+from pptmstr.ui.decision_view import Act, DecisionState, Line, Surface
 from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
@@ -782,24 +782,24 @@ def test_an_act_waiting_for_its_second_press_is_dropped_when_the_cursor_leaves_i
     raised(store, "d-1")
     raised(store, "d-2")
     snap = store.snapshot()
-    state = DecisionState(confirming=("d-1", Act.SEND))
+    state = DecisionState(confirming={Surface.ROW: ("d-1", Act.SEND)})
 
     state.attend(snap, "d-1")
     assert state.pending("d-1") is Act.SEND and state.pending("d-2") is None
 
     state.attend(snap, "d-2")
-    assert state.confirming is None
+    assert state.armed() is None
 
 
 def test_an_act_waiting_on_a_decision_that_has_ended_is_dropped() -> None:
     store = team()
     raised(store)
-    state = DecisionState(confirming=("d-1", Act.DISMISS))
+    state = DecisionState(confirming={Surface.ROW: ("d-1", Act.DISMISS)})
     store.apply(DecisionWithdrawn(BUILDER, "d-1"), now=9.0)
 
     state.attend(store.snapshot(), "d-1")
 
-    assert state.confirming is None
+    assert state.armed() is None
 
 
 ASKED_SHUT = frozenset({"everything its asker wrote"})
@@ -1060,7 +1060,7 @@ def test_what_is_typed_is_kept_as_typed_and_nothing_is_sent_by_typing(
     _box(monkeypatch, snap, state, outbox)
 
     assert state.drafts["d-1"] == AS_TYPED
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
 
 
 def test_the_first_press_of_send_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1070,7 +1070,7 @@ def test_the_first_press_of_send_sends_nothing(monkeypatch: pytest.MonkeyPatch) 
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
 
     assert outbox.sent == []
-    assert state.confirming == ("d-1", Act.SEND)
+    assert state.armed() == ("d-1", Act.SEND)
 
 
 def test_the_second_press_sends_the_draft_byte_for_byte_as_the_operators(
@@ -1087,7 +1087,7 @@ def test_the_second_press_sends_the_draft_byte_for_byte_as_the_operators(
     assert outbox.sent == [DecisionAnswered(decision_id="d-1", answer=AS_TYPED)]
     (intent,) = outbox.sent
     assert isinstance(intent, DecisionAnswered) and intent.node_id is None
-    assert state.confirming is None
+    assert state.armed() is None
     # The second press is told what it does before it is made.
     (asked,) = decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE, BUILDER)
     assert asked.text in screen.own()
@@ -1135,7 +1135,7 @@ def test_keep_editing_sends_nothing_and_leaves_the_draft(monkeypatch: pytest.Mon
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.BACK}))
     after = _box(monkeypatch, snap, state, outbox)
 
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
     assert state.drafts["d-1"] == AS_TYPED
     assert not after.boxes[0][2] & int(real_imgui.InputTextFlags_.read_only)
 
@@ -1150,7 +1150,7 @@ def test_an_empty_answer_is_not_sent_even_if_the_greyed_button_reports_a_click(
     screen = _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
 
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
     assert decision_view.EMPTY_HINT in screen.own()
     assert screen.imgui.begin_disabled.call_count == 1
     assert screen.imgui.end_disabled.call_count == 1
@@ -1224,7 +1224,7 @@ def test_dismiss_is_two_presses_and_closes_it_with_no_answer(
     state, outbox = DecisionState(drafts={"d-1": "half an answer"}), _Outbox()
 
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.DISMISS}))
-    assert outbox.sent == [] and state.confirming == ("d-1", Act.DISMISS)
+    assert outbox.sent == [] and state.armed() == ("d-1", Act.DISMISS)
 
     screen = _box(
         monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.DISMISS]})
@@ -1611,7 +1611,7 @@ def test_a_draft_that_is_too_long_cannot_be_armed_and_is_told_by_how_much(
 
     screen = _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
 
-    assert state.confirming is None and outbox.sent == []
+    assert state.armed() is None and outbox.sent == []
     assert any("12 characters over" in line for line in screen.own())
 
 
@@ -1748,7 +1748,7 @@ def test_in_dear_imgui_two_presses_send_exactly_what_the_box_held(frames: _Frame
     frames.type(" not on main  ")
 
     frames.click(decision_view.SEND)
-    assert frames.state.confirming == ("d-1", Act.SEND)
+    assert frames.state.armed() == ("d-1", Act.SEND)
     assert frames.store.snapshot().decisions["d-1"].is_open
 
     frames.click(decision_view.CONFIRM[Act.SEND])
@@ -1765,7 +1765,7 @@ def test_in_dear_imgui_typing_while_the_second_press_is_awaited_changes_nothing(
     frames.click("##answer")
     frames.type("the answer")
     frames.click(decision_view.SEND)
-    assert frames.state.confirming == ("d-1", Act.SEND)
+    assert frames.state.armed() == ("d-1", Act.SEND)
 
     frames.click("##answer")
     frames.type(" and a late addition")
@@ -1782,10 +1782,10 @@ def test_in_dear_imgui_send_does_nothing_on_an_empty_box_and_dismiss_still_works
     frames.click("##answer")
     frames.type("   ")
     frames.click(decision_view.SEND)
-    assert frames.state.confirming is None
+    assert frames.state.armed() is None
 
     frames.click(decision_view.DISMISS)
-    assert frames.state.confirming == ("d-1", Act.DISMISS)
+    assert frames.state.armed() == ("d-1", Act.DISMISS)
     frames.click(decision_view.CONFIRM[Act.DISMISS])
 
     ended = frames.store.snapshot().decisions["d-1"]
@@ -1799,7 +1799,7 @@ def test_in_dear_imgui_keep_editing_returns_to_a_box_that_takes_text_again(
     frames.type("first")
     frames.click(decision_view.SEND)
     frames.click(decision_view.BACK)
-    assert frames.state.confirming is None
+    assert frames.state.armed() is None
 
     frames.click("##answer")
     frames.type("!")
