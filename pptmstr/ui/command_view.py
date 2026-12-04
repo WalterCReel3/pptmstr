@@ -845,7 +845,9 @@ def _author(
     if pane is None:
         board_pane.author(text, colour)
     else:
-        _VIEWS.setdefault(pane, AuthorViews(pane)).draw(key, text, colour)
+        _VIEWS.setdefault(pane, AuthorViews()).draw(
+            key, text, colour, typeset_on=typeset.enabled(pane)
+        )
 
 
 def _writes(

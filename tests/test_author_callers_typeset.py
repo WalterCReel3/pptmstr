@@ -13,12 +13,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 
 from pptmstr import command as c
-from pptmstr.ui import board_pane, command_view, typeset, widgets
+from pptmstr.ui import board_pane, command_view, digest_pane, typeset, widgets
+from pptmstr.ui.author_views import AuthorViews
+from pptmstr.ui.board_pane import Line, Tone
 from pptmstr.ui.command_view import CommandViewState
+from tests.conftest import draw_through
 from tests.test_command_view import BASH, Calls, Screen, command, ended
 
 # -- a recording of what each renderer was asked to draw -----------------------------
@@ -223,6 +227,90 @@ def test_the_body_box_scrolls_sideways_for_what_the_library_cannot_break(
     (body,) = [call for call in opened if call.args[0] == "##body"]
     assert len(body.args) == 4, "the window flags are the fourth argument"
     assert screen.children.count("##body") == 1
+
+
+# -- the digest -----------------------------------------------------------------------
+
+
+def _draw_rest(
+    monkeypatch: pytest.MonkeyPatch, rows: tuple[Line, ...], *, on: bool, frame: int = 1
+) -> tuple[Drawn, list[str]]:
+    fake = MagicMock()
+    fake.get_frame_count.return_value = frame
+    said: list[str] = []
+    fake.text_colored.side_effect = lambda colour, text, *a: said.append(text)
+    draw_through(monkeypatch, fake)
+    drawn = Drawn(monkeypatch, on=on)
+    monkeypatch.setattr(digest_pane, "_AUTHORED", AuthorViews())
+    digest_pane.draw_rest(rows, "rest-s-1")
+    return drawn, said
+
+
+ROWS = (
+    Line("changed (2)", Tone.HEADING),
+    Line("builder: result", Tone.ITEM),
+    Line("**done**\n\n- one\n- two", Tone.AUTHOR),
+    Line("tester: unverified", Tone.ALARM),
+    Line("it passed, I think", Tone.AUTHOR),
+)
+
+
+def test_the_digests_agent_rows_are_each_a_document_and_the_panes_words_are_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn, said = _draw_rest(monkeypatch, ROWS, on=True)
+
+    assert drawn.texts() == ["**done**\n\n- one\n- two", "it passed, I think"]
+    assert [key for _, key, _ in drawn.documents] == [("rest-s-1", 2), ("rest-s-1", 4)]
+    assert said == ["changed (2)", "builder: result", "tester: unverified"]
+    assert drawn.raw == [] and drawn.asked == [typeset.Pane.DIGEST]
+
+
+def test_two_agent_rows_in_a_row_are_two_documents_and_never_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = (Line("```\nan unclosed fence", Tone.AUTHOR), Line("- not in the fence", Tone.AUTHOR))
+
+    drawn, _ = _draw_rest(monkeypatch, rows, on=True)
+
+    assert drawn.texts() == ["```\nan unclosed fence", "- not in the fence"]
+    assert len({views for views, _, _ in drawn.documents}) == 1
+
+
+def test_the_digest_draws_its_agent_rows_whole_behind_the_bar_where_it_is_not_typeset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drawn, said = _draw_rest(monkeypatch, ROWS, on=False)
+
+    assert drawn.documents == []
+    assert drawn.raw == ["**done**\n\n- one\n- two", "it passed, I think"]
+    assert said == ["changed (2)", "builder: result", "tester: unverified"]
+
+
+def test_the_digest_is_a_pane_with_its_own_switch_and_a_newer_key_is_tolerated() -> None:
+    assert typeset.Pane("digest") is typeset.Pane.DIGEST
+    assert typeset.PANE_LABELS[typeset.Pane.DIGEST] == "DIGEST"
+    assert typeset.Pane.DIGEST in typeset.ADOPTED
+    # A settings file a newer build wrote, read by this one: the key it does not
+    # know is left out and the others are kept.
+    assert typeset.panes_from([("digest", False), ("a-pane-not-yet-built", True)]) == {
+        typeset.Pane.DIGEST: False
+    }
+
+
+def test_the_digests_ended_commands_are_drawn_in_its_own_pane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.ui.decision_view import DecisionState
+    from tests.test_digest_pane import _history_store, _screen
+
+    snap = _history_store().snapshot()
+    _screen(monkeypatch)
+    handed = command_view.draw_ended  # the screen's recorder
+    digest_pane.draw_history(snap, "s1", 70.0, DecisionState(), None)
+
+    handed.assert_called_once()  # type: ignore[attr-defined]
+    assert handed.call_args.kwargs["pane"] is typeset.Pane.DIGEST  # type: ignore[attr-defined]
 
 
 # -- the ratchet ----------------------------------------------------------------------

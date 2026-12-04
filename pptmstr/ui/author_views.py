@@ -5,9 +5,11 @@ One pane's typeset views of the texts agents wrote, behind the author bar.
 decision for the texts it owns. A pane whose agent texts come from no id the
 store keeps (a command's reason, a digest's quoted run, a write request's
 requester text) holds them here instead: the pane gives a key, the text and the
-raw colour, and this draws the text as a document where the pane is typeset
-**this frame** (``typeset.enabled``) and as ``widgets.author`` where it is not,
-so what the library cannot draw is still drawn whole and behind the same bar.
+raw colour and whether it is typeset **this frame**, and this draws the text as
+a document where it is and as ``widgets.author`` where it is not, so what the
+library cannot draw is still drawn whole and behind the same bar. The pane
+asks (``typeset.enabled(Pane.X)``, which a test reads off each pane's source), so
+that the switch asked is its own.
 
 One ``AuthorViews`` per pane and never shared between panes: it owns one
 ``typeset.ViewCache`` (``typeset``'s rule), and a document drawn twice in one
@@ -35,22 +37,23 @@ from . import typeset, widgets
 class AuthorViews:
     """The typeset views of one pane's agent texts, keyed by what the pane shows."""
 
-    def __init__(self, pane: typeset.Pane) -> None:
-        self.pane = pane
+    def __init__(self) -> None:
         self.views = typeset.ViewCache()
         self._parts: dict[Hashable, tuple[str, tuple[typeset.Part, ...]]] = {}
         self._drawn: set[Hashable] = set()
         self._frame: int | None = None
 
-    def draw(self, key: Hashable, text: str, colour: Color | None = None) -> None:
+    def draw(
+        self, key: Hashable, text: str, colour: Color | None = None, *, typeset_on: bool
+    ) -> None:
         """
-        ``text`` behind the author bar: a typeset document under ``key`` when this
-        pane is typeset in this frame and the text has parts, else ImGui's text
-        in ``colour`` (``widgets.author``). ``key`` names what is shown, and must
-        not be drawn twice in one frame in one pane.
+        ``text`` behind the author bar: a typeset document under ``key`` when
+        ``typeset_on`` (the pane is typeset in this frame) and the text has parts,
+        else ImGui's text in ``colour`` (``widgets.author``). ``key`` names what is
+        shown, and must not be drawn twice in one frame in one pane.
         """
         self._turn()
-        if typeset.enabled(self.pane):
+        if typeset_on:
             parts = self._read(key, text)
             if parts:
                 widgets.author_document(self.views, key, parts)

@@ -41,7 +41,7 @@ from pptmstr.model import (
     Task,
 )
 from pptmstr.store import Store
-from pptmstr.ui import board_pane, digest_pane
+from pptmstr.ui import board_pane, digest_pane, typeset, widgets
 from pptmstr.ui.focus import FocusState, Scope
 from tests.conftest import draw_through
 from tests.test_digest import (
@@ -135,7 +135,10 @@ def _spoken(
     fake.text.side_effect = plain
     fake.text_wrapped.side_effect = plain
     draw_through(monkeypatch, fake)
-    monkeypatch.setattr(digest_pane, "author", barred(board_pane.author))
+    # A mocked imgui has no frame for the seam to draw in: the rows are ImGui's text,
+    # behind the bar, which is what ``AuthorViews`` draws where the pane is not typeset.
+    monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
+    monkeypatch.setattr(widgets, "author", barred(board_pane.author))
     monkeypatch.setattr(digest_pane, "author_inline", barred(board_pane.author_inline))
     monkeypatch.setattr(digest_pane, "draw_history", fake.draw_history)
     digest_pane.draw(snap, FocusState() if focus is None else focus, NOW, *given)
