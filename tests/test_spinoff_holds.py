@@ -203,6 +203,14 @@ def test_autonomous_on_pptmstrs_own_is_held_with_the_rung_as_its_remedy_and_keep
     says_why(held, args)
 
 
+def plans_drawn(rs: review.ReviewState, pending: PendingApproval, *, since: float) -> None:
+    """The row drew every one-press remedy's plan, from ``since`` on, in frame 1."""
+    reading = review.request_reading(rs, pending, note=False)
+    assert isinstance(reading, RequestHeld)
+    for remedy, plan in review.remedy_plans(rs, pending, reading):
+        rs.plan_shown(pending.id, remedy.label, plan, 1, now=since)
+
+
 def test_the_press_edits_the_rung_and_approves_once_the_body_has_been_whole_for_the_dwell(
     own: Path, steward: Path
 ) -> None:
@@ -218,6 +226,7 @@ def test_the_press_edits_the_rung_and_approves_once_the_body_has_been_whole_for_
     assert isinstance(remedy, Edit)
 
     # Too soon: the edit is kept, nothing is sent, and the row says why.
+    plans_drawn(rs, pending, since=time.monotonic() - 10.0)
     rs.body_shown(review.INBOX, pending.id, 0, frame=1, now=time.monotonic())
     review.apply_remedy(cast(Bridge, sink), rs, pending, remedy)
     assert not sink.decided and rs.refusal is not None and rs.refusal.text == review.TOO_SOON
@@ -225,6 +234,7 @@ def test_the_press_edits_the_rung_and_approves_once_the_body_has_been_whole_for_
 
     # The body whole for longer than the dwell (the run starts again with a fresh state).
     rs = review.ReviewState()
+    plans_drawn(rs, pending, since=time.monotonic() - 10.0)
     rs.body_shown(review.INBOX, pending.id, 0, frame=1, now=time.monotonic() - 10.0)
     review.apply_remedy(cast(Bridge, sink), rs, pending, remedy)
     sent = sink.decided[pending.id]
@@ -380,13 +390,13 @@ def test_uncommitted_changes_are_held_at_park_and_the_remedy_leaves_them_behind(
 
     assert held.kind is HoldKind.UNCOMMITTED
     assert held.line == f"{project} has uncommitted changes the worktree will not have"
-    assert held.remedy == Edit("leave them behind: base main", (("base", "main"),))
+    assert held.remedy == Edit("leave them behind: base main", (("base", "refs/heads/main"),))
     says_why(held)
 
     # Applied, the edited call reads again and plans from the commit, with no question of
     # the checkout's working tree.
-    plan = park(state, steward, named(project, base="main"))
-    assert isinstance(plan, NewWorktree) and plan.base_ref == "main"
+    plan = park(state, steward, named(project, base="refs/heads/main"))
+    assert isinstance(plan, NewWorktree) and plan.base_ref == "refs/heads/main"
     assert plan.run_in == str(project) and plan.path == str(placed / BRANCH)
 
 
@@ -577,9 +587,11 @@ def test_a_dirty_worktree_is_held_and_its_branch_is_the_remedy(
     held = hold(park(state, steward, named(where)))
 
     assert held.kind is HoldKind.UNCOMMITTED
-    assert held.remedy == Edit(f"leave them behind: base {STACKED}", (("base", STACKED),))
+    assert held.remedy == Edit(
+        f"leave them behind: base {STACKED}", (("base", f"refs/heads/{STACKED}"),)
+    )
     says_why(held)
-    plan = park(state, steward, named(where, base=STACKED))
+    plan = park(state, steward, named(where, base=f"refs/heads/{STACKED}"))
     assert isinstance(plan, NewWorktree) and plan.base == stacked
     assert plan.run_in == str(project)  # git runs in the main repository from here on
 
@@ -603,7 +615,7 @@ def test_a_worktree_not_placed_for_its_repository_is_held_and_the_main_repositor
 
     assert held.kind is HoldKind.WORKTREE_AS_REPO
     assert held.remedy == Edit(
-        f"stack on it from {project}", (("repo", str(project)), ("base", "stray"))
+        f"stack on it from {project}", (("repo", str(project)), ("base", "refs/heads/stray"))
     )
     assert "was not placed for" in (held.line or "")
     says_why(held)
@@ -870,11 +882,10 @@ def test_the_row_draws_the_reason_and_the_remedy_beside_the_disabled_button(
     assert "held: autonomous would write it" in _texts(fake)
     assert "approve at permissive##remedy" in [c.args[0] for c in fake.button.call_args_list]
 
-    # Pressed: the edit is the operator's draft, and the approve is asked through ``resolve``
-    # (nothing was drawn of the body here, so ``withheld`` holds it, and says so).
+    # Pressed with the plan it approves never drawn: nothing is edited or asked.
     fake, state = _drawn(monkeypatch, held, pressed="approve at permissive##remedy")
-    assert json.loads(state.edits["ask"])["policy"] == "permissive"
-    assert state.refusal is not None and state.refusal.text == review.NOT_DRAWN
+    assert "ask" not in state.edits
+    assert state.refusal is not None and state.refusal.text == review.PLAN_TOO_SOON
 
 
 def test_a_hold_with_a_way_done_elsewhere_says_it_beside_the_button(

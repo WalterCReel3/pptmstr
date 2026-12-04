@@ -388,6 +388,78 @@ def test_autonomous_in_a_worktree_of_pptmstrs_own_repository_is_held(
     assert "own repository" in held(park(_state(), steward, here(other, policy="autonomous")))
 
 
+def test_autonomous_in_a_directory_above_pptmstrs_own_checkout_is_held(
+    own: Path, steward: Path
+) -> None:
+    """
+    A session in the directory holding the checkout writes the checkout: containment is
+    the session's cwd and below, so inside-the-checkout alone answers no for it.
+    """
+    above = own.parent
+    said = held(park(_state(), steward, here(above, policy="autonomous")))
+    assert "own repository" in said and "autonomous policy" in said
+
+
+def test_autonomous_in_a_directory_above_the_main_checkout_of_pptmstrs_own_repository_is_held(
+    own: Path, steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout pptmstr runs from is a worktree elsewhere; the directory holds the main one."""
+    running = tmp_path.resolve() / "running" / "worktree"
+    git(own, "worktree", "add", "-q", "-b", "running", str(running))
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(running))
+    said = held(park(_state(), steward, here(own.parent, policy="autonomous")))
+    assert "own repository" in said
+
+
+@pytest.mark.parametrize("above", ["worktrees", "pptmstr-dir", "home"])
+def test_autonomous_in_the_worktrees_root_or_above_it_is_held(
+    own: Path, steward: Path, tmp_path: Path, above: str
+) -> None:
+    """Every worktree pptmstr made is below it, so a session there writes them all."""
+    root = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees"
+    root.mkdir(parents=True)
+    directory = {"worktrees": root, "pptmstr-dir": root.parent, "home": root.parent.parent}[above]
+    said = held(park(_state(), steward, here(directory, policy="autonomous")))
+    assert "own repository" in said or "worktrees" in said
+
+
+def test_autonomous_in_one_worktree_pptmstr_made_is_not_held_for_being_in_the_root(
+    own: Path, steward: Path, project: Path, tmp_path: Path
+) -> None:
+    """The root's other residents are not written by a session below one of them."""
+    other = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "plain-project" / "feat-x"
+    other.mkdir(parents=True)
+    assert isinstance(park(_state(), steward, here(other, policy="autonomous")), InPlace)
+
+
+def test_a_directory_above_pptmstrs_own_checkout_is_offered_the_lower_rung(
+    own: Path, steward: Path
+) -> None:
+    answer = park(_state(), steward, here(own.parent, policy="autonomous"))
+    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.OWN_REPO
+    assert answer.remedy is not None and answer.remedy.set == (("policy", "permissive"),)
+
+
+@pytest.mark.parametrize("rung", ["strict", "permissive"])
+def test_a_directory_above_pptmstrs_own_checkout_is_not_held_at_a_reviewed_rung(
+    own: Path, steward: Path, rung: str
+) -> None:
+    assert isinstance(park(_state(), steward, here(own.parent, policy=rung)), InPlace)
+
+
+def test_a_directory_above_pptmstrs_own_checkout_is_refused_at_the_release(
+    own: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state()
+    assert isinstance(park(state, steward, here(own.parent, policy="permissive")), InPlace)
+
+    outcome, launched = launch(state, monkeypatch, steward, here(own.parent, policy="autonomous"))
+
+    assert isinstance(outcome, launchrequest.Refused), outcome
+    assert "own repository" in outcome.reason
+    assert launched == []
+
+
 @pytest.mark.parametrize("rung", ["strict", "permissive"])
 def test_a_rung_whose_writes_are_each_reviewed_is_not_held_in_pptmstrs_own(
     own: Path, steward: Path, rung: str

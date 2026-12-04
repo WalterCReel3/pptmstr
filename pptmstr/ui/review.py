@@ -103,6 +103,14 @@ TOO_SOON = (
     f"not sent - a session is started only once its request has been whole on screen "
     f"for {ARM_DELAY_S:g}s; ask again"
 )
+# Said of the one-press remedy (``apply_remedy``) of a held request, pressed before the plan
+# it approves had been on screen whole for ``ARM_DELAY_S``: the press approves what the
+# remedy makes of the call, which the row drew beside the button
+# (``inbox.request_said``), and the dwell is on that plan and not on the call's body.
+PLAN_TOO_SOON = (
+    f"not sent - the plan this button approves has not been on screen whole for "
+    f"{ARM_DELAY_S:g}s: it is drawn on this row beside the button; ask again"
+)
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
 REQUEST_HELD = "not sent - this request starts nothing as it stands: "
@@ -336,6 +344,27 @@ class ReviewState:
     # (``request_reading``). Kept when the draft is dropped, since the shell's
     # reading was replaced by it.
     rereads: dict[str, Reread] = field(default_factory=dict)
+    # The plan each one-press remedy of a held request would approve, as the row last drew
+    # it: pending id -> remedy label -> (the plan, the monotonic instant it first was drawn
+    # without a break, the newest frame it was drawn in). Written by ``plan_shown``, read
+    # by ``plan_refusal``.
+    plans_shown: dict[str, dict[str, tuple[object, float, int]]] = field(default_factory=dict)
+
+    def plan_shown(
+        self, pending_id: str, label: str, plan: object, frame: int, now: float | None = None
+    ) -> None:
+        """
+        A pane drew the plan the remedy ``label`` of this request would approve, in
+        ``frame``. The run is unbroken while the same plan is drawn in consecutive
+        frames; another plan, or a frame skipped, starts it again at ``now`` (the
+        monotonic clock when not given).
+        """
+        kept = self.plans_shown.setdefault(pending_id, {})
+        run = kept.get(label)
+        if run is None or run[0] != plan or run[2] < frame - 1:
+            kept[label] = (plan, time.monotonic() if now is None else now, frame)
+        else:
+            kept[label] = (plan, run[1], max(run[2], frame))
 
     def body_shown(
         self, pane: str, pending_id: str, unbuilt: int, frame: int, now: float | None = None
@@ -382,6 +411,8 @@ class ReviewState:
             del self.whole_since[stale]
         for stale in [k for k in self.rereads if k not in live_ids]:
             del self.rereads[stale]
+        for stale in [k for k in self.plans_shown if k not in live_ids]:
+            del self.plans_shown[stale]
         if self.refusal is not None and not (self.refusal.asked & live_ids):
             self.refusal = None
         if self.editing is not None and self.editing not in live_ids:
@@ -676,17 +707,74 @@ def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | Non
     return None
 
 
+def remedy_plans(
+    state: ReviewState | None, pending: PendingApproval, held: RequestHeld
+) -> list[tuple[Edit, NewWorktree | NewClone | InPlace]]:
+    """
+    The plan each one-press remedy of ``held`` (``Edit.approves``) would approve, in
+    the order the row offers them: what the call resolves to once the remedy's fields
+    are set (``_lifted_by_remedy``), which is what the row draws beside the button and
+    what ``plan_refusal`` holds the press to. ``state`` is the operator's draft of the
+    call, or the call as the agent made it for None. Pure.
+    """
+    args = _released_args(state, pending) if state is not None else _released_args_as_sent(pending)
+    if args is None:
+        return []
+    plans: list[tuple[Edit, NewWorktree | NewClone | InPlace]] = []
+    for remedy in (held.remedy, held.alternative):
+        if isinstance(remedy, Edit) and remedy.approves:
+            plan = _lifted_by_remedy({**args, **dict(remedy.set)}, args, held)
+            if plan is not None:
+                plans.append((remedy, plan))
+    return plans
+
+
+def plan_refusal(
+    state: ReviewState, pending: PendingApproval, remedy: Edit, now: float | None = None
+) -> str | None:
+    """
+    Why the one-press ``remedy`` may not be pressed yet, or None. The press approves
+    the plan the remedy makes of the call (``remedy_plans``), which the operator was
+    shown nothing of until the row drew it beside the button; so, as the single
+    approve waits on its body (``withheld``), it waits ``ARM_DELAY_S`` from when that
+    plan was first on screen, unbroken, and refuses one never drawn or drawn in a frame
+    other than the panes' newest or the one before. ``now`` is the monotonic clock when
+    not given.
+    """
+    reading = request_reading(state, pending, now, note=False)
+    if not isinstance(reading, RequestHeld):
+        return PLAN_TOO_SOON
+    plan = next(
+        (plan for each, plan in remedy_plans(state, pending, reading) if each == remedy), None
+    )
+    run = state.plans_shown.get(pending.id, {}).get(remedy.label)
+    seen = state.bodies.get(pending.id)
+    if plan is None or run is None or run[0] != plan or not seen:
+        return PLAN_TOO_SOON
+    if run[2] < max(frame for frame, _ in seen.values()) - 1:
+        return PLAN_TOO_SOON
+    at = time.monotonic() if now is None else now
+    return PLAN_TOO_SOON if at - run[1] < ARM_DELAY_S else None
+
+
 def apply_remedy(
-    bridge: Bridge, state: ReviewState, pending: PendingApproval, remedy: Edit | ReadAgain
+    bridge: Bridge,
+    state: ReviewState,
+    pending: PendingApproval,
+    remedy: Edit | ReadAgain,
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """
     The press of a hold's remedy button. An ``Edit`` sets its fields in the operator's
     draft of the call (the one approve would send, as the editor holds it) and the
     row reads the edited call again like any edit; an ``Edit`` that ``approves`` is
     then approved at once, through ``resolve``, so the body must be whole and the
-    dwell run as for any approve (``withheld``) and a refusal is left on the row.
-    ``ReadAgain`` reads the same call once more. The edit stamp is the gate's, set
-    when approve sends arguments that differ from the agent's.
+    dwell run as for any approve (``withheld``) and a refusal is left on the row; and
+    first, **the plan the press approves must have been on screen whole for the dwell**
+    (``plan_refusal``), since the body the dwell is kept on is the call's and not what
+    the remedy makes of it. ``ReadAgain`` reads the same call once more. The edit stamp
+    is the gate's, set when approve sends arguments that differ from the agent's.
     """
     match remedy:
         case ReadAgain():
@@ -698,10 +786,15 @@ def apply_remedy(
             if args is None:
                 state.edit_error = "arguments are not valid JSON - not edited"
                 return
+            if approves:
+                early = plan_refusal(state, pending, remedy, clock())
+                if early is not None:
+                    state.refusal = Refusal(frozenset({pending.id}), early)
+                    return
             state.edits[pending.id] = json.dumps({**args, **dict(fields)}, indent=2, sort_keys=True)
             state.refusal = None
             if approves:
-                resolve(bridge, state, pending, approved=True)
+                resolve(bridge, state, pending, approved=True, clock=clock)
 
 
 def read_again(state: ReviewState, pending: PendingApproval) -> None:

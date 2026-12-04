@@ -114,6 +114,7 @@ from .launchrequest import (
     Planned,
     PlannedInPlace,
     Request,
+    without_operator_arguments,
 )
 from .launchrequest import QUALIFIED as SESSION_REQUEST
 from .log import LOG
@@ -3260,6 +3261,11 @@ class AgentSession:
         # discriminator that cannot vary.
         tool_name = str(data.get("tool_name", ""))
         tool_input = data.get("tool_input") or {}
+        if tool_name == SESSION_REQUEST:
+            # An argument only the operator sets is not one a requester can: it is out of
+            # the call before anything reads it, so that what the operator's press adds
+            # is an edit, and is stamped as one (``_stamp_bus_call``).
+            tool_input = without_operator_arguments(tool_input)
         # Recorded because it is the authoritative session log; ours is a view (§9).
         self.transcript_path = data.get("transcript_path") or self.transcript_path
 

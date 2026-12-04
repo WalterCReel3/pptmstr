@@ -48,6 +48,7 @@ from tests.test_spinoff_holds import (
     hold,
     parked,
     pending_for,
+    plans_drawn,
 )
 from tests.test_spinoff_holds import (
     marks as marks,  # the fixture
@@ -358,12 +359,14 @@ def test_the_clone_press_edits_the_call_and_approves_after_the_dwell_like_the_ru
     sink = _Deciding()
 
     rs = review.ReviewState()
+    plans_drawn(rs, pending, since=time.monotonic() - 10.0)
     rs.body_shown(review.INBOX, pending.id, 0, frame=1, now=time.monotonic())
     review.apply_remedy(cast(Bridge, sink), rs, pending, remedy)
     assert not sink.decided and rs.refusal is not None and rs.refusal.text == review.TOO_SOON
     assert json.loads(rs.edits[pending.id])["checkout"] == "clone"
 
     rs = review.ReviewState()
+    plans_drawn(rs, pending, since=time.monotonic() - 10.0)
     rs.body_shown(review.INBOX, pending.id, 0, frame=1, now=time.monotonic() - 10.0)
     review.apply_remedy(cast(Bridge, sink), rs, pending, remedy)
     sent = sink.decided[pending.id]

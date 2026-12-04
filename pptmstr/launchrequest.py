@@ -62,6 +62,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import unicodedata
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -113,10 +114,24 @@ ARGUMENTS = (
 )
 
 # The arguments the tool takes that the requester is not told of: the operator's remedies
-# on a held row set them (``model.Edit``), and a call that carries one is read like any
-# other. ``bus.REQUEST_SESSION``'s schema holds ``ARGUMENTS`` and not these
-# (tests/test_spinoff_clone.py pins the two apart).
+# on a held row set them (``model.Edit``), and only the operator can: the gate takes them
+# out of a requester's call (``without_operator_arguments``), and the release of a plan
+# that one asked for refuses a call the operator did not edit. ``bus.REQUEST_SESSION``'s
+# schema holds ``ARGUMENTS`` and not these (tests/test_spinoff_clone.py pins the two apart).
 OPERATOR_ARGUMENTS = ("checkout",)
+
+
+def without_operator_arguments(args: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    ``args`` as a requester's call is read, less the arguments only the operator sets
+    (``OPERATOR_ARGUMENTS``). A requester that guesses one gets what one that omitted it
+    gets: the gate takes them out of the call before it parks
+    (``driver.AgentSession._gate_tool_use``), so the row, the gate's record of what the
+    agent asked, and the release all carry only what the operator's own edit adds, and
+    the edit stamp says so. Pure.
+    """
+    return {k: v for k, v in args.items() if k not in OPERATOR_ARGUMENTS}
+
 
 # What ``checkout`` may be: the one kind of checkout a request does not get by default.
 CLONE = "clone"
@@ -374,6 +389,14 @@ def _text(args: Mapping[str, Any], key: str) -> str | None:
     return raw if isinstance(raw, str) else None
 
 
+# Characters ``git check-ref-format --branch`` accepts in a name that a shell reads as
+# more than a letter: substitution, command separators, redirection, quoting,
+# grouping, a comment, history. A requested branch holds none, since its name is set
+# into commands the operator runs (``fetch_command``) and into paths; New Task takes
+# what the operator types.
+SHELL_METACHARACTERS = "$()<>;|&`{}#'\"\\!"
+
+
 def stated(args: Mapping[str, Any]) -> Asked | str:
     """
     The request ``args`` makes, or the sentence it is refused with.
@@ -416,6 +439,12 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
     branch: str | None = branch_text or None
     if branch is not None and (len(branch) > MAX_BRANCH_CHARS or any(c.isspace() for c in branch)):
         return f"branch must be one name with no spaces, at most {MAX_BRANCH_CHARS} characters."
+    if branch is not None and any(c in SHELL_METACHARACTERS for c in branch):
+        return (
+            f"branch must not hold a character a shell reads ({SHELL_METACHARACTERS}): git "
+            "accepts them in a name, and the name is typed into commands and paths the "
+            "operator runs. Name it with letters, digits and - _ . / only."
+        )
     task = (_text(args, "task") or "").strip()
     if not task:
         return "task is required: it is the new session's first message and its whole brief."
@@ -1399,6 +1428,19 @@ def outcome_doc(outcome: Outcome, at: float) -> dict[str, Any]:
     return {"format": FORMAT, **body, "at": at}
 
 
+def fetch_command(path: str, branch: str) -> str:
+    """
+    The ``git fetch`` that brings ``branch`` of the clone at ``path`` back to the
+    repository it was cloned from, as the words the operator or the steward is told to
+    run, every argument quoted for a POSIX shell (``shlex.quote``). ``check-ref-format
+    --branch`` admits the shell's metacharacters (``SHELL_METACHARACTERS``), so a branch
+    name is not shell-safe for having passed it, and what a requester wrote is run by
+    whoever copies this line.
+    One builder for the reply and the row, so neither can say it unquoted. Pure.
+    """
+    return f"git fetch {shlex.quote(path)} {shlex.quote(f'{branch}:{branch}')}"
+
+
 def reply(outcome: Outcome) -> str:
     """What the requester is told: the outcome, in words it can act on."""
     match outcome:
@@ -1418,7 +1460,7 @@ def reply(outcome: Outcome) -> str:
                 f"session {session_id}, in a separate clone of {source} at {path} on "
                 f"branch {branch} from commit {base[:12]}. The clone has its own .git and "
                 f"is registered nowhere in {source}, so the branch is not there until it "
-                f"is fetched: git fetch {path} {branch}:{branch}, run in {source} by the "
+                f"is fetched: {fetch_command(path, branch)}, run in {source} by the "
                 f"operator or the steward, never plain git inside the clone. It was "
                 f"handed to the pool and may wait there for a free slot before it runs. "
                 f"Its brief is the task you wrote; nothing was put on its board."

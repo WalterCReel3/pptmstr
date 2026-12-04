@@ -1714,6 +1714,7 @@ def request_said(
         way = _way_forward(resolved.remedy)
         if way is not None:
             stood.append((PANE, way))
+        stood.extend(remedy_plans_said(pending, state, resolved))
         return stood
     if isinstance(resolved, InPlace):
         return in_place_said(resolved, draft)
@@ -1789,6 +1790,46 @@ def request_said(
     ]
 
 
+def plan_line(plan: NewWorktree | NewClone | InPlace) -> tuple[str, str]:
+    """
+    The one line that says what approving ``plan`` does, as (who, text): the
+    repository, the base commit, the placement (a worktree's path, a clone's path and
+    the source it copies and where its branch comes back, or the directory a session
+    starts in), and the policy. The first line of the plan's own lines, so a row that
+    offers the plan as a button says what the row of the plan says.
+    """
+    match plan:
+        case NewClone():
+            return clone_said(plan, None)[0]
+        case InPlace():
+            return in_place_said(plan, None)[0]
+        case NewWorktree():
+            runs = (
+                runs_said(plan.rung, None)
+                if isinstance(plan, RequestedWorktree)
+                else (WARN, "the rung it runs under was not measured when it parked")
+            )
+            return plan_said(plan, runs)
+    assert_never(plan)
+
+
+def remedy_plans_said(
+    pending: PendingApproval, state: review.ReviewState | None, held: RequestHeld
+) -> list[tuple[str, str]]:
+    """
+    One line for each one-press remedy of ``held``: its button's label and the plan
+    pressing it approves (``review.remedy_plans``, ``plan_line``). Those buttons edit
+    the call and approve in the one press, so this line is the only place the operator
+    sees what they start; ``review.plan_refusal`` holds the press until it has been on
+    screen.
+    """
+    return [
+        (who, f"{remedy.label}: {text}")
+        for remedy, plan in review.remedy_plans(state, pending, held)
+        for who, text in (plan_line(plan),)
+    ]
+
+
 def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
     """
     What approving a request as a separate clone does, as (who, text) lines: the one
@@ -1823,7 +1864,8 @@ def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
             who,
             f"will make a separate clone at {visible(plan.path)}, a copy of "
             f"{visible(plan.source)}, on new branch {visible(plan.branch)} from "
-            f"{plan.base[:12]} ({visible(came)}); policy {_policy_said(said)}",
+            f"{plan.base[:12]} ({visible(came)}); policy {_policy_said(said)}; returns by "
+            f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}",
         ),
         runs,
         *rules,
@@ -1833,7 +1875,7 @@ def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
             "not a path the requester wrote. The clone has its own .git, its objects copied "
             "and shared with nothing, and is registered nowhere in the original: the session "
             "cannot write the running copy's git directory. The branch comes back by "
-            f"git fetch {visible(plan.path)} {visible(plan.branch)}:{visible(plan.branch)}, "
+            f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}, "
             "run in the original with transfer.fsckObjects, and no plain git inside the clone",
         ),
         (
@@ -2141,6 +2183,13 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
             _warning(text)
         else:
             imgui.text_colored(P.text_dim.vec4, text)
+    # What each one-press remedy would approve was just drawn, whole: the press waits on
+    # that (``review.plan_refusal``).
+    held = review.request_reading(state, pending, note=False)
+    if isinstance(held, RequestHeld):
+        frame = int(imgui.get_frame_count())
+        for remedy, plan in review.remedy_plans(state, pending, held):
+            state.plan_shown(pending.id, remedy.label, plan, frame)
 
 
 def _expand_approval(
