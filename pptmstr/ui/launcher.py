@@ -58,6 +58,7 @@ from ..model import (
     InPlace,
     LaunchSpec,
     LinkAsked,
+    NewClone,
     NewWorktree,
     Restart,
     Snapshot,
@@ -1665,7 +1666,7 @@ _HOLD_LINE_WORKTREE = "held: no worktree from this directory"
 # clone is a variant added to ``LaunchPlan``, and mypy points at every ``match`` that
 # has not met it.
 Plan = NewWorktree | WorktreeHeld
-LaunchPlan = NewWorktree | InPlace | WorktreeHeld
+LaunchPlan = NewWorktree | NewClone | InPlace | WorktreeHeld
 
 
 def plan_launch(
@@ -1681,6 +1682,26 @@ def plan_launch(
     if branch is None or not branch.strip():
         return plan_in_place(read)
     return plan_worktree(read, branch, unfinished)
+
+
+def plan_clone(plan: NewWorktree, source: str) -> NewClone:
+    """
+    The separate clone of ``source`` that stands where the worktree ``plan`` would
+    have been made: the same branch, the same base commit and the same path, which is
+    ``worktree.place``'s, so a clone is found where a worktree of that repository
+    would be. Pure.
+
+    ``source`` is the caller's and is the one thing this does not judge: it is the
+    path pptmstr located its own repository at (``app._clone_source``), and ``plan``
+    must have been read from that repository, so that its base is an object there.
+    """
+    return NewClone(
+        source=source,
+        branch=plan.branch,
+        path=plan.path,
+        base=plan.base,
+        base_ref=plan.base_ref,
+    )
 
 
 def plan_in_place(read: CheckoutRead | None) -> InPlace | WorktreeHeld:

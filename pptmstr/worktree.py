@@ -508,13 +508,19 @@ def failed_on_filter(stderr: str, drivers: tuple[str, ...]) -> bool:
     )
 
 
-def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT) -> _Ran:
+def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT, protocols: str = "") -> _Ran:
     """
     Run ``git -C directory args``, under ``untrusted``'s overrides when this thread is
     in it. **Blocking.** Never raises. A child that fails on a filter it was run
     without is noted on the block's ``Untrusted`` and answered as it failed.
+
+    ``protocols`` is the ``GIT_ALLOW_PROTOCOL`` of this one child, none by default
+    (``_child_env``): only ``clone_checkout`` names one, ``file``, for a source
+    path it was handed by pptmstr's own location.
     """
     env = _child_env()
+    if protocols:
+        env["GIT_ALLOW_PROTOCOL"] = protocols
     drivers: tuple[str, ...] = ()
     if _UNTRUSTED.get():
         guarded = _without_programs(directory, env)
@@ -1842,3 +1848,124 @@ def _drop_branch(
     if dropped.returncode != 0:
         return f"git would not delete it: {_words(dropped)}"
     return None
+
+
+# ---------------------------------------------------------------------------
+# A separate clone
+# ---------------------------------------------------------------------------
+
+# A copy of every object of a repository the size of pptmstr's (about 100 MB), written
+# and then checked out: far past a query, well short of an unbounded wait.
+_CLONE_TIMEOUT = 300.0
+
+
+@dataclass(frozen=True, slots=True)
+class Cloned:
+    """
+    The clone exists at ``path`` with the new ``branch`` checked out at ``commit``,
+    and its object files are its own: no inode is shared with the source.
+    """
+
+    path: str
+    branch: str
+    commit: str
+
+
+@dataclass(frozen=True, slots=True)
+class CloneFailed:
+    """
+    ``git clone`` ended non-zero. git removes the directory a failed clone made,
+    so nothing of this call is expected at ``path``; the caller still asks the disk
+    (``left``), since this module does not claim what git did.
+    """
+
+    path: str
+    returncode: int | None
+    detail: str
+    left: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CloneLeft:
+    """
+    The clone was made at ``path`` and putting ``branch`` at ``commit`` in it
+    failed, or was stopped at its limit (``returncode`` None). It was left as it is,
+    on purpose: whether the tree is usable is not something this module can say, and
+    it is not this module's to remove.
+    """
+
+    path: str
+    branch: str
+    commit: str
+    returncode: int | None
+    detail: str
+
+
+CloneOutcome = Cloned | Refusal | GitFailed | CloneFailed | CloneLeft
+
+
+def clone_checkout(
+    source: str, branch: str, base: str, path: str, *, timeout: float = _CLONE_TIMEOUT
+) -> CloneOutcome:
+    """
+    Make a separate clone of the repository at ``source`` at ``path``, with a new
+    ``branch`` at ``base`` checked out. **Blocking**, for as long as a copy of every
+    object takes.
+
+    **``source`` is never an agent's string.** The caller hands the path pptmstr
+    located its own repository at (``app._clone_source``); this module trusts it
+    for the one thing it does with it, a local clone, and so allows the ``file``
+    transport for that one child (``_git``) where every other child has none.
+
+    **A copy, not a link and not a share** (``git clone --no-hardlinks``). A
+    default local clone hardlinks the object files, so a write through the clone's
+    path to one of them is a write to the source's: measured on git 2.39.5, an
+    in-place overwrite in the clone made ``git fsck`` in the source report
+    "object corrupt". ``--shared`` shares nothing on disk but borrows the source's
+    objects through ``objects/info/alternates``, so the source's ``gc`` can
+    remove what the clone's branch needs. A copy costs the size of ``.git`` and
+    gives a clone whose objects are its own, which is what a contained session in
+    it must not be able to reach past.
+
+    **No program runs.** The whole of it is inside ``untrusted`` whether or not the
+    caller entered it: the clone is made with ``--no-checkout`` so the source's
+    ``HEAD`` is not checked out only to be left again, and the one checkout, of the
+    new branch at ``base``, runs no hook and no filter. A clone inherits none of
+    the source's configuration, so a ``core.hooksPath`` or a filter the source's
+    ``config`` holds is not in the new repository; the global and system
+    configuration are the operator's own and ``untrusted`` empties the drivers they
+    define. A checkout that needed a filter fails and is ``CloneLeft``
+    (``Untrusted.needed_filter``).
+
+    The sequence is ``preflight`` of the branch, ``base`` and ``path`` in the source
+    (the branch must be one the source does not have either, since the branch comes
+    back to it by ``git fetch <clone> <branch>:<branch>``), ``git clone
+    --no-hardlinks --no-checkout``, then ``git checkout -b <branch> <commit>`` in
+    the clone, where ``commit`` is what ``preflight`` resolved ``base`` to. The
+    clone's ``origin`` is ``source``. Missing parents of ``path`` are made by
+    ``git clone``.
+    """
+    if not _UNTRUSTED.get():
+        with untrusted():
+            return clone_checkout(source, branch, base, path, timeout=timeout)
+    cleared = preflight(Placement(run_in=source, main_root=source, branch=branch, path=path), base)
+    if not isinstance(cleared, Cleared):
+        return cleared
+    commit = cleared.commit
+    cloned = _git(
+        source,
+        "clone",
+        "--no-hardlinks",
+        "--no-checkout",
+        "--",
+        source,
+        path,
+        timeout=timeout,
+        protocols="file",
+    )
+    if cloned.returncode != 0:
+        return CloneFailed(path, cloned.returncode, _words(cloned), os.path.lexists(path))
+    made = _git(path, "checkout", "-q", "-b", branch, commit, timeout=timeout)
+    if made.returncode != 0:
+        return CloneLeft(path, branch, commit, made.returncode, _words(made))
+    return Cloned(path, branch, commit)

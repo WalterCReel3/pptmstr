@@ -468,7 +468,7 @@ def test_the_handler_plans_and_records_from_the_named_repo() -> None:
     asked_for: list[str | None] = []
 
     def planner(
-        request_id: str, cwd: str | None, branch: str, base: str | None
+        request_id: str, cwd: str | None, branch: str, base: str | None, checkout: str | None
     ) -> launchrequest.Planned:
         asked_for.append(cwd)
         return launchrequest.Planned(

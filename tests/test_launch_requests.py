@@ -74,7 +74,11 @@ def clear_park_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _planned_like_plan(
-    request_id: str, cwd: str | None, branch: str, base: str | None = None
+    request_id: str,
+    cwd: str | None,
+    branch: str,
+    base: str | None = None,
+    checkout: str | None = None,
 ) -> launchrequest.Planned:
     """Where PLAN's rule places ``branch``, as ``_Requesting``'s shell plans it."""
     return launchrequest.Planned(
@@ -229,7 +233,9 @@ class _Requesting:
     request_refusal: str | None = None
     # The shell's plan of the worktree (``Team.plan_requested``); by default
     # PLAN's place for the branch released.
-    planner: Callable[[str, str | None, str, str | None], launchrequest.Planned | str] | None = None
+    planner: (
+        Callable[[str, str | None, str, str | None, str | None], launchrequest.Planned | str] | None
+    ) = None
 
     @property
     def plan_requested(self) -> Any:

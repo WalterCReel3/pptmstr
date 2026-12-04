@@ -35,6 +35,7 @@ from ..model import (
     Edit,
     HoldKind,
     InPlace,
+    NewClone,
     NewWorktree,
     NodeId,
     PendingApproval,
@@ -576,43 +577,52 @@ def _lifted_by_remedy(
     released: Mapping[str, object],
     read: Mapping[str, object],
     last: RequestResolution | None,
-) -> NewWorktree | InPlace | None:
+) -> NewWorktree | NewClone | InPlace | None:
     """
     What the call ``released`` resolves to when it differs from the call ``read``
-    only by the remedy a hold offered as one press (``Edit.approves``), judged
+    only by a remedy a hold offered as one press (``Edit.approves``), judged
     without reading anything again, or None for every other edit.
 
     The one hold of that kind is pptmstr's own repository at a rung that writes
-    unattended (``HoldKind.OWN_REPO``). What git was asked at park does not depend on
-    the rung, so the plan the hold kept stands, with the rung it is now asked at, and
-    the sandbox the rung needs (``launchrequest.contained``). Only the remedy's own
-    fields, set to exactly the remedy's own values: any other edit, or the same
-    field to another value, is read again like any edit. The release asks the
-    hold again of the rung as released (``app._launch_from_request``), so this is
-    what the row shows and not what lets the launch through.
+    unattended (``HoldKind.OWN_REPO``), and it offers two. **The lower rung**: what git
+    was asked at park does not depend on the rung, so the plan the hold kept stands,
+    with the rung it is now asked at, and the sandbox the rung needs
+    (``launchrequest.contained``). **A separate clone**: a different kind of plan and
+    not one field of the worktree's, carried by the remedy itself (``Edit.plan``) and
+    shown at the rung the call still asks, which is the rung the hold was read at, since
+    nothing but the remedy's own field changed. Only a remedy's own fields, set to
+    exactly its own values: any other edit, or the same field to another value, is
+    read again like any edit. The release asks again of what it launches
+    (``app._launch_from_request``: the rung's refusal, or for the clone that its source
+    is still pptmstr's own), so this is what the row shows and not what lets the
+    launch through.
     """
     if not (
-        isinstance(last, RequestHeld)
-        and last.kind is HoldKind.OWN_REPO
-        and last.plan is not None
-        and isinstance(last.remedy, Edit)
-        and last.remedy.approves
+        isinstance(last, RequestHeld) and last.kind is HoldKind.OWN_REPO and last.plan is not None
     ):
         return None
     changed = {key for key in released.keys() | read.keys() if released.get(key) != read.get(key)}
-    wanted = dict(last.remedy.set)
-    if changed != set(wanted) or any(released.get(key) != value for key, value in wanted.items()):
-        return None
     asked = launchrequest.stated(released)
-    if isinstance(asked, str) or launchrequest.holds_own(asked.policy, True):
+    if isinstance(asked, str):
         return None
-    plan = last.plan
-    if isinstance(plan, RequestedWorktree | RequestedInPlace):
-        rung = dataclasses.replace(
-            plan.rung, asked=asked.policy, contained=launchrequest.contained(asked)
-        )
-        return dataclasses.replace(plan, rung=rung)
-    return plan
+    for remedy in (last.remedy, last.alternative):
+        if not (isinstance(remedy, Edit) and remedy.approves):
+            continue
+        wanted = dict(remedy.set)
+        if changed != set(wanted) or any(released.get(k) != v for k, v in wanted.items()):
+            continue
+        if remedy.plan is not None:
+            return remedy.plan if isinstance(remedy.plan, NewClone) else None
+        if launchrequest.holds_own(asked.policy, True):
+            return None
+        plan = last.plan
+        if isinstance(plan, RequestedWorktree | RequestedInPlace):
+            rung = dataclasses.replace(
+                plan.rung, asked=asked.policy, contained=launchrequest.contained(asked)
+            )
+            return dataclasses.replace(plan, rung=rung)
+        return plan
+    return None
 
 
 def _released_args_as_sent(pending: PendingApproval) -> dict[str, object] | None:
@@ -644,6 +654,7 @@ class HeldLine:
 
     text: str
     remedy: Remedy | None = None
+    alternative: Remedy | None = None
 
 
 def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | None:
@@ -661,7 +672,7 @@ def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | Non
             return None
         return HeldLine("the edited request is being read; approve is held until the row shows it")
     if isinstance(reading, RequestHeld):
-        return HeldLine(reading.line or reading.reason, reading.remedy)
+        return HeldLine(reading.line or reading.reason, reading.remedy, reading.alternative)
     return None
 
 

@@ -188,8 +188,14 @@ def test_autonomous_on_pptmstrs_own_is_held_with_the_rung_as_its_remedy_and_keep
 
     assert held.kind is HoldKind.OWN_REPO
     assert OWN_WORDS in held.reason
-    assert held.line == "autonomous would let the session write pptmstr's own git directory"
+    # The separate clone is its second remedy (tests/test_spinoff_clone.py); the line
+    # beside the button says it is unproven.
+    assert held.line == (
+        "autonomous would let the session write pptmstr's own git directory; "
+        + app.CLONE_UNMEASURED
+    )
     assert held.remedy == Edit("approve at permissive", (("policy", "permissive"),), approves=True)
+    assert held.alternative is not None
     assert isinstance(held.plan, RequestedWorktree)
     assert held.plan.main_root == str(own) and held.plan.rung.asked is Policy.AUTONOMOUS
     # The reading the release plans from is kept, though the row is held.

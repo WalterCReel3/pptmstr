@@ -110,8 +110,13 @@ ARGUMENTS = (
     "repo",
     "base",
     "directory",
-    "checkout",
 )
+
+# The arguments the tool takes that the requester is not told of: the operator's remedies
+# on a held row set them (``model.Edit``), and a call that carries one is read like any
+# other. ``bus.REQUEST_SESSION``'s schema holds ``ARGUMENTS`` and not these
+# (tests/test_spinoff_clone.py pins the two apart).
+OPERATOR_ARGUMENTS = ("checkout",)
 
 # What ``checkout`` may be: the one kind of checkout a request does not get by default.
 CLONE = "clone"
@@ -313,7 +318,8 @@ class Asked:
     ``checkout`` is ``CLONE`` when the new session's checkout is to be a separate
     clone with its own ``.git`` instead of a linked worktree, and None otherwise. It
     is the operator's remedy for a request on pptmstr's own repository
-    (``model.Edit``, ``app._own_hold``) and is not advertised to the requester;
+    (``model.Edit``, ``app._own_hold``) and is not advertised to the requester
+    (``OPERATOR_ARGUMENTS``);
     whoever put it in the call, the row shows the clone and what is unmeasured
     about it, and nothing but pptmstr's own repository, as pptmstr locates it, is
     ever cloned (``app._clone_source``).
@@ -377,7 +383,11 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
     ignored: an edit that put ``grants`` in the call would otherwise read as
     granted on the row and launch without them.
     """
-    unknown = sorted(k for k in args if k not in ARGUMENTS and k not in GATE_STAMPS)
+    unknown = sorted(
+        k
+        for k in args
+        if k not in ARGUMENTS and k not in OPERATOR_ARGUMENTS and k not in GATE_STAMPS
+    )
     if unknown:
         said = "; ".join(
             f"{k}: {_NOT_CARRIED.get(k, 'not an argument of this tool')}" for k in unknown
@@ -1367,7 +1377,9 @@ def outcome_doc(outcome: Outcome, at: float) -> dict[str, Any]:
                 "branch": branch,
                 "base": base,
             }
-        case LaunchedClone(session_id=session_id, path=path, branch=branch, base=base, source=source):
+        case LaunchedClone(
+            session_id=session_id, path=path, branch=branch, base=base, source=source
+        ):
             body = {
                 "kind": "launched_clone",
                 "session_id": session_id,
@@ -1398,7 +1410,9 @@ def reply(outcome: Outcome) -> str:
                 f"for a free slot before it runs. Its brief is the task you wrote; "
                 f"nothing was put on its board."
             )
-        case LaunchedClone(session_id=session_id, path=path, branch=branch, base=base, source=source):
+        case LaunchedClone(
+            session_id=session_id, path=path, branch=branch, base=base, source=source
+        ):
             return (
                 f"The operator approved your request and the session was started: "
                 f"session {session_id}, in a separate clone of {source} at {path} on "

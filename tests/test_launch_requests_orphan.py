@@ -91,7 +91,11 @@ def _orphan(request_id: str, planned: Planned | None, cwd: str = "/repo") -> Non
 
 
 def _real_plan(
-    request_id: str, cwd: str | None, branch: str, base: str | None = None
+    request_id: str,
+    cwd: str | None,
+    branch: str,
+    base: str | None = None,
+    checkout: str | None = None,
 ) -> Planned | str:
     """
     What ``app._plan_requested`` hands the handler: ``plan_worktree`` of the

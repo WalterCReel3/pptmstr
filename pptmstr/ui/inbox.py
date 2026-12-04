@@ -83,6 +83,7 @@ from ..model import (
     Edit,
     InPlace,
     LaunchSpec,
+    NewClone,
     NewWorktree,
     NodeId,
     Obligation,
@@ -93,6 +94,7 @@ from ..model import (
     QuestionPending,
     ReadAgain,
     Remedy,
+    RequestedClone,
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
@@ -1699,7 +1701,7 @@ def request_said(
             ]
         # The rung the draft asks for is pure to say, so it is said while the rest
         # is read: from the park's reading of the requester, as before any re-read.
-        if isinstance(pending.resolved, RequestedWorktree | RequestedInPlace):
+        if isinstance(pending.resolved, RequestedWorktree | RequestedClone | RequestedInPlace):
             said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
@@ -1715,6 +1717,8 @@ def request_said(
         return stood
     if isinstance(resolved, InPlace):
         return in_place_said(resolved, draft)
+    if isinstance(resolved, NewClone):
+        return clone_said(resolved, draft)
     if not isinstance(resolved, NewWorktree):
         return [
             (
@@ -1781,6 +1785,64 @@ def request_said(
                 else "the checkout had no uncommitted changes to tracked files when it "
                 "parked; they are asked again after approve, and hold the launch then"
             ),
+        ),
+    ]
+
+
+def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
+    """
+    What approving a request as a separate clone does, as (who, text) lines: the one
+    line first (the clone's path, the repository it copies, the branch and the base
+    commit, the policy), where the branch comes back, and that what the clone's
+    isolation rests on is **unmeasured** (M1), which every row of a clone says.
+
+    The source is pptmstr's own repository as pptmstr located it (``app._clone_source``),
+    never a string the requester wrote, and is shown as that. The clone has its own
+    ``.git`` and its objects are copied, so a session in it cannot write the running
+    copy's git directory; what has not been measured is whether it can replace the
+    clone's own ``.git`` as a directory entry, which would make a later ``git fetch`` or
+    ``git status`` as the operator in the clone run the session's configuration
+    (``scripts/verify_worktree_containment.py --only clone``).
+    """
+    if isinstance(plan, RequestedClone):
+        runs = runs_said(plan.rung, draft)
+        rules = project_rules_said(plan.project_rules)
+    else:
+        runs = (
+            WARN,
+            "the rung it runs under and whether it is sandboxed were not measured "
+            "when it parked",
+        )
+        rules = [
+            (WARN, "what its committed project settings will deny was not read when it parked")
+        ]
+    who, said = runs
+    came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
+    return [
+        (
+            who,
+            f"will make a separate clone at {visible(plan.path)}, a copy of "
+            f"{visible(plan.source)}, on new branch {visible(plan.branch)} from "
+            f"{plan.base[:12]} ({visible(came)}); policy {_policy_said(said)}",
+        ),
+        runs,
+        *rules,
+        (
+            PANE,
+            f"{visible(plan.source)} is pptmstr's own repository as pptmstr locates it, "
+            "not a path the requester wrote. The clone has its own .git, its objects copied "
+            "and shared with nothing, and is registered nowhere in the original: the session "
+            "cannot write the running copy's git directory. The branch comes back by "
+            f"git fetch {visible(plan.path)} {visible(plan.branch)}:{visible(plan.branch)}, "
+            "run in the original with transfer.fsckObjects, and no plain git inside the clone",
+        ),
+        (
+            WARN,
+            "not measured (M1): whether a contained session can replace the clone's own "
+            ".git, which would make the operator's git in the clone run the session's "
+            "configuration. Run scripts/verify_worktree_containment.py --only clone before "
+            "relying on it. The base is pinned: no checkout's HEAD or uncommitted changes "
+            "are asked",
         ),
     ]
 
@@ -2246,6 +2308,11 @@ def _held_beside(
         label = remedy.label
         if imgui.button(f"{visible(label)}##remedy"):
             review.apply_remedy(bridge, state, pending, remedy)
+        imgui.same_line()
+    other = held.alternative
+    if isinstance(other, Edit | ReadAgain):
+        if imgui.button(f"{visible(other.label)}##alternative"):
+            review.apply_remedy(bridge, state, pending, other)
         imgui.same_line()
     text = f"held: {visible(held.text)}"
     if isinstance(remedy, ByHand):

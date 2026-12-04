@@ -133,12 +133,14 @@ from .model import (
     HoldKind,
     InPlace,
     LaunchSpec,
+    NewClone,
     NewWorktree,
     NodeId,
     PeerStop,
     PendingApproval,
     ProjectRules,
     ReadAgain,
+    RequestedClone,
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
@@ -1142,7 +1144,7 @@ class AppState:
     # one small plan each, for a release the handler refuses after planning --
     # the count, or a record it cannot write or that a release of the same id
     # wrote first.
-    request_plans: dict[str, NewWorktree | InPlace] = field(default_factory=dict)
+    request_plans: dict[str, NewWorktree | NewClone | InPlace] = field(default_factory=dict)
     # The links of a held launch the pool discarded before announcing it
     # (``AgentSession.on_discarded``): put here on the asyncio thread, and said
     # and taken out of ``launch_links`` on the draw thread
@@ -4332,8 +4334,14 @@ async def _start_launch(
     if spec.worktree is not None:
         if state.fake:
             return LaunchRefused("--fake makes no worktrees; clear the branch to launch")
-        make = _make_requested if spec.from_request else launcher.make_worktree
-        made = await asyncio.to_thread(make, spec.worktree)
+        if spec.from_request:
+            made = await asyncio.to_thread(_make_requested, spec.worktree)
+        elif isinstance(spec.worktree, NewClone):
+            # A clone's source is pptmstr's own location and is only ever planned for
+            # a request (``_plan_requested``); a launch that is not one makes none.
+            return LaunchRefused("a separate clone is made only for a requested session")
+        else:
+            made = await asyncio.to_thread(launcher.make_worktree, spec.worktree)
         match made:
             case None:
                 LOG.info("app", f"worktree at {spec.cwd} on {spec.worktree.branch} is ready")
@@ -4625,12 +4633,13 @@ REQUEST_NEEDS_FILTER = (
 
 
 def _make_requested(
-    plan: NewWorktree,
+    plan: NewWorktree | NewClone,
 ) -> launcher.WorktreeRefused | launcher.UncommittedFound | None:
     """
     ``launcher.make_worktree`` for a request, inside ``worktree.untrusted``, with
     every refusal worded for the requester. **Blocking**, for ``_start_launch``'s
-    worker, as ``_untrusted`` is.
+    worker, as ``_untrusted`` is. A ``NewClone`` is made by ``_make_clone_requested``
+    instead, which asks its own refusal first.
 
     ``make_worktree``'s own reasons are New Task's: they speak of the modal, of
     pressing launch again, and of setting the directory, none of which a
@@ -4652,6 +4661,8 @@ def _make_requested(
     - any other refusal: git's failure as ``make_worktree`` words it, which
       offers nothing to press.
     """
+    if isinstance(plan, NewClone):
+        return _make_clone_requested(plan)
     with worktree.untrusted() as met:
         made = launcher.make_worktree(plan)
     if made is None:
@@ -4686,6 +4697,55 @@ def _make_requested(
             )
         case _:
             assert_never(made)
+
+
+def _make_clone_requested(plan: NewClone) -> launcher.WorktreeRefused | None:
+    """
+    Make the separate clone ``plan`` asks for and return None, or why none was
+    made, in the requester's words. **Blocking**, for ``_start_launch``'s worker.
+
+    First ``_clone_refusal``: the source is cloned only while it is still pptmstr's
+    own repository as pptmstr locates it, whatever the plan says. Then
+    ``worktree.clone_checkout``, inside ``worktree.untrusted``: no hook, fsmonitor or
+    filter runs, and a filter that was needed refuses the launch
+    (``REQUEST_NEEDS_FILTER``), as it does for a worktree. A branch or path taken
+    since the park, and a clone that failed or was left half made, each refuse and say
+    which; nothing here retries or removes anything.
+    """
+    refusal = _clone_refusal(plan)
+    if refusal is not None:
+        return launcher.WorktreeRefused(refusal)
+    with worktree.untrusted() as met:
+        made = worktree.clone_checkout(plan.source, plan.branch, plan.base, plan.path)
+    if isinstance(made, worktree.Cloned):
+        return None
+    nothing = "so nothing was launched"
+    if met.needed_filter:
+        return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
+    match made:
+        case worktree.CloneFailed(returncode=code, detail=detail, left=left):
+            kept = f"; something is at {plan.path} and was not removed" if left else ""
+            return launcher.WorktreeRefused(
+                f"git could not clone {plan.source} to {plan.path} (exit {code}): {detail}"
+                f"{kept}, {nothing}"
+            )
+        case worktree.CloneLeft(returncode=code, detail=detail):
+            return launcher.WorktreeRefused(
+                f"the clone of {plan.source} was made at {plan.path} but putting the branch "
+                f"{plan.branch!r} at {plan.base[:12]} in it failed (exit {code}): {detail}; "
+                f"the clone was left as it is for the operator to remove, {nothing}"
+            )
+        case _:
+            # preflight's: the branch or path is taken now, or git could not answer.
+            reason = launcher.worktree_refusal(made, plan.branch, plan.path)
+            in_use = isinstance(made, launcher.IN_USE)
+            if in_use:
+                return launcher.WorktreeRefused(
+                    f"the branch {plan.branch!r} or the path {plan.path} is in use now, "
+                    f"{nothing}; ask again with another branch",
+                    in_use=True,
+                )
+            return launcher.WorktreeRefused(f"{reason}, {nothing}")
 
 
 def _project_reading(plan: NewWorktree) -> str | ProjectRules:
@@ -5019,6 +5079,12 @@ async def _measure_request(
     and the approve asks neither that nor ``status``, since the base is an object
     no state of a checkout moves. A name that is no commit is a hold.
 
+    **A separate clone** (``checkout`` is ``launchrequest.CLONE``) of pptmstr's own
+    repository is the one other shape the answer takes: ``launcher.plan_clone`` of
+    the worktree it would have been, at any rung, from the source
+    ``_clone_source`` locates and never from the request's strings. A hold for
+    pptmstr's own repository offers it as its second remedy (``_own_hold``).
+
     The answer is the worktree ``launcher.plan_worktree`` places, kept by the
     park's id for ``_plan_requested`` to plan from at release, or a
     ``RequestHeld`` that holds the approve: any refusal above, the launcher's
@@ -5125,11 +5191,29 @@ async def _measure_request(
             ),
             project_rules=reading,
         )
+    if asked.checkout is not None:
+        # A separate clone was asked for (the operator's remedy, or whoever wrote the
+        # call): of pptmstr's own repository only, and at any rung, since the session
+        # then writes its own ``.git`` and not the running copy's.
+        source = await asyncio.to_thread(_clone_source, plan.main_root)
+        if source is None:
+            state.request_reads.pop(request_id, None)
+            return RequestHeld(
+                f"checkout={asked.checkout} makes a separate clone of pptmstr's own "
+                f"repository, as pptmstr locates it, and {plan.main_root} is not that "
+                "repository, or it could not be read",
+                HoldKind.REFUSED,
+                ByHand("omit checkout: a worktree is made of any other repository"),
+                line="a separate clone is made only of pptmstr's own repository",
+            )
+        return _clone_of(resolved, source)
     # Last, so that a request held for something that has no way forward on the row
     # is not shown one that leads nowhere: the plan it keeps is one that is whole.
     own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
-        return _own_hold(asked.policy, own, resolved)
+        source = await asyncio.to_thread(_clone_source, plan.main_root)
+        clone = None if source is None else _clone_of(resolved, source)
+        return _own_hold(asked.policy, own, resolved, clone=clone)
     return resolved
 
 
@@ -5736,7 +5820,12 @@ def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
 
 
 def _own_hold(
-    policy: Policy, refusal: str, plan: NewWorktree | InPlace, *, in_place: bool = False
+    policy: Policy,
+    refusal: str,
+    plan: NewWorktree | InPlace,
+    *,
+    in_place: bool = False,
+    clone: NewClone | None = None,
 ) -> RequestHeld:
     """
     The hold for pptmstr's own repository at ``policy``, which keeps ``plan``: the
@@ -5747,18 +5836,111 @@ def _own_hold(
     approves (``model.Edit.approves``). ``review.request_reading`` re-judges the edit
     purely, and the release asks the refusal again of the rung as released
     (``_launch_from_request``).
+
+    **A separate clone is the second remedy**, given as ``clone`` when pptmstr
+    locates its own repository where the request's is (``_clone_of``): offered, not
+    substituted, beside the lower rung. It changes the shape of the plan and not one
+    field of it, so its edit carries the plan it lifts to (``Edit.plan``) and the
+    release asks its own refusal again (``_clone_refusal``). Whether a contained
+    session can replace a clone's own ``.git`` (M1 of
+    planning/2026-12-03-spinning-off-a-session-is-one-approval.md) is unmeasured, and
+    the hold says so beside the button.
     """
     rung = launchrequest.highest_allowed(policy, True)
     reaches = (
         "write in pptmstr's own repository" if in_place else "write pptmstr's own git directory"
     )
+    reason = f"the request would be refused: {refusal}"
+    line = f"{policy.value} would let the session {reaches}"
+    alternative = None
+    if clone is not None:
+        alternative = Edit(
+            CLONE_REMEDY, (("checkout", launchrequest.CLONE),), approves=True, plan=clone
+        )
+        reason += f"; {CLONE_OFFER}"
+        line += f"; {CLONE_UNMEASURED}"
     return RequestHeld(
-        f"the request would be refused: {refusal}",
+        reason,
         HoldKind.OWN_REPO,
         Edit(f"approve at {rung.value}", (("policy", rung.value),), approves=True),
-        line=f"{policy.value} would let the session {reaches}",
+        line=line,
         plan=plan,
+        alternative=alternative,
     )
+
+
+# The remedy button that approves the request as a separate clone, and the sentences
+# that go with it. M1 is the question a clone's isolation rests on: whether a contained
+# session can replace its ``.git`` as a directory entry. Nobody has measured it, so
+# every row that offers or shows a clone says it is open.
+CLONE_REMEDY = "approve as a separate clone: own .git, returns by fetch"
+CLONE_UNMEASURED = (
+    "a clone is not proven: whether a contained session can replace its .git is " "unmeasured (M1)"
+)
+CLONE_OFFER = (
+    "a separate clone of pptmstr's own repository can be approved instead, with its own "
+    ".git and its objects copied, so that the session cannot write the running copy's "
+    "git directory, and the branch comes back by git fetch; "
+    + CLONE_UNMEASURED
+    + ": run scripts/verify_worktree_containment.py --only clone before relying on it"
+)
+
+
+def _clone_source(main_root: str, *, known: bool = False) -> str | None:
+    """
+    The repository to clone for a request whose repository is ``main_root``, or
+    None: the main checkout of pptmstr's own repository **as pptmstr locates it**
+    (``_own_repository``, read from where this code is), and only when ``main_root`` is
+    that repository. Never a path a requester wrote: ``main_root`` only selects whether
+    to offer the clone, and what is cloned is what this returns.
+
+    ``known`` answers from what ``_own_repository`` has already read and runs no git,
+    for the release on the asyncio thread; a process that has read none answers None.
+    **Blocking** otherwise (git, and ``realpath``), so for a worker. None as well when
+    pptmstr is not in a repository at all, as an installed package is not: there is
+    nothing to clone.
+    """
+    own = _OWN_REPOSITORY.get(launcher.OWN_CHECKOUT) if known else _own_repository()
+    if own is None or len(own) < 2:
+        return None
+    source = own[-1]
+    try:
+        same = os.path.realpath(main_root) == os.path.realpath(source)
+    except (OSError, ValueError):
+        return None
+    return source if same else None
+
+
+def _clone_refusal(plan: NewClone, *, known: bool = False) -> str | None:
+    """
+    Why a separate clone may not be made from ``plan.source``, or None: it is still
+    pptmstr's own repository as pptmstr locates it now (``_clone_source``). Asked at
+    release and again as the clone is made, so a plan carrying any other source, however
+    it came to, makes nothing. For a worker, or with ``known`` on the asyncio thread.
+    """
+    if _clone_source(plan.source, known=known) is None:
+        return (
+            f"a separate clone is made only of pptmstr's own repository as pptmstr locates "
+            f"it, and {plan.source} is not that, or it could not be read, so nothing was "
+            "launched"
+        )
+    return None
+
+
+def _clone_of(resolved: NewWorktree, source: str) -> NewClone:
+    """
+    The clone that stands where the worktree ``resolved`` would be made
+    (``launcher.plan_clone``), carrying the rung and project rules of ``resolved``
+    when it has them, so the row draws it as it draws a worktree. Pure.
+    """
+    clone = launcher.plan_clone(resolved, source)
+    if isinstance(resolved, RequestedWorktree):
+        return RequestedClone(
+            **{f.name: getattr(clone, f.name) for f in fields(clone)},
+            rung=resolved.rung,
+            project_rules=resolved.project_rules,
+        )
+    return clone
 
 
 def _unusable_repo(read: launcher.CheckoutRead, cwd: str | None = None) -> RequestHeld | None:
@@ -5866,6 +6048,7 @@ def _plan_requested(
     cwd: str | None,
     branch: str | None,
     base: str | None = None,
+    checkout: str | None = None,
 ) -> launchrequest.Planned | launchrequest.PlannedInPlace | str:
     """
     The worktree a released request's launch makes, or the directory a session
@@ -5930,6 +6113,21 @@ def _plan_requested(
     plan = launcher.plan_launch(read, branch, launcher.UNFINISHED.snapshot())
     if isinstance(plan, launcher.WorktreeHeld):
         return _no_worktree(plan)
+    if checkout == launchrequest.CLONE:
+        # The released call asks for a separate clone, of the source the park located
+        # (read from what it kept, since no git runs here): a clone of anything else, or
+        # of a read taken for a session in place, is no plan.
+        source = (
+            _clone_source(plan.main_root, known=True) if isinstance(plan, NewWorktree) else None
+        )
+        if source is None or not isinstance(plan, NewWorktree):
+            return (
+                "the request asks for a separate clone of pptmstr's own repository, and "
+                "the repository the operator was shown is not that one, or pptmstr's own "
+                "location was not read when it parked, so nothing was launched; ask again "
+                "if the session is still wanted"
+            )
+        plan = launcher.plan_clone(plan, source)
     state.request_plans[request_id] = plan
     return launchrequest.planned_for(plan)
 
@@ -5986,6 +6184,12 @@ async def _launch_from_request(
     # raised since the park asked it.
     if isinstance(plan, InPlace):
         own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+    elif isinstance(plan, NewClone):
+        # The clone is the one way past the own-repository hold, and only when its
+        # source is still pptmstr's own, and when the call released asks for it.
+        own = await asyncio.to_thread(_clone_refusal, plan)
+        if own is None and asked.checkout != launchrequest.CLONE:
+            own = "the plan is a separate clone and the request released does not ask for one"
     else:
         own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
@@ -6036,6 +6240,10 @@ async def _launch_from_request(
         case LaunchStarted(session_id=session_id):
             if isinstance(plan, InPlace):
                 return launchrequest.LaunchedInPlace(session_id, plan.directory)
+            if isinstance(plan, NewClone):
+                return launchrequest.LaunchedClone(
+                    session_id, plan.path, plan.branch, plan.base, plan.source
+                )
             return launchrequest.Launched(session_id, plan.path, plan.branch, plan.base)
         case LaunchRefused(reason=reason):
             return launchrequest.Refused(reason)

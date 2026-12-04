@@ -2087,10 +2087,13 @@ class AgentSession:
         # The worktree that launch makes, planned once by the same shell before
         # the request is recorded, so ``request.json`` names the plan the launch
         # is handed: given the request's id, this session's directory and the
-        # branch and base as released, the plan or why there is none (``bus.Team``,
+        # branch, base and checkout as released, the plan or why there is none (``bus.Team``,
         # ``app._plan_requested``). Set and left None beside ``launch_requested``.
         self.plan_requested: (
-            Callable[[str, str | None, str | None, str | None], Planned | PlannedInPlace | str]
+            Callable[
+                [str, str | None, str | None, str | None, str | None],
+                Planned | PlannedInPlace | str,
+            ]
             | None
         ) = None
         # Why this session may not request one at all, or None. Set by the same

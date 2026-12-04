@@ -1271,7 +1271,7 @@ class Team(Protocol):
         self,
     ) -> (
         Callable[
-            [str, str | None, str | None, str | None],
+            [str, str | None, str | None, str | None, str | None],
             launchrequest.Planned | launchrequest.PlannedInPlace | str,
         ]
         | None
@@ -5320,7 +5320,11 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
         return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
     # Pure and on this thread, as ``launch`` is: the shell's own state.
     planned = plan(
-        str(request_id), launchrequest.checkout_of(requester, asked), asked.branch, asked.base
+        str(request_id),
+        launchrequest.checkout_of(requester, asked),
+        asked.branch,
+        asked.base,
+        asked.checkout,
     )
     if isinstance(planned, str):
         return launchrequest.reply(launchrequest.Refused(planned))

@@ -378,6 +378,66 @@ returns by fetch", on the same line as the other three fields (task 3). The code
 `worktree.clone_checkout` that runs under `untrusted`, and the choice made in
 `_measure_request` from `_own_repository_refusal`'s own predicate, not from a second one.
 
+**Built (task `own-repo-clone`), with M1 still open, so as an offered remedy and not a
+substitution.** Nothing was run through a CLI or a sandbox; M1 is unmeasured, and the row
+says so wherever it offers or shows a clone. What was built, and why each piece is the shape
+it is:
+
+- *The remedy is a different kind of edit from the rung's.* The rung is one field of the
+  same plan; a clone is another plan. So `model.Edit` gained `plan` (what the call resolves
+  to once the edit is made) and `RequestHeld` gained `alternative`, a second remedy drawn as
+  its own button: "approve as a separate clone: own .git, returns by fetch" beside "approve
+  at permissive". Both are one press that edits the call and approves, keep the S4 dwell,
+  and are read purely (`review._lifted_by_remedy`, which matches the call's changed fields
+  to exactly a remedy's own). The clone's edit sets one field, `checkout`, to `clone`; the
+  rung stays what was asked, because a clone writes its own `.git`. It is offered only when
+  pptmstr locates its own repository where the request's is (`app._clone_source`), and for
+  a worktree request only: a session in place is offered no clone.
+- *`checkout` is an operator argument.* `launchrequest.OPERATOR_ARGUMENTS`: accepted by
+  `stated` and carried to the release, in `request.json`'s `asked`, and absent from
+  `bus.REQUEST_SESSION`'s schema, so the requester is not told of it. A requester that
+  guesses it gets a row that shows the clone and says M1 is open, which the operator then
+  approves or not; nothing but pptmstr's own repository is ever cloned, whoever wrote the
+  call (a clone of anything else is a hold, `HoldKind.REFUSED`). Reversible: dropping the
+  argument leaves the hold and the rung remedy.
+- *The release re-checks.* `bus` passes the call's `checkout` to the shell's plan
+  (`_plan_requested`'s fifth argument), which plans a `NewClone` only from the reading the
+  park kept and the source the park located (`_clone_source(known=True)` reads what
+  `_own_repository` already read and runs no git on the asyncio thread). `_launch_from_request`
+  asks `_clone_refusal` (the source is still pptmstr's own as located now) in place of the
+  own-repository refusal, and refuses a plan that is a clone when the released call does not
+  ask for one. `_make_clone_requested` asks it a third time as the clone is made.
+- *What is cloned is never an agent's string.* `NewClone.source` is `_own_repository()`'s
+  main checkout, read from where this code is. `repo` only selects whether to offer the
+  clone; a `repo` that is a link whose target is another repository, a decoy repository, or
+  a plan forged with another source each make nothing (tests).
+- *`worktree.clone_checkout`* runs `preflight` of the branch, base and path in the source
+  (a branch the source has is refused, since the branch returns to it by fetch), then
+  `git clone --no-hardlinks --no-checkout -- <source> <path>` and `git checkout -b <branch>
+  <commit>` in the clone, all inside `untrusted` whether or not the caller entered it. The
+  only child with a transport is the clone, with `GIT_ALLOW_PROTOCOL=file`: the empty list
+  every other child has refuses a local clone ("transport 'file' not allowed", measured on
+  git 2.39.5), and the source is pptmstr's own location. `--no-checkout` so the source's
+  `HEAD` is not checked out only to be left again. A failed clone is `CloneFailed`; a
+  checkout that failed after the clone is `CloneLeft` and the clone is left for the operator,
+  as `AddFailedWorktreeLeft` leaves a worktree.
+- *The path is `worktree.place`'s* (`launcher.plan_clone` takes it from the worktree plan it
+  stands in for), so a clone is found where a worktree of that repository would be.
+- *The session's reach.* The clone is a `MainCheckout`, so `launcher.session_writable` adds
+  no shared git directory (tested against the linked worktree's, which adds one), and
+  `_own_repository_refusal` and `launcher.refusal_for` pass it.
+- *The outcome is its own variant* (`launchrequest.LaunchedClone`), so the requester's reply
+  says it was made in a separate clone of the source and gives the fetch command
+  (`git fetch <path> <branch>:<branch>`, run in the source by the operator or the steward,
+  never plain git inside the clone). The record of an outcome with none counts as before
+  (`Planned.of` of a clone is judged by its path and the source's branches).
+
+Tests: `tests/test_spinoff_clone.py`; each guarantee was broken in the source and watched
+to fail (`--no-hardlinks` dropped, `untrusted` not entered, the source taken from the
+request, the source not re-checked, the release not asking for the clone, the offer not made,
+the alternative not read as a lift, the plan not turned into a clone, `preflight` skipped,
+the `file` transport not allowed).
+
 ## The rung, when the clone is not used (H2's remedy)
 
 `_own_repository_refusal` today returns a string, and `_measure_request` discards the plan it
@@ -519,8 +579,17 @@ field produces the same value (`launcher` today runs "a launch into the director
     there is a UI addition and the operator's to ask for.
   - *M4 stands:* which settings files the CLI loads from above an in-place subdirectory is
     unmeasured, and `_in_place_project_reading` reads only `<directory>/.claude`.
-- **Decision for the operator.** `--no-hardlinks` copy (about 100 MB per own-repository
-  session) against `--shared` plus a later dissociation.
+- **Taken by the lead, reversible, and built (task `own-repo-clone`).** `--no-hardlinks`
+  copy (about 100 MB per own-repository session) against `--shared` plus a later
+  dissociation: the copy, because hardlinks let a contained session corrupt the original
+  and `--shared` ties the clone to the original's `gc`. It is the one flag in
+  `worktree.clone_checkout`; the disk is at 97%, so a request on pptmstr's own repository now
+  costs the size of its `.git` more than a worktree does.
+- **M1 is still open, so the clone is offered and not the default.** The operator runs
+  `scripts/verify_worktree_containment.py --only clone --base <scratch dir>` (the arm is
+  built, commit `4900037`) and reads `m1`..`m6`: if a contained session can replace
+  `C/.git`, the clone buys nothing against channel C and its remedy should be removed
+  (`app._own_hold`'s `clone`); if it cannot, the next step is to offer it first.
 - **Not claimed.** No live approve, no CLI launch, no sandbox probe was run, and no code was
   changed. The experiments are E1–E6 and the five clone rows above, each n=1, git 2.39.5,
   Linux, scratch repositories under `$TMPDIR` (removed).

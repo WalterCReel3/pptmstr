@@ -1904,6 +1904,34 @@ class NewWorktree:
 
 
 @dataclass(frozen=True, slots=True)
+class NewClone:
+    """
+    A separate clone of pptmstr's own repository a launch makes before its session
+    exists, in place of a linked worktree: its own ``.git``, registered nowhere in
+    the original, and its objects copied rather than linked
+    (``worktree.clone_checkout``). Beside ``NewWorktree`` and not a flag on it, so
+    that a ``match`` over a plan is exhaustive and a site that knows only worktrees
+    is a type error and not a silent fallthrough.
+
+    ``source`` is the main checkout of the repository **as pptmstr located its own**
+    (``app._clone_source``), never a string a requester wrote; it is what is cloned
+    and the one git runs in. ``base`` is the commit pinned at park, an object in
+    ``source``, so no state of any checkout moves it. ``path`` is final text before
+    anything is on disk (``worktree.place``) and is the launch's ``cwd``, and the new
+    ``branch`` comes back to ``source`` by ``git fetch``.
+
+    ``base_ref`` is the branch or commit the request named as its base, or None
+    when it was the checkout's ``HEAD``, for the row.
+    """
+
+    source: str
+    branch: str
+    path: str
+    base: str
+    base_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class InPlace:
     """
     A launch with no new branch and no new worktree: the session starts in the
@@ -1970,14 +1998,21 @@ class Edit:
     A remedy the row can apply: set the named arguments of the call to these values,
     with ``label`` as the words of its button. ``approves`` is for the remedy that
     changes only what the operator is asked to approve and nothing git was asked
-    about (``HoldKind.OWN_REPO``'s rung): the press is the edit and the approve, since
-    the hold keeps its plan and the edit needs no new reading. Every other edit is
+    about (``HoldKind.OWN_REPO``'s rung and its separate clone): the press is the edit
+    and the approve, since the edit needs no new reading. Every other edit is
     followed by the reading it asks for, and approved separately.
+
+    ``plan`` is what the call resolves to once the edit is made, for such a remedy:
+    the hold's kept worktree for a rung, and for the clone a ``NewClone``, which is
+    a different kind of plan and not one field of the same (``review._lifted_by_remedy``
+    shows it, with the rung the edit leaves, and the release makes it only after
+    asking its own refusals again, ``app._launch_from_request``).
     """
 
     label: str
     set: tuple[tuple[str, str], ...]
     approves: bool = False
+    plan: NewWorktree | NewClone | InPlace | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2016,6 +2051,8 @@ class RequestHeld:
     hold's own cause is set aside, kept by the holds a pure edit of the call lifts
     (``HoldKind.OWN_REPO``): the reading is not asked for again, and the release
     plans from the reading taken at park (``app._measure_request``).
+    ``alternative`` is a second way forward beside ``remedy``, drawn as a button of
+    its own: for pptmstr's own repository, a separate clone beside the lower rung.
     """
 
     reason: str
@@ -2023,6 +2060,7 @@ class RequestHeld:
     remedy: Remedy | None = None
     line: str | None = None
     plan: NewWorktree | InPlace | None = None
+    alternative: Remedy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2082,6 +2120,19 @@ class RequestedWorktree(NewWorktree):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RequestedClone(NewClone):
+    """
+    The clone a parked ``request_session`` would make, with the rung and containment
+    it would run under (``RequestRung``) and the permission rules its base commit's
+    project settings carry (``ProjectRules``): ``RequestedWorktree``'s counterpart
+    for a ``NewClone``, planned and made as one.
+    """
+
+    rung: RequestRung
+    project_rules: ProjectRules = ProjectRules()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RequestedInPlace(InPlace):
     """
     The directory a parked ``request_session`` would start a session in, with
@@ -2102,7 +2153,7 @@ class RequestedInPlace(InPlace):
 # make or the directory it would start in, with its rung when the requester was
 # known (``RequestedWorktree``, ``RequestedInPlace``), or why none can be made
 # (``PendingApproval.resolved``).
-RequestResolution = NewWorktree | InPlace | RequestHeld
+RequestResolution = NewWorktree | NewClone | InPlace | RequestHeld
 
 
 # How much reasoning a session asks the model for: the five levels the SDK's
@@ -2302,7 +2353,7 @@ class LaunchSpec:
     # (the 2026-10-07 worktree record's D7), and a spec that asked again would meet
     # its own branch and be refused. A resume is built from the recorded directory
     # and never carries one either.
-    worktree: NewWorktree | None = None
+    worktree: NewWorktree | NewClone | None = None
     # The session's reasoning effort, or None for the model's own default, which
     # puts no ``--effort`` on the CLI's argv at all (``Effort``). Carried by
     # ``from_record`` like ``model`` and not dropped like ``policy``: it is cost,
