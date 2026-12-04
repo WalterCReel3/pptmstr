@@ -4826,6 +4826,12 @@ async def _measure_request(
     No ``status``: whether the checkout has uncommitted changes is asked
     after the press, inside ``make_worktree``, and comes back as ``Held``.
 
+    **A named** ``base`` is resolved in the main repository the checkout belongs
+    to (``launcher.read_checkout``) and pinned there as a commit: every git call
+    after that runs in the main repository, the checkout's ``HEAD`` is not read,
+    and the approve asks neither that nor ``status``, since the base is an object
+    no state of a checkout moves. A name that is no commit is a hold.
+
     The answer is the worktree ``launcher.plan_worktree`` places, kept by the
     park's id for ``_plan_requested`` to plan from at release, or a
     ``RequestHeld`` that holds the approve: any refusal above, the launcher's
@@ -4882,7 +4888,12 @@ async def _measure_request(
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
         return RequestHeld(_in_requester(asked.repo, cwd))
-    read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
+    reader = (
+        launcher.read_checkout
+        if asked.base is None
+        else functools.partial(launcher.read_checkout, base=asked.base)
+    )
+    read = await asyncio.to_thread(_untrusted, reader, source)
     if asked.repo is not None:
         unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
         if unusable is not None:
@@ -5143,7 +5154,7 @@ async def _reread(
 
 
 def _plan_requested(
-    state: AppState, request_id: str, cwd: str | None, branch: str
+    state: AppState, request_id: str, cwd: str | None, branch: str, base: str | None = None
 ) -> launchrequest.Planned | str:
     """
     The worktree a released request's launch makes, or why there is none:
@@ -5164,10 +5175,19 @@ def _plan_requested(
     ``repo`` is followed by reading the edited checkout before the approve
     (``_reread_request``), which replaces the reading here, so the plan is made
     from the checkout the row showed and no git runs past the approve. A
-    released checkout that is not the one read -- an approve that reached the
-    handler without the row's reading of it -- is refused, not read here.
+    released checkout, or ``base``, that is not the one read -- an approve that
+    reached the handler without the row's reading of it -- is refused, not read
+    here: the base is the commit that name was when it parked, and the edit of
+    ``branch`` is the only one a plan takes without a new reading.
     """
     read = state.request_reads.get(request_id)
+    if read is not None and read.base_asked != base:
+        return (
+            f"the reading of your checkout is of the base {read.base_asked!r} and not of "
+            f"{base!r}, the base released, so there is no commit the operator was shown to "
+            "make the worktree from, and none is read after the approve; ask again if the "
+            "session is still wanted"
+        )
     if read is None or cwd is None or read.directory != cwd:
         if read is None or cwd is None:
             return (

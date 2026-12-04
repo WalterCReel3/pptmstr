@@ -1880,6 +1880,13 @@ class NewWorktree:
     launch's ``cwd``. ``uncommitted_accepted`` is True when an earlier press of this
     draft was held because ``run_in`` had uncommitted changes, and the operator
     pressed again: the worktree is then made without asking a second time.
+
+    ``base_ref`` is the branch or commit a request named as its base, or None when
+    the base is the checkout's ``HEAD``. Named, ``base`` is that name resolved to a
+    commit in the main repository when it was read, ``run_in`` is the main
+    repository (git runs nowhere a session may have written once the base is an
+    object id), and the launch asks nothing of any checkout's ``HEAD`` or working
+    tree: the base is an object, and no state of a checkout moves it.
     """
 
     run_in: str
@@ -1888,6 +1895,7 @@ class NewWorktree:
     path: str
     base: str
     uncommitted_accepted: bool = False
+    base_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

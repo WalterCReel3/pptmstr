@@ -2000,9 +2000,11 @@ class AgentSession:
         # The worktree that launch makes, planned once by the same shell before
         # the request is recorded, so ``request.json`` names the plan the launch
         # is handed: given the request's id, this session's directory and the
-        # branch as released, the plan or why there is none (``bus.Team``,
+        # branch and base as released, the plan or why there is none (``bus.Team``,
         # ``app._plan_requested``). Set and left None beside ``launch_requested``.
-        self.plan_requested: Callable[[str, str | None, str], Planned | str] | None = None
+        self.plan_requested: Callable[[str, str | None, str, str | None], Planned | str] | None = (
+            None
+        )
         # Why this session may not request one at all, or None. Set by the same
         # shell, in place of ``launch_requested``, on a session a request started
         # (``LaunchSpec.from_request``): the gate refuses the call with it before

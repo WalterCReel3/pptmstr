@@ -1730,19 +1730,31 @@ def request_said(
             )
         ]
     )
+    named = resolved.base_ref is not None
     return [
         (
             WARN,
-            f"made from the checkout the requester chose, yours to judge: "
-            f"{visible(resolved.run_in)}",
+            (
+                "git runs in the main repository, yours to judge: "
+                if named
+                else "made from the checkout the requester chose, yours to judge: "
+            )
+            + visible(resolved.run_in),
         ),
         runs,
         *rules,
+        plan_said(resolved, runs),
         (PANE, f"worktree: {visible(resolved.path)}"),
         (
             PANE,
-            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, read when it "
-            "parked; a commit made since refuses the launch rather than moving the base",
+            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, "
+            + (
+                f"which {visible(resolved.base_ref or '')} was in the main repository when "
+                "it parked: the commit is pinned, so nothing made since moves it"
+                if named
+                else "read when it parked; a commit made since refuses the launch rather "
+                "than moving the base"
+            ),
         ),
         (
             WARN,
@@ -1752,10 +1764,40 @@ def request_said(
         git_reach_said(resolved.main_root),
         (
             PANE,
-            "uncommitted changes in the checkout are asked only after approve, and "
-            "hold the launch then",
+            (
+                "no checkout's HEAD or uncommitted changes are asked: the base is the "
+                "pinned commit"
+                if named
+                else "uncommitted changes in the checkout are asked only after approve, "
+                "and hold the launch then"
+            ),
         ),
     ]
+
+
+def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
+    """
+    What approving a request does, in one line, as (who, text): the repository
+    (``main_root``, **a claim**, as the row says beside it), the base commit and
+    where it came from, the placement path, and the policy. Drawn from the plan
+    and from ``runs``, ``runs_said``'s line, so it says what the lines around it
+    say and cannot be another worktree than theirs. The colour is ``runs``': a
+    session sandboxed when its requester is not is a warning.
+    """
+    who, said = runs
+    if "runs: " in said:
+        policy = said.split("runs: ", 1)[1]
+    elif said.startswith("as edited, the request would be refused"):
+        policy = "none, the draft would be refused"
+    else:
+        policy = "not measured when it parked"
+    came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
+    return (
+        who,
+        f"will make {visible(plan.path)}, a worktree of {visible(plan.main_root)}, on "
+        f"new branch {visible(plan.branch)} from {plan.base[:12]} ({visible(came)}); "
+        f"policy {policy}",
+    )
 
 
 # Why an ask rule is a denial here, and what does and does not let a call through.

@@ -187,6 +187,7 @@ __all__ = [
     "place",
     "placed_under",
     "preflight",
+    "resolve_base",
     "sanitised",
     "slug_for",
     "uncommitted",
@@ -1096,6 +1097,20 @@ def head_commit(
     ``create`` takes as its base unchanged.
     """
     return _resolve_commit(directory, "HEAD", timeout=timeout)
+
+
+def resolve_base(
+    run_in: str, base: str, *, timeout: float = _QUERY_TIMEOUT
+) -> str | BaseNotACommit | GitFailed:
+    """
+    The commit a branch or commit name ``base`` is, in the repository ``run_in`` is
+    in, as an object id; ``BaseNotACommit`` when it is none. **Blocking.**
+
+    ``preflight``'s question of a base, asked early so a request's base is pinned to
+    the object id the operator sees. ``base`` is an agent's string: it reaches git
+    only as one argument behind ``--end-of-options``.
+    """
+    return _resolve_commit(run_in, base, timeout=timeout)
 
 
 def _resolve_commit(

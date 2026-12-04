@@ -1269,7 +1269,7 @@ class Team(Protocol):
     @property
     def plan_requested(
         self,
-    ) -> Callable[[str, str | None, str], launchrequest.Planned | str] | None: ...
+    ) -> Callable[[str, str | None, str, str | None], launchrequest.Planned | str] | None: ...
 
     @property
     def launch_requested(
@@ -5309,7 +5309,9 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
     if plan is None:
         return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
     # Pure and on this thread, as ``launch`` is: the shell's own state.
-    planned = plan(str(request_id), launchrequest.checkout_of(requester, asked), asked.branch)
+    planned = plan(
+        str(request_id), launchrequest.checkout_of(requester, asked), asked.branch, asked.base
+    )
     if isinstance(planned, str):
         return launchrequest.reply(launchrequest.Refused(planned))
     request = launchrequest.Request(
@@ -5463,9 +5465,18 @@ REQUEST_SESSION = Tool(
                 "description": (
                     "The absolute path of the top level of the git checkout to make "
                     "the worktree from, when it is not your own directory: the "
-                    "repository the work belongs to. Its HEAD is the base. pptmstr "
-                    "still places the worktree, and the operator sees the checkout on "
-                    "the row. Omit it to use your own directory."
+                    "repository the work belongs to. Its HEAD is the base unless you "
+                    "name base. pptmstr still places the worktree, and the operator "
+                    "sees the checkout on the row. Omit it to use your own directory."
+                ),
+            },
+            "base": {
+                "type": "string",
+                "description": (
+                    "A branch or commit of the main repository of that checkout, for "
+                    "the new branch to start from instead of the checkout's HEAD: how "
+                    "work is stacked on a branch not merged anywhere. pptmstr resolves "
+                    "it to a commit and the operator sees that commit on the row."
                 ),
             },
         },

@@ -87,7 +87,18 @@ ASKED_KEY = "_asked"
 
 # The arguments the tool takes. Every other key an agent or an edit can put in
 # the call is refused (``stated``), but for the gate's stamps.
-ARGUMENTS = ("branch", "task", "reason", "template", "model", "effort", "policy", "links", "repo")
+ARGUMENTS = (
+    "branch",
+    "task",
+    "reason",
+    "template",
+    "model",
+    "effort",
+    "policy",
+    "links",
+    "repo",
+    "base",
+)
 
 # Every key ``driver.AgentSession._stamp_bus_call`` writes into a released call of
 # this tool: ``bus.FROM_KEY``, ``bus.EDITED_KEY`` and ``bus.CALLED_AT_KEY``,
@@ -102,6 +113,8 @@ MAX_BRANCH_CHARS = 200
 MAX_REASON_CHARS = 2_000
 # PATH_MAX on Linux: a longer ``repo`` names no directory.
 MAX_REPO_CHARS = 4096
+# A ``base`` is one branch name or commit id, as ``branch`` is.
+MAX_BASE_CHARS = 200
 
 # A park's id as ``ids.pending`` makes it: eight characters of the session id,
 # a dash, and the call's tool_use_id. It names the record's directory, so
@@ -239,6 +252,11 @@ class Asked:
     path, or None for the requester's own directory (``checkout_of``). It names
     a source and never a destination: pptmstr still places the worktree
     (``worktree.place``), so a request still names no path the session runs in.
+
+    ``base`` is the branch or commit, in that checkout's main repository, the new
+    branch starts from, or None for the checkout's ``HEAD``. It is a name, and the
+    commit it is is pinned when the request parks (``app._measure_request``) and
+    shown on the row.
     """
 
     branch: str
@@ -250,6 +268,7 @@ class Asked:
     policy: Policy = Policy.STRICT
     links: tuple[Named, ...] | None = None
     repo: str | None = None
+    base: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +374,19 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
                 "repo must be an absolute path, on one line: the top level of the git "
                 "checkout the new worktree is made from. Omit it to use your own directory."
             )
+    base = _optional(args, "base")
+    if isinstance(base, _Bad):
+        return base.said
+    if base is not None and (
+        len(base) > MAX_BASE_CHARS
+        or base.startswith("-")
+        or any(c.isspace() or ord(c) < 32 or c == "\x7f" for c in base)
+    ):
+        return (
+            f"base must be one branch name or commit with no spaces, at most "
+            f"{MAX_BASE_CHARS} characters, and not starting with a dash. Omit it to "
+            "start from the checkout's HEAD."
+        )
     return Asked(
         branch=branch,
         task=task,
@@ -365,6 +397,7 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
         policy=policy,
         links=links,
         repo=repo,
+        base=base,
     )
 
 
