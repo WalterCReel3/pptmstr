@@ -1436,9 +1436,17 @@ def fetch_command(path: str, branch: str) -> str:
     --branch`` admits the shell's metacharacters (``SHELL_METACHARACTERS``), so a branch
     name is not shell-safe for having passed it, and what a requester wrote is run by
     whoever copies this line.
-    One builder for the reply and the row, so neither can say it unquoted. Pure.
+    The fetch checks every object it receives (``transfer.fsckObjects``: the clone's
+    objects are whatever a contained session wrote) and takes neither the clone's
+    submodules nor its tags. These words are fixed and the path and refspec are the
+    only quoted arguments.
+    One builder for the reply and the row, so neither can say it unquoted or without
+    the object check. Pure.
     """
-    return f"git fetch {shlex.quote(path)} {shlex.quote(f'{branch}:{branch}')}"
+    return (
+        "git -c transfer.fsckObjects=true fetch --no-recurse-submodules --no-tags "
+        f"{shlex.quote(path)} {shlex.quote(f'{branch}:{branch}')}"
+    )
 
 
 def reply(outcome: Outcome) -> str:

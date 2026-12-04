@@ -644,6 +644,58 @@ def test_a_directory_removed_before_the_launch_starts_nothing(
     assert "does not exist" in outcome.reason and launched == []
 
 
+def test_a_git_pointer_planted_after_the_park_is_caught_at_the_launch(
+    steward: Path, plain: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Parked as a directory in no repository; a ``.git`` file naming another repository is
+    written before the approve lands. The sandbox's reach for a linked worktree is the
+    git directory its pointer names, so the layout the row showed is read again.
+    """
+    state = _state()
+    plan = park(state, steward, here(plain, policy="permissive"))
+    assert isinstance(plan, InPlace) and plan.layout == worktree.NotARepository()
+    (plain / ".git").write_text(f"gitdir: {project / '.git'}\n")
+
+    outcome, launched = launch(state, monkeypatch, steward, here(plain, policy="permissive"))
+
+    assert isinstance(outcome, launchrequest.Refused), outcome
+    assert "git places" in outcome.reason and "when the request parked" in outcome.reason
+    assert launched == []
+
+
+def test_a_checkout_that_is_still_what_it_was_is_launched(
+    steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state()
+    assert isinstance(park(state, steward, here(project, policy="permissive")), InPlace)
+    commit(project, "later.txt")
+
+    outcome, launched = launch(state, monkeypatch, steward, here(project, policy="permissive"))
+
+    assert isinstance(outcome, launchrequest.LaunchedInPlace), outcome
+    assert len(launched) == 1
+
+
+def test_the_layout_is_read_again_under_untrusted(
+    steward: Path, plain: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The directory is the requester's to write, so no program it configures may run."""
+    state = _state()
+    assert isinstance(park(state, steward, here(plain)), InPlace)
+    inside: list[bool] = []
+    real = worktree.detect
+
+    def spy(directory: str, *args: Any, **kwargs: Any) -> Any:
+        inside.append(worktree._UNTRUSTED.get())
+        return real(directory, *args, **kwargs)
+
+    monkeypatch.setattr(worktree, "detect", spy)
+    launch(state, monkeypatch, steward, here(plain))
+
+    assert inside and all(inside)
+
+
 # -- the launch --------------------------------------------------------------------------------
 
 

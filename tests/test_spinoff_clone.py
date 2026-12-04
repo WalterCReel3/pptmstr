@@ -385,7 +385,8 @@ def test_the_row_of_a_clone_says_where_it_goes_how_it_returns_and_that_m1_is_ope
     # One line: where, of what, which branch from which commit, and the policy.
     assert first.startswith(f"will make a separate clone at {clone.path}, a copy of {own}")
     assert f"on new branch {BRANCH} from {clone.base[:12]}" in first and "policy" in first
-    assert any("git fetch" in t and f"{BRANCH}:{BRANCH}" in t for t in texts)
+    assert any("fetch" in t and f"{BRANCH}:{BRANCH}" in t for t in texts)
+    assert all("git fetch " not in t for t in texts)
     m1 = [who for who, t in said if "not measured (M1)" in t]
     assert m1 == [inbox.WARN]
     assert any("verify_worktree_containment.py --only clone" in t for t in texts)
@@ -408,7 +409,7 @@ def test_the_release_launches_the_clone_from_the_kept_reading_at_the_asked_rung(
     assert outcome.source == str(own) and outcome.path == str(where / BRANCH)
     assert isinstance(spec.worktree, NewClone) and spec.cwd == spec.worktree.path
     assert spec.policy is Policy.AUTONOMOUS and spec.containment is not None
-    assert "git fetch" in launchrequest.reply(outcome)
+    assert "transfer.fsckObjects=true fetch" in launchrequest.reply(outcome)
 
 
 def test_the_release_that_still_asks_for_the_held_rung_without_the_clone_is_refused(

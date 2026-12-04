@@ -1876,7 +1876,8 @@ def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
             "and shared with nothing, and is registered nowhere in the original: the session "
             "cannot write the running copy's git directory. The branch comes back by "
             f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}, "
-            "run in the original with transfer.fsckObjects, and no plain git inside the clone",
+            "run in the original, which checks every object it receives, and no plain git "
+            "inside the clone",
         ),
         (
             WARN,
