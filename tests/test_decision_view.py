@@ -56,7 +56,7 @@ from pptmstr.model import (
 )
 from pptmstr.store import Store
 from pptmstr.theme import P
-from pptmstr.ui import board_pane, decision_view, widgets
+from pptmstr.ui import board_pane, decision_view, typeset, widgets
 from pptmstr.ui.decision_view import Act, DecisionState, Line
 from tests.conftest import draw_through
 
@@ -833,6 +833,9 @@ class Screen:
         tree_open: bool = True,
         shut: frozenset[str] = frozenset(),
     ) -> None:
+        # A mocked imgui has no frame for the seam to draw in, and whether the library
+        # can draw depends on what an earlier test left loaded.
+        monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
         self.said: list[Said] = []
         self.clipboard: list[str] = []
         self.boxes: list[tuple[str, str, int]] = []

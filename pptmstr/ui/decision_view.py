@@ -9,8 +9,12 @@ reversibility differently.
 **Whose words a line is.** Every text on a ``Decision`` is its asker's: the
 situation, the question, what happens if it goes unanswered, what it blocks,
 each option and its consequence, its sources, the evidence and the
-recommendation. Each is drawn by ``board_pane.author``, behind the bar that
-marks a line as not this application's own, and under a heading that is. The
+recommendation. Each is drawn behind the bar that marks a line as not this
+application's own, and under a heading that is: as a typeset Markdown document
+(``widgets.author_document`` over ``widgets.author_parts``) where the pane the
+row is drawn in is typeset that frame (``typeset.enabled``) -- the inbox row and
+DETAIL -- and as ImGui's text (``board_pane.author``) everywhere else and
+whenever the library cannot draw. The bar is the same function's under either. The
 headings, the standing, the reversibility and what became of the asker are
 composed here from the record's structure and hold none of its sentences.
 Under each text, each id in it that the store resolves is a link of the
@@ -115,7 +119,7 @@ from ..model import (
     source_kinds,
 )
 from ..theme import P
-from . import board_pane, fleet_find, widgets
+from . import board_pane, fleet_find, typeset, widgets
 from .clip import clip
 from .widgets import format_elapsed, multiline_input
 
@@ -175,6 +179,7 @@ class DecisionState:
         """
         for decision_id in [d for d in self.drafts if not _keeps_draft(snap, d)]:
             del self.drafts[decision_id]
+        _forget(snap)
         if self.confirming is not None:
             decision = snap.decisions.get(self.confirming[0])
             if decision is None or not decision.is_open or self.confirming[0] != focused:
@@ -236,6 +241,10 @@ class Section:
     empty: str = NOTHING_WRITTEN
     ids: tuple[str, ...] | None = None
     note: str | None = None
+    # The same text as markdown source, where pptmstr wrote some of the markup
+    # around the asker's words (the options' numbers). Set, it is what a typeset
+    # draw sets; ``text`` stays what the clipboard and the raw draw have.
+    markdown: str | None = None
 
 
 def asker_role(snap: Snapshot, decision: Decision) -> str:
@@ -527,6 +536,15 @@ def channel_marker(snap: Snapshot, decision: Decision) -> str | None:
     return f"#{name} · {why}: only its asker's side reads the answer"
 
 
+def _option_list(options: Sequence[DecisionOption], choice: Callable[[str], str]) -> str:
+    lines: list[str] = []
+    for number, option in enumerate(options, start=1):
+        lines.append(f"{number}. {choice(board_pane.one_line(option.choice))}")
+        if option.consequence.strip():
+            lines.extend(f"   {line}" for line in option.consequence.splitlines())
+    return "\n".join(lines)
+
+
 def options_text(options: Sequence[DecisionOption]) -> str:
     """
     The options as one numbered list: each choice on a line of its own and, when
@@ -534,12 +552,18 @@ def options_text(options: Sequence[DecisionOption]) -> str:
     made one line first (``board_pane.one_line``), so no text of an asker's can
     start a second item.
     """
-    lines: list[str] = []
-    for number, option in enumerate(options, start=1):
-        lines.append(f"{number}. {board_pane.one_line(option.choice)}")
-        if option.consequence.strip():
-            lines.extend(f"   {line}" for line in option.consequence.splitlines())
-    return "\n".join(lines)
+    return _option_list(options, str)
+
+
+def options_markdown(options: Sequence[DecisionOption]) -> str:
+    """
+    ``options_text`` as markdown source: each choice is escaped as well
+    (``typeset.escape_markdown``), so that whatever it holds -- a ``#``, a ``**``,
+    a ``1.`` -- is its characters and cannot start a heading, an emphasis or an
+    item of its own. A consequence is the asker's prose, indented as the item's
+    own text and read as markdown inside it.
+    """
+    return _option_list(options, typeset.escape_markdown)
 
 
 def _options(decision: Decision) -> tuple[Section, ...]:
@@ -550,7 +574,13 @@ def _options(decision: Decision) -> tuple[Section, ...]:
     """
     heading = "the options:"
     if decision.options:
-        return (Section(heading, options_text(decision.options)),)
+        return (
+            Section(
+                heading,
+                options_text(decision.options),
+                markdown=options_markdown(decision.options),
+            ),
+        )
     if decision.body.strip():
         return ()
     return (Section(heading, "", BEFORE_THE_FIELD),)
@@ -917,6 +947,44 @@ def _line(line: Line) -> None:
     imgui.text_colored(colour.vec4, line.text)
 
 
+# The typeset views of the decisions drawn, one cache to a pane and never shared
+# between panes (``typeset``'s rule), held here for the reason ``inbox._VIEWS`` is:
+# ``draw`` is handed no presentation state of this pane's own. A decision's
+# texts never change, so each is read into parts once and the same tuple is
+# handed to the view every frame, which is what lets the view compare nothing.
+_VIEWS: dict[typeset.Pane, typeset.ViewCache] = {}
+_PARTS: dict[tuple[typeset.Pane, DecisionId, str], tuple[str, tuple[typeset.Part, ...]]] = {}
+
+
+def _parts(
+    pane: typeset.Pane, decision_id: DecisionId, heading: str, source: str
+) -> tuple[typeset.Part, ...]:
+    """The parts of ``source``, read again only when it is not the text last read."""
+    held = _PARTS.get((pane, decision_id, heading))
+    if held is None or held[0] != source:
+        held = (source, widgets.author_parts(source))
+        _PARTS[(pane, decision_id, heading)] = held
+    return held[1]
+
+
+def _forget(snap: Snapshot) -> None:
+    """Let go of the views and parts of every decision the store no longer holds."""
+    for stale in [key for key in _PARTS if key[1] not in snap.decisions]:
+        del _PARTS[stale]
+    for pane, views in _VIEWS.items():
+        views.prune({(key[1], key[2]) for key in _PARTS if key[0] is pane})
+
+
+@dataclass(frozen=True, slots=True)
+class _Typeset:
+    """Where one text of a decision is drawn as a typeset document, and as what."""
+
+    pane: typeset.Pane
+    decision_id: DecisionId
+    heading: str
+    markdown: str | None = None
+
+
 def _authored(
     snap: Snapshot,
     key: str,
@@ -925,6 +993,7 @@ def _authored(
     rest: str,
     empty: str = NOTHING_WRITTEN,
     ids: tuple[str, ...] | None = None,
+    typeset_as: _Typeset | None = None,
 ) -> None:
     """
     One of the asker's texts, behind the bar, with its bound announced, and under
@@ -932,12 +1001,30 @@ def _authored(
     .draw_glosses``), or each of ``ids`` when the text is a list of them
     (``fleet_find.draw_sources``). ``key`` tells this text's glosses from
     another's.
+
+    With ``typeset_as`` and ``typeset.enabled`` for its pane **in this frame**, the
+    text is a document of ``widgets.author_parts`` drawn by
+    ``widgets.author_document``, which is the same bar; otherwise ImGui's text
+    behind ``widgets.author``, so what the library cannot draw is drawn whole.
+    A list of ids is never markdown. The glosses read the text as written, and
+    never the escaped source.
     """
     if not text.strip():
         imgui.text_disabled(empty)
         return
     shown, dropped = clip(text, limit)
-    board_pane.author(shown)
+    if typeset_as is not None and ids is None and typeset.enabled(typeset_as.pane):
+        source = shown
+        if typeset_as.markdown is not None:
+            source, _ = clip(typeset_as.markdown, limit)
+        parts = _parts(typeset_as.pane, typeset_as.decision_id, typeset_as.heading, source)
+        if parts:
+            views = _VIEWS.setdefault(typeset_as.pane, typeset.ViewCache())
+            widgets.author_document(views, (typeset_as.decision_id, typeset_as.heading), parts)
+        else:
+            board_pane.author(shown)
+    else:
+        board_pane.author(shown)
     if dropped:
         imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown here - {rest}")
     if ids is not None:
@@ -946,33 +1033,57 @@ def _authored(
         fleet_find.draw_glosses(snap, shown, key)
 
 
-def draw_body(snap: Snapshot, owed: DecisionOwed, *, limit: int, rest: str) -> None:
+def draw_body(
+    snap: Snapshot,
+    owed: DecisionOwed,
+    *,
+    limit: int,
+    rest: str,
+    pane: typeset.Pane | None = None,
+) -> None:
     """
     The facts and everything the asker wrote. Draws no control.
 
     ``rest`` finishes the line that says a text was cut: where the whole of it
-    is, from wherever this is being drawn.
+    is, from wherever this is being drawn. ``pane`` is the pane whose switch
+    decides whether the asker's texts are typeset (``typeset.enabled``); none draws
+    them all as ImGui's text.
     """
     role = asker_role(snap, owed.decision)
     # The channel first: who else reads the answer is read before the answer is written.
     for fact in (*channel_facts(snap, owed.decision, role), *facts(owed, role)):
         _line(fact)
-    _sections(snap, owed.decision, sections(snap, owed.decision), limit=limit, rest=rest)
+    _sections(snap, owed.decision, sections(snap, owed.decision), limit=limit, rest=rest, pane=pane)
 
 
 def _sections(
-    snap: Snapshot, decision: Decision, parts: tuple[Section, ...], *, limit: int, rest: str
+    snap: Snapshot,
+    decision: Decision,
+    parts: tuple[Section, ...],
+    *,
+    limit: int,
+    rest: str,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """Each of the asker's texts under its heading, the last behind a rule."""
     for index, part in enumerate(parts):
         imgui.spacing()
-        if index == len(parts) - 1:
+        if index == len(parts) - 1 and not decision.body.strip():
             # The recommendation. The rule is what keeps it from reading as the
-            # evidence's last paragraph.
+            # evidence's last paragraph. A decision with a body has none of its own.
             imgui.separator()
         imgui.text_colored(P.text_dim.vec4, part.heading)
         key = f"{decision.id}:sources" if part.ids is not None else f"{decision.id}:{part.heading}"
-        _authored(snap, key, part.text, limit, rest, part.empty, part.ids)
+        _authored(
+            snap,
+            key,
+            part.text,
+            limit,
+            rest,
+            part.empty,
+            part.ids,
+            None if pane is None else _Typeset(pane, decision.id, part.heading, part.markdown),
+        )
         if part.note is not None:
             imgui.text_disabled(part.note)
 
@@ -987,11 +1098,19 @@ def draw_row(
 ) -> None:
     """The expanded inbox row: the body in a box that scrolls, and the answer."""
     line_h = imgui.get_text_line_height_with_spacing()
+    # Sideways scrolling is the box's own: a fenced block or a table wider than the
+    # row makes the library's document reach past it (``typeset``'s package
+    # docstring), and the box is what it scrolls inside.
     if imgui.begin_child(
-        "##body", imgui.ImVec2(-8.0, _ROW_BODY_LINES * line_h), imgui.ChildFlags_.borders
+        "##body",
+        imgui.ImVec2(-8.0, _ROW_BODY_LINES * line_h),
+        imgui.ChildFlags_.borders,
+        imgui.WindowFlags_.horizontal_scrollbar,
     ):
         imgui.push_text_wrap_pos(0.0)
-        draw_body(snap, owed, limit=ROW_CHARS, rest="DETAIL shows more of it")
+        draw_body(
+            snap, owed, limit=ROW_CHARS, rest="DETAIL shows more of it", pane=typeset.Pane.INBOX
+        )
         imgui.pop_text_wrap_pos()
     imgui.end_child()
     imgui.spacing()
@@ -1091,7 +1210,13 @@ def draw_detail(
     decision may be (``MAX_DECISION_TEXT_CHARS``), so nothing is answered from
     here that was not drawn.
     """
-    draw_body(snap, owed, limit=DETAIL_CHARS, rest="copy puts the whole on the clipboard")
+    draw_body(
+        snap,
+        owed,
+        limit=DETAIL_CHARS,
+        rest="copy puts the whole on the clipboard",
+        pane=typeset.Pane.DETAIL,
+    )
     imgui.spacing()
     imgui.separator()
     if bridge is not None and state is not None:

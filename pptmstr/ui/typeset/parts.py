@@ -134,7 +134,32 @@ _BODY_PUNCTUATION = re.compile(rf"([!-/:-@\[-`{{-~{AS_WRITTEN}])")
 _BODY_UNIT = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)\S*|`[^`\n]+`\S*|\S+")
 
 
-def prose_parts(text: str, *, colour: Color | str | None = None) -> tuple[Part, ...]:
+AGENT_DEMOTE = 2
+"""
+How far down a body an agent wrote has its headings set under ``wrapped=True``
+(``prose_parts``): its ``#`` is a third-level heading and every lower one is
+body-sized bold, so no heading of an agent's outranks a line the pane heads it
+with. ``brief_pane`` demotes an entry by the same 2 under a heading it sets itself.
+"""
+
+
+def escape_markdown(text: str) -> str:
+    """
+    ``text`` with every punctuation character marked as text (``AS_WRITTEN``), so
+    that read as markdown it is the characters it was typed with and starts no
+    list item, heading, quote, emphasis or link.
+
+    For a line of an agent's that goes into a markdown line of pptmstr's own -- an
+    option's label after the number pptmstr wrote -- where the agent's words must
+    stay inside the item they were put in. Not a backslash: the reader sets a
+    backslash as a backslash (``gate._written_escapes``).
+    """
+    return _BODY_PUNCTUATION.sub(AS_WRITTEN + r"\1", text)
+
+
+def prose_parts(
+    text: str, *, colour: Color | str | None = None, wrapped: bool = False
+) -> tuple[Part, ...]:
     r"""
     A body somebody wrote -- a concern, a task detail, a brief entry -- as the parts
     of one ``document``. **The one rule for whether such a body is markdown**; every
@@ -172,9 +197,18 @@ def prose_parts(text: str, *, colour: Color | str | None = None) -> tuple[Part, 
     the other, prose in monospace. In neither is a character lost.
 
     ``colour`` is given to every part (``Part.colour``).
+
+    ``wrapped`` is for a body that is **one agent's document in a pane that cannot
+    scroll sideways** (a decision's, behind the bar ``widgets.author_document``
+    draws): a paragraph read as a snippet is ``Kind.WRAPPED_EXACT`` -- every
+    character, broken at the window's edge -- and not ``Kind.LITERAL``, which is
+    never broken; and every markdown part has ``demote`` ``AGENT_DEMOTE``. No
+    other kind comes out, whatever the text holds.
     """
     if not text.strip():
         return ()
+    demote = AGENT_DEMOTE if wrapped else 0
+    exact = Kind.WRAPPED_EXACT if wrapped else Kind.LITERAL
     paragraphs = _paragraphs(text)
     shapes: list[tuple[str, list[str]]] = []
     in_list = False
@@ -183,19 +217,19 @@ def prose_parts(text: str, *, colour: Color | str | None = None) -> tuple[Part, 
         in_list = listed or (in_list and lines[0].startswith(("  ", "\t")))
         shapes.append(("markdown", lines) if fenced or in_list else _shaped(lines))
     if all(shape == "markdown" for shape, _ in shapes):
-        return (Part(text, colour=colour),)
+        return (Part(text, colour=colour, demote=demote),)
     parts: list[Part] = []
     prose: list[str] = []
     for shape, lines in shapes:
         if shape == "exact":
             if prose:
-                parts.append(Part("\n\n".join(prose), colour=colour))
+                parts.append(Part("\n\n".join(prose), colour=colour, demote=demote))
                 prose = []
-            parts.append(Part("\n".join(lines), Kind.LITERAL, colour))
+            parts.append(Part("\n".join(lines), exact, colour))
         else:
             prose.append("\n".join(lines))
     if prose:
-        parts.append(Part("\n\n".join(prose), colour=colour))
+        parts.append(Part("\n\n".join(prose), colour=colour, demote=demote))
     return tuple(parts)
 
 
@@ -293,7 +327,7 @@ def _shaped(lines: list[str]) -> tuple[str, list[str]]:
     meant = bool(_BODY_INLINE.search("\n".join(lines)))
     out: list[str] = []
     for n, line in enumerate(lines):
-        kept = line.rstrip() if meant else _BODY_PUNCTUATION.sub(AS_WRITTEN + r"\1", line.strip())
+        kept = line.rstrip() if meant else escape_markdown(line.strip())
         # Two trailing spaces are markdown's hard line break.
         out.append(kept + "  " if n in breaks else kept)
     return "lines", out

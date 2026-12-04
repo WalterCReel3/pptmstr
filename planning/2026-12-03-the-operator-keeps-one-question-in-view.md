@@ -695,6 +695,24 @@ guidance does the limiting, and a cap would turn into a refusal an agent retries
    open ahead of it ("2 are open before this one"), so the agent learns to stop stacking. It is
    new agent-facing behaviour beyond the guidance text, and it is not planned here.
 
+**Built by `decview`, and where it chose** (all reversible; read from the diff, not seen drawn):
+
+- `widgets.author_parts(text)` is the one builder of an agent document's parts
+  (`prose_parts(wrapped=True)` over `author_text`); `typeset.escape_markdown` is the escape
+  (`AS_WRITTEN`, not a backslash, which the seam's reader sets as a backslash).
+- A `Section` gains `markdown`, the same text as source where pptmstr wrote markup around the
+  asker's words (the options' numbers). The clipboard and the raw path keep `text`, so the
+  fallback never shows an escape mark. Glosses read the text as written.
+- `decision_view` holds one `ViewCache` per pane and the parts per `(pane, decision, heading)`,
+  pruned from `DecisionState.attend`. The inbox row (`Pane.INBOX`) and DETAIL (`Pane.DETAIL`)
+  are typeset; **the closed list and an unsent draft stay on the raw path** and a list of ids
+  (sources) is never markdown. `draw_body(pane=None)` is the raw path, so every earlier caller
+  is unchanged.
+- The rule above a decision's last section is drawn only for the older shape: it set the
+  recommendation apart from the evidence, and a body decision has no recommendation of its own.
+- The row's box gains `horizontal_scrollbar`: until imscribe scrolls a wide block inside itself
+  (Part 8), the box is what a wide table scrolls inside.
+
 **Not verified, and the gate must say so:** no oversized or hostile body was drawn in a real
 window; the heights in Part 1.6 are not measured; the card, the banner and every typeset draw
 have only the faked-`imgui` tests this record names. `gate`'s manual check is the first time
