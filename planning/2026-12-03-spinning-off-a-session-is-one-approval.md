@@ -1,20 +1,27 @@
 # Spinning off a worktree and a session is one approval: what each hold protects, and what replaces it
 
-**Dated:** 2026-12-03 · **Status:** threat check and design, nothing built. Board task
-`threat-check` (feat/easy-spinoff, from `main` at `6d89070`). Every verdict below is
-**proposed**: the team's, not the operator's until read. · **Builds on:**
+**Dated:** 2026-12-03, as built 2026-12-04 · **Status:** the threat check and design, and
+what the build tasks of `feat/easy-spinoff` (from `main` at `6d89070`) made of each verdict;
+**"What was built"** below lists them, and each hold's section ends in what was built. The
+verdicts are the team's and the lead's defaults, not the operator's until read; the ones taken
+where the operator's words were silent are under **Decisions recorded**. Nothing of this has
+run through a CLI, a sandbox or a live approve: what is unmeasured is under **Open**. Written
+by board task `threat-check`, amended by `own-repo-clone` and `in-place`, and brought up to the
+tree by `docs`. · **Builds on:**
 [`2026-11-24-a-lead-proposes-a-session.md`](2026-11-24-a-lead-proposes-a-session.md) (S1–S23,
 K1–K7, Known gaps) and
 [`2026-10-07-a-session-can-run-in-its-own-worktree.md`](2026-10-07-a-session-can-run-in-its-own-worktree.md)
-(D2, D4). · **Evidence:** HEAD `6d89070`, with other builders' uncommitted edits in the tree.
+(D2, D4). · **Evidence:** the threat check read HEAD `6d89070` with other builders' edits in the tree; the
+as-built notes read the tree after the build tasks (commits `2bfbc2a` to `5632f68`).
 Each claim is tagged **read** (the code or a record, by symbol), **run** (measured by this
 builder), or **relayed** (taken from the brief, the coordinator's feedback file
 `~/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md`, which this builder read, or
 a task's result). What was **run**: scratch repositories under `$TMPDIR`, git 2.39.5, the
 request path's own functions (`app._measure_request`, `_plan_requested`, `_make_requested`)
-and 145 existing tests. **Nothing was run through a CLI, a sandbox or a live session**; the
-sandbox claims below are D2's and the 11-24 record's, relayed, and the one new sandbox
-question is listed as unmeasured (M1).
+and 145 existing tests, by the threat check; the build tasks ran their own tests, listed
+under **What was built**. **Nothing was run through a CLI, a sandbox or a live session**; the
+sandbox claims below are D2's and the 11-24 record's, relayed, and the sandbox questions are
+listed as unmeasured (M1 to M4).
 
 ## The requirement, and the three channels
 
@@ -55,14 +62,19 @@ Each is a finding, with how it was established.
    11-24 record's K5 ("3 live per requester") and S7's "launched, with its node present and
    not final: counted" were not updated. What still counts: `FAILED` (terminal but not final,
    deliberately: "whose client may still be connected and answer") and `RATE_LIMITED`. That
-   is the one open question for task 5, and it is the operator's.
+   is the one open question for task 5, and it is the operator's. *Settled by task
+   `cap-schema` (2026-12-04): `FAILED` keeps counting*, for the reason in this finding, written
+   into `launchrequest`'s module docstring and pinned by `test_launch_requests_cap_idle` and a
+   case in which a `FAILED` root recovers and counts again. The 11-24 record's K5 and S7 are
+   corrected.
 3. **Task 6 is largely built.** `driver.tools_change_notice` (A6 of
    [`2026-11-29-a-session-never-fails-silently.md`](2026-11-29-a-session-never-fails-silently.md),
    commit `e9502f8`) sends a resumed session the *current description and input schema* of
    every tool whose recorded digest differs, with the statement that the conversation's copy is
    out of date and a `ToolSearch` reload does not refresh it. Only a session file written by a
    build that recorded no digests gets names alone (**read**). So "the resume notice already
-   warns that definitions may be stale" understates it. What is unmeasured is whether a live
+   warns that definitions may be stale" understates it. *Since task `cap-schema` the notice
+   also names which parameters changed*: see "What was built". What is unmeasured is whether a live
    CLI 2.1.300 resume then behaves on the new schema: the measurement task 6 asks for is a
    live probe, which this session cannot run. `bus.REQUEST_SESSION` advertises `repo` today
    (**read**).
@@ -169,13 +181,13 @@ already have. What it adds is that a *different* requester can name W.
   claim. A decoy called `imfeel` puts a worktree beside the real ones. `preflight` still
   refuses a taken path. Cosmetic.
 
-**Decision (proposed): `base` is needed and sufficient for stacking; admitting a worktree as
-`repo` is safe against program execution and can follow, with the replacements below.** The
+**Decision (taken, built): `base` is needed and sufficient for stacking; admitting a worktree as
+`repo` is safe against program execution, and was admitted with the replacements below.** The
 brief's fallback (`repo=~/Source/imfeel, base=feat/foundation-and-demo`) works whether or not
 W is ever admitted, and the requester has both values from its own earlier outcome
 (`Launched(session_id, path, branch, base)`), so build `base` first (task 2).
 
-The hold is replaced, not dropped:
+The hold is replaced, not dropped (**as built**, see the end of this section):
 
 - P1 **Run git in `main_root`, not in W, once the base is a pinned SHA.** `Placement`'s docstring
   records the cost of running in `main_root` ("what a base of `HEAD` means"); a pinned SHA
@@ -199,12 +211,34 @@ The hold is replaced, not dropped:
 - P5 **The row** shows the resolution on one line: "worktree W of <main_root>, branch <b>,
   base <sha>" (task 3).
 
-**Test, one per case** (task 2's owner): W named, resolves, plans from W's HEAD; W named with
+**Test, one per case** (as specified for the build; `tests/test_spinoff_holds.py` has each): W named, resolves, plans from W's HEAD; W named with
 `base`; W whose `.git` was aimed at a decoy that names it back (the existing decoy fixtures in
 `test_launch_requests_hooks.py` already build it); W not listed by `main_root`; dirty W with
 and without `base`; the placement invariant; a link into the root still resolves to git's
 answer. Mutation-check P1: with `run_in` left as W, the relative-hooksPath case must fail.
 
+**As built (tasks `plan-base` and `holds-remedies`).** The blanket hold is gone:
+`app._inside_worktrees` survives only as the predicate the placement check reads, and a linked
+worktree named as `repo` is judged by `app._worktree_as_repo_hold`.
+
+- P1, P3 and P5 are `plan-base`'s: with a `base` (or a pinned SHA of any kind) git runs in
+  `main_root`, and neither the HEAD-moved check nor the uncommitted check is asked; the row's
+  first line is `inbox.plan_said` (repository, base SHA, placement path, policy).
+- P2 and P4 are `holds-remedies`': `main_root` must list the worktree among its worktrees
+  (`worktree.list_worktrees`, under `untrusted`; a listing git cannot give is `UNREAD` with
+  `ReadAgain`), and a worktree under the root must stand at `<root>/<basename of main_root>/`.
+  Each failure is `HoldKind.WORKTREE_AS_REPO` with the remedy "stack on it from `<main_root>`"
+  (`repo=<main_root>`, `base=<the branch the worktree holds>`).
+- The uncommitted hold is asked of a default base only; the remedy names `base` as the
+  checkout's branch or SHA.
+- `_below_requester` is now also asked of the main repository a worktree claims, when `repo` is
+  named, and of a claimed `main_root` when `repo` is omitted (`_claimed_main_below`). The
+  second is not reachable with a real repository, since `detect` refuses a main checkout
+  inside the worktree; it is tested with a stub.
+- E6 is a test: a relative `core.hooksPath`, hook programs and a filter in the worktree and
+  the main repository, with controls showing each runs outside `untrusted`; the plan is made,
+  approve refuses for the needed filter and no program ran.
+- Not removed: R1 (`main_root` is a claim), R2, R4. R1 is in the 11-24 record's Known gaps.
 ## H2: autonomous on pptmstr's own repository is held
 
 **Where (read).** `app._own_repository_refusal(policy, main_root)`, asked at park
@@ -242,12 +276,12 @@ it for others (D2) with that warning. Own-repository differs only in what is dam
 the checkout is the one the operator runs and commits in daily. The risk is real and is
 **not** removed. What changes is the way forward.
 
-**Replacement (proposed): two, in order of preference.**
+**Replacement (as built; the clone is offered, not preferred, until M1 is measured): two.**
 
-1. For a request whose resolved main repository is pptmstr's own, make the session's checkout
-   a clone with its own `.git` (1b below), and ask no hold at any rung.
-2. Until that is built, or when it is refused, the row offers "approve at `permissive`" (the
-   rung section below).
+1. For a request whose resolved main repository is pptmstr's own, the session's checkout can be
+   a clone with its own `.git` (1b below). It is a second remedy on the hold, "approve as a
+   separate clone", not a substitution, because M1 is open.
+2. The hold's own remedy is "approve at `permissive`" (the rung section below), one press.
 
 ## H3: the greyed Approve
 
@@ -265,25 +299,32 @@ button, and has no action. An edit of the JSON already lifts a rung hold (any fi
 re-reads the call, `review.request_reading`), which is why `test_the_release_launches_the_same_request_at_permissive`
 passes: the way forward exists and is undiscoverable.
 
-**Proposal: a hold is a value with a kind, a one-line reason and at most one remedy.**
-`RequestHeld(reason, kind, remedy)`; `remedy` is a pure edit of the call (a different `policy`,
+**As built: a hold is a value with a kind, a one-line reason and at most one remedy** (two
+for the own-repository hold: the rung and the clone). `RequestHeld(reason, kind, remedy,
+line, plan)` with `alternative` for the clone (`model`); `remedy` is a pure edit of the call (a different `policy`,
 a different `branch`, a `base`) or, for the one hold that is about the operator's own state,
 an acceptance. The row draws the reason on the button's line and the remedy as its own
-action. Cases, each needing a test:
+action. Cases, each with a test in `tests/test_spinoff_holds.py` unless marked:
 
 | Hold | One line beside the button | Remedy on the row |
 |---|---|---|
 | own repository, rung writes unattended | "autonomous would let the session write pptmstr's own git directory" | **approve at permissive** (below), or the clone |
 | path or branch taken (`PathExists`, `BranchExists`, `PathRegistered`, `SlugTaken`) | "branch `b` exists" / "path taken" | use branch `b-2`, the next free slug, from `worktree.place` and the entries read at park |
-| uncommitted changes to tracked files | "`<run_in>` has uncommitted changes the worktree will not have" | approve leaving them behind (New Task's second press, `uncommitted_accepted`); or name `base` |
+| uncommitted changes to tracked files | "`<run_in>` has uncommitted changes the worktree will not have" | name `base`, the checkout's branch or SHA (built). Approving with them left behind, as New Task's second press does (`uncommitted_accepted`), is not offered |
 | `repo` is a worktree, and the cause is R3 or P2/P4 | the cause | name `base` / `repo=<main_root>` |
 | project settings, include, needs-filter | the key, include or driver | none on the row; "start it from New Task" (S22 stands) |
 | no repository, `repo` not a top level, bare, unclassified | git's words | none; the requester must fix `repo` |
-| HEAD moved since park | "HEAD is now <sha>" | refresh: re-read once, show the new base |
+| HEAD moved since park | "HEAD is now <sha>" | refresh: re-read once, show the new base. **Not built**: HEAD is seen to move only at the launch, after the press, so there is no row on which to offer it; the launch refuses and the requester asks again, and a named `base` has no such window |
 
-`launcher.WorktreeHeld` and `app._make_requested`'s words stay the single place each reason
-is worded. The branch-exists and uncommitted checks move to park (finding 5 and 6):
-`worktree.preflight` is five read-only git children already run on the request path by the
+`launcher.WorktreeHeld` (which also takes a `kind` at each of its 11 sites) and
+`app._make_requested`'s words stay the single place each reason is worded. `HoldKind` is
+`REFUSED`, `NO_CHECKOUT`, `BELOW_REQUESTER`, `WORKTREE_AS_REPO`, `OWN_REPO`, `IN_USE`,
+`UNCOMMITTED`, `BASE`, `PROJECT`, `UNREAD`, `UNAVAILABLE`; the remedies are `Edit(label, set,
+approves)`, `ReadAgain` and `ByHand`; `kind` has no default, so every call site (about 35 in
+`app.py`, plus `driver.py` and `review.py`) was reviewed. The row draws "held: <line>" with the
+remedy button under the controls (`review.approve_line`, `apply_remedy`, `read_again`), and a
+disabled Approve always has that line beside it. The branch-exists and uncommitted checks are
+made at park (findings 5 and 6): `worktree.preflight` is five read-only git children already run on the request path by the
 orphan rule (`launchrequestfile.launched_nothing`, "about 50 ms per orphan"), and
 `uncommitted` runs under the same guard. A `status` slower than `_QUERY_TIMEOUT` reads as
 "could not be read", a hold, as today.
@@ -370,8 +411,9 @@ nothing about a session's.
   clone.
 - The editable install in a fresh checkout needs the same bootstrap as a worktree (D6).
 
-**Verdict (proposed): build, after M1, behind the same hold.** If M1 shows the directory
-can be replaced, do not build it, and H2 stays a hold with the rung remedy. The row for a
+**Verdict (proposed at the threat check): build, after M1, behind the same hold.** What was
+built is an offer and not a default, because M1 is still open (below, "Built"). If M1 shows
+the directory can be replaced, remove the offer, and H2 stays a hold with the rung remedy. The row for a
 clone shows: "clone <path> (own .git; cannot write <original>/.git), branch <b> from <sha>,
 returns by fetch", on the same line as the other three fields (task 3). The code: a
 `NewClone` beside `NewWorktree` (not a flag on it, so a `match` is exhaustive), a
@@ -440,21 +482,26 @@ the `file` transport not allowed).
 
 ## The rung, when the clone is not used (H2's remedy)
 
-`_own_repository_refusal` today returns a string, and `_measure_request` discards the plan it
-had just made. Proposed:
+`_own_repository_refusal` returned a string and `_measure_request` discarded the plan it had
+just made; the hold now keeps it. As built (`launchrequest.holds_own` and `highest_allowed`,
+`app._own_hold`):
 
-- A pure `highest_allowed(asked, own: bool) -> Policy`: for an own repository, the highest rung
+- A pure `highest_allowed(asked, own: bool) -> Policy` (and `holds_own(policy, own)`, the one
+  predicate `app._holds_own_repository` reads): for an own repository, the highest rung
   at or below `asked` with `not requires_containment(rung)`, today `PERMISSIVE`; otherwise
   `asked`. It reads the same predicate the refusal reads, so the two cannot drift.
-- The hold keeps the plan. `RequestHeld(kind=OWN_REPO, remedy=SetPolicy(PERMISSIVE), plan=...)`:
+- The hold keeps the plan. `RequestHeld(kind=OWN_REPO, remedy=Edit("approve at permissive",
+  policy, approves=True), plan=...)`, judged last, after the checks that do not depend on the rung:
   the plan does not depend on the rung (`contained` is `launchrequest.contained(asked)`, pure;
   `_own_repository_refusal` is pure given `main_root`), so the action is a pure edit of
   `policy` and needs no re-read. `request_said` already re-judges an edited rung purely
-  (`runs_said`); `review.request_reading` currently re-reads on any field's edit, which runs
-  git again, and the remedy bypasses that for a `policy`-only edit.
+  (`runs_said`); `review.request_reading` re-reads on any other field's edit, which runs git
+  again, and `_lifted_by_remedy` bypasses that for an edit of exactly the remedy's field and
+  value.
 - One press, because the label says what is approved: "approve at permissive: autonomous
   would write pptmstr's own git directory; at permissive each write is reviewed". The press
-  stamps `_edited` (the gate already does for any edit), sends the edited call, and keeps S4
+  (`review.apply_remedy`: the edit sets the draft and `approves` then calls `resolve`) stamps
+  `_edited` (the gate already does for any edit), sends the edited call, and keeps S4
   (body whole on screen, the dwell). The release re-asks `_own_repository_refusal` for the rung
   as released (`_launch_from_request`), so a stale edit cannot launch.
 - Why `permissive` is a real answer and not a relabel: it "adds shellscan-passing `Bash`, and
@@ -491,8 +538,14 @@ may be in no repository.
 The row shows: directory, whether it is a checkout (and which kind), its HEAD, the rung, and
 whether sandboxed, on one line. The session manages its own worktrees as the
 `pptmstr-worktrees` skill says. Shares the planner with New Task (task 3): the in-place plan
-is `NewWorktree`'s sibling, `InPlace(directory, layout, head)`, and New Task's empty branch
-field produces the same value (`launcher` today runs "a launch into the directory itself").
+is `NewWorktree`'s sibling, `InPlace(directory, layout, head)`, and `launcher.plan_launch(read,
+"")` gives New Task's empty branch field the same value (tested against the request's park).
+**As built:** the differences the table did not foresee (the directory's spelling, an
+unplaced directory held, `_below_requester` of the checkout root and the claimed main
+repository, the git run, the settings re-read, the cap) are under "Settled while building 4b"
+in **Open**. The row's first line, `inbox.in_place_said`, is directory, kind, HEAD, policy and
+sandboxed or not. New Task reads nothing for an empty branch, so its dialog shows no in-place
+line.
 
 ## Confirmed fixed, from the brief's list
 
@@ -505,41 +558,139 @@ field produces the same value (`launcher` today runs "a launch into the director
 - **A resumed requester's schema lacked `repo`: addressed by A6** (finding 3; read). Live
   behaviour unmeasured.
 
-## What this means for the build tasks
+## What was built
 
-- **Task 2 (`base`)** builds on P1–P3 and is the stacking fix whether or not W is admitted.
-  Resolve in `main_root` under `untrusted`; pin the SHA at park; `HEAD`-moved check only for
-  a default base; the base's existence is `preflight`'s `rev-parse --verify <base>^{commit}`.
-  `worktree._lies_inside` now fails closed on `origin/chore/lean-cleanup` (it answers True
-  for a path that cannot be resolved, which makes `detect` return `Unclassified` instead of a
-  placement beside a worktree it cannot locate): reuse it for any new containment question,
-  and add tests in their own place in `tests/test_worktree.py`, since that branch adds 40 lines
-  there. Its other changes to `driver.py`, `model.py` and `ui/review.py` are comments.
-- **Task 3** is one planning function returning `NewWorktree | NewClone | InPlace | Held`,
-  called by `launcher` (New Task) and `app._measure_request`; the row's one line is drawn from
-  it. A test that both routes give the same plan for the same inputs is what keeps them from
-  drifting again.
-- **Task 4** is the table under H3 plus the rung section; `RequestHeld` gains `kind` and
-  `remedy` and its 19 call sites are reviewed, not defaulted.
-- **Task 5**: only the `FAILED` question remains (finding 2); update K5 and S7.
-- **Task 6**: measure first, as the task says; A6 is built (finding 3).
-- **Task 7**: the 11-24 record's K3 (the refusals list, now `base`, worktree-as-`repo`,
-  `directory`), K4 (links are unchanged by this record; nothing to change), Known gaps (add:
-  `main_root` claim residual R1; the clone and M1; the `FAILED` count), `bus.REQUEST_SESSION`
-  (`base`, `directory`, the clone and its return), and the coordinator and steward text in
-  `templates.py` stating that `request_session` is the plain route and what returns by fetch.
-  `bus.py` and `templates.py` are the operator-communication sibling's too: own paragraphs.
+Board tasks of `feat/easy-spinoff`, by commit (`git log 6d89070..`), each with what it ran. All
+ran with `.venv`, `IMSCRIBE_NO_TYPESET=1`, the two pytest commands of `make test` by hand
+(`-n 6`), `ruff check`, `black --check` and `mypy pptmstr`; none ran `make typecheck-all`
+(mypy over every test and script), and none ran against a CLI, a sandbox or a live approve.
+Counts are each task's own, at the time it finished.
+
+- **`threat-check`** (`328d76f`): this record's verdicts, E1 to E6 and the five clone
+  experiments.
+- **`stop-gate`, `stop-tool`** (`2bfbc2a`, `0fe96ab`): 4c, below.
+- **`m1-arm`** (`4900037`): arm M of `scripts/verify_worktree_containment.py`, run under
+  `--only clone`: `m1`..`m6` and the literal spellings, read off disk by file reads and
+  `git config --file`, with its own unsandboxed host leg. Never run end to end.
+- **`plan-base`** (`80a698c`): `base` in `launchrequest`, the bus schema and `worktree.resolve_base`;
+  `launcher.read_checkout(dir, base)` and `plan_worktree` take the base from the read and run in
+  `main_root`; `Plan = NewWorktree | WorktreeHeld`; the row's one line (`plan_said`). The planner
+  was already shared (New Task, `_measure_request`, `_plan_requested` all call
+  `launcher.plan_worktree`), so it was extended and no second function was added; the brief's
+  premise that the two routes plan separately was half true: what differs is the layers
+  around it, which stay request-only. 27 tests in `tests/test_spinoff_plan.py`, 9 in
+  `test_worktree.py`; six mutations each failed a named test.
+- **`in-place`** (`eb71b90`): `directory`, `InPlace`, `RequestedInPlace`, `LaunchedInPlace`,
+  `PlannedInPlace`, `launcher.plan_in_place` and `plan_launch`, `app._measure_in_place`,
+  `inbox.in_place_said`; 81 tests in `tests/test_spinoff_in_place.py`, 17 mutations.
+  Decisions it took are under **Open**.
+- **`holds-remedies`** (`7c40b87`): `HoldKind` and the remedies, `_worktree_as_repo_hold`,
+  `_park_holds`, `holds_own` and `highest_allowed`, the "approve at permissive" press, the
+  one line first; 64 tests in `tests/test_spinoff_holds.py`, nine mutations. Not built: the
+  HEAD-moved refresh remedy (H3's table).
+- **`cap-schema`** (`4f4e100`): `FAILED` keeps counting; an in-place orphan is a known gap;
+  `bus.tool_shape` and `tools_shapes`, `SessionFile.tool_shapes` (a strict reader: anything
+  malformed reads as None whole, an old file reads as None), `driver.RecordedTools` and
+  `tools_change_notice` naming parameters added, changed, removed and made required or
+  optional and sending only the added and changed schemas, with the full dump as the
+  fallback for digests only, a tool with no shape, a change outside the parameters, or a new
+  tool. Unmeasured: whether the live CLI re-advertises the new definitions on resume, and
+  whether a model then calls by them. A6 (`2026-11-29-a-session-never-fails-silently.md`)
+  measured only that a CLI 2.1.300 resume replays the old copy.
+- **`own-repo-clone`** (`5632f68`): 1b, in its section above; 39 tests in
+  `tests/test_spinoff_clone.py`, ten mutations. One serial-marked timing test
+  (`tests/test_figure_sanitise.py`) failed once and passed on rerun alone.
+- **`docs`**: this record, the 11-24 record's K3, K4, K5, S6, S7 and Known gaps,
+  `bus.REQUEST_SESSION`'s description and `templates`' asking section (the plain way to spin off
+  a worktree and a session, `base`, `directory`, holds and their remedies, the clone and its
+  return by fetch). `tests/test_bus.py`'s two announced digests and `tests/test_templates.py`'s
+  pins were recomputed for the new text.
+
+## A lead stops sub-agents (4c): what was built
+
+The operator (2026-12-02): "Stopping _sub-agents_ should be possible even in an autonomous
+session. If the lead realizes a mistake in design then it has no way to stop the agents that
+will then modify the state of the environment." Two tasks:
+
+- **The gate** (`stop-gate`, `driver.py`): a per-session `_stopped` (agent id to reason) and
+  `_spawned_by`; `_gate_tool_use` asks first, ahead of the cap deny and `classify`, so no rung
+  can widen it, and denies **every** tool of a stopped agent or one under a stopped ancestor
+  (bus tools, `Agent` and `claim_task` included). A call parked before the stop is denied when
+  answered (`_park`). A wake of a stopped agent is not counted live and emits no
+  `AgentResumed`; a new child of a stopped agent is cancelled on arrival; a stopped agent ends
+  `CANCELLED`. A per-agent ledger records the paths of write tools the gate allowed
+  (`_note_allowed`), so a report can say what each had written; `Bash` writes are invisible to
+  it and the report says so. `stop_subagents(selector, reason) -> StopReport` takes `'all'`,
+  `'role:<name>'` or an address (the role is prefixed because a bare `builder` is both a role
+  and the first builder's address), refuses the lead and an already-stopped agent.
+- **The tool** (`stop-tool`): the lead-only bus tool `stop_agent(agent | role, reason)`
+  (`bus.STOP_AGENT`, in `LEAD_TOOLS`, never in `templates.BUS_TOOL_NAMES`, so a worker is not
+  offered it), classified `AUTO_APPROVE` at every rung in `gate/tools.py`: stopping only
+  narrows. For each stopped agent it releases each claimed task, marked "stopped by the lead"
+  with what the agent had written (`TaskReleased.stop_note`, `Task.stopped`,
+  `TaskRefusal.STOPPED_BY_LEAD`), and the holder's later `complete_task` or `release_task` is
+  refused with a stop notice, tested in both orders of the race. One conditional bullet in the
+  lead briefing names it, for a lead that spawns.
+
+**Open, from those tasks' results:**
+
+- **`withdraw_task` does not stop its holder, on purpose.** A stop is agent-wide and lasts the
+  session, a withdrawal is one task and today leaves the holder running with a notice, and
+  `_withdrawer_refusal` has no notion of who may stop an agent: its declarer can be a
+  sub-agent, so it would let workers stop workers. A new rule, not one that falls out.
+- **A stop lasts the session.** Nothing lifts it, and a resumed session starts with none; the
+  lead spawns another agent for the work.
+- **A late claim is not swept again for a role or `'all'`.** A claim past the gate and not yet
+  in the store when the sweep runs lands after it and is left held. It is covered only for
+  one agent named by address: a second `stop_agent(agent=X)` sees the driver's "already
+  stopped" refusal (a string match on `StopReport.refused`, brittle) and sweeps X's claims
+  again. A driver member listing stopped agents, or a store refusal of claims by cancelled
+  sub-agents, would close it; neither is built.
+- **`Task.stopped` is not persisted to the board log** (`boardlog._NOT_PERSISTED` says why),
+  so the "stopped by the lead" mark does not survive a restart.
+- **Nested attribution is an inference.** The `SubagentStart` hook carries no parent, so a
+  child is matched FIFO per role to the sub-agent whose own `Agent` call the gate allowed;
+  with an admitted call in the same role from the root it over-attributes (stops the child) on
+  purpose. Unmeasured against a live CLI, as is a stopped agent's behaviour under denied calls.
+- The hard cancel (`client.stop_task`) is out of scope.
+
+## Decisions recorded
+
+Each is the lead's default where the operator's words were silent, reversible, and built.
+
+- **A live session in an in-place directory warns and does not hold**, with the remedy "a
+  worktree instead", because holding would make a lead that manages its own worktrees in a
+  directory another session also works in unstartable. One `RequestHeld` in
+  `app._measure_in_place` makes it a hold.
+- **The clone is a full copy, `git clone --no-hardlinks`, and not `--shared`.** Hardlinks let
+  a contained session corrupt the original through the clone (measured, n=1), and `--shared`
+  ties the clone to the original's `gc` (measured, n=1). The cost is about the size of
+  `.git` (100 MB here) per own-repository session on a disk at 97%. One flag in
+  `worktree.clone_checkout`.
+- **The clone is offered, not the default**, until M1 is measured; its source is pptmstr's own
+  repository as located from where the code is, never the request's string; `checkout` is an
+  operator-only argument.
+- **`FAILED` keeps counting toward the cap**; an in-place request with no outcome counts for
+  ever. Both in the 11-24 record's Known gaps.
+- **An unplaced (`Unclassified`) directory is held; a directory must be spelled as its
+  realpath**; New Task is the remedy for both.
+- **New Task gets neither a `base` field nor an in-place line**: each is new interface, and
+  the operator's to ask for. The plans are equal at the planner.
+- **Still the operator's to rule on:** whether a live session in the directory should hold
+  (the default above is a warning), and whether `FAILED` should stop counting (the default
+  above is that it keeps counting).
 
 ## Open, unmeasured, and for the operator
 
 - **M1** (decides 1b). Can a contained session replace `C/.git` as a directory entry?
   `scripts/verify_worktree_containment.py --only clone`, with the new arm above. Needs the
-  operator to run it. Until it is run, 1b is a proposal and H2 stays held.
+  operator to run it. Until it is run, the clone is offered on the own-repository hold and
+  nothing more, and the rung remedy is the hold's own.
 - **M2.** Can a contained `Bash` write `W/.git` or an admin directory's `commondir`, on the
   CLI the SDK spawns (2.1.300)? The 11-24 record has it as measured in the builder session's own
   sandbox, and says itself that this is not a session pptmstr launched (its CLI read as 2.1.251,
   the `claude` on PATH, not the SDK's bundled one). Decides
-  how much weight R1 carries if W is admitted.
+  how much weight R1 carries now that a worktree is admitted as `repo`.
 - **M3.** `status` under `untrusted` at park, on a large repository: the cost, against
   `_QUERY_TIMEOUT`. Not measured here beyond the existing filter test.
 - **M4.** `settings.local.json` of the *main* checkout is inherited by a linked worktree's
@@ -590,13 +741,15 @@ field produces the same value (`launcher` today runs "a launch into the director
   built, commit `4900037`) and reads `m1`..`m6`: if a contained session can replace
   `C/.git`, the clone buys nothing against channel C and its remedy should be removed
   (`app._own_hold`'s `clone`); if it cannot, the next step is to offer it first.
-- **Not claimed.** No live approve, no CLI launch, no sandbox probe was run, and no code was
-  changed. The experiments are E1–E6 and the five clone rows above, each n=1, git 2.39.5,
-  Linux, scratch repositories under `$TMPDIR` (removed).
+- **Not claimed.** No live approve, no CLI launch, no sandbox probe was run, for any of this
+  record's code. The experiments are E1–E6 and the five clone rows above, each n=1, git
+  2.39.5, Linux, scratch repositories under `$TMPDIR` (removed); the build tasks' tests use
+  scratch repositories under `tmp_path` and a fake imgui, so the new row lines are tested as
+  text and have not been drawn in a real frame.
 
 ## Probe commands
 
 None run. M1 is the one to ask the operator for, as
 `.venv/bin/python scripts/verify_worktree_containment.py --only clone --base <scratch dir>`
-once its new arm exists; the script needs a logged-in CLI and spends a few cents on haiku (10-07:
+(the arm exists, `4900037`, and was never run); the script needs a logged-in CLI and spends a few cents on haiku (10-07:
 0.68 USD over ten sessions).
