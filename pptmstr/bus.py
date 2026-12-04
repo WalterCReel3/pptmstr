@@ -1269,7 +1269,13 @@ class Team(Protocol):
     @property
     def plan_requested(
         self,
-    ) -> Callable[[str, str | None, str, str | None], launchrequest.Planned | str] | None: ...
+    ) -> (
+        Callable[
+            [str, str | None, str | None, str | None],
+            launchrequest.Planned | launchrequest.PlannedInPlace | str,
+        ]
+        | None
+    ): ...
 
     @property
     def launch_requested(
@@ -5209,7 +5215,11 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
         return None
     nothing: set[str] = set()
     for each in found:
-        if each.outcome is not None or each.planned is None or each.id in _LAUNCHING:
+        if (
+            each.outcome is not None
+            or not isinstance(each.planned, launchrequest.Planned)
+            or each.id in _LAUNCHING
+        ):
             continue
         if await asyncio.to_thread(launchrequestfile.launched_nothing, each.planned):
             nothing.add(each.id)
@@ -5299,7 +5309,7 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
         snap=world[1],
         requester=me[0],
         request_id=str(request_id),
-        branch=asked.branch,
+        branch=asked.label,
         written=launchrequest.links_written(written_by),
     )
     if isinstance(links, launchrequest.LinksRefused):
@@ -5372,7 +5382,7 @@ async def _launch_recorded(
         outcome = launchrequest.Refused(f"{type(exc).__name__}: {exc}")
     ended = await asyncio.to_thread(launchrequestfile.write_outcome, request, outcome, time.time())
     said = launchrequest.reply(outcome)
-    if isinstance(outcome, launchrequest.Launched):
+    if isinstance(outcome, launchrequest.Launched | launchrequest.LaunchedInPlace):
         said += launchrequest.links_said(request.links)
     if isinstance(ended, launchrequestfile.Unwritten):
         said += f" (How it ended was not recorded: {ended.reason}.)"
@@ -5403,7 +5413,8 @@ REQUEST_SESSION = Tool(
                 "type": "string",
                 "description": (
                     "The new branch the session's worktree is on. pptmstr places "
-                    "the worktree; you name no directory."
+                    "the worktree; you name no directory. Give directory instead, and "
+                    "no branch, to start the session in an existing directory."
                 ),
             },
             "task": {
@@ -5479,8 +5490,17 @@ REQUEST_SESSION = Tool(
                     "it to a commit and the operator sees that commit on the row."
                 ),
             },
+            "directory": {
+                "type": "string",
+                "description": (
+                    "The absolute path of an existing directory to start the session "
+                    "in, with no new branch or worktree: it then manages its own "
+                    "worktrees. Give it instead of branch, and with no repo or base. "
+                    "Name the directory as it is spelled, with no link in it."
+                ),
+            },
         },
-        required=("branch", "task", "reason"),
+        required=("task", "reason"),
     ),
     request_session,
 )

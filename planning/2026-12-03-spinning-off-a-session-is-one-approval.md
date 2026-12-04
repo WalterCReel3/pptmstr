@@ -489,6 +489,36 @@ field produces the same value (`launcher` today runs "a launch into the director
   in-place request or only warns on it. The default proposed here is a warning with a remedy,
   because holding would make "a lead that manages its own worktrees in a directory another
   session also works in" unstartable, which is the state of things today.
+  **Taken by the lead as that default, reversible, and built (task `in-place`):** the row
+  carries `RequestedInPlace.live_here` (the live root sessions whose `cwd` is the directory,
+  `launchrequest.sessions_in`) and says "a worktree instead: ask with a branch ... and no
+  directory". Making it a hold is one `RequestHeld` in `app._measure_in_place`; nothing else
+  moves.
+- **Settled while building 4b, each reversible, each the builder's reading where the table
+  above is silent.**
+  - *The directory is named as it is spelled.* `app._in_place_directory_hold` holds a
+    `directory` whose realpath differs, naming the real one: the session starts in the string
+    it is handed, so a link retargetable between park and launch must not be in it.
+  - *A directory git does not place (`Unclassified`) is held*, with New Task as the remedy.
+    A `.git` pointer that does not name the directory back would otherwise give the sandbox a
+    shared git directory the requester chose (`launcher.session_writable`).
+  - *`_below_requester` is asked of the checkout root and of the main repository the directory
+    claims, as well as of the directory*, as `_unusable_repo` does for `repo`.
+  - *Git run for a session in place is `worktree.detect` and `HEAD` only*
+    (`launcher.read_checkout(..., in_place=True)`), under `untrusted`; a read taken for a
+    session in place is refused by `plan_worktree` and a worktree's by `_plan_requested`, so
+    an approve cannot launch on the other kind's reading (its project settings were not read).
+  - *The settings are read again at the launch but not compared with the rules the row
+    showed.* A requester that can write `.claude/**` could add `deny` rules in the window;
+    that only narrows the session, and a contained requester cannot write the path.
+  - *A request in place that left no outcome stays counted* (`PlannedInPlace`): nothing is
+    made on disk for `launched_nothing` to look for, so it is never freed by that test.
+  - *New Task's empty branch field is the same value at the plan level*
+    (`launcher.plan_launch(read, "")`, tested against the request's park) but New Task does
+    not read the directory for an empty field, so the modal shows no in-place line. A line
+    there is a UI addition and the operator's to ask for.
+  - *M4 stands:* which settings files the CLI loads from above an in-place subdirectory is
+    unmeasured, and `_in_place_project_reading` reads only `<directory>/.claude`.
 - **Decision for the operator.** `--no-hardlinks` copy (about 100 MB per own-repository
   session) against `--shared` plus a later dissociation.
 - **Not claimed.** No live approve, no CLI launch, no sandbox probe was run, and no code was

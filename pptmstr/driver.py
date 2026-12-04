@@ -105,7 +105,15 @@ from .intents import (
     TopicChanged,
     UsageAccrued,
 )
-from .launchrequest import ASKED_KEY, REQUEST_KEY, SEEN_AT_KEY, Outcome, Planned, Request
+from .launchrequest import (
+    ASKED_KEY,
+    REQUEST_KEY,
+    SEEN_AT_KEY,
+    Outcome,
+    Planned,
+    PlannedInPlace,
+    Request,
+)
 from .launchrequest import QUALIFIED as SESSION_REQUEST
 from .log import LOG
 from .model import (
@@ -2002,9 +2010,10 @@ class AgentSession:
         # is handed: given the request's id, this session's directory and the
         # branch and base as released, the plan or why there is none (``bus.Team``,
         # ``app._plan_requested``). Set and left None beside ``launch_requested``.
-        self.plan_requested: Callable[[str, str | None, str, str | None], Planned | str] | None = (
-            None
-        )
+        self.plan_requested: (
+            Callable[[str, str | None, str | None, str | None], Planned | PlannedInPlace | str]
+            | None
+        ) = None
         # Why this session may not request one at all, or None. Set by the same
         # shell, in place of ``launch_requested``, on a session a request started
         # (``LaunchSpec.from_request``): the gate refuses the call with it before

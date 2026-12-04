@@ -227,9 +227,7 @@ def test_a_launch_whose_plan_is_not_the_recorded_one_makes_nothing(
         requester=replace(base.requester, cwd=str(tmp_path)),
     )
     _parked_read(state, request.id, str(tmp_path))
-    planned: Planned | str = app._plan_requested(
-        state, request.id, str(tmp_path), request.asked.branch
-    )
+    planned = app._plan_requested(state, request.id, str(tmp_path), request.asked.branch)
     assert planned == Planned.of(PLAN)
     if recorded == "unplanned":
         state.request_plans.clear()

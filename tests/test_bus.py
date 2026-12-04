@@ -1651,7 +1651,8 @@ def test_an_argument_a_tool_cannot_work_without_is_still_required() -> None:
         ("send_to_peer", "subject"),
         ("send_to_peer", "body"),
         ("withdraw_peer_message", "message_id"),
-        ("request_session", "branch"),
+        # Not "branch": a request names a branch or a directory, and a schema's top level
+        # cannot say "one of", so ``launchrequest.stated`` refuses a call with neither.
         ("request_session", "task"),
         ("request_session", "reason"),
     ):
@@ -8128,8 +8129,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "2f6061ec6c7442e267e65be03deb0d25fcf61549415fd7414664b2cd443ae793",
-    True: "a554e6455222288425142eac40716112b5cea6b5f6f4b5bff1f17af540ac249f",
+    False: "52cd40adc54b9fe39df81ae5128f812134b5019e7f4577bc6e8883763467a616",
+    True: "979acdf95d6d355b71a89dbe6d9363e742ae61b8b1d4f63621ef72ff1f6e7ea6",
 }
 
 

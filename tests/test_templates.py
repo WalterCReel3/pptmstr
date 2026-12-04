@@ -3058,7 +3058,10 @@ def test_the_request_section_names_only_tools_and_arguments_the_server_has(
             or word in sent["write_request"]["properties"]
             or word in {member.value for member in Policy}
         ), word
-    assert {"branch", "task", "reason"} <= set(tools["request_session"].schema["required"])
+    # ``branch`` is offered and not required: a request names a branch or, to start in an
+    # existing directory, a ``directory``, and a schema's top level cannot say "one of".
+    assert {"task", "reason"} <= set(tools["request_session"].schema["required"])
+    assert {"branch", "directory"} <= set(requested)
 
 
 @pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])

@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import signal
+import stat
 import tempfile
 import threading
 import time
@@ -127,12 +128,14 @@ from .model import (
     ConcernId,
     DecisionId,
     DetachRefusal,
+    InPlace,
     LaunchSpec,
     NewWorktree,
     NodeId,
     PeerStop,
     PendingApproval,
     ProjectRules,
+    RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
     RequestResolution,
@@ -1135,7 +1138,7 @@ class AppState:
     # one small plan each, for a release the handler refuses after planning --
     # the count, or a record it cannot write or that a release of the same id
     # wrote first.
-    request_plans: dict[str, NewWorktree] = field(default_factory=dict)
+    request_plans: dict[str, NewWorktree | InPlace] = field(default_factory=dict)
     # The links of a held launch the pool discarded before announcing it
     # (``AgentSession.on_discarded``): put here on the asyncio thread, and said
     # and taken out of ``launch_links`` on the draw thread
@@ -4797,6 +4800,10 @@ async def _measure_request(
     ``requester`` is the session id ``_start_launch`` binds; a caller that
     names none is asked nothing about links here, and the release still is.
 
+    **A request with a** ``directory`` **and no** ``branch`` starts a session in
+    that existing directory and makes no worktree: after the links it is
+    ``_measure_in_place``'s, which reads the directory and holds it its own way.
+
     **The checkout** is the request's ``repo`` when it names one, else ``cwd``,
     the requester's directory (``launchrequest.checkout_of``). A named ``repo``
     is held before any git when it resolves into pptmstr's own worktrees or
@@ -4871,7 +4878,7 @@ async def _measure_request(
             snap=state.store.snapshot(),
             requester=requester,
             request_id=request_id,
-            branch=asked.branch,
+            branch=asked.label,
             written=asked.links or (),
         )
         if isinstance(links, launchrequest.LinksRefused):
@@ -4880,6 +4887,10 @@ async def _measure_request(
         unlinkable = link_form.shell_refusal("", 0, state.channels_unlisted) if links else None
         if unlinkable is not None:
             return RequestHeld(f"the request's links cannot be made: {unlinkable}")
+    if asked.directory is not None:
+        return await _measure_in_place(state, request_id, asked, cwd, now)
+    if asked.branch is None:
+        return RequestHeld("the request would be refused: branch is required")
     if asked.repo is not None and await asyncio.to_thread(_inside_worktrees, asked.repo):
         return RequestHeld(_in_worktrees(asked.repo))
     if (
@@ -4921,6 +4932,308 @@ async def _measure_request(
             requester_contained=now.contained,
         ),
         project_rules=reading,
+    )
+
+
+async def _measure_in_place(
+    state: AppState,
+    request_id: str,
+    asked: launchrequest.Asked,
+    cwd: str | None,
+    now: launchrequest.Requester | None,
+) -> RequestResolution:
+    """
+    What a parked request with a ``directory`` and no ``branch`` resolves to:
+    the session starts in that existing directory, with no new branch or
+    worktree, and manages any worktrees itself. Called by ``_measure_request``
+    once the arguments, the ceiling and the links are judged, and answers as it
+    does: the plan, kept by the park's id for ``_plan_requested``, or a
+    ``RequestHeld``.
+
+    Less operator git than a worktree request, and every hold that does not
+    depend on a worktree being made stays (the table of "A session without a
+    worktree branch" in planning/2026-12-03-spinning-off-a-session-is-one-approval.md):
+
+    - **the directory** must exist, be a directory and be spelled as the
+      directory it is (``_in_place_directory_hold``), before any git;
+    - **not below the requester** (``_below_requester``), before any git, and
+      neither the root of its checkout nor the main repository it claims
+      (``_unusable_in_place``): their files can be rewritten while the launch is
+      made. The requester's own directory is not below itself;
+    - **git** is asked only ``worktree.detect`` and the ``HEAD`` of the checkout
+      (``launcher.read_checkout`` with ``in_place``), on a worker inside
+      ``worktree.untrusted`` as every request's git is. A directory git does not
+      place is held: whatever it is, the shared git directory a sandbox admits
+      for a linked worktree would be the one a ``.git`` there names;
+    - **pptmstr's own repository**, for a rung that writes unattended
+      (``_own_in_place_refusal``), asked again at release;
+    - **the project settings** the directory holds now (``_in_place_project_reading``),
+      read from the disk with no link followed and again at the launch, since there
+      is no snapshot to hold them still. A contained requester cannot write
+      ``.claude/**``; an uncontained one has each write reviewed;
+    - and a warning, not a hold: the live sessions already running in the
+      directory (``RequestedInPlace.live_here``).
+
+    The count, depth, links, rung and dwell are the request's, as for a worktree.
+    """
+    directory = asked.directory
+    assert directory is not None
+    unusable = await asyncio.to_thread(_in_place_directory_hold, directory)
+    if unusable is not None:
+        return RequestHeld(unusable)
+    if cwd is not None and await asyncio.to_thread(_below_requester, directory, cwd):
+        return RequestHeld(_in_requester_directory(directory, cwd))
+    read = await asyncio.to_thread(
+        _untrusted, functools.partial(launcher.read_checkout, in_place=True), directory
+    )
+    held = await asyncio.to_thread(_unusable_in_place, read, cwd)
+    if held is not None:
+        return RequestHeld(held)
+    plan = launcher.plan_in_place(read)
+    if isinstance(plan, launcher.WorktreeHeld):
+        return RequestHeld(plan.reason)
+    own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+    if own is not None:
+        return RequestHeld(f"the request would be refused: {own}")
+    reading = await asyncio.to_thread(_in_place_project_reading, directory)
+    if isinstance(reading, str):
+        return RequestHeld(reading)
+    state.request_reads[request_id] = read
+    if now is None:
+        return plan
+    return RequestedInPlace(
+        directory=plan.directory,
+        layout=plan.layout,
+        head=plan.head,
+        rung=RequestRung(
+            asked=asked.policy,
+            contained=launchrequest.contained(asked),
+            requester=now.policy,
+            requester_contained=now.contained,
+        ),
+        project_rules=reading,
+        live_here=launchrequest.sessions_in(state.store.snapshot(), plan.directory),
+    )
+
+
+def _in_place_directory_hold(directory: str) -> str | None:
+    """
+    Why ``directory`` is no place to start a session in, or None. **Blocking**
+    (it stats the disk), so for a worker; no git.
+
+    It must exist and be a directory, and be named as it is spelled once its
+    links are resolved: the session starts in the spelling it is handed, and a
+    link a requester can retarget between the park and the launch would put it
+    somewhere the row did not show. The words give the spelling to use.
+    """
+    try:
+        mode = os.stat(directory).st_mode
+        resolved = os.path.realpath(directory)
+    except (OSError, ValueError):
+        return f"directory {directory} does not exist, or cannot be read"
+    if not stat.S_ISDIR(mode):
+        return f"directory {directory} is not a directory"
+    if resolved != directory:
+        return (
+            f"directory {directory} is not spelled as the directory it is: a link, a "
+            f"trailing component or '..' leads to {resolved}; name that, so the session "
+            "starts where the operator is shown"
+        )
+    return None
+
+
+def _in_requester_directory(directory: str, cwd: str) -> str:
+    """A request whose ``directory`` lies inside its requester's directory, as its hold says it."""
+    return (
+        f"directory {directory} lies inside your session's directory ({cwd}), whose files "
+        "you can rewrite while the session is being started there, so no session is "
+        "started in it; name a directory outside it, or your own"
+    )
+
+
+def _unusable_in_place(read: launcher.CheckoutRead, cwd: str | None) -> str | None:
+    """
+    Why the directory ``read`` is of is not one to start a session in, from what
+    git said of it, or None. **Blocking** (``_below_requester``), so for a worker.
+
+    A directory in no repository is fine. One git does not place (a submodule, a
+    bare repository, a ``.git`` that does not name it back) is held, and so is one
+    whose checkout root, or whose main repository as the directory claims it, lies
+    below ``cwd`` (``_below_requester``): a repository the requester built there
+    can be rewritten while the session starts.
+    """
+    directory = read.directory
+    checkout = read.checkout
+    match checkout:
+        case worktree.NotARepository():
+            return None
+        case worktree.Unclassified(reason=reason):
+            return (
+                f"git does not place directory {directory} as a checkout or as outside "
+                f"every repository ({reason}), so a session is not started in it from a "
+                "request; the operator can start this session from New Task"
+            )
+        case worktree.MainCheckout(root=root) | worktree.LinkedWorktree(root=root):
+            main = checkout.main_root if isinstance(checkout, worktree.LinkedWorktree) else root
+            if cwd is not None and (_below_requester(root, cwd) or _below_requester(main, cwd)):
+                return _in_requester_directory(directory, cwd)
+            return None
+    assert_never(checkout)
+
+
+def _main_root_of(layout: worktree.Checkout) -> str | None:
+    """The main checkout of the repository ``layout`` is in, or None for a directory in none."""
+    match layout:
+        case worktree.MainCheckout(root=root):
+            return root
+        case worktree.LinkedWorktree(main_root=main_root):
+            return main_root
+        case worktree.NotARepository() | worktree.Unclassified():
+            return None
+    assert_never(layout)
+
+
+def _own_in_place_refusal(policy: Policy, plan: InPlace) -> str | None:
+    """
+    Why a session at ``policy`` may not start in ``plan``'s directory, or None:
+    ``_own_repository_refusal`` for a session in place. **Blocking**, so for a
+    worker.
+
+    Held when a rung that writes unattended would have the session write pptmstr's
+    own trees: the directory lies in the checkout pptmstr runs from
+    (``launcher.refusal_for``, which also answers yes to a path it cannot resolve),
+    or its repository's main checkout is one of them (``_holds_own_repository``).
+    In place the session writes the working tree itself, and in a main checkout the
+    ``.git`` too, so this is wider than a worktree's. A lower rung is not held,
+    because each of its writes is reviewed.
+    """
+    if not requires_containment(policy):
+        return None
+    main = _main_root_of(plan.layout)
+    if launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT) is None and not (
+        main is not None and _holds_own_repository(policy, main)
+    ):
+        return None
+    return (
+        f"the directory {plan.directory} is in pptmstr's own repository, or cannot be "
+        f"resolved at all, and a session under the {policy.value} policy writes there "
+        "without asking, so it was not started; ask for a lower rung, whose writes are "
+        "each reviewed"
+    )
+
+
+# More entries than a ``.claude`` holds that a request would admit: it admits two
+# settings files and one instructions file, so a listing this long is held, not read.
+_MAX_PROJECT_ENTRIES = 1000
+
+
+def _lstat_entries(directory: str) -> list[tuple[str, str, int | None]] | str:
+    """
+    What is at ``.claude`` in ``directory`` now, as ``(path, mode, size)`` in the
+    modes ``git ls-tree`` lists (``launchrequest.project_hold``): from ``lstat``
+    and ``scandir`` with no link followed, directories descended, paths from
+    ``directory``. A string, the reason, when it cannot be listed or holds more
+    than ``_MAX_PROJECT_ENTRIES``. **Blocking**.
+    """
+    entries: list[tuple[str, str, int | None]] = []
+
+    def mode_of(info: os.stat_result) -> str:
+        if stat.S_ISDIR(info.st_mode):
+            return "040000"
+        if stat.S_ISLNK(info.st_mode):
+            return "120000"
+        if stat.S_ISREG(info.st_mode):
+            return "100755" if info.st_mode & 0o111 else "100644"
+        return "000000"
+
+    def walk(relative: str) -> str | None:
+        try:
+            info = os.lstat(os.path.join(directory, relative))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return f"{relative} could not be read: {type(exc).__name__}: {exc}"
+        size = info.st_size if stat.S_ISREG(info.st_mode) else None
+        entries.append((relative, mode_of(info), size))
+        if len(entries) > _MAX_PROJECT_ENTRIES:
+            return f"{relative} and more: over {_MAX_PROJECT_ENTRIES} entries under .claude"
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        try:
+            with os.scandir(os.path.join(directory, relative)) as listing:
+                names = sorted(entry.name for entry in listing)
+        except OSError as exc:
+            return f"{relative} could not be listed: {type(exc).__name__}: {exc}"
+        for name in names:
+            failed = walk(f"{relative}/{name}")
+            if failed is not None:
+                return failed
+        return None
+
+    failed = walk(".claude")
+    return entries if failed is None else failed
+
+
+def _read_plain_file(path: str, limit: int) -> bytes | None:
+    """
+    At most ``limit`` + 1 bytes of the regular file at ``path`` with no link
+    followed, or None when it is not one or cannot be read: opened
+    ``O_NOFOLLOW | O_NONBLOCK`` and checked once open, so a file replaced by a
+    link or a pipe since it was listed is refused and never waited on.
+    **Blocking**.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _in_place_project_reading(directory: str) -> str | ProjectRules:
+    """
+    ``_project_reading`` for a session started in ``directory`` as it is on the
+    disk now: why it must not be launched for the project settings it holds
+    (``launchrequest.project_hold`` with no base), or, when nothing holds it, the
+    permission rules those settings carry (``project_rules``). **Blocking**.
+
+    The settings are read from ``.claude`` itself with no link followed
+    (``_lstat_entries``, ``_read_plain_file``), because the CLI loads what is
+    there when it starts and no commit holds it still. Asked at park and again
+    at the launch (``_launch_from_request``), which closes the window to the
+    launch; it cannot close the one between this read and the CLI's own. A
+    session that can write ``.claude/**`` can change it in that window: a
+    contained one cannot (``gate.sandbox`` protects the path), and an uncontained
+    one has each write reviewed. No git is run.
+    """
+    listed = _lstat_entries(directory)
+    if isinstance(listed, str):
+        return (
+            f"the project settings of {directory}, the directory the session would "
+            f"start in, could not be read: {listed}"
+        )
+    present = {path for path, _, _ in listed}
+    kept: dict[str, bytes | None] = {}
+    limit = launchrequest.MAX_SETTINGS_BYTES
+
+    def read(path: str) -> bytes | None:
+        if path not in kept:
+            raw = _read_plain_file(os.path.join(directory, path), limit)
+            kept[path] = raw if raw is not None and len(raw) <= limit else None
+        return kept[path]
+
+    held = launchrequest.project_hold(directory, None, listed, read)
+    if held is not None:
+        return held
+    return project_rules(
+        [(path, read(path)) for path in launchrequest.SETTINGS_FILES if path in present]
     )
 
 
@@ -5041,6 +5354,21 @@ def _own_repository() -> tuple[str, ...] | None:
     return own
 
 
+def _holds_own_repository(policy: Policy, main_root: str) -> bool:
+    """
+    Whether a session at ``policy`` in a repository whose main checkout is
+    ``main_root`` is held for pptmstr's own repository: the rung writes
+    unattended (``requires_containment``) and ``main_root`` lies inside one of
+    pptmstr's own trees, or those cannot be read. The one predicate the worktree
+    refusal (``_own_repository_refusal``) and the one for a session in place
+    (``_own_in_place_refusal``) both read. **Blocking**, so for a worker.
+    """
+    if not requires_containment(policy):
+        return False
+    own = _own_repository()
+    return own is None or any(tree.lies_inside_checkout(main_root, each) for each in own)
+
+
 def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     """
     Why a request at ``policy`` may not make its worktree from the repository
@@ -5063,10 +5391,7 @@ def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     than equal, as ``lies_inside_checkout`` asks, which also answers yes to a
     path it cannot resolve.
     """
-    if not requires_containment(policy):
-        return None
-    own = _own_repository()
-    if own is not None and not any(tree.lies_inside_checkout(main_root, each) for each in own):
+    if not _holds_own_repository(policy, main_root):
         return None
     return (
         f"the worktree would be made from {main_root}, which is pptmstr's own "
@@ -5154,10 +5479,15 @@ async def _reread(
 
 
 def _plan_requested(
-    state: AppState, request_id: str, cwd: str | None, branch: str, base: str | None = None
-) -> launchrequest.Planned | str:
+    state: AppState,
+    request_id: str,
+    cwd: str | None,
+    branch: str | None,
+    base: str | None = None,
+) -> launchrequest.Planned | launchrequest.PlannedInPlace | str:
     """
-    The worktree a released request's launch makes, or why there is none:
+    The worktree a released request's launch makes, or the directory a session
+    in place starts in (no ``branch``), or why there is none:
     ``AgentSession.plan_requested`` for every session ``_start_launch`` lets
     request, called by ``bus.request_session`` on the asyncio thread before it
     records the request, so ``request.json`` names this plan.
@@ -5178,9 +5508,21 @@ def _plan_requested(
     released checkout, or ``base``, that is not the one read -- an approve that
     reached the handler without the row's reading of it -- is refused, not read
     here: the base is the commit that name was when it parked, and the edit of
-    ``branch`` is the only one a plan takes without a new reading.
+    ``branch`` is the only one a plan takes without a new reading. So is a reading
+    of the other kind: one taken for a session in place is not a worktree's, and a
+    worktree's has not read the settings of the directory a session in place would
+    start in.
     """
     read = state.request_reads.get(request_id)
+    if read is not None and read.in_place != (branch is None):
+        return (
+            "the reading of your request is of "
+            + ("a session in place" if read.in_place else "a new worktree")
+            + " and the request released is of "
+            + ("a new worktree" if read.in_place else "a session in place")
+            + ", so there is nothing the operator was shown to start; ask again if the "
+            "session is still wanted"
+        )
     if read is not None and read.base_asked != base:
         return (
             f"the reading of your checkout is of the base {read.base_asked!r} and not of "
@@ -5203,11 +5545,11 @@ def _plan_requested(
             "make from it, and no checkout is read after the approve; ask again if the "
             "session is still wanted"
         )
-    plan = launcher.plan_worktree(read, branch, launcher.UNFINISHED.snapshot())
+    plan = launcher.plan_launch(read, branch, launcher.UNFINISHED.snapshot())
     if isinstance(plan, launcher.WorktreeHeld):
         return _no_worktree(plan)
     state.request_plans[request_id] = plan
-    return launchrequest.Planned.of(plan)
+    return launchrequest.planned_for(plan)
 
 
 async def _launch_from_request(
@@ -5254,15 +5596,24 @@ async def _launch_from_request(
     shape = templates.by_name(asked.template) if asked.template else templates.SOLO
     if shape is None:
         return launchrequest.Refused(f"template {asked.template!r} is not one this window has")
-    if plan is None or launchrequest.Planned.of(plan) != request.planned:
+    if plan is None or launchrequest.planned_for(plan) != request.planned:
         return launchrequest.Refused(
             "the worktree this request records is not the one planned for its launch"
         )
     # Asked again of the rung as released, which an operator's edit may have
     # raised since the park asked it.
-    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
+    if isinstance(plan, InPlace):
+        own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+    else:
+        own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
         return launchrequest.Refused(own)
+    if isinstance(plan, InPlace):
+        # No snapshot holds a directory's settings still, so they are read again
+        # here, as late as this side can, and the directory is looked at again.
+        changed = await asyncio.to_thread(_in_place_release_hold, plan.directory)
+        if changed is not None:
+            return launchrequest.Refused(changed)
     # The shell's own refusals of a link, asked here rather than left to
     # ``_start_launch``, whose words name the link: one the operator added is
     # said to the requester without its name, its peer or why.
@@ -5280,7 +5631,8 @@ async def _launch_from_request(
         if each.said is None:
             return launchrequest.Refused(launchrequest.OPERATORS_LINK)
         return launchrequest.Refused(f"#{each.link.name} could not be linked: {unlinkable}")
-    session_base = await asyncio.to_thread(tree.session_base, plan.path)
+    started_in = plan.directory if isinstance(plan, InPlace) else plan.path
+    session_base = await asyncio.to_thread(tree.session_base, started_in)
     spec = launchrequest.spec_for(
         asked,
         requester,
@@ -5293,12 +5645,15 @@ async def _launch_from_request(
     )
     LOG.info(
         "app",
-        f"{requester.node[0]} asked for a session on {plan.branch} and the operator "
-        f"approved it (request {request.id})",
+        f"{requester.node[0]} asked for a session "
+        + (f"in {plan.directory}" if isinstance(plan, InPlace) else f"on {plan.branch}")
+        + f" and the operator approved it (request {request.id})",
     )
     outcome = await _go(state, spec, shape, REQUEST_ORIGIN)
     match outcome:
         case LaunchStarted(session_id=session_id):
+            if isinstance(plan, InPlace):
+                return launchrequest.LaunchedInPlace(session_id, plan.directory)
             return launchrequest.Launched(session_id, plan.path, plan.branch, plan.base)
         case LaunchRefused(reason=reason):
             return launchrequest.Refused(reason)
@@ -5306,6 +5661,22 @@ async def _launch_from_request(
             return launchrequest.Held(reason)
         case _:
             assert_never(outcome)
+
+
+def _in_place_release_hold(directory: str) -> str | None:
+    """
+    Why a session in place may no longer start in ``directory`` now the operator
+    has approved, or None: the directory as ``_in_place_directory_hold`` sees it
+    and its project settings as ``_in_place_project_reading`` reads them, both
+    again. **Blocking**, so for a worker; no git.
+    """
+    held = _in_place_directory_hold(directory)
+    if held is not None:
+        return f"{held}, now that the request is approved, so nothing was started"
+    reading = _in_place_project_reading(directory)
+    if isinstance(reading, str):
+        return f"{reading} (read again at the launch), so nothing was started"
+    return None
 
 
 async def _recorded(state: AppState, spec: LaunchSpec) -> sessionfile.SessionFile | None:

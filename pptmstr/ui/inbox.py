@@ -43,7 +43,7 @@ from typing import Any, assert_never
 
 from imgui_bundle import imgui
 
-from .. import launchrequest
+from .. import launchrequest, worktree
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..command import (
@@ -79,6 +79,7 @@ from ..model import (
     CommandOwed,
     Decision,
     DecisionOwed,
+    InPlace,
     LaunchSpec,
     NewWorktree,
     NodeId,
@@ -88,6 +89,7 @@ from ..model import (
     PendingApproval,
     ProjectRules,
     QuestionPending,
+    RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
     RequestRung,
@@ -1693,7 +1695,7 @@ def request_said(
             ]
         # The rung the draft asks for is pure to say, so it is said while the rest
         # is read: from the park's reading of the requester, as before any re-read.
-        if isinstance(pending.resolved, RequestedWorktree):
+        if isinstance(pending.resolved, RequestedWorktree | RequestedInPlace):
             said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
@@ -1703,6 +1705,8 @@ def request_said(
                 f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
             )
         ]
+    if isinstance(resolved, InPlace):
+        return in_place_said(resolved, draft)
     if not isinstance(resolved, NewWorktree):
         return [
             (
@@ -1785,12 +1789,7 @@ def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
     session sandboxed when its requester is not is a warning.
     """
     who, said = runs
-    if "runs: " in said:
-        policy = said.split("runs: ", 1)[1]
-    elif said.startswith("as edited, the request would be refused"):
-        policy = "none, the draft would be refused"
-    else:
-        policy = "not measured when it parked"
+    policy = _policy_said(said)
     came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
     return (
         who,
@@ -1798,6 +1797,154 @@ def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
         f"new branch {visible(plan.branch)} from {plan.base[:12]} ({visible(came)}); "
         f"policy {policy}",
     )
+
+
+def _policy_said(runs: str) -> str:
+    """The rung and sandbox half of ``runs_said``'s text, for a row's one line."""
+    if "runs: " in runs:
+        return runs.split("runs: ", 1)[1]
+    if runs.startswith("as edited, the request would be refused"):
+        return "none, the draft would be refused"
+    return "not measured when it parked"
+
+
+def in_place_said(resolved: InPlace, draft: str | None) -> list[tuple[str, str]]:
+    """
+    What a request that starts a session in an existing directory says of it
+    when it parked, as (who, text) in ``write_request_said``'s terms: no
+    worktree is made, so the lines are the directory, what it is to git, its
+    ``HEAD`` as a fact and not a pin, the rung and whether it is sandboxed, on
+    one line first (``in_place_line``); then the rung, what its project settings
+    deny, what the session can write of git (``in_place_reach_said``), and a
+    warning for each live session already running in the directory
+    (``RequestedInPlace.live_here``).
+    """
+    if isinstance(resolved, RequestedInPlace):
+        runs = runs_said(resolved.rung, draft)
+        rules = project_rules_said(resolved.project_rules)
+        live = resolved.live_here
+    else:
+        runs = (
+            WARN,
+            "the rung it runs under and whether it is sandboxed were not measured "
+            "when it parked",
+        )
+        rules = [
+            (
+                WARN,
+                "what its project settings will deny was not read when it parked",
+            )
+        ]
+        live = ()
+    said = [in_place_line(resolved, runs), runs, *rules, in_place_reach_said(resolved)]
+    if live:
+        named = ", ".join(visible(each) for each in live)
+        said.append(
+            (
+                WARN,
+                f"{len(live)} live session{'s' if len(live) != 1 else ''} already "
+                f"run{'s' if len(live) == 1 else ''} in this directory ({named}): two "
+                "sessions in one directory get no protection from each other. A "
+                "worktree instead: ask with a branch, and repo if it is not your own "
+                "directory, and no directory",
+            )
+        )
+    said.append(
+        (
+            PANE,
+            "no branch or worktree is made: the session manages its own worktrees. "
+            "HEAD is shown as read when it parked, not pinned; the directory's project "
+            "settings are read again at the launch",
+        )
+    )
+    return said
+
+
+def in_place_line(plan: InPlace, runs: tuple[str, str]) -> tuple[str, str]:
+    """
+    What approving a request with a directory does, in one line, as (who, text):
+    the directory, what git says it is (a checkout and which kind), its ``HEAD``,
+    and the policy with whether it is sandboxed, from ``runs`` (``plan_said``'s
+    form of the same line for a worktree).
+    """
+    who, said = runs
+    return (
+        who,
+        f"will start a session in {visible(plan.directory)}, {_layout_said(plan)}"
+        f"{_head_said(plan)}; policy {_policy_said(said)}",
+    )
+
+
+def _layout_said(plan: InPlace) -> str:
+    """What git says ``plan``'s directory is, in a few words. **A claim** for a linked worktree."""
+    layout = plan.layout
+    match layout:
+        case worktree.MainCheckout(root=root):
+            if root == plan.directory:
+                return "the main checkout of its repository"
+            return f"inside the main checkout at {visible(root)}"
+        case worktree.LinkedWorktree(root=root, main_root=main_root):
+            of = f"of {visible(main_root)}, as its .git claims"
+            if root == plan.directory:
+                return f"a linked worktree {of}"
+            return f"inside the linked worktree at {visible(root)} {of}"
+        case worktree.NotARepository():
+            return "not in a git repository"
+        case worktree.Unclassified(reason=reason):
+            return f"not placed by git ({visible(reason)})"
+    assert_never(layout)
+
+
+def _head_said(plan: InPlace) -> str:
+    """``plan``'s ``HEAD`` as ", HEAD <commit>", or why there is none, or nothing."""
+    head = plan.head
+    match head:
+        case None:
+            return ""
+        case str():
+            return f", HEAD {head[:12]}"
+        case worktree.BaseNotACommit():
+            return ", HEAD names no commit yet"
+        case worktree.GitFailed(detail=detail):
+            return f", HEAD could not be read ({visible(detail)})"
+    assert_never(head)
+
+
+def in_place_reach_said(plan: InPlace) -> tuple[str, str]:
+    """
+    What a session started in ``plan``'s directory can write of git, as (who, text):
+    in a linked worktree the git directory it shares with its main repository, as
+    ``git_reach_said`` says; in a main checkout the whole working tree and its
+    ``.git``, which is wider than a worktree's; in no repository nothing there.
+    Said sandboxed or not.
+    """
+    layout = plan.layout
+    match layout:
+        case worktree.LinkedWorktree(main_root=main_root):
+            return git_reach_said(main_root)
+        case worktree.MainCheckout(root=root):
+            if root == plan.directory:
+                return (
+                    WARN,
+                    "the session can write this whole checkout, its git directory "
+                    f"included, sandboxed or not: {visible(os.path.join(root, '.git'))} "
+                    "(refs and HEAD, the index, objects, every worktree's admin "
+                    "directory; a sandbox protects hooks/ and config there)",
+                )
+            return (
+                WARN,
+                f"the session starts below the checkout at {visible(root)}: what its "
+                "Bash can write of that checkout's git directory from here is not "
+                "measured",
+            )
+        case worktree.NotARepository():
+            return (
+                PANE,
+                "the directory is in no git repository: there is no git directory to reach",
+            )
+        case worktree.Unclassified():
+            return (WARN, "what git governs this directory with is not known")
+    assert_never(layout)
 
 
 # Why an ask rule is a denial here, and what does and does not let a call through.

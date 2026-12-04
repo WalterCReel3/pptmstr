@@ -54,6 +54,7 @@ from ..gate.policy import Disposition, Policy, requires_containment
 from ..model import (
     EFFORT_LEVELS,
     Effort,
+    InPlace,
     LaunchSpec,
     LinkAsked,
     NewWorktree,
@@ -1197,6 +1198,10 @@ _HOLD_NOT_A_REPO = (
     "the working directory is not in a git repository, so no worktree can be made from "
     "it -- clear the branch to launch there"
 )
+_HOLD_IN_PLACE_READ = (
+    "the directory was read for a session started in it, with no branch, and holds "
+    "nothing a worktree is placed from"
+)
 
 # What is drawn beside a held button: one line for each reason above, which is
 # then the explanation behind that line's question mark. Keyed by the reason and
@@ -1487,6 +1492,10 @@ class CheckoutRead:
     the name as given and ``base`` what it was in the main repository, a commit's
     object id or why it is none. Its ``head`` is not read, and its ``entries`` are
     the main repository's, since nothing else about the checkout is asked of it.
+
+    A read ``in_place`` is of a directory a session starts in with no worktree: its
+    ``checkout`` and ``head`` and nothing a worktree is placed from, so
+    ``plan_worktree`` holds it and only ``plan_in_place`` takes it.
     """
 
     directory: str
@@ -1498,12 +1507,15 @@ class CheckoutRead:
     below: str | None = None
     base_asked: str | None = None
     base: str | worktree_mod.BaseNotACommit | worktree_mod.GitFailed | None = None
+    in_place: bool = False
 
 
 CheckoutReader = Callable[[str], CheckoutRead]
 
 
-def read_checkout(directory: str, base: str | None = None) -> CheckoutRead:
+def read_checkout(
+    directory: str, base: str | None = None, *, in_place: bool = False
+) -> CheckoutRead:
     """
     ``worktree.detect`` of ``directory`` and, for a checkout a worktree can be made
     from, its ``HEAD`` as a commit and the worktrees git has registered.
@@ -1516,6 +1528,9 @@ def read_checkout(directory: str, base: str | None = None) -> CheckoutRead:
     repository's. For a linked worktree ``main_root`` is what the checkout claims
     and ``detect`` has judged (``worktree.LinkedWorktree``).
 
+    **For a session in place** (``in_place``) only ``detect`` and the checkout's
+    ``HEAD`` are asked: nothing is made, so no worktree is listed or placed.
+
     **No** ``status``. This is asked as soon as a branch is typed, before any press,
     of a directory that may be a session's: a linked worktree whose ``.git`` names a
     repository the session built, or a repository it ``git init``-ed, which is a main
@@ -1526,7 +1541,11 @@ def read_checkout(directory: str, base: str | None = None) -> CheckoutRead:
     """
     checkout = worktree_mod.detect(directory)
     if not isinstance(checkout, worktree_mod.MainCheckout | worktree_mod.LinkedWorktree):
-        return CheckoutRead(directory, checkout, base_asked=base)
+        return CheckoutRead(directory, checkout, base_asked=base, in_place=in_place)
+    if in_place:
+        return CheckoutRead(
+            directory, checkout, head=worktree_mod.head_commit(checkout.root), in_place=True
+        )
     main_root = (
         checkout.root if isinstance(checkout, worktree_mod.MainCheckout) else checkout.main_root
     )
@@ -1632,12 +1651,47 @@ class WorktreeHeld:
 _HOLD_LINE_WORKTREE = "held: no worktree from this directory"
 
 
-# What ``plan_worktree`` answers. The one planning answer for a launch from a
-# checkout, which New Task (``LauncherState.worktree_plan``) and a request
-# (``app._measure_request``, ``app._plan_requested``) both ask, so a worktree one
-# of them would make is the one the other would. A clone or an in-place launch is a
-# variant added here, and mypy points at every ``match`` that has not met it.
+# What ``plan_worktree`` answers: the worktree a typed branch launches into, or why
+# not. ``LaunchPlan`` is what ``plan_launch`` answers, the one planning answer for a
+# launch from a directory, which New Task (``LauncherState.worktree_plan``) and a
+# request (``app._measure_request``, ``app._plan_requested``) both ask, so a worktree
+# or a session in place that one of them would make is the one the other would. A
+# clone is a variant added to ``LaunchPlan``, and mypy points at every ``match`` that
+# has not met it.
 Plan = NewWorktree | WorktreeHeld
+LaunchPlan = NewWorktree | InPlace | WorktreeHeld
+
+
+def plan_launch(
+    read: CheckoutRead | None, branch: str | None, unfinished: Mapping[str, str] | None = None
+) -> LaunchPlan:
+    """
+    What a launch from the directory ``read`` is of does: a new worktree on
+    ``branch`` (``plan_worktree``), or, with no branch, a session in the directory
+    itself (``plan_in_place``). The one place the empty branch field of New Task and
+    a request with a ``directory`` and no ``branch`` are told apart from a
+    worktree's. Pure.
+    """
+    if branch is None or not branch.strip():
+        return plan_in_place(read)
+    return plan_worktree(read, branch, unfinished)
+
+
+def plan_in_place(read: CheckoutRead | None) -> InPlace | WorktreeHeld:
+    """
+    The launch into the directory ``read`` is of, with no new branch or worktree:
+    where it is, what git says it is (``layout``) and its ``HEAD``. Pure.
+
+    **Never held for what the directory is**, a directory in no repository and one
+    git does not place included: nothing is made from it, so there is nothing to
+    refuse, and the launch is what New Task's empty branch field has always been.
+    What a request refuses on it -- a directory git does not place, and the rest --
+    are the request's holds (``app._measure_request``), not part of the plan. Held
+    only while the directory has not been read.
+    """
+    if read is None:
+        return WorktreeHeld(_HOLD_READING)
+    return InPlace(directory=read.directory, layout=read.checkout, head=read.head)
 
 
 def plan_worktree(
@@ -1680,6 +1734,8 @@ def plan_worktree(
     """
     if read is None:
         return WorktreeHeld(_HOLD_READING)
+    if read.in_place:
+        return WorktreeHeld(_HOLD_IN_PLACE_READ)
     checkout = read.checkout
     match checkout:
         case worktree_mod.NotARepository():

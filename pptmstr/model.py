@@ -24,7 +24,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePath
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, get_args
 
 from . import drawable, ids
 from .channels.records import (
@@ -62,6 +62,11 @@ from .gate.policy import Policy
 from .gate.tools import PEER_MESSAGE_TOOL, peer_channel
 from .grant import Grant
 from .transcript import Transcript
+
+if TYPE_CHECKING:
+    # Types only: ``worktree`` reads the disk and the core imports no reader
+    # (tests/test_layers.py). ``InPlace`` names what git said of a directory.
+    from .worktree import BaseNotACommit, Checkout, GitFailed
 
 # (session_id, agent_id). Root sessions have agent_id None; sub-agents carry the
 # agent_id the SDK reports on their tool-lifecycle hooks. The SDK's own note is
@@ -1899,6 +1904,28 @@ class NewWorktree:
 
 
 @dataclass(frozen=True, slots=True)
+class InPlace:
+    """
+    A launch with no new branch and no new worktree: the session starts in the
+    existing directory ``directory`` and manages any worktrees itself. What New
+    Task does with an empty branch field and what a request with a ``directory``
+    and no ``branch`` asks for, planned by one function
+    (``ui.launcher.plan_in_place``), so the two are one value.
+
+    ``layout`` is what git said of the directory when it was read
+    (``worktree.detect``): the main checkout of a repository, a linked worktree
+    of one, no repository, or something git does not place. ``head`` is the
+    commit the checkout's ``HEAD`` named at that read, or why there is none, and
+    None for a directory in no repository. It is a fact shown, not a pin:
+    nothing is made from it, so no later state of the checkout refuses the launch.
+    """
+
+    directory: str
+    layout: Checkout
+    head: str | BaseNotACommit | GitFailed | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RequestHeld:
     """
     Why no worktree can be planned for a parked ``request_session``, in the
@@ -1967,10 +1994,28 @@ class RequestedWorktree(NewWorktree):
     project_rules: ProjectRules = ProjectRules()
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequestedInPlace(InPlace):
+    """
+    The directory a parked ``request_session`` would start a session in, with
+    the rung and containment it would run under (``RequestRung``), the
+    permission rules the directory's own project settings carry
+    (``ProjectRules``), and the live sessions already running in it
+    (``live_here``, session ids): what ``app._measure_request`` resolves a
+    request with a ``directory`` to when it knows the requester. An ``InPlace``
+    in every other respect, and planned and launched as one.
+    """
+
+    rung: RequestRung
+    project_rules: ProjectRules = ProjectRules()
+    live_here: tuple[str, ...] = ()
+
+
 # What a parked ``request_session`` resolves to at park: the worktree it would
-# make, with its rung when the requester was known (``RequestedWorktree``), or
-# why none can be made (``PendingApproval.resolved``).
-RequestResolution = NewWorktree | RequestHeld
+# make or the directory it would start in, with its rung when the requester was
+# known (``RequestedWorktree``, ``RequestedInPlace``), or why none can be made
+# (``PendingApproval.resolved``).
+RequestResolution = NewWorktree | InPlace | RequestHeld
 
 
 # How much reasoning a session asks the model for: the five levels the SDK's

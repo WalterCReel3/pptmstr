@@ -171,7 +171,7 @@ def test_a_repo_that_is_not_text_is_refused() -> None:
     assert said == "repo must be text, or omitted."
 
 
-@pytest.mark.parametrize("key", ["cwd", "path", "directory"])
+@pytest.mark.parametrize("key", ["cwd", "path"])
 def test_naming_where_the_session_runs_is_still_refused_and_points_at_repo(key: str) -> None:
     said = launchrequest.stated({**ARGS, key: "/x"})
     assert isinstance(said, str)
