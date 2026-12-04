@@ -171,6 +171,15 @@ class SessionFile:
     # (``driver.tools_change_notice``). Never hashed: the record is compared,
     # not kept in a set.
     tools: dict[str, str] | None = None
+    # The shape of each of those tools -- its description's digest, its
+    # required parameters, a digest of each parameter's schema and of the rest of
+    # its schema, by tool name
+    # (``bus.tools_shapes``) -- written beside ``tools`` so a resume can name
+    # the parameters that changed and send the text of those alone
+    # (``driver.tools_change_notice``). None where the file has no such key (an
+    # older build wrote it) or a value that is not that map: the notice then
+    # sends each changed tool whole, as it does for a file with digests only.
+    tool_shapes: dict[str, dict[str, Any]] | None = None
     # The session's calls whose wait at the gate ended unanswered and that the
     # operator has not acknowledged (``model.AbandonedCall``), oldest first, as
     # JSON objects of ``ABANDONED_KEYS``: written whole at every change to them
@@ -288,6 +297,36 @@ def _digests(value: object) -> Any:
     return jsonfields.BAD
 
 
+def _shapes(value: object) -> Any:
+    """
+    ``tool_shapes`` as written: a map of tool name to an object whose
+    ``description`` and ``other`` are text, whose ``required`` is a list of text and whose
+    ``parameters`` maps text to text. Anything else is ``BAD`` whole, since a
+    shape half read would name changes that did not happen.
+    """
+    if not isinstance(value, dict):
+        return jsonfields.BAD
+    shapes: dict[str, dict[str, Any]] = {}
+    for name, shape in value.items():
+        if not (
+            isinstance(name, str)
+            and isinstance(shape, dict)
+            and isinstance(shape.get("description"), str)
+            and isinstance(shape.get("other"), str)
+            and isinstance(shape.get("required"), list)
+            and all(isinstance(each, str) for each in shape["required"])
+            and _digests(shape.get("parameters")) is not jsonfields.BAD
+        ):
+            return jsonfields.BAD
+        shapes[name] = {
+            "description": shape["description"],
+            "other": shape["other"],
+            "required": list(shape["required"]),
+            "parameters": dict(shape["parameters"]),
+        }
+    return shapes
+
+
 # Each entry of ``abandoned``, by key, and how its value is read. Keys beyond
 # these are dropped on read, and so on the next write of the list.
 ABANDONED_KEYS: dict[str, Callable[[object], Any]] = {
@@ -375,6 +414,7 @@ _FIELDS: dict[str, tuple[Callable[[object], Any], Any]] = {
     "cost_usd": (_or_null(jsonfields.number), None),
     "error": (_or_null(jsonfields.text), None),
     "tools": (_or_null(_digests), None),
+    "tool_shapes": (_or_null(_shapes), None),
     "abandoned": (_or_null(_abandoned), None),
 }
 

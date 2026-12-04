@@ -33,7 +33,11 @@ it did nothing.
 store's nodes and queue, and kept nowhere, so there is no counter to fall out of
 step with either. A launched session counts while it is doing work or might be,
 and not once it is at rest (``at_rest``). A request with no outcome on record
-stops counting only once the disk shows it cannot have launched (``Planned``).
+stops counting only once the disk shows it cannot have launched (``Planned``;
+one in place leaves nothing to show it, so it keeps counting).
+**A ``FAILED`` session counts**: its client may still answer, and one that does
+is an ordinary session again (``model.FINAL_STATES``), so only what is closed or
+idle stops counting.
 
 **The links it is started with (S13)** (``links_stated``, ``resolve_links``):
 the agent names a peer only as itself (``SELF``) or by the name of one of its
@@ -73,6 +77,7 @@ from .model import (
     InPlace,
     LaunchSpec,
     LinkAsked,
+    NewClone,
     NewWorktree,
     NodeId,
     Snapshot,
@@ -105,7 +110,11 @@ ARGUMENTS = (
     "repo",
     "base",
     "directory",
+    "checkout",
 )
+
+# What ``checkout`` may be: the one kind of checkout a request does not get by default.
+CLONE = "clone"
 
 # Every key ``driver.AgentSession._stamp_bus_call`` writes into a released call of
 # this tool: ``bus.FROM_KEY``, ``bus.EDITED_KEY`` and ``bus.CALLED_AT_KEY``,
@@ -300,6 +309,14 @@ class Asked:
     branch starts from, or None for the checkout's ``HEAD``. It is a name, and the
     commit it is is pinned when the request parks (``app._measure_request``) and
     shown on the row.
+
+    ``checkout`` is ``CLONE`` when the new session's checkout is to be a separate
+    clone with its own ``.git`` instead of a linked worktree, and None otherwise. It
+    is the operator's remedy for a request on pptmstr's own repository
+    (``model.Edit``, ``app._own_hold``) and is not advertised to the requester;
+    whoever put it in the call, the row shows the clone and what is unmeasured
+    about it, and nothing but pptmstr's own repository, as pptmstr locates it, is
+    ever cloned (``app._clone_source``).
     """
 
     branch: str | None
@@ -313,6 +330,7 @@ class Asked:
     repo: str | None = None
     base: str | None = None
     directory: str | None = None
+    checkout: str | None = None
 
     @property
     def label(self) -> str:
@@ -460,6 +478,16 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
             "branch starts, and directory starts the session in an existing directory "
             "and makes no worktree: give directory alone."
         )
+    checkout = _optional(args, "checkout")
+    if isinstance(checkout, _Bad):
+        return checkout.said
+    if checkout is not None and checkout != CLONE:
+        return f"checkout is {CLONE!r} or omitted."
+    if checkout is not None and directory is not None:
+        return (
+            "checkout makes the new worktree a separate clone, and directory starts the "
+            "session in an existing directory and makes no worktree: give directory alone."
+        )
     return Asked(
         branch=branch,
         task=task,
@@ -472,6 +500,7 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
         repo=repo,
         base=base,
         directory=directory,
+        checkout=checkout,
     )
 
 
@@ -1048,7 +1077,7 @@ def _permissions_hold(permissions: object) -> str | None:
 def spec_for(
     asked: Asked,
     requester: Requester,
-    plan: NewWorktree | InPlace,
+    plan: NewWorktree | NewClone | InPlace,
     *,
     model: str,
     session_base: str | None,
@@ -1058,8 +1087,9 @@ def spec_for(
 ) -> LaunchSpec:
     """
     The ``LaunchSpec`` a request starts. ``plan`` is the worktree placed from
-    the requester's checkout, or the directory a session in place starts in (it
-    makes no worktree, so the spec carries none); ``model`` the one the shell settled on;
+    the requester's checkout, the separate clone placed where that worktree would be,
+    or the directory a session in place starts in (it makes no worktree, so the spec
+    carries none); ``model`` the one the shell settled on;
     ``containment`` the settings blob (``gate.sandbox.containment_settings``),
     used when ``contained`` says the session is contained and dropped otherwise.
 
@@ -1133,6 +1163,21 @@ class Launched:
 
 
 @dataclass(frozen=True, slots=True)
+class LaunchedClone:
+    """
+    The pool took a session started in a separate clone of ``source``, pptmstr's own
+    repository: its id, the clone's path, its branch and base commit. The requester
+    is told how the branch comes back (``reply``).
+    """
+
+    session_id: str
+    path: str
+    branch: str
+    base: str
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
 class LaunchedInPlace:
     """The pool took a session started in an existing directory: its id and that directory."""
 
@@ -1157,7 +1202,7 @@ class Held:
     reason: str
 
 
-Outcome = Launched | LaunchedInPlace | Refused | Held
+Outcome = Launched | LaunchedClone | LaunchedInPlace | Refused | Held
 
 
 @dataclass(frozen=True, slots=True)
@@ -1201,12 +1246,18 @@ class Planned:
     path: str
 
     @classmethod
-    def of(cls, plan: NewWorktree) -> Planned:
-        """``plan`` as ``request.json`` records it."""
+    def of(cls, plan: NewWorktree | NewClone) -> Planned:
+        """
+        ``plan`` as ``request.json`` records it. A clone is git's to judge where its
+        source is: ``launched_nothing`` asks whether the branch is there and the
+        path, and nothing is at the path until the clone is made.
+        """
+        if isinstance(plan, NewClone):
+            return cls(plan.source, plan.source, plan.branch, plan.path)
         return cls(plan.run_in, plan.main_root, plan.branch, plan.path)
 
 
-def planned_for(plan: NewWorktree | InPlace) -> Planned | PlannedInPlace:
+def planned_for(plan: NewWorktree | NewClone | InPlace) -> Planned | PlannedInPlace:
     """``plan``, whichever it is, as ``request.json`` records it."""
     if isinstance(plan, InPlace):
         return PlannedInPlace(plan.directory)
@@ -1316,6 +1367,15 @@ def outcome_doc(outcome: Outcome, at: float) -> dict[str, Any]:
                 "branch": branch,
                 "base": base,
             }
+        case LaunchedClone(session_id=session_id, path=path, branch=branch, base=base, source=source):
+            body = {
+                "kind": "launched_clone",
+                "session_id": session_id,
+                "path": path,
+                "branch": branch,
+                "base": base,
+                "source": source,
+            }
         case LaunchedInPlace(session_id=session_id, path=path):
             body = {"kind": "launched_in_place", "session_id": session_id, "path": path}
         case Refused(reason=reason):
@@ -1337,6 +1397,17 @@ def reply(outcome: Outcome) -> str:
                 f"from commit {base[:12]}. It was handed to the pool and may wait there "
                 f"for a free slot before it runs. Its brief is the task you wrote; "
                 f"nothing was put on its board."
+            )
+        case LaunchedClone(session_id=session_id, path=path, branch=branch, base=base, source=source):
+            return (
+                f"The operator approved your request and the session was started: "
+                f"session {session_id}, in a separate clone of {source} at {path} on "
+                f"branch {branch} from commit {base[:12]}. The clone has its own .git and "
+                f"is registered nowhere in {source}, so the branch is not there until it "
+                f"is fetched: git fetch {path} {branch}:{branch}, run in {source} by the "
+                f"operator or the steward, never plain git inside the clone. It was "
+                f"handed to the pool and may wait there for a free slot before it runs. "
+                f"Its brief is the task you wrote; nothing was put on its board."
             )
         case LaunchedInPlace(session_id=session_id, path=path):
             return (
@@ -1372,6 +1443,18 @@ def outcome_of(doc: object) -> Outcome | None:
                 return None
             session_id, path, branch, base = (str(f) for f in fields)
             return Launched(session_id, path, branch, base)
+        case "launched_clone":
+            cloned = (
+                text("session_id"),
+                text("path"),
+                text("branch"),
+                text("base"),
+                text("source"),
+            )
+            if any(f is None for f in cloned):
+                return None
+            session_id, path, branch, base, source = (str(f) for f in cloned)
+            return LaunchedClone(session_id, path, branch, base, source)
         case "launched_in_place":
             placed = (text("session_id"), text("path"))
             if any(f is None for f in placed):
@@ -1436,7 +1519,8 @@ class Open:
     ``live``, the sessions its requests started that the store holds and has not
     seen end; ``unsure``, the requests whose launch may have happened; and
     ``parked``, its other requests waiting on the operator. ``worktrees`` pairs
-    each unsure request that recorded a plan with its worktree's path, for the
+    each unsure request that recorded a plan with its worktree's path, and
+    ``in_place`` each that was to start in place with its directory, for the
     refusal to name.
     """
 
@@ -1444,6 +1528,7 @@ class Open:
     unsure: tuple[str, ...] = ()
     parked: int = 0
     worktrees: tuple[tuple[str, str], ...] = ()
+    in_place: tuple[tuple[str, str], ...] = ()
 
     @property
     def total(self) -> int:
@@ -1528,11 +1613,16 @@ def open_requests(
     ``launched_nothing``: the caller has looked and found neither its planned
     worktree nor its branch, and it is not being launched now
     (``bus._over_count``). Only a request that recorded a worktree can be so
-    found: one in place makes nothing on disk to look for.
+    found: one in place makes nothing on disk to look for, and nothing else
+    identifies the session it would have started either (the directory may
+    hold other sessions, and the operator may have taken one off the fleet),
+    so it counts until its record is gone. A known gap, not an oversight: an
+    age-out would let a session that did start go uncounted.
     """
     live: list[str] = []
     unsure: list[str] = []
     worktrees: list[tuple[str, str]] = []
+    in_place: list[tuple[str, str]] = []
     for each in recorded:
         match each.outcome:
             case None:
@@ -1541,14 +1631,26 @@ def open_requests(
                 unsure.append(each.id)
                 if isinstance(each.planned, Planned):
                     worktrees.append((each.id, each.planned.path))
-            case Launched(session_id=session_id) | LaunchedInPlace(session_id=session_id):
+                elif isinstance(each.planned, PlannedInPlace):
+                    in_place.append((each.id, each.planned.directory))
+            case (
+                Launched(session_id=session_id)
+                | LaunchedClone(session_id=session_id)
+                | LaunchedInPlace(session_id=session_id)
+            ):
                 if rest(session_id) is False:
                     live.append(session_id)
             case Refused() | Held():
                 pass
             case _:
                 assert_never(each.outcome)
-    return Open(live=tuple(live), unsure=tuple(unsure), parked=parked, worktrees=tuple(worktrees))
+    return Open(
+        live=tuple(live),
+        unsure=tuple(unsure),
+        parked=parked,
+        worktrees=tuple(worktrees),
+        in_place=tuple(in_place),
+    )
 
 
 def count_refusal(held: Open) -> str | None:
@@ -1563,12 +1665,13 @@ def count_refusal(held: Open) -> str | None:
     if held.live:
         parts.append(f"running: {', '.join(held.live)}")
     if held.unsure:
-        where = dict(held.worktrees)
-        named = ", ".join(f"{r} (worktree {where[r]})" if r in where else r for r in held.unsure)
+        where = {r: f"worktree {path}" for r, path in held.worktrees}
+        where.update({r: f"in place in {directory}" for r, directory in held.in_place})
+        named = ", ".join(f"{r} ({where[r]})" if r in where else r for r in held.unsure)
         parts.append(
             "may have launched, with no outcome recorded (pptmstr quit or the launch "
-            "was cut off part-way, so a worktree and its branch may have been made "
-            f"even if no session started): request {named}"
+            "was cut off part-way, so a session may have started, and a worktree and "
+            f"its branch may have been made even if none did): request {named}"
         )
     if held.parked:
         parts.append(f"{held.parked} more of your requests still waiting on the operator")

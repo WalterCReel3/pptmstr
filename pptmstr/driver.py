@@ -73,6 +73,7 @@ from .bus import (
     qualified,
     served,
     tool_digest,
+    tool_shape,
     tools_fingerprint,
 )
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
@@ -646,6 +647,22 @@ class ToolsUnrecorded:
     """
 
 
+class RecordedTools(dict[str, str]):
+    """
+    The digests a session's file recorded, which is all an older build wrote,
+    and ``shapes`` -- ``sessionfile.SessionFile.tool_shapes`` -- when the file
+    has them. A ``dict`` so that every reader of the digests is unchanged, and
+    a plain ``dict`` of digests is the same record without shapes: each changed
+    tool is then sent whole (``tools_change_notice``).
+    """
+
+    def __init__(
+        self, digests: Mapping[str, str], shapes: Mapping[str, Mapping[str, Any]] | None = None
+    ) -> None:
+        super().__init__(digests)
+        self.shapes = shapes
+
+
 # What a resume is told of the tools its conversation loaded: their digests as
 # its file recorded them, ``ToolsUnrecorded``, or None for no file at all.
 ToolsRecorded = Mapping[str, str] | ToolsUnrecorded | None
@@ -661,7 +678,9 @@ def recorded_tools(recorded: SessionFile | None) -> ToolsRecorded:
     """
     if recorded is None:
         return None
-    return ToolsUnrecorded() if recorded.tools is None else recorded.tools
+    if recorded.tools is None:
+        return ToolsUnrecorded()
+    return RecordedTools(recorded.tools, recorded.tool_shapes)
 
 
 def tools_change_notice(
@@ -676,7 +695,12 @@ def tools_change_notice(
     (``bus.tools_fingerprint``). A tool offered whose digest is not the
     recorded one -- or that was not recorded -- is named with its current
     description and input schema; a recorded tool this build no longer defines
-    is named as removed.
+    is named as removed. Where the file also recorded the tool's shape
+    (``RecordedTools.shapes``), the notice names the parameters that were added,
+    removed, changed or made required or optional and sends the schema of the
+    added and changed ones alone (``_parameter_changes``), with the description
+    only if it changed; a tool whose change that does not account for is sent
+    whole, as is every changed tool of a file with digests only.
 
     **The text is the fix, not a pointer to one.** CLI 2.1.300 replays the
     definitions a conversation recorded when it first loaded them, and a
@@ -713,8 +737,15 @@ def tools_change_notice(
         "and loading them again with ToolSearch does not refresh them: what this "
         "message says of them is what holds.",
     ]
+    shapes = recorded.shapes if isinstance(recorded, RecordedTools) else None
     for spec in changed:
         now = "changed" if spec.name in recorded else "is new"
+        if shapes is not None and spec.name in shapes:
+            parts = _parameter_changes(spec, shapes[spec.name])
+            if parts:
+                lines.append(f"- `{qualified(spec.name)}` {now}.")
+                lines.extend(f"  {part}" for part in parts)
+                continue
         description = "\n".join(f"  {line}" for line in spec.description.splitlines())
         lines.extend(
             [
@@ -727,6 +758,52 @@ def tools_change_notice(
         f"- `{qualified(name)}` was removed: pptmstr no longer offers it." for name in removed
     )
     return "\n".join(lines)
+
+
+def _parameter_changes(spec: Tool[Any], was: Mapping[str, Any]) -> list[str]:
+    """
+    What differs between ``spec`` and the shape its file recorded of it
+    (``bus.tool_shape``), one line per kind, for ``tools_change_notice``: the
+    description when it changed, the parameters added or changed with their
+    schema now, those removed, and those that became required or optional.
+    Empty when no such part differs, and also when the rest of the schema
+    (``other``) does: the parts would then not account for the change, and the
+    caller sends the tool whole.
+    """
+    now = tool_shape(spec)
+    if was["other"] != now["other"]:
+        return []
+    properties = spec.schema.get("properties")
+    schema_of = properties if isinstance(properties, dict) else {}
+    before: Mapping[str, str] = was["parameters"]
+    after: Mapping[str, str] = now["parameters"]
+    added = [name for name in after if name not in before]
+    changed = [name for name in after if name in before and after[name] != before[name]]
+    removed = [name for name in before if name not in after]
+    required_before, required_after = set(was["required"]), set(now["required"])
+    lines: list[str] = []
+    if was["description"] != now["description"]:
+        description = "\n".join(f"    {line}" for line in spec.description.splitlines())
+        lines.extend(["Its description now reads:", description])
+    for label, names in (("Parameters added", added), ("Parameters changed", changed)):
+        if names:
+            lines.append(f"{label}, each with its schema now:")
+            lines.extend(f"    `{n}`: {json.dumps(schema_of[n], sort_keys=True)}" for n in names)
+    if removed:
+        lines.append("Parameters removed: " + ", ".join(f"`{n}`" for n in removed) + ".")
+    if required_after - required_before:
+        lines.append(
+            "Now required: "
+            + ", ".join(f"`{n}`" for n in sorted(required_after - required_before))
+            + "."
+        )
+    if required_before - required_after:
+        lines.append(
+            "No longer required: "
+            + ", ".join(f"`{n}`" for n in sorted(required_before - required_after))
+            + "."
+        )
+    return lines
 
 
 def _arrangement(policy: Policy, contained: bool, region: str | None = None) -> str:

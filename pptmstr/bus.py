@@ -5382,7 +5382,10 @@ async def _launch_recorded(
         outcome = launchrequest.Refused(f"{type(exc).__name__}: {exc}")
     ended = await asyncio.to_thread(launchrequestfile.write_outcome, request, outcome, time.time())
     said = launchrequest.reply(outcome)
-    if isinstance(outcome, launchrequest.Launched | launchrequest.LaunchedInPlace):
+    if isinstance(
+        outcome,
+        launchrequest.Launched | launchrequest.LaunchedClone | launchrequest.LaunchedInPlace,
+    ):
         said += launchrequest.links_said(request.links)
     if isinstance(ended, launchrequestfile.Unwritten):
         said += f" (How it ended was not recorded: {ended.reason}.)"
@@ -5641,6 +5644,49 @@ def tools_fingerprint(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, str]
     between runs is not told its tools changed when only its offer did.
     """
     return {spec.name: tool_digest(spec) for spec in (*TOOLS, *command_tools)}
+
+
+def _digest_of(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+_SHAPED_KEYS = ("properties", "required")
+
+
+def tool_shape(spec: Tool[Any]) -> dict[str, Any]:
+    """
+    One tool's definition cut into the parts a resume names a change by: the
+    digest of its description, the names it requires, the digest of each
+    parameter's schema under ``properties``, and ``other``, the digest of the
+    schema's remaining keys. Enough to say which parameter was added, removed,
+    changed or made required, and nothing of what they say -- the current
+    schema is in the tool, and the notice sends it. ``other`` is how the
+    notice knows the parts account for the whole change: where it moved, the
+    tool is sent whole (``driver.tools_change_notice``).
+    """
+    schema = spec.schema
+    properties = schema.get("properties")
+    required = schema.get("required")
+    return {
+        "description": _digest_of(spec.description),
+        "required": sorted(required) if isinstance(required, list) else [],
+        "other": _digest_of({k: v for k, v in schema.items() if k not in _SHAPED_KEYS}),
+        "parameters": (
+            {name: _digest_of(each) for name, each in properties.items()}
+            if isinstance(properties, dict)
+            else {}
+        ),
+    }
+
+
+def tools_shapes(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, dict[str, Any]]:
+    """
+    ``tool_shape`` of every tool pptmstr defines, by name, over the same set as
+    ``tools_fingerprint`` and written beside it, so a resume that finds a
+    digest changed can say which parameters moved.
+    """
+    return {spec.name: tool_shape(spec) for spec in (*TOOLS, *command_tools)}
 
 
 # The tools between leads of linked sessions. On every session's server and
