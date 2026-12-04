@@ -1354,10 +1354,10 @@ def test_the_composer_stops_telling_a_supervising_lead_to_wait() -> None:
     """
     import inspect
 
-    from pptmstr.ui.compose import draw_conversation
+    from pptmstr.ui.compose import state_line
 
-    body = inspect.getsource(draw_conversation)
-    arm = body.split("AgentState.SUPERVISING", 1)[1].split("elif", 1)[0]
+    body = inspect.getsource(state_line)
+    arm = body.split("AgentState.SUPERVISING", 1)[1].split("if state is", 1)[0]
     assert "read now" in arm
     assert "after this turn" not in arm
 

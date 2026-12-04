@@ -561,6 +561,8 @@ def test_the_composer_says_why_the_text_in_its_box_came_back(
     fake.button.return_value = False
     fake.get_font_size.return_value = 16.0
     monkeypatch.setattr(widgets, "multiline_input", lambda label, text, *a, **k: (False, text))
+    # The real clip measures with the font, which a mock has none of.
+    monkeypatch.setattr(compose, "ellipsis", lambda text, width: text)
     draw_through(monkeypatch, fake)
     sent: list[str] = []
     compose.draw_conversation(
