@@ -693,6 +693,7 @@ def draw_command(
     *,
     wrap: bool = True,
     enabled: bool = True,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     The body of a command that owes a row, through ``command_view`` and
@@ -739,6 +740,7 @@ def draw_command(
         restored=command.id in rows.restored,
         presses=enabled,
         snap=snap,
+        pane=pane,
     )
     if not live:
         imgui.end_disabled()
@@ -1404,7 +1406,7 @@ def _row(
                     imgui.text_colored(P.accent.vec4, counted)
                 decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
             case CommandOwed():
-                draw_command(snap, commands, obligation.command, wrap=wrap)
+                draw_command(snap, commands, obligation.command, wrap=wrap, pane=typeset.Pane.INBOX)
             case WakeChainHeld():
                 _expand_wake_chain(snap, bridge, actions, obligation)
             case PeerQuestionUnanswered():

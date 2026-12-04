@@ -1086,7 +1086,7 @@ def _command(
         # which the arm delay runs before a first press is taken.
         if widgets.small_button(OPEN_COMMAND):
             commands.state.open(command.id, float(imgui.get_time()))
-    inbox.draw_command(snap, commands, command, wrap=wrap, enabled=acts)
+    inbox.draw_command(snap, commands, command, wrap=wrap, enabled=acts, pane=typeset.Pane.DETAIL)
     if not acts:
         imgui.spacing()
         imgui.text_disabled(COMMAND_FROM_ROW)
