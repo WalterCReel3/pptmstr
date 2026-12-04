@@ -1606,8 +1606,8 @@ a fix to press where a fix exists: the next free branch name, a `base` for
 uncommitted changes, a rung that is not `autonomous` on pptmstr's own
 repository. On that repository the operator may instead approve a separate
 clone with its own `.git`: it is registered nowhere in the original, so its
-branch is not there until it is fetched, with the `git fetch <path>
-<branch>:<branch>` the reply names, run in the original by the operator or
+branch is not there until it is fetched, with the `git fetch` the reply
+names, which checks objects as it copies, run in the original by the operator or
 by whoever merges there, and never plain git inside the clone. The branch of
 an ordinary worktree is already in its repository.
 
@@ -3106,7 +3106,7 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
         "A repo that is a worktree pptmstr made is followed to its main repository",
         "says why a request is held, beside the button, and offers a fix to press "
         "where a fix exists",
-        "git fetch <path> <branch>:<branch>",
+        "which checks objects as it copies",
         "run in the original by the operator or by whoever merges there, and never "
         "plain git inside the clone",
         "Unless you name base, its worktree starts from the checkout's HEAD",
