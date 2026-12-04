@@ -2318,6 +2318,7 @@ _FULL_DECISION: tuple[Record, ...] = (
         consequences=("nothing", "the other root is used; one command"),
         sources=("t-1", "planning/roots.md"),
         sources_stated=True,
+        body="## Two roots\n\n- **keep it**: nothing changes",
     ),
     Answered(at=11.0, decision_id="d-1", answer=" yes \n"),
     AnswerDelivered(at=12.0, decision_id="d-1"),
@@ -2347,6 +2348,7 @@ _DECISION_FACTS: dict[str, tuple[str, object]] = {
         ),
     ),
     "sources": ("sources", ("t-1", "planning/roots.md")),
+    "body": ("body", "## Two roots\n\n- **keep it**: nothing changes"),
 }
 
 

@@ -220,8 +220,10 @@ from .model import (
     AS_OF_SENT,
     BEFORE_RESTART,
     MAX_BLOCKED_TASKS,
-    MAX_DECISION_CONSEQUENCE_CHARS,
+    MAX_DECISION_BODY_CHARS,
+    MAX_DECISION_LABEL_CHARS,
     MAX_DECISION_OPTIONS,
+    MAX_DECISION_QUESTION_CHARS,
     MAX_DECISION_SOURCES,
     MAX_DECISION_TEXT_CHARS,
     MAX_DECISION_UNDO_CHARS,
@@ -789,7 +791,17 @@ _OPTIONS_ARE = (
 )
 
 
-def _stated_options(raw: object) -> tuple[tuple[DecisionOption, ...], str | None]:
+_LABELS_ARE = (
+    f"options is optional and is a list of {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} "
+    f"labels, each at most {MAX_DECISION_LABEL_CHARS} characters, that become the buttons the "
+    f"operator answers with: what choosing each one changes is written in body. Leave it "
+    f"out when the answer is not a pick."
+)
+
+
+def _stated_options(
+    raw: object, labels: bool = False
+) -> tuple[tuple[DecisionOption, ...], str | None]:
     """
     The options a raise offers, in the order given, or why they are not
     accepted. Every one is the asker's words and kept as written, as every other
@@ -804,11 +816,14 @@ def _stated_options(raw: object) -> tuple[tuple[DecisionOption, ...], str | None
     not checked -- a word filter teaches agents the words -- so the floor is the
     count, which every decision meets.
     """
-    read = options_read(raw)
+    read = options_read(raw, labels)
+    are = _LABELS_ARE if labels else _OPTIONS_ARE
+    if labels and (not read.given or (read.offered is not None and not read.offered)):
+        return (), None
     if not read.given:
-        return (), f"options is required. {_OPTIONS_ARE}"
+        return (), f"options is required. {are}"
     if read.offered is None:
-        return (), _OPTIONS_ARE
+        return (), are
     count = len(read.offered)
     if not read.counted:
         more = (
@@ -818,14 +833,14 @@ def _stated_options(raw: object) -> tuple[tuple[DecisionOption, ...], str | None
         )
         return (), (
             f"options has {count} choice{'' if count == 1 else 's'} and needs "
-            f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}.{more} {_OPTIONS_ARE}"
+            f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}.{more} {are}"
         )
     for n, entry in enumerate(read.offered, start=1):
         if entry.texts is None:
-            return (), f"options[{n}] is not an object. {_OPTIONS_ARE}"
+            return (), f"options[{n}] is not {'a label' if labels else 'an object'}. {are}"
         for text in entry.texts:
             if text.fault == "missing":
-                return (), f"options[{n}] has no {text.key}. {_OPTIONS_ARE}"
+                return (), f"options[{n}] has no {text.key}. {are}"
             if text.fault == "too long":
                 too_long = _length_refusal(f"options[{n}].{text.key}", text.text, text.limit)
                 assert too_long is not None, "the model's rule is length_refusal's"
@@ -3393,60 +3408,103 @@ WITHDRAW_TASK = Tool(
 async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
     root = me[1] is None
     refused = "The decision was NOT raised."
+    # Every shape problem is collected and said at once, so one retry fixes a
+    # call that had three. The first is the one ``runmetrics.refusal_reason`` reads.
+    problems: list[str] = []
     texts = {
         name: str(args.get(name) or "")
-        for name in ("situation", "question", "if_unanswered", "evidence", "recommendation")
+        for name in ("body", "situation", "question", "if_unanswered", "evidence", "recommendation")
     }
-    if not texts["situation"].strip():
-        return (
-            f"{refused} situation is what this is about, for an operator who saw "
-            f"none of it: what was being done, what happened, and why it reaches "
-            f"them now, with what each id names. You gave none."
-        )
+    # The shape a schema older than ``body`` sends has a ``situation`` and no body;
+    # a resumed session keeps the schema it loaded, so it is still accepted.
+    older = args.get("body") is None and bool(texts["situation"].strip())
     if not texts["question"].strip():
-        return (
-            f"{refused} question is what you are asking the operator to decide, "
-            f"and you gave none."
+        problems.append(
+            "question is what you are asking the operator to decide"
+            + ("" if older else ", as one line")
+            + ", and you gave none."
         )
-    if not texts["if_unanswered"].strip():
-        # Refused and not defaulted: it is what the operator weighs a late
-        # answer against, and in a session nobody is watching it is the
-        # whole of what happens next.
-        return (
-            f"{refused} if_unanswered is what happens if no answer comes -- "
-            f"what you will do and what stays undone -- and you gave none. Say "
-            f"it even when it is 'I stop here'."
-        )
-    for name, text in texts.items():
-        too_long = _length_refusal(
-            name,
-            text,
-            MAX_DECISION_TEXT_CHARS,
-            "A decision is a question and not a document: put the detail in a "
-            "file and name the path.",
-        )
-        if too_long is not None:
-            return f"{refused} {too_long}"
+    if older:
+        if not texts["if_unanswered"].strip():
+            # Refused and not defaulted in this shape: it is what the operator
+            # weighs a late answer against.
+            problems.append(
+                "if_unanswered is what happens if no answer comes -- what you will do "
+                "and what stays undone -- and you gave none. Say it even when it is "
+                "'I stop here'."
+            )
+        for name in ("situation", "question", "if_unanswered", "evidence", "recommendation"):
+            too_long = _length_refusal(
+                name,
+                texts[name],
+                MAX_DECISION_TEXT_CHARS,
+                "A decision is a question and not a document: put the detail in a "
+                "file and name the path.",
+            )
+            if too_long is not None:
+                problems.append(too_long)
+    else:
+        if not texts["body"].strip():
+            problems.insert(
+                0,
+                "body is what this is about, for an operator who saw none of it, written "
+                "as Markdown: what is going on, each option and what choosing it changes, "
+                "and what you would choose. You gave none.",
+            )
+        stray = [n for n in ("situation", "evidence", "recommendation") if texts[n].strip()]
+        if stray:
+            problems.append(
+                f"{', '.join(stray)} cannot be given with body, which holds them: put "
+                f"what {'it says' if len(stray) == 1 else 'they say'} in body and leave "
+                f"{'it' if len(stray) == 1 else 'them'} out."
+            )
+        for name, limit, advice in (
+            ("body", MAX_DECISION_BODY_CHARS, "Put the long form in a file and name its path."),
+            (
+                "question",
+                MAX_DECISION_QUESTION_CHARS,
+                "It is one line; put the rest in body.",
+            ),
+            (
+                "if_unanswered",
+                MAX_DECISION_TEXT_CHARS,
+                "Say it in a sentence or two; the rest belongs in body.",
+            ),
+        ):
+            too_long = _length_refusal(name, texts[name], limit, advice)
+            if too_long is not None:
+                problems.append(too_long)
+        if len(texts["question"].strip().splitlines()) > 1:
+            problems.append(
+                "question is more than one line. It is the heading of the operator's card "
+                "and the line every list shows; put the rest in body."
+            )
     blocks, unlisted = _stated_blocks(args.get("blocks"))
     if unlisted is not None:
-        return f"{refused} {unlisted}"
+        problems.append(unlisted)
+    standing: Standing | None = None
     try:
         standing = _stated_standing(args.get("standing"))
     except InvalidStanding as bad:
-        return f"{refused} {bad}"
+        problems.append(str(bad))
     reversible, unkept = _stated_reversible(args.get("reversible"))
-    if taken_irreversibly(standing, reversible):
-        return (
-            f"{refused} A decision that cannot be undone cannot be ratified after "
-            f"the fact: raise it as 'operators' and wait for the answer before "
-            f"acting on it."
+    if standing is not None and taken_irreversibly(standing, reversible):
+        problems.append(
+            "A decision that cannot be undone cannot be ratified after the fact: raise it "
+            "as 'operators' and wait for the answer before acting on it."
         )
-    options, unoffered = _stated_options(args.get("options"))
+    options, unoffered = _stated_options(args.get("options"), labels=not older)
     if unoffered is not None:
-        return f"{refused} {unoffered}"
-    sources, unsourced = _stated_sources(args.get("sources"), "sources" in args)
+        problems.append(unoffered)
+    raw_sources = args.get("sources")
+    if older:
+        sources, unsourced = _stated_sources(raw_sources, "sources" in args)
+    elif raw_sources is None or (isinstance(raw_sources, str) and not raw_sources.strip()):
+        sources, unsourced = (), None
+    else:
+        sources, unsourced = _stated_sources(raw_sources, True)
     if unsourced is not None:
-        return f"{refused} {unsourced}"
+        problems.append(unsourced)
     # Optional, and kept only with something in it: a blank undo is no undo, and
     # a decision filed reversible without one is filed and said to be claimed.
     undo = str(args.get("undo") or "")
@@ -3458,14 +3516,17 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
         "name its path.",
     )
     if too_long is not None:
-        return f"{refused} {too_long}"
+        problems.append(too_long)
     channel = str(args.get("channel") or "").strip() or None
     if channel is not None:
         if not root:
-            return f"{refused} {_decision_refusal_text(DecisionRefusal.NOT_A_LEAD, '', root)}"
-        unnamed = channel_refusal(channel)
-        if unnamed is not None:
-            return f"{refused} {unnamed}"
+            problems.append(_decision_refusal_text(DecisionRefusal.NOT_A_LEAD, "", root))
+        else:
+            unnamed = channel_refusal(channel)
+            if unnamed is not None:
+                problems.append(unnamed)
+    if problems or standing is None:
+        return f"{refused} " + "\n".join(problems)
     if sources:
         # Checked here against one read of the store, and not in the arm, which
         # holds no reply sentence to name an entry with. The read and the raise
@@ -3502,15 +3563,16 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
                 question=texts["question"],
                 blocks=blocks,
                 if_unanswered=texts["if_unanswered"],
-                evidence=texts["evidence"],
-                recommendation=texts["recommendation"],
+                evidence=texts["evidence"] if older else "",
+                recommendation=texts["recommendation"] if older else "",
                 standing=standing,
                 reversible=reversible,
                 raised_at=at,
                 undo=undo if undo.strip() else None,
-                situation=texts["situation"],
+                situation=texts["situation"] if older else "",
                 options=options,
                 sources=sources,
+                body="" if older else texts["body"],
             ),
             request_id=request_id,
             at=at,
@@ -3555,6 +3617,13 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     return " ".join(said)
 
 
+# What a raise must carry, which the briefings name. The schema below requires two
+# of them: the server checks ``required`` before the handler and in words that do not
+# name the field, and a session that loaded the older schema sends ``situation`` in
+# place of ``body`` and must still get through. ``raise_decision`` refuses a
+# missing ``body`` by name instead.
+RAISE_DECISION_REQUIRED = ("question", "body", "standing")
+
 RAISE_DECISION = Tool(
     "raise_decision",
     "Put a decision in front of the operator as a record they answer in their "
@@ -3565,12 +3634,14 @@ RAISE_DECISION = Tool(
     "you, the agent that asked, when you call read_decisions with the id this "
     "returns, in the operator's words; your session's lead can read it too, and "
     "no other agent can. The operator reads it without having seen your work: "
-    "situation says what is going on, options what each choice changes for them, "
-    "and sources what it rests on that they did not see. A decision already in "
+    "body is one Markdown text with what is going on, each option and what "
+    "choosing it changes, and what you would choose, and question is the one line "
+    "that asks. A decision already in "
     "front of the operator is named by its id in your reply, never raised again. "
-    "It is a question and not a document: each text is at "
-    f"most {MAX_DECISION_TEXT_CHARS} characters, so put the long form in a file "
-    f"and name its path. You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
+    "It is a question and not a document: body is at "
+    f"most {MAX_DECISION_BODY_CHARS} characters and question {MAX_DECISION_QUESTION_CHARS}, "
+    "so put the long form in a file and name its path. Every problem with a call is "
+    f"reported in one refusal. You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
     "pptmstr once your session is resumed. A session's lead may raise "
     "one on a channel, a link the operator made to another team's lead: that "
@@ -3580,56 +3651,50 @@ RAISE_DECISION = Tool(
     "wherever send_to_peer would be; its answer still waits on nothing.",
     _schema(
         {
-            "situation": {
-                "type": "string",
-                "description": (
-                    "What this is about, for an operator who saw none of it: what "
-                    "was being done, what happened, and why it reaches the operator "
-                    "now. Name what each id is. Shown first, above the question."
-                ),
-            },
             "question": {
                 "type": "string",
-                "description": "What you are asking the operator to decide.",
+                "description": (
+                    "What you are asking the operator to decide, as one line "
+                    f"of at most {MAX_DECISION_QUESTION_CHARS} characters. It is "
+                    "the heading of the operator's card and the line every list "
+                    "shows."
+                ),
+            },
+            "body": {
+                "type": "string",
+                "description": (
+                    "Required. Markdown, at most "
+                    f"{MAX_DECISION_BODY_CHARS} characters, for an operator who saw "
+                    "none of your work: what is going on and why it reaches them "
+                    "now, each option with what choosing it changes for them, and "
+                    "what you would choose and why. Name what each id is."
+                ),
             },
             "options": {
-                # No type, count, entry type or entry ``required``: the server
-                # checks a call against this before the handler, and its
-                # sentences ("[] is too short", "None is not of type ...") do not
-                # name the field. The handler refuses each of those naming it
-                # (``_stated_options``), JSON text included.
-                "items": {
-                    "properties": {
-                        "choice": {"description": "The choice, in a few words."},
-                        "consequence": {
-                            "description": "What changes for the operator if it is chosen."
-                        },
-                    },
-                },
+                # No type, count or entry type: the server checks a call against
+                # this before the handler, and its sentences ("[] is too short",
+                # "None is not of type ...") do not name the field. The handler
+                # refuses each of those naming it (``_stated_options``), JSON
+                # text included.
                 "description": (
-                    f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each "
-                    "{choice, consequence}. consequence is what changes for the "
-                    "operator if it is chosen: what they must do next, what gets "
-                    "built or stays unbuilt, what it costs, what cannot be undone; "
-                    f"at most {MAX_DECISION_CONSEQUENCE_CHARS} characters. For "
-                    "'taken', give 'keep it' and 'reverse it', and say the cost of "
-                    "reversing in the second's consequence. More than "
-                    f"{MAX_DECISION_OPTIONS} is a comparison: put it in a file and "
-                    "name the path in sources."
+                    f"Optional. {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} "
+                    f"labels of at most {MAX_DECISION_LABEL_CHARS} characters each, "
+                    "which become the buttons the operator answers with; what each "
+                    "changes is written in body. Leave it out when the answer is "
+                    "not a pick. For 'taken', give 'keep it' and 'reverse it'."
                 ),
             },
             "sources": {
                 # No type and no entry type, for ``options``' reason: the handler
                 # names what is wrong (``_stated_sources``), a null included.
                 "description": (
-                    "What this rests on that the operator may not have seen: "
-                    "message ids (c-...), decision ids (dq-...), command ids "
+                    "Optional. What this rests on that the operator may not have "
+                    "seen: message ids (c-...), decision ids (dq-...), command ids "
                     "(cmd-...), task ids on your board, and file paths. Ids only, "
                     f"at most {MAX_DECISION_SOURCES}; each id is checked against "
                     "what you can read, and a path is named and not checked. A "
                     "decision still open is refused: name it in your reply "
-                    "instead. Required: give [] when it rests on nothing the "
-                    "operator did not see; null or a blank string is refused."
+                    "instead."
                 ),
             },
             "channel": {
@@ -3654,9 +3719,9 @@ RAISE_DECISION = Tool(
             "if_unanswered": {
                 "type": "string",
                 "description": (
-                    "What happens if no answer comes: what you will do, and "
-                    "what stays undone. Required -- in a session nobody is "
-                    "watching, this is what will happen."
+                    "Optional, at most "
+                    f"{MAX_DECISION_TEXT_CHARS} characters: what happens if no "
+                    "answer comes, what you will do and what stays undone."
                 ),
             },
             "blocks": {
@@ -3673,18 +3738,6 @@ RAISE_DECISION = Tool(
                     "the board. Omit it or give [] and the operator is told "
                     "this blocks nothing on the board."
                 ),
-            },
-            "evidence": {
-                "type": "string",
-                "description": (
-                    "What is known that bears on the decision, and how you know "
-                    "it. Not what you think should be done: that is "
-                    "recommendation, and the operator is shown the two apart."
-                ),
-            },
-            "recommendation": {
-                "type": "string",
-                "description": "What you would decide, and why. Omit it if you have none.",
             },
             "reversible": {
                 # ``null`` as well: it is what a model writes for "I do not
@@ -3707,7 +3760,7 @@ RAISE_DECISION = Tool(
                 ),
             },
         },
-        required=("situation", "question", "standing", "if_unanswered", "options", "sources"),
+        required=("question", "standing"),
     ),
     raise_decision,
 )

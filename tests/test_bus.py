@@ -1491,15 +1491,11 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     # "Omit it if you have none" / "Omit it if you do not know" -- what is left is
     # the question and whose decision it is, which is never guessed.
     "raise_decision": {
-        "situation": "the release is built and the tests pass",
         "question": "ship it?",
+        "body": "The release is built and the tests pass.\n\n- **ship it**: it is live today\n"
+        "- **hold it**: nothing ships\n\nI would ship it.",
         "standing": "operators",
-        "if_unanswered": "I ship it",
-        "options": [
-            {"choice": "ship it", "consequence": "it is live today"},
-            {"choice": "hold it", "consequence": "nothing ships"},
-        ],
-        "sources": [],
+        "options": ["ship it", "hold it"],
     },
     # "Omit it for every decision you have raised."
     "read_decisions": {},
@@ -6817,7 +6813,7 @@ def test_the_decision_tools_say_what_they_are_for_and_who_gets_the_answer() -> N
     assert "your session's lead can read it too, and no other agent can" in (
         described["raise_decision"]
     )
-    assert "each text is at most 1000 characters" in described["raise_decision"]
+    assert "body is at most 4000 characters and question 300" in described["raise_decision"]
     assert "You may have 8 open at once" in described["raise_decision"]
     assert "every time you ask, not only the first" in described["read_decisions"]
     assert "A sub-agent is shown only its own." in described["read_decisions"]
@@ -8115,8 +8111,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "6480e91c240f80bc3fdaa3518b9c1a36ae29dea7feceef25d8e8905d7e87b755",
-    True: "cee43d1835ffd955d870c1b1fabbe20628ff2e89f113749aa2e12d5a361ef115",
+    False: "148f8f3787111e2645326b0a3105e9793142db7c4bc78c5c0539989a1554b582",
+    True: "2665bd278f308e0657eba3a36963f53bf7d74f400db3f08e23b6a64c1599af16",
 }
 
 

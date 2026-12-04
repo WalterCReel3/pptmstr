@@ -684,6 +684,7 @@ def _restored_decision(
         situation=logged.situation,
         options=logged.options,
         sources=logged.sources,
+        body=logged.body,
     )
 
 

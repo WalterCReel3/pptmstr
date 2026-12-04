@@ -29,6 +29,12 @@ recommendation. Each source is glossed as the id it is and opens its item
 checked, because nothing here can read the asker's files. Which sources are
 paths is ``model.source_kinds``' to say, the rule the bus checked them by.
 
+**A decision with a body is the asker's one Markdown text** (``Decision.body``): what is
+going on, each option and what choosing it changes, and the recommendation, with the
+question, what happens if unanswered when stated, the options as the labels the operator
+answers with, and the sources when given. It has no evidence or recommendation of its own,
+raised no field late, and ``sections`` says nothing of what it did not give.
+
 **A decision raised before a field existed says so.** ``Decision.predates`` names
 the fields it lacks; each is drawn as ``RAISED_BEFORE_THE_FIELD`` under its
 heading, never as an empty text, and ``predates_line`` lists them among the facts.
@@ -81,7 +87,7 @@ answer will not reach the asker by itself.
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import assert_never
 
@@ -99,6 +105,7 @@ from ..model import (
     AskerFate,
     Decision,
     DecisionId,
+    DecisionOption,
     DecisionOwed,
     Dismissed,
     NodeId,
@@ -403,7 +410,9 @@ def standing_facts(decision: Decision, role: str) -> tuple[Line, ...]:
 def facts(owed: DecisionOwed, role: str) -> tuple[Line, ...]:
     """The lines above the asker's texts, for an open decision."""
     decision = owed.decision
-    lines = [*standing_facts(decision, role), recommendation_line(decision)]
+    lines = [*standing_facts(decision, role)]
+    if not decision.body.strip():
+        lines.append(recommendation_line(decision))
     fate = fate_line(owed.asker, decision.asker)
     if fate is not None:
         lines.append(fate)
@@ -518,32 +527,46 @@ def channel_marker(snap: Snapshot, decision: Decision) -> str | None:
     return f"#{name} · {why}: only its asker's side reads the answer"
 
 
-def _options(decision: Decision, role: str) -> tuple[Section, ...]:
-    """Each option and what choosing it changes, or that the decision predates them."""
-    if not decision.options:
-        return (Section(f"the options {role} offers:", "", BEFORE_THE_FIELD),)
-    count = len(decision.options)
-    parts: list[Section] = []
-    for number, option in enumerate(decision.options, start=1):
-        parts.append(Section(f"option {number} of {count}, as {role} words it:", option.choice))
-        parts.append(
-            Section(
-                f"what choosing option {number} changes for you, as {role} states it:",
-                option.consequence,
-            )
-        )
-    return tuple(parts)
+def options_text(options: Sequence[DecisionOption]) -> str:
+    """
+    The options as one numbered list: each choice on a line of its own and, when
+    it has one, what choosing it changes under it, indented. Every choice is
+    made one line first (``board_pane.one_line``), so no text of an asker's can
+    start a second item.
+    """
+    lines: list[str] = []
+    for number, option in enumerate(options, start=1):
+        lines.append(f"{number}. {board_pane.one_line(option.choice)}")
+        if option.consequence.strip():
+            lines.extend(f"   {line}" for line in option.consequence.splitlines())
+    return "\n".join(lines)
 
 
-def _sources(snap: Snapshot, decision: Decision, role: str) -> Section:
+def _options(decision: Decision) -> tuple[Section, ...]:
+    """
+    The options and what choosing each changes, or that the decision predates
+    them; nothing for a decision with a body that offers none, since it has
+    no required field to say it lacks.
+    """
+    heading = "the options:"
+    if decision.options:
+        return (Section(heading, options_text(decision.options)),)
+    if decision.body.strip():
+        return ()
+    return (Section(heading, "", BEFORE_THE_FIELD),)
+
+
+def _sources(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     """
     What the decision rests on that the operator may not have seen, one to a
     line. A source is a file when it resolves to nothing its asker can read
     (``model.source_kinds``), so a task id with a dot in it is not one.
     """
-    heading = f"what this rests on that you may not have seen, as {role} names it:"
+    heading = "what this rests on that you may not have seen:"
     if decision.sources is None:
-        return Section(heading, "", BEFORE_THE_FIELD)
+        return (Section(heading, "", BEFORE_THE_FIELD),)
+    if not decision.sources and decision.body.strip():
+        return ()
     kinds = source_kinds(snap, decision.asker, decision.sources)
     files = sum(1 for kind in kinds if kind == "path")
     note = (
@@ -551,12 +574,14 @@ def _sources(snap: Snapshot, decision: Decision, role: str) -> Section:
         if not files
         else f"{files} of these name{'s' if files == 1 else ''} a file: named, not checked"
     )
-    return Section(
-        heading,
-        "\n".join(board_pane.one_line(source) for source in decision.sources),
-        SOURCES_NONE,
-        ids=decision.sources,
-        note=note,
+    return (
+        Section(
+            heading,
+            "\n".join(board_pane.one_line(source) for source in decision.sources),
+            SOURCES_NONE,
+            ids=decision.sources,
+            note=note,
+        ),
     )
 
 
@@ -565,38 +590,55 @@ def _sources(snap: Snapshot, decision: Decision, role: str) -> Section:
 _QUESTION_AT = 1
 
 
-def sections(snap: Snapshot, decision: Decision, role: str) -> tuple[Section, ...]:
+def sections(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     """
     The asker's texts and the tasks it names, in reading order, each under its
-    own heading (the module docstring gives the order and why).
+    own heading (the module docstring gives the order and why). The headings are
+    this module's, one to a text and short: whose words they are is the bar's
+    to say, and the facts above them name the asker once.
 
-    The evidence and the recommendation are two entries and the recommendation
-    is the last: what is known, then what the asker wants done with it. An undo,
-    where the asker gave one, follows the options, under a heading that carries
-    ``UNDO_QUESTION``. A field the decision was raised before is a section with
-    no text, which says ``BEFORE_THE_FIELD``.
+    A decision with a body (``Decision.body``) is what is going on, the
+    question, what happens if unanswered when the asker said, the blocked tasks,
+    the options it offers as answers, an undo and the sources when it gave them.
+    It has no evidence and no recommendation of its own: the body holds both.
+
+    Any other has the evidence and the recommendation as two entries, the
+    recommendation last: what is known, then what the asker wants done with it.
+    An undo, where the asker gave one, follows the options, under a heading that
+    carries ``UNDO_QUESTION``. A field the decision was raised before is a section
+    with no text, which says ``BEFORE_THE_FIELD``.
     """
     undo = (
         ()
         if decision.undo is None
-        else (Section(f"how {role} says to undo it. {UNDO_QUESTION}", decision.undo),)
+        else (Section(f"how to undo it. {UNDO_QUESTION}", decision.undo),)
     )
+    if decision.body.strip():
+        return (
+            Section("what is going on:", decision.body),
+            Section("what you are asked:", decision.question),
+            *(
+                (Section("if you do not answer, what happens:", decision.if_unanswered),)
+                if decision.if_unanswered.strip()
+                else ()
+            ),
+            Section("the tasks it blocks:", blocks_text(decision), BLOCKS_NOTHING),
+            *_options(decision),
+            *undo,
+            *_sources(snap, decision),
+        )
     situation_empty = BEFORE_THE_FIELD if "situation" in decision.predates else NOTHING_WRITTEN
     return (
-        Section(f"what is going on, as {role} tells it:", decision.situation, situation_empty),
-        Section(f"what {role} asks:", decision.question),
-        Section(
-            f"if you do not answer, what happens, as {role} states it:", decision.if_unanswered
-        ),
-        Section(
-            f"the tasks it blocks, as {role} names them:", blocks_text(decision), BLOCKS_NOTHING
-        ),
-        *_options(decision, role),
+        Section("what is going on:", decision.situation, situation_empty),
+        Section("what you are asked:", decision.question),
+        Section("if you do not answer, what happens:", decision.if_unanswered),
+        Section("the tasks it blocks:", blocks_text(decision), BLOCKS_NOTHING),
+        *_options(decision),
         *undo,
-        _sources(snap, decision, role),
-        Section(f"the evidence {role} gives:", decision.evidence),
+        *_sources(snap, decision),
+        Section("the evidence:", decision.evidence),
         Section(
-            f"what {role} recommends -- its view, apart from the evidence above:",
+            "its recommendation, apart from the evidence above:",
             decision.recommendation,
         ),
     )
@@ -820,9 +862,9 @@ def _marked(text: str, mark: str) -> list[str]:
     return [f"{mark}{line}" for line in board_pane.author_text(text).splitlines()]
 
 
-def _section_text(snap: Snapshot, decision: Decision, role: str) -> list[str]:
+def _section_text(snap: Snapshot, decision: Decision) -> list[str]:
     parts: list[str] = []
-    for part in sections(snap, decision, role):
+    for part in sections(snap, decision):
         parts += ["", part.heading]
         parts += _marked(part.text, ASKER_MARK) if part.text.strip() else [part.empty]
         if part.note is not None:
@@ -839,7 +881,7 @@ def plain_text(snap: Snapshot, owed: DecisionOwed) -> list[str]:
     """
     role = asker_role(snap, owed.decision)
     lines = (*channel_facts(snap, owed.decision, role), *facts(owed, role))
-    return [line.text for line in lines] + _section_text(snap, owed.decision, role)
+    return [line.text for line in lines] + _section_text(snap, owed.decision)
 
 
 def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
@@ -853,7 +895,7 @@ def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
     if delivery is not None:
         parts.append(delivery.text)
     parts += [line.text for line in standing_facts(decision, role)]
-    parts += _section_text(snap, decision, role)
+    parts += _section_text(snap, decision)
     answer = decision.answer
     if answer is not None:
         parts += ["", YOUR_ANSWER]
@@ -915,7 +957,7 @@ def draw_body(snap: Snapshot, owed: DecisionOwed, *, limit: int, rest: str) -> N
     # The channel first: who else reads the answer is read before the answer is written.
     for fact in (*channel_facts(snap, owed.decision, role), *facts(owed, role)):
         _line(fact)
-    _sections(snap, owed.decision, sections(snap, owed.decision, role), limit=limit, rest=rest)
+    _sections(snap, owed.decision, sections(snap, owed.decision), limit=limit, rest=rest)
 
 
 def _sections(
@@ -1113,7 +1155,7 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
         if decision.id == reveal:
             imgui.set_scroll_here_y(0.0)
             fleet_find.revealed()
-        parts = sections(snap, decision, role)
+        parts = sections(snap, decision)
         question = parts[_QUESTION_AT]
         imgui.text_colored(P.text_dim.vec4, question.heading)
         _authored(

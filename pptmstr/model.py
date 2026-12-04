@@ -609,6 +609,22 @@ MAX_OPEN_SUBAGENT_DECISIONS = 24
 # the sum: a reply that adds them adds them to it.
 MAX_DECISION_TEXT_CHARS = 1_000
 
+# The shape a raise takes now: one Markdown ``body`` that holds what is going on,
+# each option with what choosing it changes, and the recommendation, under a
+# ``question`` that is one line. The body takes the place of the four texts it
+# replaces (the situation, the evidence, the recommendation and the options'
+# consequences) and so is as long as they were in all. It is fitted into what
+# a read by id leaves (``decisiontext._fields_fitted``), as the situation is, so it
+# is not in the sum ``MAX_DECISION_TEXT_CHARS`` is sized by.
+MAX_DECISION_BODY_CHARS = 4_000
+
+# The question of a raise that has a body: the heading of the card and the line every
+# list shows (``decisiontext._MAX_QUESTION_LINE_CHARS``).
+MAX_DECISION_QUESTION_CHARS = 300
+
+# One option given as a label, which is the text of a button.
+MAX_DECISION_LABEL_CHARS = 80
+
 # A decision's undo path (``Decision.undo``): the steps that reverse it and the
 # access they need. Smaller than the other texts because it is sized into the same
 # sum and the sum had this much left; as long as a command's undo
@@ -767,8 +783,8 @@ class OptionText:
 class OfferedOption:
     """
     One entry of a raise's ``options``: the entry as ``given``, and its choice
-    and consequence in that order, or None for ``texts`` when the entry is not
-    an object.
+    and consequence in that order, or None for ``texts`` when the entry is neither
+    an object nor, where labels are read, text.
     """
 
     given: object
@@ -830,13 +846,30 @@ def _option_text(
     return OptionText(key, text, limit, "too long" if len(text) > limit else None)
 
 
-def options_read(raw: object) -> OptionsRead:
+def _label_text(label: str) -> OptionText:
+    """An option given as a label: its choice, held to ``MAX_DECISION_LABEL_CHARS``."""
+    if not label.strip():
+        return OptionText("choice", label, MAX_DECISION_LABEL_CHARS, "missing")
+    return OptionText(
+        "choice",
+        label,
+        MAX_DECISION_LABEL_CHARS,
+        "too long" if len(label) > MAX_DECISION_LABEL_CHARS else None,
+    )
+
+
+def options_read(raw: object, labels: bool = False) -> OptionsRead:
     """
     ``options`` as a raise gives it, read once for the bus (``bus._stated_options``)
     and the approval gate (``gate.rows.raised_decision``), so the two agree by
     construction on what is refused. JSON text is parsed first, since a model
     may send the list that way; a tuple is a list. Each text is kept as written.
     Pure.
+
+    ``labels`` is a raise that has a body, whose options may be plain labels:
+    an entry that is text is one option with no consequence of its own, since
+    the body says what each changes, and is held to ``MAX_DECISION_LABEL_CHARS``.
+    An entry that is an object is read as it always was.
     """
     if raw is None:
         return OptionsRead(given=False, offered=None)
@@ -860,7 +893,14 @@ def options_read(raw: object) -> OptionsRead:
                         _option_text(entry, "consequence", MAX_DECISION_CONSEQUENCE_CHARS),
                     )
                     if isinstance(entry, Mapping)
-                    else None
+                    else (
+                        (
+                            _label_text(entry),
+                            OptionText("consequence", "", MAX_DECISION_CONSEQUENCE_CHARS, None),
+                        )
+                        if labels and isinstance(entry, str)
+                        else None
+                    )
                 ),
             )
             for entry in raw
@@ -1192,6 +1232,15 @@ class Decision:
     ``predates`` names the ones a decision was raised before, and a surface
     draws ``RAISED_BEFORE_THE_FIELD`` under each, never an empty body.
 
+    ``body`` is what a raise now carries in place of ``situation``, ``evidence``
+    and ``recommendation``: one Markdown text with what is going on, each option
+    with what choosing it changes, and the recommendation. A decision with a body
+    is in the shape the operator reads, and holds no ``situation``, ``evidence``
+    or ``recommendation``; its ``options`` are labels with no consequence of
+    their own, its ``sources`` and ``if_unanswered`` are what was given or
+    ``()`` and "", and it predates nothing (``predates``). Every other
+    decision has ``body`` "" and is the shape it was raised in.
+
     ``asker`` is the node the gate authenticated and ``raised_at`` the instant the
     reducer filed it; the ``DecisionRaised`` arm writes both, whatever the record
     it was handed says. ``outcome`` and ``first_delivered_at`` are written only by
@@ -1242,6 +1291,7 @@ class Decision:
     situation: str = ""
     options: tuple[DecisionOption, ...] = ()
     sources: tuple[str, ...] | None = None
+    body: str = ""
 
     def __post_init__(self) -> None:
         """
@@ -1274,8 +1324,12 @@ class Decision:
     def predates(self) -> tuple[str, ...]:
         """
         The fields this decision was raised before, in the order they are drawn:
-        each holds the value no raise can file (``Decision``'s docstring).
+        each holds the value no raise can file (``Decision``'s docstring). A
+        decision with a ``body`` is raised in the shape that has none of them
+        required, so it predates nothing.
         """
+        if self.body.strip():
+            return ()
         return tuple(
             name
             for name, unstated in (

@@ -1397,17 +1397,18 @@ The first agent in a role is addressed by the bare role name, the second as
   pane. It then reads completed and `closed by the operator`, with their
   reason and no result: the work was not done, what waited on it becomes
   claimable, and work still wanted is declared again under a new id.
-- `raise_decision(situation, question, standing, options, sources,
-  if_unanswered, blocks, evidence, recommendation, reversible)` puts a
+- `raise_decision(question, body, standing, options, sources,
+  if_unanswered, blocks, reversible)` puts a
   decision in front of the operator, who answers it in their own pane. Use it
   for what the operator alone can settle; for what another agent can answer,
   post a concern. Work continues while it waits — nothing is parked.
-  The operator reads it without having seen your work, so `situation` says in
-  plain words what is going on, `options` are 2 to 4 choices, each with its
-  consequence for the operator, and `sources` name what it rests on that the
-  operator may not have seen, as a JSON list: `[]` for nothing, and not the
-  string `"[]"`. `situation`, `question`, `standing`, `options`, `sources` and
-  `if_unanswered` are required, and the rest are optional.
+  The operator reads it without having seen your work, so `body` is Markdown
+  that says in plain words what is going on, each option with what choosing it
+  changes, and what you would choose, and `question` is what you ask, in a
+  sentence. `options` are 2 to 4 short labels that become the operator's
+  buttons, and `sources` name what it rests on that the operator may not have
+  seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. `question`,
+  `body` and `standing` are required, and the rest are optional.
   `blocks` is a list of task ids from the board and nothing else.
   `read_decisions()` lists every decision raised in your session, your
   workers' included, each marked with who raised it;
@@ -3750,14 +3751,14 @@ def test_every_raise_decision_spelling_names_the_required_fields(
     policy: Policy, contained: bool
 ) -> None:
     """
-    dq-fields made situation, options and sources required. A briefing that
-    spells the call without them sends an agent to a refusal, so every spelling
-    names every required field and nothing the schema does not hold.
+    A briefing that spells the call without a required field sends an agent to a
+    refusal, so every spelling names every required field and nothing the schema
+    does not hold.
     """
     from pptmstr import bus
 
     schema = bus.RAISE_DECISION.schema
-    required = set(schema["required"])
+    required = set(bus.RAISE_DECISION_REQUIRED)
     known = set(schema["properties"]) | {"..."}
     for template in (SOLO, FEATURE, RESEARCH):
         prompts = [lead_briefing(template, policy, contained)] + [
@@ -3777,8 +3778,10 @@ def test_the_new_raise_fields_are_said_what_they_are_for() -> None:
         worker_prompt(FEATURE.roles[0], "/briefs/s1", Policy.STRICT),
     ):
         told = _told(prompt)
-        assert "situation says in plain words what is going on" in told
-        assert "options are 2 to 4 choices, each with its consequence for the operator" in (told)
+        assert "body is Markdown that says in plain words what is going on" in told
+        assert "each option with what choosing it changes" in told
+        assert "question is what you ask, in a sentence" in told
+        assert "options are 2 to 4 short labels that become the operator's buttons" in told
         assert "sources name what it rests on that the operator may not have seen" in told
 
 
@@ -3802,7 +3805,7 @@ def test_the_raise_field_line_names_exactly_the_required_fields(
     """
     from pptmstr import bus
 
-    required = set(bus.RAISE_DECISION.schema["required"])
+    required = set(bus.RAISE_DECISION_REQUIRED)
     for prompt in (
         lead_briefing(FEATURE, policy, contained),
         worker_prompt(FEATURE.roles[0], "/briefs/s1", policy, contained),

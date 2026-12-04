@@ -766,21 +766,22 @@ loads at the points ``_going_ahead_lines`` names.
 
 def _raise_field_lines(indent: str) -> list[str]:
     """
-    What ``raise_decision``'s required fields are for, as the lead and a worker
-    are both told it. ``bus.raise_decision`` refuses a raise missing any of them,
-    so a briefing that spelled the call without them would send an agent to a
+    What ``raise_decision``'s fields are for, as the lead and a worker are both
+    told it. ``bus.raise_decision`` refuses a raise missing a required one, so a
+    briefing that spelled the call without them would send an agent to a
     refusal first (tests/test_templates.py holds every spelling, and the
     required list below, to the schema). ``sources`` is said to be a JSON list
     because the string ``"[]"`` is refused.
     """
     return textwrap.wrap(
-        "The operator reads it without having seen your work, so `situation` says in "
-        "plain words what is going on, `options` are "
-        f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each with its "
-        "consequence for the operator, and `sources` name what it rests on that the "
-        'operator may not have seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. '
-        "`situation`, `question`, `standing`, `options`, `sources` and `if_unanswered` "
-        "are required, and the rest are optional.",
+        "The operator reads it without having seen your work, so `body` is Markdown "
+        "that says in plain words what is going on, each option with what choosing "
+        "it changes, and what you would choose, and `question` is what you ask, in a "
+        f"sentence. `options` are {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} short "
+        "labels that become the operator's buttons, and `sources` name what it rests "
+        "on that the operator may not have seen, as a JSON list: `[]` for nothing, and "
+        'not the string `"[]"`. '
+        "`question`, `body` and `standing` are required, and the rest are optional.",
         80,
         initial_indent=indent,
         subsequent_indent=indent,
@@ -1149,8 +1150,8 @@ def lead_briefing(
         "  pane. It then reads completed and `closed by the operator`, with their",
         "  reason and no result: the work was not done, what waited on it becomes",
         "  claimable, and work still wanted is declared again under a new id.",
-        "- `raise_decision(situation, question, standing, options, sources,",
-        "  if_unanswered, blocks, evidence, recommendation, reversible)` puts a",
+        "- `raise_decision(question, body, standing, options, sources,",
+        "  if_unanswered, blocks, reversible)` puts a",
         "  decision in front of the operator, who answers it in their own pane. Use it",
         "  for what the operator alone can settle; for what another agent can answer,",
         "  post a concern. Work continues while it waits — nothing is parked.",
@@ -2050,7 +2051,7 @@ def worker_prompt(
             "do not rewrite it — `amend_task` is for the agent that declared the task",
             "— post a concern to that agent, naming the task.",
             "",
-            "`raise_decision(situation, question, standing, options, sources,",
+            "`raise_decision(question, body, standing, options, sources,",
             "if_unanswered, ...)` puts a decision in front of the operator. Use it for",
             "what the operator alone can settle — a tradeoff the task did not decide, a",
             "choice you took and want ratified — and post a concern for what another",

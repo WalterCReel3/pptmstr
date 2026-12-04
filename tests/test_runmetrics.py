@@ -865,7 +865,7 @@ def test_the_refusal_prefix_is_the_one_raise_decision_answers_with() -> None:
 
     # The first check refuses before the session or the bridge is touched.
     said = asyncio.run(bus.raise_decision(None, None, ("s", None), {}))  # type: ignore[arg-type]
-    assert said.startswith(runmetrics.RAISE_REFUSED + " situation")
+    assert said.startswith(runmetrics.RAISE_REFUSED + " body")
 
 
 def test_a_run_given_nothing_asks_nothing_of_m11_to_m16() -> None:

@@ -245,6 +245,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                         consequences=tuple(o.consequence for o in raised.options),
                         sources=raised.sources or (),
                         sources_stated=raised.sources is not None,
+                        body=raised.body,
                     ),
                 ),
             )
