@@ -1,6 +1,7 @@
 # The operator keeps one question in view, and what agents write is readable
 
-**Dated:** 2026-12-03 · **Status:** designed; nothing built · **Board task:** `plan` (this
+**Dated:** 2026-12-03 · **Status:** built on `feat/operator-communication` except what
+"Remaining" below lists; not yet seen in a live window · **Board task:** `plan` (this
 record); it governs `wrap`, `composer`, `body`, `decview`, `card`, `authors`, `banner`,
 `guidance` and `gate` · **Requested by:** the operator, 2026-12-03, in four statements quoted
 under "The problem" · **Source of the requirements:**
@@ -18,6 +19,40 @@ answer's wake, unchanged),
 (§19's neighbour), and
 [`archive/2026-10-20-an-address-in-a-reply-opens-in-its-handler.md`](archive/2026-10-20-an-address-in-a-reply-opens-in-its-handler.md)
 (what a click on a link in an agent's text does).
+
+**What landed** (`git log 6d89070..HEAD --oneline`; the board task each commit closed is in
+brackets; the sections "Built by …" at the end say where each chose):
+
+- `3437c1c` this record [`plan`]
+- `5eb355d`, `1ddf49f`, `5b17772` notices, tool lines, errors and compactions break at the
+  pane's width; the wide-log scrollbar test is about a table [`wrap`]
+- `74ed6f4` the composer's state line and its given-back reason are one line each [`composer`]
+- `19211a6` a decision is raised as one Markdown body under a one-line question; the older
+  shape still draws [`body`]; `657401a` the approval row for a held `raise_decision` draws the
+  body and changes nothing the gate decides [`body`]
+- `4e72d86` a decision's texts are typeset in the inbox row and DETAIL [`decview`]
+- `ae412f4` the open question is pinned above the composer until answered [`card`]
+- `0d12f15` command rows, `fc065f9` the digest (with its own `Pane.DIGEST` switch), `028fcc2`
+  a write request's requester text, each typeset behind the bar [`authors`]
+- `5b8c360` one line above the card says what else waits on the operator, and for how long
+  [`banner`]
+- `bcdd96f` agent guidance: ask in the reply, one question at a time, raise only what must
+  outlive the conversation [`guidance`]
+
+**Remaining** (none of it is built):
+
+- **For the imscribe lead:** per-block horizontal scrolling for a code block or table (Part 8);
+  until it exists a wide table scrolls its whole document.
+- **`send_to_peer` and `request_command`, one refusal for all problems:** `send_to_peer` collects
+  the problems in its arguments' own shape; a missing required field is still refused by the
+  server's schema check, one at a time, and `request_command`'s refusals in `commandbus` still
+  stop at the first problem (see "Built by `guidance`").
+- **The overnight batch of approvals** (6.2): design only, unbuilt; which of the three designs,
+  if any, is the operator's.
+- **The banner is hidden when empty,** so it moves the composer by one line as it appears and
+  leaves; whether that bounce is acceptable is for the manual check (see "Built by `banner`").
+- **`gate`:** the full test run, lint and type checks, and the operator's manual check note are
+  not among these commits; nothing here has been seen in a live window.
 
 **Basis key.** **read**: established by reading the named file in this worktree at `HEAD`
 (`6d89070`) or in the working tree; nothing executed. **run**: executed here and the output
