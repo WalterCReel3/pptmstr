@@ -5,7 +5,7 @@ A NOTICE run is ``AgentSession.wake``'s message to a session. It was set as a
 literal, which is never broken, so one long paragraph of it made the whole log
 scroll sideways. It is now broken at the pane's edge in every mode, in its own
 ink, and with no ``>``: a notice must not read as the operator's message, and no
-character of it is lost. A tool's lines stay literal -- their columns are content.
+character of it is lost. The tool lines are ``tests/test_transcript_tool_wrap.py``'s.
 
 The pure part reads ``typeset.Part``s; the draw is read from the vertices of a
 real frame, as ``tests/test_transcript_pane.py``'s prompt tests do.
@@ -98,8 +98,8 @@ def test_an_open_notice_is_the_parts_it_is_when_it_closes() -> None:
     transcript.append(SegmentKind.NOTICE, f"\n{NOTICE}\n")
     feed = fed(transcript)
     assert feed.open is not None and feed.open.kind is SegmentKind.NOTICE
-    opened = feed.open.notice
-    assert opened is feed.open.notice
+    opened = feed.open.written
+    assert opened is feed.open.written
     transcript.append(SegmentKind.OUTPUT, "x")
     closed = fed(transcript)
     assert closed.runs[0].parts == opened
@@ -191,24 +191,3 @@ def test_without_the_library_a_long_notice_is_broken_at_the_panes_width_too(
     monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
     state = TranscriptState(mode=RenderMode.WRAP)
     assert_wrapped(drawn_narrow(imgui, monkeypatch, session(noticed()), state, P.focus))
-
-
-def test_a_tool_result_beside_a_notice_is_still_the_one_thing_that_scrolls_sideways(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Only code and a tool's columns keep their width: with the notice alone the log
-    does not scroll, and with a long tool line after it, it does.
-    """
-    result = "Read -> " + "|".join(f"col{n:03}" for n in range(60))
-    alone = drawn_narrow(seam, monkeypatch, session(noticed()), typeset_state(), P.focus)
-    beside = drawn_narrow(
-        seam,
-        monkeypatch,
-        session(noticed((SegmentKind.TOOL_RESULT, f"{result}\n"))),
-        typeset_state(),
-        P.focus,
-    )
-    assert alone["scroll_x"] == 0.0
-    assert beside["scroll_x"] > 0.0
-    assert len(beside["quads"]) == len(alone["quads"])

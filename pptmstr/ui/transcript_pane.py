@@ -46,7 +46,7 @@ text in the library's prose face (``typeset.prompt_parts`` says why it is not th
 library's), outside any selection of the library's. **A NOTICE run is not a
 prompt**: pptmstr writes it (``AgentSession.wake``) to tell the session that
 something it waited on has arrived. Every mode shows every character of it, read
-as no markup, and every mode breaks it at the pane's width (``_notice``: the
+as no markup, and every mode breaks it at the pane's width (``_written``: the
 monospace face it was always in, and in TYPESET never the library's to scroll),
 in its own ink and with no ``>``, so it never reads as the operator's: not the
 operator's dim ink, not the prose face, no mark.
@@ -73,14 +73,16 @@ and WRAP are the log as written, and literal text is not glossed.
 **Typesetting.** ``RenderMode.TYPESET`` sets the log through ``typeset`` (the seam
 over the layout library). OUTPUT and REASONING runs are read as markdown and set
 by the library, wrapped, selectable and culled; a prompt is set as above; every
-other kind -- a tool call, its result, an error -- is literal text whose columns are content,
-set unbroken in its ``_KIND_COLOUR`` and never read as markdown. **The library
-sets a literal run too, as a code block of its own, where it is measured to keep
-its columns** (``typeset.views.literal_unfit``: every character of the run
-drawn as it is, a column that is ImGui's advance, ``gate.literal_columns``), and
-it is then selectable; a run holding a control character such as a terminal's
-colour escape, and every run where the measurement says no, is ImGui's, in the
-chrome's font, as it was. A fence inside a markdown run goes with its run.
+other kind is not markdown. A tool call and its result are a tool entry's block
+where the transcript holds the entry (``_Blocks``): its columns are content, so a
+block wider than the pane scrolls sideways inside itself. Every other run -- a
+notice, an error, a tool line no entry holds, a compaction -- is set as written in
+its ``_KIND_COLOUR``, **broken at the pane's edge, every character kept**
+(``_written``), by ImGui in the chrome's font, and copied whole from the context
+menu. The log's own horizontal scrollbar is for a table of a markdown run alone:
+the library never breaks one and cannot scroll it within its block
+(``views._show_view`` tells the window how far it reaches). A fence inside a
+markdown run goes with its run.
 
 - *closed* runs are the ``typeset.Part``s of a ``typeset.document``, which makes
   one view of the library's for each markdown run. A document holds one
@@ -379,7 +381,7 @@ class OpenRun:
     lines: int = 0
     _literal: tuple[str, str] = ("", "")
     _prompt: tuple[str, tuple[typeset.Part, ...]] = ("", ())
-    _notice: tuple[str, tuple[typeset.Part, ...]] = ("", ())
+    _written: tuple[str, tuple[typeset.Part, ...]] = ("", ())
     _hosted: tuple[str, tuple[typeset.Part, ...]] = ("", ())
     _marked: tuple[tuple[typeset.Part, ...], tuple[Mark, ...], tuple[typeset.Part, ...]] = (
         (),
@@ -423,15 +425,15 @@ class OpenRun:
         return self._prompt[1]
 
     @property
-    def notice(self) -> tuple[typeset.Part, ...]:
+    def written(self) -> tuple[typeset.Part, ...]:
         """
-        The text as a notice is set (``_notice``); the same tuple until more
-        arrives, as ``prompt`` is.
+        The text as a notice, an error or a compaction is set (``_written``); the
+        same tuple until more arrives, as ``prompt`` is.
         """
         text = self.text
-        if self._notice[0] is not text:
-            self._notice = (text, _notice(text))
-        return self._notice[1]
+        if self._written[0] is not text:
+            self._written = (text, _written(text, self.kind))
+        return self._written[1]
 
     def marked(self, marks: tuple[Mark, ...]) -> tuple[typeset.Part, ...]:
         """
@@ -565,8 +567,6 @@ def _closed(run: OpenRun, hosted: bool = False) -> ClosedRun:
     if kind is SegmentKind.SYSTEM:
         text = run.literal
         return ClosedRun(run.run, kind, text, run.prompt, run.lines)
-    if kind is SegmentKind.NOTICE:
-        return ClosedRun(run.run, kind, run.literal, run.notice, run.lines)
     if hosted and kind in _TOOL_KINDS:
         return ClosedRun(run.run, kind, run.literal, run.hosted, run.lines)
     if kind is SegmentKind.OUTPUT:
@@ -575,7 +575,7 @@ def _closed(run: OpenRun, hosted: bool = False) -> ClosedRun:
     elif kind in _MARKDOWN_KINDS:
         part = typeset.Part(run.text, colour=_KIND_COLOUR[kind])
     else:
-        part = typeset.Part(run.literal, typeset.Kind.LITERAL, colour=_KIND_COLOUR[kind])
+        return ClosedRun(run.run, kind, run.literal, run.written, run.lines)
     return ClosedRun(run.run, kind, part.text, (part,), run.lines)
 
 
@@ -588,18 +588,21 @@ def _hosted(literal: str, kind: SegmentKind) -> tuple[typeset.Part, ...]:
     return (Hosted(literal, typeset.Kind.LITERAL, colour=_KIND_COLOUR[kind]),)
 
 
-def _notice(text: str) -> tuple[typeset.Part, ...]:
+def _written(text: str, kind: SegmentKind) -> tuple[typeset.Part, ...]:
     """
-    A notice of pptmstr's as the log sets it: every character of it, as written,
-    broken at the pane's edge in the monospace face it has always had and the
-    notice ink. It is the prompt's wrapping (``typeset.prompt_parts``) without the
-    prompt's prose face and dim ink, so that a notice cannot be taken for the
-    operator's message, and a long paragraph of it never widens the log.
+    A run that is neither markdown, a prompt nor a tool entry's lines (a notice of
+    pptmstr's, an error, a tool line no entry holds, a compaction) as the log sets
+    it: every character of it, as written, broken at the pane's edge in the
+    monospace face and the ink of its kind (``_KIND_COLOUR``). It is the prompt's
+    wrapping (``typeset.prompt_parts``) without the prompt's prose face and dim ink,
+    so that none of them can be taken for the operator's message, and a long line
+    of them never widens the log: only code and a table the library sets, and a
+    tool entry's block, scroll sideways, each within its own block or the log.
     """
     text = _literal(text)
     if not text.strip():
         return ()
-    return (typeset.Part(text, typeset.Kind.WRAPPED_EXACT, _KIND_COLOUR[SegmentKind.NOTICE]),)
+    return (typeset.Part(text, typeset.Kind.WRAPPED_EXACT, _KIND_COLOUR[kind]),)
 
 
 def _prompt(text: str) -> tuple[typeset.Part, ...]:
@@ -1305,7 +1308,10 @@ class _Blocks:
         for anchor, entry, text in pieces:
             if entry is None:
                 self._bring(anchor)
+                # Broken at the pane's edge: it belongs to no block to scroll in.
+                imgui.push_text_wrap_pos(0.0)
                 imgui.text_colored(ink, text)
+                imgui.pop_text_wrap_pos()
                 if anchor in self.marked:
                     _mark_line(self.current is not None and self.current.anchor == anchor)
             else:
@@ -2054,8 +2060,8 @@ def _draw_run(
     """
     The open run in a view of its own: a stream for markdown, which lays out once
     what is committed and reads what arrived, a prompt as the parts it is set as
-    closed, a run of tool lines as its blocks (``_Blocks``), and literal text for
-    the rest, the library's where it keeps the run's columns (``typeset.plain``).
+    closed, a run of tool lines as its blocks (``_Blocks``), and the rest as the
+    wrapped parts they are set as closed (``_written``).
     Under a markdown run, the ids it names are glossed against ``snap``, as they
     are under it once it closes (``_draw_gloss``).
     """
@@ -2077,11 +2083,8 @@ def _draw_run(
             host=lambda index, part: blocks.draw_run(number),
         )
         return
-    if run.kind is SegmentKind.NOTICE:
-        typeset.document(views, key, run.notice, apart=True, literal=True)
-        return
     if run.kind not in _MARKDOWN_KINDS:
-        typeset.plain(views, key, run.literal, colour=ink, literal=True)
+        typeset.document(views, key, run.written, apart=True, literal=True)
         return
     stream = typeset.stream(views, key)
     text = run.text
@@ -2113,8 +2116,10 @@ def _draw_typeset(
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
 ) -> None:
-    # A tool's lines are literal text, never broken: their columns are content,
-    # hence the horizontal scrollbar. Prose, prompts and notices break at the edge.
+    # Only a table of a markdown run is wider than the pane: the library
+    # never breaks one and tells the window how far it reaches, hence the
+    # horizontal scrollbar. A tool entry's block scrolls inside itself; prose,
+    # prompts, notices, errors and untracked tool lines break at the edge.
     log = _begin_log(state, typeset.body_px(), imgui.WindowFlags_.horizontal_scrollbar.value)
     if log is None:
         imgui.end_child()
