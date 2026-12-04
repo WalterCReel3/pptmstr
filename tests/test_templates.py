@@ -1342,6 +1342,13 @@ The first agent in a role is addressed by the bare role name, the second as
   earlier run — unless an agent that can still be woken holds it: ask that
   holder to release it first. A declarer still running withdraws its own
   task: ask it.
+- `stop_agent(agent, reason)` stops a worker, `stop_agent(role=..., reason)`
+  every worker in a role, and `agent='all'` all of them, when what they are
+  doing must not go on — a design you found wrong, work already replaced. Their
+  next tool call of any kind is refused, at every policy and unattended too,
+  and the tasks they held go back to the board marked as stopped by you, with
+  the files their calls were allowed to write. Nothing lifts it: spawn another
+  agent for the work.
 - Workers call `claim_task()` to take the oldest unblocked item, one at a
   time. Declare the work and let them claim it rather than assigning it by
   hand; another agent in the same role is how the board drains faster.

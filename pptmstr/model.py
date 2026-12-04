@@ -3374,6 +3374,12 @@ class TaskRefusal(enum.Enum):
     the declarer: here the declarer has stopped, and the recovery is the holder,
     which can release the task, or waiting until it has.
 
+    ``STOPPED_BY_LEAD`` is ``WITHDRAWN`` for a holder the session's lead stopped
+    (``Task.stopped``): its claim was given back by the lead's stop, so what it
+    sends afterwards is refused and not kept, whoever holds the task now. Apart
+    from ``NOT_CLAIMED`` and ``NOT_YOURS``, which it would otherwise read as,
+    because the agent is told to stop and not to claim or ask.
+
     ``RESERVED_ID`` is a declaration whose id is ``ALL_WRITERS``. That word in
     ``depends_on`` means "every writer on this board", so a task with it as its
     id could never be named as a dependency. The recovery is another id, not a
@@ -3409,6 +3415,7 @@ class TaskRefusal(enum.Enum):
     NO_WITHDRAWAL_REASON = "no_withdrawal_reason"
     WITHDRAWN = "withdrawn"
     WITHDRAW_HELD_LIVE = "withdraw_held_live"
+    STOPPED_BY_LEAD = "stopped_by_lead"
     RESERVED_ID = "reserved_id"
     ESCAPED_ID = "escaped_id"
     NOT_APPLIED = "not_applied"
@@ -4381,6 +4388,22 @@ class TaskVersion:
 
 
 @dataclass(frozen=True, slots=True)
+class StoppedClaim:
+    """
+    A claim on a task that the session's lead ended by stopping its holder
+    (``intents.TaskReleased.stop_note``), and what the lead said of it.
+
+    ``holder`` is the agent that held the task and is stopped. ``note`` is the
+    lead's account in one text: why, and the files the holder's calls had
+    declared writing (``driver.StoppedAgent.wrote``), which is not a list of what
+    changed on disk.
+    """
+
+    holder: NodeId
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
 class Task:
     """
     A unit of work an agent can claim.
@@ -4598,6 +4621,18 @@ class Task:
     # declaration after this one, and that is the list a lead used to rewrite by
     # hand. Set by the declaration arm and never changed afterwards.
     after_all_writers: bool = False
+    # The claims on this task that the lead ended by stopping their holders,
+    # oldest first (``store.tasks._may_stop_claim``). Stored because nothing
+    # else says it: the release that ended the claim is the holder's own to
+    # nobody's eye -- ``claimed_by`` is cleared and ``released_by`` names the
+    # lead -- and a stopped agent's call that was already in flight when the
+    # claim ended has to be refused as a stopped agent's and not as one that
+    # never held the task (``TaskRefusal.STOPPED_BY_LEAD``). Appended once per
+    # holder, never cleared: nothing lifts a stop.
+    #
+    # Not written to the board log, so a restart forgets it; the holders are
+    # then agents of an earlier run, with no call left in flight to refuse.
+    stopped: tuple[StoppedClaim, ...] = ()
     # Of an after-all-writers task declared with the scoped word only
     # (``ALL_WRITERS_UNDER``): the normalised path prefixes its writers are
     # taken from. Empty is every writer on the board, which is also what a
