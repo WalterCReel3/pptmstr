@@ -207,6 +207,12 @@ class BoardTask:
     # reader of the row cannot tell them from declared dependencies, and the
     # set changes with every declaration and completion.
     writers: tuple[TaskId, ...] = ()
+    # Claims the session's lead ended by stopping their holders, oldest first,
+    # each as ``(holder's name, the lead's account)`` (``model.Task.stopped``).
+    # The account is the lead's reason and the files the holder's calls had
+    # declared writing, and is shown as a text an agent wrote: the paths are the
+    # holder's.
+    stopped: tuple[tuple[str, str], ...] = ()
 
     # ``builtins.property`` by its full name: inside this class the bare name is
     # the ``property`` field above.
@@ -491,6 +497,9 @@ def board_tasks(snap: Snapshot, session_id: str) -> tuple[BoardTask, ...]:
                 after_all_writers=task.after_all_writers,
                 writers_under=task.writers_under,
                 writers=task.writers(snap.tasks),
+                stopped=tuple(
+                    (role_name(snap, mark.holder, session_id), mark.note) for mark in task.stopped
+                ),
                 superseded=tuple(
                     BoardVersion(
                         detail=prior.detail,

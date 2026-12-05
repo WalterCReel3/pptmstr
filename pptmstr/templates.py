@@ -372,6 +372,7 @@ def _unattended_rule_lines(policy: Policy) -> list[str]:
         if autonomous
         else ""
     )
+    asked_in_reply = " unless the operator is in the conversation" if autonomous else ""
     return [
         "",
         "## This session runs unattended",
@@ -381,8 +382,9 @@ def _unattended_rule_lines(policy: Policy) -> list[str]:
             "inside your worktree, in a way that can be undone: settle it, record the "
             "decision and the reason where the next reader will meet it, such as wherever "
             "this tree records decisions, and carry on. Anything else, new behaviour "
-            "above all, is asked at once with `raise_decision`, and the work that waits "
-            "on it waits while the rest goes on. Nobody may be at the pane to answer it: "
+            f"above all, is asked at once with `raise_decision`{asked_in_reply}, and the "
+            "work that waits on it waits while the rest goes on. Nobody may be at the "
+            "pane to answer it: "
             "what you write in `if_unanswered` is then what happens, so write what you "
             "will do, and make it something that is yours to settle. A decision the "
             "operator alone can take has no honest `if_unanswered` but this: it stays "
@@ -766,21 +768,42 @@ loads at the points ``_going_ahead_lines`` names.
 
 def _raise_field_lines(indent: str) -> list[str]:
     """
-    What ``raise_decision``'s required fields are for, as the lead and a worker
-    are both told it. ``bus.raise_decision`` refuses a raise missing any of them,
-    so a briefing that spelled the call without them would send an agent to a
+    What ``raise_decision``'s fields are for, as the lead and a worker are both
+    told it. ``bus.raise_decision`` refuses a raise missing a required one, so a
+    briefing that spelled the call without them would send an agent to a
     refusal first (tests/test_templates.py holds every spelling, and the
     required list below, to the schema). ``sources`` is said to be a JSON list
     because the string ``"[]"`` is refused.
     """
     return textwrap.wrap(
-        "The operator reads it without having seen your work, so `situation` says in "
-        "plain words what is going on, `options` are "
-        f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} choices, each with its "
-        "consequence for the operator, and `sources` name what it rests on that the "
-        'operator may not have seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. '
-        "`situation`, `question`, `standing`, `options`, `sources` and `if_unanswered` "
-        "are required, and the rest are optional.",
+        "The operator reads it without having seen your work, so `body` is Markdown "
+        "that says in plain words what is going on, each option with what choosing "
+        "it changes, and what you would choose, and `question` is what you ask, in a "
+        f"sentence. `options` are {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} short "
+        "labels that become the operator's buttons, and `sources` name what it rests "
+        "on that the operator may not have seen, as a JSON list: `[]` for nothing, and "
+        'not the string `"[]"`. '
+        "`question`, `body` and `standing` are required, and the rest are optional.",
+        80,
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+
+
+def _raise_when_lines(indent: str) -> list[str]:
+    """
+    How a raise is kept to what the operator can answer, as the lead and a worker
+    are both told it. A worker has no conversation with the operator to ask in,
+    so its asks are all raises and this is its whole form of ``_asking_lines``.
+    """
+    return textwrap.wrap(
+        "The operator answers one question at a time, with a count of those behind "
+        "it, so raise the next only when the open one is answered or withdrawn, and "
+        "not what you can settle yourself within what you are allowed to settle. "
+        "Write for the operator in their terms: ids and internal names belong in "
+        "`sources` and in the evidence at the end of `body`, and not in `question`.",
         80,
         initial_indent=indent,
         subsequent_indent=indent,
@@ -820,6 +843,46 @@ def _going_ahead_lines(contained: bool) -> list[str]:
         "that narrowed its mode does: that is a hold, so load nothing, make no call and "
         "let nothing go ahead until the operator writes again."
     )
+
+
+def _asking_lines() -> list[str]:
+    """
+    How a session spends the operator's attention, told to every lead after the
+    going-ahead paragraph and to a worker in ``_raise_when_lines``
+    (planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7).
+
+    It says only what is built. A question raised with ``raise_decision`` is
+    pinned in the session's pane above the composer with a count of those behind
+    it (``ui.question_card``), so a report need not carry it; a question asked in
+    a reply is the transcript's, which scrolls, so it is the asker's to keep in
+    front of the operator. The going-ahead skill's one-bullet form of this is
+    the part a lead re-reads before each raise.
+
+    It narrows what is asked, never what the gate holds: a call the gate parks
+    is the operator's to approve whatever this paragraph says, and the last
+    sentence says so for a reader who would take "do not ask" further than it goes.
+    """
+    return [
+        "",
+        "## Asking the operator",
+        "",
+        *_wrapped(
+            "The operator's attention is the scarce thing here, and a question is not "
+            "done when you send it but when it is answered. While the operator is in "
+            "the conversation, ask in your reply, in Markdown they can read without "
+            "having seen your work, in their terms, with ids and internal names kept "
+            "to the evidence. `raise_decision` is for when nobody is in the "
+            "conversation or the ask must outlive it: it is pinned above the "
+            "operator's input until answered. Ask one question at a time, and not "
+            "what you can settle yourself within the going-ahead rule. While a "
+            "question you asked in a reply is open, end every reply with it in one "
+            "line; do not stack another on it, re-list a queue or bury it under a "
+            "report. A decision you raised is already in front of the operator, so a "
+            "report does not repeat it. When a message asks you to say what you are "
+            "doing, answer in one line, not a recap. None of this narrows what your "
+            "gate asks: a call it holds is the operator's to approve."
+        ),
+    ]
 
 
 def _final_check_lines(spawns: bool) -> list[str]:
@@ -978,6 +1041,7 @@ def lead_briefing(
                     template.lead_prompt.strip(),
                     "",
                     *_going_ahead_lines(contained),
+                    *_asking_lines(),
                     *unattended,
                     *commands,
                 ]
@@ -989,6 +1053,7 @@ def lead_briefing(
                 *_practice_lines(contained),
                 "",
                 *_going_ahead_lines(contained),
+                *_asking_lines(),
                 *unattended,
                 *commands,
             ]
@@ -1087,6 +1152,19 @@ def lead_briefing(
         "  task: ask it.",
         *(
             [
+                "- `stop_agent(agent, reason)` stops a worker, `stop_agent(role=..., reason)`",
+                "  every worker in a role, and `agent='all'` all of them, when what they are",
+                "  doing must not go on — a design you found wrong, work already replaced. Their",
+                "  next tool call of any kind is refused, at every policy and unattended too,",
+                "  and the tasks they held go back to the board marked as stopped by you, with",
+                "  the files their calls were allowed to write. Nothing lifts it: spawn another",
+                "  agent for the work.",
+            ]
+            if spawns
+            else []
+        ),
+        *(
+            [
                 "- Workers call `claim_task()` to take the oldest unblocked item, one at a",
                 "  time. Declare the work and let them claim it rather than assigning it by",
                 "  hand; another agent in the same role is how the board drains faster.",
@@ -1137,9 +1215,12 @@ def lead_briefing(
         "  marked `INCIDENT` reports something that went wrong; a concern without",
         "  the mark does not say nothing did.",
         "- `read_digest()` is your report to the operator: what changed since you",
-        "  last read it, what is waiting on them, what nobody said was run, and",
-        "  what went wrong. Report from it at the end of a round, not at each",
-        "  worker's return, and pass on its UNVERIFIED and INCIDENTS slots in full.",
+        "  last read it, what nobody said was run, and what went wrong. Report",
+        "  from it at the end of a round, not at each worker's return, and pass on",
+        "  its UNVERIFIED and INCIDENTS slots in full. What waits on the operator",
+        "  it counts and does not describe: they see each item in their own pane,",
+        "  the open question pinned above their input, so a report names no",
+        "  question's text and does not re-list what is open.",
         "- `release_task(task_id)` gives back a task you hold. You can also release a",
         "  task whose holder is an agent of an earlier run of this session — from",
         "  before pptmstr was restarted or the session was resumed — and is not",
@@ -1149,12 +1230,15 @@ def lead_briefing(
         "  pane. It then reads completed and `closed by the operator`, with their",
         "  reason and no result: the work was not done, what waited on it becomes",
         "  claimable, and work still wanted is declared again under a new id.",
-        "- `raise_decision(situation, question, standing, options, sources,",
-        "  if_unanswered, blocks, evidence, recommendation, reversible)` puts a",
+        "- `raise_decision(question, body, standing, options, sources,",
+        "  if_unanswered, blocks, reversible)` puts a",
         "  decision in front of the operator, who answers it in their own pane. Use it",
-        "  for what the operator alone can settle; for what another agent can answer,",
-        "  post a concern. Work continues while it waits — nothing is parked.",
+        "  for what the operator alone can settle, when nobody is in the conversation",
+        "  or the ask must outlive it, and while the operator is writing to you ask",
+        "  in your reply instead; for what another agent can answer, post a concern.",
+        "  Work continues while it waits — nothing is parked.",
         *_raise_field_lines("  "),
+        *_raise_when_lines("  "),
         "  `blocks` is a list of task ids from the board and nothing else.",
         "  `read_decisions()` lists every decision raised in your session, your",
         "  workers' included, each marked with who raised it;",
@@ -1191,6 +1275,7 @@ def lead_briefing(
         "`read_board()` is.",
         "",
         *_going_ahead_lines(contained),
+        *_asking_lines(),
         "",
         *(
             [
@@ -1599,8 +1684,9 @@ def _session_request_lines(
                 "`request_session(branch, task, reason)` asks the operator to start a new",
                 "session in a new git worktree on a new branch, made from your own",
                 "checkout or from the checkout named as `repo`, the absolute path of a git",
-                "checkout's top level; `template`, `model`, `effort`, `policy`, `links` and",
-                "`repo` are optional.",
+                "checkout's top level; `template`, `model`, `effort`, `policy`, `links`,",
+                "`repo` and `base` are optional. Give `directory` and no `branch` to start",
+                "the session in an existing directory instead.",
                 "Ask for a session when the work is independent of this session's,",
                 "belongs on a branch of its own or in another repository, and is the size",
                 "of a lead's work rather than a worker's task. Work you can do yourself, or",
@@ -1614,10 +1700,10 @@ def _session_request_lines(
                 "included. Like every session, it is contained when its rung is",
                 "`autonomous` and at no other, whatever your own is. A step its sandbox denies",
                 "goes to a lead over its link, or to the operator as a command request. It has",
-                "no grants and may run no more sub-agents than you may. Its worktree starts",
-                "from the checkout's HEAD as it was when you asked, and a commit made while",
-                "the request waits refuses the launch. A session started from a request",
-                "cannot request another.",
+                "no grants and may run no more sub-agents than you may. Unless you name",
+                "`base`, its worktree starts from the checkout's HEAD as it was when you",
+                "asked, and a commit made while the request waits refuses the launch. A",
+                "session started from a request cannot request another.",
                 "",
                 "**Lead the brief with the work.** `task` is the new session's first",
                 "message and its whole brief, read as New Task text is; nothing is put on",
@@ -1646,6 +1732,26 @@ def _session_request_lines(
                 "asks for a link to you, and not otherwise.",
                 "",
                 *_another_repository_lines(can_ask=True),
+                "",
+                "**This is the plain way to spin off a worktree and a session.** On the",
+                "operator's approval pptmstr makes the branch and the worktree where it keeps",
+                "them, starts the session there and links it to you; make neither yourself",
+                "first. To stack the work on a branch not merged anywhere, name `base`, a",
+                "branch or commit of the main repository of the checkout, with `repo` the",
+                "repository's top level: pptmstr pins the commit and the operator sees it on",
+                "the row. A `repo` that is a worktree pptmstr made is followed to its main",
+                "repository and is held when git does not confirm it. With `directory` and no",
+                "`branch`, `repo` or `base`, the session starts in that existing directory,",
+                "named as its real path, and makes its own worktrees as yours may. The row",
+                "the operator reads says why a request is held, beside the button, and offers",
+                "a fix to press where a fix exists: the next free branch name, a `base` for",
+                "uncommitted changes, a rung that is not `autonomous` on pptmstr's own",
+                "repository. On that repository the operator may instead approve a separate",
+                "clone with its own `.git`: it is registered nowhere in the original, so its",
+                "branch is not there until it is fetched, with the `git fetch` the reply",
+                "names, which checks objects as it copies, run in the original by the operator or",
+                "by whoever merges there, and never plain git inside the clone. The branch of",
+                "an ordinary worktree is already in its repository.",
                 "",
                 "**When a request is refused, say so in your result.** Where nobody",
                 "attends this session it is refused at once. Name the session you asked",
@@ -2050,12 +2156,13 @@ def worker_prompt(
             "do not rewrite it — `amend_task` is for the agent that declared the task",
             "— post a concern to that agent, naming the task.",
             "",
-            "`raise_decision(situation, question, standing, options, sources,",
+            "`raise_decision(question, body, standing, options, sources,",
             "if_unanswered, ...)` puts a decision in front of the operator. Use it for",
             "what the operator alone can settle — a tradeoff the task did not decide, a",
             "choice you took and want ratified — and post a concern for what another",
             "agent can answer.",
             *_raise_field_lines(""),
+            *_raise_when_lines(""),
             "Keep working while it waits: nothing is parked, and you are not woken",
             "when it is answered — your lead is — so call `read_decisions(decision_id)`",
             "with the id it gave you when you reach the work it blocks. The answer is",

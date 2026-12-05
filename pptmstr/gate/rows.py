@@ -21,7 +21,9 @@ from ..checkin import CheckInRefusal, check_in_read, check_in_said
 from ..commandtext import visible
 from ..effects import between_quotes
 from ..model import (
+    MAX_DECISION_BODY_CHARS,
     MAX_DECISION_OPTIONS,
+    MAX_DECISION_QUESTION_CHARS,
     MAX_DECISION_SOURCES,
     MAX_DECISION_TEXT_CHARS,
     MAX_ID_CHARS,
@@ -552,33 +554,51 @@ def _too_long(what: str, text: str, limit: int) -> str | None:
     return None if len(text) <= limit else _over_limit(what, text, limit)
 
 
-def _text_lines(name: str, label: str, raw: object) -> list[DecisionLine]:
+def _text_lines(
+    name: str,
+    label: str,
+    raw: object,
+    limit: int = MAX_DECISION_TEXT_CHARS,
+    *,
+    one_line: bool = False,
+) -> list[DecisionLine]:
     """
     A text field under its heading: the asker's text whole, or why the bus
-    refuses it. One over the limit is not drawn here, since the handler refuses
-    it and the arguments below list it uncut.
+    refuses it. One over ``limit`` is not drawn here, since the handler refuses
+    it and the arguments below list it uncut. ``one_line`` is a text the
+    handler refuses when it runs to more than a line: it is said, and so is the
+    refusal.
     """
     text = str(raw or "")
     lines = [DecisionLine("heading", 0, label)]
-    too_long = _too_long(name, text, MAX_DECISION_TEXT_CHARS)
+    too_long = _too_long(name, text, limit)
     if not text.strip():
         lines.append(DecisionLine("refused", 1, _NONE_GIVEN))
     elif too_long is not None:
         lines.append(DecisionLine("refused", 1, too_long))
     else:
+        if one_line and len(text.strip().splitlines()) > 1:
+            lines.append(DecisionLine("refused", 1, f"{name} is more than one line{_REFUSES}"))
         lines.append(DecisionLine("said", 1, text))
     return lines
 
 
-def _option_lines(raw: object) -> list[DecisionLine]:
+def _option_lines(raw: object, labels: bool = False) -> list[DecisionLine]:
     """
     Each option under its own heading, its consequence under "if chosen", and
     whatever the bus refuses about them said where it applies.
 
+    ``labels`` is a raise with a body (``bus.raise_decision``), whose options
+    are optional and may be plain labels: nothing is drawn when none are given,
+    and a label is one ``said`` line, with no heading of its own and no
+    consequence, since the body says what each changes.
+
     What is refused is ``model.options_read``'s, the reading ``bus._stated_options``
     words its refusals from, so the gate and the handler cannot disagree on it.
     """
-    read = options_read(raw)
+    read = options_read(raw, labels)
+    if labels and (not read.given or (read.offered is not None and not read.offered)):
+        return []
     if not read.given:
         return [DecisionLine("heading", 0, "options"), DecisionLine("refused", 1, _NONE_GIVEN)]
     if read.offered is None:
@@ -602,10 +622,27 @@ def _option_lines(raw: object) -> list[DecisionLine]:
             )
         )
     for n, entry in enumerate(read.offered, start=1):
+        if labels and isinstance(entry.given, str) and entry.texts is not None:
+            choice = entry.texts[0]
+            if choice.fault == "missing":
+                lines.append(DecisionLine("refused", depth, f"options[{n}] is blank{_REFUSES}"))
+            elif choice.fault == "too long":
+                lines.append(
+                    DecisionLine(
+                        "refused", depth, _over_limit(f"options[{n}]", choice.text, choice.limit)
+                    )
+                )
+            else:
+                lines.append(DecisionLine("said", depth, choice.text))
+            continue
         lines.append(DecisionLine("heading", depth, f"option {n} of {count}"))
         if entry.texts is None:
             lines.append(
-                DecisionLine("refused", depth + 1, f"options[{n}] is not an object{_REFUSES}")
+                DecisionLine(
+                    "refused",
+                    depth + 1,
+                    f"options[{n}] is not {'a label' if labels else 'an object'}{_REFUSES}",
+                )
             )
             lines.append(DecisionLine("said", depth + 2, str(entry.given)))
             continue
@@ -631,14 +668,21 @@ def _option_lines(raw: object) -> list[DecisionLine]:
     return lines
 
 
-def _source_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+def _source_lines(tool_input: Mapping[str, Any], optional: bool = False) -> list[DecisionLine]:
     """
     The sources as the handler files them: each once, stripped, in the order
     given. A refused list is shown entry for entry under the reason, since
     which entry is wrong is what the operator would look for. What is refused
     is ``model.sources_read``'s, which ``bus._stated_sources`` words too; a
     list it accepts is said to be checked only when raised.
+
+    ``optional`` is a raise with a body, which may leave its sources out, give
+    null or blank text, or give an empty list: none of those is drawn, since the
+    handler files them as no sources. Anything else is read as it always was.
     """
+    raw = tool_input.get("sources")
+    if optional and (raw is None or (isinstance(raw, str) and not raw.strip())):
+        return []
     lines = [DecisionLine("heading", 0, "sources")]
     read = sources_read(tool_input.get("sources"), "sources" in tool_input)
     refusal: str | None
@@ -662,7 +706,7 @@ def _source_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
                 *(DecisionLine("said", 1, str(entry)) for entry in read.listed),
             ]
         case None if not read.named:
-            return lines + [DecisionLine("note", 1, _NO_SOURCES)]
+            return [] if optional else lines + [DecisionLine("note", 1, _NO_SOURCES)]
         case None:
             refusal = None
         case "too many":
@@ -713,10 +757,17 @@ def raised_decision(
 ) -> tuple[DecisionLine, ...] | None:
     """
     A ``raise_decision`` laid out for the operator approving it, or None for
-    any other call: situation, question, what happens if nobody answers, each
-    option with its consequence, and the sources -- the decision pane's order
+    any other call.
+
+    A call with a ``body`` is the body, the question, what happens if nobody
+    answers when the asker said, a standing R5 refuses, the options when it
+    offered any and the sources when it gave any -- the decision pane's order
     (``ui.decision_view``) up to the evidence, which the arguments below list.
-    A standing R5 refuses is said before the options.
+    A call in the older shape, a ``situation`` and no ``body``, is its situation,
+    question, what happens if nobody answers, each option with its consequence,
+    and the sources. Which of the two it is is the handler's reading
+    (``bus.raise_decision``): a ``situation`` is the older shape only while no
+    ``body`` is given.
 
     DETAIL's block, drawn above the arguments, which still list every one
     uncut; the queue row cannot lay out options and only counts them.
@@ -727,18 +778,57 @@ def raised_decision(
     never drawn as an empty heading -- approving that call raises nothing.
     Every text the asker wrote is on a ``"said"`` line, whole and as written,
     and only there.
+
+    **Display only.** This reads the arguments and returns lines; the gate's
+    disposition is ``classify``'s, which does not call it.
     """
     if tool_name != _BUS_DECIDE:
         return None
+    if tool_input.get("body") is None and str(tool_input.get("situation") or "").strip():
+        lines = [
+            *_text_lines("situation", "situation", tool_input.get("situation")),
+            *_text_lines("question", "question", tool_input.get("question")),
+            *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
+            *_standing_lines(tool_input),
+            *_option_lines(tool_input.get("options")),
+            *_source_lines(tool_input),
+        ]
+        return tuple(lines)
+    return tuple(_body_lines(tool_input))
+
+
+def _body_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+    """
+    The block for a raise that has a body (or should have), by the handler's
+    rules for that shape: the body and the one-line question are required, what
+    happens unanswered, the options and the sources are drawn only when given,
+    and a ``situation``, ``evidence`` or ``recommendation`` beside the body is
+    refused, since the body holds them.
+    """
     lines = [
-        *_text_lines("situation", "situation", tool_input.get("situation")),
-        *_text_lines("question", "question", tool_input.get("question")),
-        *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
-        *_standing_lines(tool_input),
-        *_option_lines(tool_input.get("options")),
-        *_source_lines(tool_input),
+        *_text_lines("body", "what is going on", tool_input.get("body"), MAX_DECISION_BODY_CHARS),
+        *_text_lines(
+            "question",
+            "question",
+            tool_input.get("question"),
+            MAX_DECISION_QUESTION_CHARS,
+            one_line=True,
+        ),
     ]
-    return tuple(lines)
+    if str(tool_input.get("if_unanswered") or "").strip():
+        lines += _text_lines("if_unanswered", "if you do not answer", tool_input["if_unanswered"])
+    for name in ("situation", "evidence", "recommendation"):
+        text = str(tool_input.get(name) or "")
+        if text.strip():
+            lines += [
+                DecisionLine("heading", 0, name),
+                DecisionLine("refused", 1, f"{name} cannot be given with body{_REFUSES}"),
+                DecisionLine("said", 1, text),
+            ]
+    lines += _standing_lines(tool_input)
+    lines += _option_lines(tool_input.get("options"), labels=True)
+    lines += _source_lines(tool_input, optional=True)
+    return lines
 
 
 @dataclass(frozen=True, slots=True)

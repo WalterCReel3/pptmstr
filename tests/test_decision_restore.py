@@ -250,3 +250,28 @@ def test_a_channel_the_raise_arm_never_writes_leaves_the_decision_out(
 
     assert snap.decisions == {}
     assert unplaced(snap) == (NotPlaced("decision", "d-1", Unplaced.INCOHERENT),)
+
+
+def test_a_logged_body_is_placed_with_the_decision_and_it_predates_nothing() -> None:
+    snap = restore(
+        Snapshot.empty(),
+        logged(
+            asker=ROOT,
+            evidence="",
+            recommendation="",
+            if_unanswered="",
+            body="## Two roots\n\n- **keep it**: nothing changes",
+            sources=(),
+        ),
+    )
+
+    placed = snap.decisions["d-1"]
+    assert placed.body == "## Two roots\n\n- **keep it**: nothing changes"
+    assert placed.predates == ()
+
+
+def test_a_logged_decision_with_no_body_is_placed_with_an_empty_one() -> None:
+    snap = restore(Snapshot.empty(), logged(asker=ROOT))
+
+    assert snap.decisions["d-1"].body == ""
+    assert snap.decisions["d-1"].predates == ("situation", "options", "sources")

@@ -2744,7 +2744,7 @@ def test_the_targets_are_drawn_in_the_warning_colour_and_nothing_is_not(
 ) -> None:
     coloured: list[tuple[str, object]] = []
     monkeypatch.setattr(command_view, "_line", lambda line: None)
-    monkeypatch.setattr(command_view, "_authored", lambda text: None)
+    monkeypatch.setattr(command_view, "_authored", lambda text, **_: None)
     monkeypatch.setattr(
         board_pane, "author", lambda text, colour=None: coloured.append((text, colour))
     )

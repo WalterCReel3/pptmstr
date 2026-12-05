@@ -133,5 +133,6 @@ def test_another_call_says_nothing_of_links() -> None:
 
 
 def test_both_surfaces_that_approve_draw_the_links() -> None:
-    """The inbox row and DETAIL both draw ``write_request``, which draws these."""
-    assert "request_links_said(snap, pending, draft)" in inspect.getsource(inbox.write_request)
+    """The inbox row and DETAIL both draw ``draw_write_request``, which draws these."""
+    assert "request_links_said(snap, pending, draft)" in inspect.getsource(inbox.draw_write_request)
+    assert "draw_write_request(" in inspect.getsource(inbox.write_request)

@@ -100,7 +100,17 @@ from .gate import (
     unavailable_reason,
     unload,
 )
-from .parts import _MULTILINE, PROMPT_MARK, Kind, Part, multiline_kind, prompt_parts, prose_parts
+from .parts import (
+    _MULTILINE,
+    AGENT_DEMOTE,
+    PROMPT_MARK,
+    Kind,
+    Part,
+    escape_markdown,
+    multiline_kind,
+    prompt_parts,
+    prose_parts,
+)
 from .roles import (
     _LEGACY,
     _STATE,
@@ -158,6 +168,7 @@ from .views import (
 
 __all__ = [
     "ADOPTED",
+    "AGENT_DEMOTE",
     "BODY_PX",
     "DEFAULTS",
     "DEFAULT_PRESET",
@@ -202,6 +213,7 @@ __all__ = [
     "diff_row_height",
     "document",
     "enabled",
+    "escape_markdown",
     "face_font",
     "figure_fonts",
     "find_marks",

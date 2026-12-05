@@ -86,8 +86,16 @@ _MAX_QUESTION_LINE_CHARS = 300
 # in tests/test_bus.py is one where they are cut.
 _DECISION_FRAME_CHARS = 1_850
 
-# The fields in the order they are drawn, which is ``Decision.predates``'s.
+# A decision with a body (``Decision.body``) is under this sum by construction: its
+# fixed texts are the question (at most ``MAX_DECISION_QUESTION_CHARS``), the
+# if_unanswered and the undo, and the evidence and recommendation it never has are
+# not laid out. Its body is fitted like the situation is, and its options are
+# labels. tests/test_decision_body.py reads one at its largest.
+#
+# The fields in the order they are drawn, which is ``Decision.predates``'s; a
+# decision with a body has the body in the situation's place.
 _FIELD_NAMES = ("situation", "options", "sources")
+_BODY_FIELD_NAMES = ("body", "options", "sources")
 
 
 _REVERSIBLE_SAID: dict[bool | None, str] = {True: "yes", False: "no", None: "unstated"}
@@ -310,6 +318,8 @@ def _fields_laid(decision: Decision, by: str) -> tuple[list[str], list[str], lis
     as ``blocks``' ids are and cut to an id's length: the raise checked it is
     one, and a restored record was not checked.
     """
+    if decision.body.strip():
+        return _body_laid(decision, by)
     predates = decision.predates
     before = f"({RAISED_BEFORE_THE_FIELD})"
 
@@ -339,13 +349,43 @@ def _fields_laid(decision: Decision, by: str) -> tuple[list[str], list[str], lis
     return situation, options, sources
 
 
-def _cut_notice(first: int, dropped: int) -> str:
+def _body_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[str]]:
     """
-    What stands where the fields stopped fitting: ``first`` indexes
-    ``_FIELD_NAMES`` at the field that was cut, and every later one was left out
-    with it. ``dropped`` counts the lines not shown.
+    ``_fields_laid`` for a decision with a body: the body whole, then the options
+    as the labels the operator is offered, then the sources, each only when the
+    asker gave one.
+
+    Nothing is said of what was not given. The shape has no required field, so
+    an empty list is a choice and not an omission, and there is no "raised
+    before this field existed" to say. An option's consequence is in the body;
+    one given as an object keeps its own, as the older shape's has.
     """
-    named = [f"the {name}" for name in _FIELD_NAMES[first:]]
+    body = ["Body:", *_quoted(decision.body, len(decision.body), "")[0]]
+
+    options: list[str] = []
+    if decision.options:
+        options = ["Options the operator is offered as answers:"]
+        for n, option in enumerate(decision.options, start=1):
+            options += [f"Option {n}:", *_quoted(option.choice, len(option.choice), "")[0]]
+            if option.consequence.strip():
+                options += [
+                    f"What choosing option {n} changes for the operator:",
+                    *_quoted(option.consequence, len(option.consequence), "")[0],
+                ]
+
+    sources: list[str] = []
+    if decision.sources:
+        sources = ["Sources:", *(f"- {_named(s[:MAX_ID_CHARS])}" for s in decision.sources)]
+    return body, options, sources
+
+
+def _cut_notice(first: int, dropped: int, names: Sequence[str] = _FIELD_NAMES) -> str:
+    """
+    What stands where the fields stopped fitting: ``first`` indexes ``names``
+    at the field that was cut, and every later one was left out with it.
+    ``dropped`` counts the lines not shown.
+    """
+    named = [f"the {name}" for name in names[first:]]
     which = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
     return (
         f"... {dropped} more line(s) of {which} did not fit in this reply, which "
@@ -372,14 +412,15 @@ def _fields_fitted(
     laid = _fields_laid(decision, by)
     if room is None or sum(_cost(lines) for lines in laid) <= room:
         return laid
+    names = _BODY_FIELD_NAMES if decision.body.strip() else _FIELD_NAMES
     total = sum(len(lines) for lines in laid)
-    left = room - _cost([_cut_notice(0, total)])
+    left = room - _cost([_cut_notice(0, total, names)])
     fitted: tuple[list[str], list[str], list[str]] = ([], [], [])
     for at, lines in enumerate(laid):
         for n, line in enumerate(lines):
             if _cost([line]) > left:
                 dropped = len(lines) - n + sum(len(rest) for rest in laid[at + 1 :])
-                fitted[at].append(_cut_notice(at, dropped))
+                fitted[at].append(_cut_notice(at, dropped, names))
                 return fitted
             fitted[at].append(line)
             left -= _cost([line])
@@ -437,7 +478,8 @@ def _decision_whole(
     One decision with everything on it, as the read by id returns it, in the
     order the operator's pane draws it: the situation, the question, what
     happens if it goes unanswered, the options, the sources, the evidence and
-    the recommendation.
+    the recommendation. A decision with a body has it in the situation's place
+    and no evidence or recommendation of its own.
 
     **The operator's answer is whole on every read**, behind its own mark
     (``_answer_lines``), whether this is the first read or the fortieth. It has
@@ -529,12 +571,17 @@ def _decision_whole(
             )
 
     lines.append(f"It {_blocks_said(decision.blocks)}, as {by} stated it.")
-    lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
+    # A decision with a body has no evidence or recommendation block (the body
+    # holds both), and its if_unanswered is optional: neither is said as absent.
+    with_body = bool(decision.body.strip())
+    if decision.if_unanswered.strip() or not with_body:
+        lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
     if decision.undo is not None:
         lines += _own_block(f"How to undo it, as {by} stated it", decision.undo)
     at_options = len(lines)
-    lines += ["", *_own_block(f"Evidence, as {by} gave it", decision.evidence)]
-    lines += ["", *_own_block(f"Recommendation, as {by} gave it", decision.recommendation)]
+    if not with_body:
+        lines += ["", *_own_block(f"Evidence, as {by} gave it", decision.evidence)]
+        lines += ["", *_own_block(f"Recommendation, as {by} gave it", decision.recommendation)]
 
     room = None if budget is None else budget - _cost(lines)
     situation, options, sources = _fields_fitted(decision, by, room)

@@ -303,4 +303,5 @@ def test_each_typeset_switch_is_labelled_with_its_panes_title() -> None:
         "context": "CONTEXT",
         "board": "BOARD",
         "brief": "BRIEF",
+        "digest": "DIGEST",
     }

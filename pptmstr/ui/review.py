@@ -19,8 +19,9 @@ what is rendered is always what the agent actually saw, never an optimistic gues
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from imgui_bundle import imgui
@@ -31,8 +32,17 @@ from ..gate.rows import command_shown
 from ..gate.tools import SESSION_REQUEST_TOOL, connector, markable
 from ..model import (
     ApprovalNeeded,
+    Edit,
+    HoldKind,
+    InPlace,
+    NewClone,
+    NewWorktree,
     NodeId,
     PendingApproval,
+    ReadAgain,
+    Remedy,
+    RequestedInPlace,
+    RequestedWorktree,
     RequestHeld,
     RequestResolution,
     Snapshot,
@@ -93,6 +103,14 @@ ESCAPED = (
 TOO_SOON = (
     f"not sent - a session is started only once its request has been whole on screen "
     f"for {ARM_DELAY_S:g}s; ask again"
+)
+# Said of the one-press remedy (``apply_remedy``) of a held request, pressed before the plan
+# it approves had been on screen whole for ``ARM_DELAY_S``: the press approves what the
+# remedy makes of the call, which the row drew beside the button
+# (``inbox.request_said``), and the dwell is on that plan and not on the call's body.
+PLAN_TOO_SOON = (
+    f"not sent - the plan this button approves has not been on screen whole for "
+    f"{ARM_DELAY_S:g}s: it is drawn on this row beside the button; ask again"
 )
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
@@ -327,6 +345,27 @@ class ReviewState:
     # (``request_reading``). Kept when the draft is dropped, since the shell's
     # reading was replaced by it.
     rereads: dict[str, Reread] = field(default_factory=dict)
+    # The plan each one-press remedy of a held request would approve, as the row last drew
+    # it: pending id -> remedy label -> (the plan, the monotonic instant it first was drawn
+    # without a break, the newest frame it was drawn in). Written by ``plan_shown``, read
+    # by ``plan_refusal``.
+    plans_shown: dict[str, dict[str, tuple[object, float, int]]] = field(default_factory=dict)
+
+    def plan_shown(
+        self, pending_id: str, label: str, plan: object, frame: int, now: float | None = None
+    ) -> None:
+        """
+        A pane drew the plan the remedy ``label`` of this request would approve, in
+        ``frame``. The run is unbroken while the same plan is drawn in consecutive
+        frames; another plan, or a frame skipped, starts it again at ``now`` (the
+        monotonic clock when not given).
+        """
+        kept = self.plans_shown.setdefault(pending_id, {})
+        run = kept.get(label)
+        if run is None or run[0] != plan or run[2] < frame - 1:
+            kept[label] = (plan, time.monotonic() if now is None else now, frame)
+        else:
+            kept[label] = (plan, run[1], max(run[2], frame))
 
     def body_shown(
         self, pane: str, pending_id: str, unbuilt: int, frame: int, now: float | None = None
@@ -373,6 +412,8 @@ class ReviewState:
             del self.whole_since[stale]
         for stale in [k for k in self.rereads if k not in live_ids]:
             del self.rereads[stale]
+        for stale in [k for k in self.plans_shown if k not in live_ids]:
+            del self.plans_shown[stale]
         if self.refusal is not None and not (self.refusal.asked & live_ids):
             self.refusal = None
         if self.editing is not None and self.editing not in live_ids:
@@ -522,6 +563,9 @@ def request_reading(
     read = kept.args if kept is not None else _released_args_as_sent(pending)
     in_flight = kept is not None and kept.future is not None and not kept.future.done()
     if released is not None and read is not None and released != read:
+        lifted = _lifted_by_remedy(released, read, _last_reading(pending, kept))
+        if lifted is not None:
+            return lifted
         repo, was = _repo_of(released), _repo_of(read)
         edited = not isinstance(repo, _Unread) and not isinstance(was, _Unread) and repo != was
         return Rereading(None if isinstance(repo, _Unread) else repo, in_flight, edited)
@@ -530,7 +574,8 @@ def request_reading(
     if kept.future is None:
         return RequestHeld(
             "the edited repository could not be read: nothing here can read it for the "
-            "session that asked"
+            "session that asked",
+            HoldKind.UNAVAILABLE,
         )
     if in_flight:
         return Rereading(kept.repo, True, kept.repo_edited)
@@ -539,7 +584,77 @@ def request_reading(
     try:
         return kept.future.result()
     except Exception as exc:  # noqa: BLE001 - a hold, so the approve stays held
-        return RequestHeld(f"the edited repository could not be read: {exc}")
+        return RequestHeld(
+            f"the edited repository could not be read: {exc}", HoldKind.UNREAD, ReadAgain()
+        )
+
+
+def _last_reading(pending: PendingApproval, kept: Reread | None) -> RequestResolution | None:
+    """
+    The reading the call as last read resolved to, if it is there: the park's for
+    a call not read again, the answer of the last reading otherwise, and None while
+    one is in flight or when it ended in an error.
+    """
+    if kept is None:
+        return pending.resolved
+    if kept.future is None or not kept.future.done():
+        return None
+    try:
+        return kept.future.result()
+    except Exception:  # noqa: BLE001 - no reading, so no remedy is judged against it
+        return None
+
+
+def _lifted_by_remedy(
+    released: Mapping[str, object],
+    read: Mapping[str, object],
+    last: RequestResolution | None,
+) -> NewWorktree | NewClone | InPlace | None:
+    """
+    What the call ``released`` resolves to when it differs from the call ``read``
+    only by a remedy a hold offered as one press (``Edit.approves``), judged
+    without reading anything again, or None for every other edit.
+
+    The one hold of that kind is pptmstr's own repository at a rung that writes
+    unattended (``HoldKind.OWN_REPO``), and it offers two. **The lower rung**: what git
+    was asked at park does not depend on the rung, so the plan the hold kept stands,
+    with the rung it is now asked at, and the sandbox the rung needs
+    (``launchrequest.contained``). **A separate clone**: a different kind of plan and
+    not one field of the worktree's, carried by the remedy itself (``Edit.plan``) and
+    shown at the rung the call still asks, which is the rung the hold was read at, since
+    nothing but the remedy's own field changed. Only a remedy's own fields, set to
+    exactly its own values: any other edit, or the same field to another value, is
+    read again like any edit. The release asks again of what it launches
+    (``app._launch_from_request``: the rung's refusal, or for the clone that its source
+    is still pptmstr's own), so this is what the row shows and not what lets the
+    launch through.
+    """
+    if not (
+        isinstance(last, RequestHeld) and last.kind is HoldKind.OWN_REPO and last.plan is not None
+    ):
+        return None
+    changed = {key for key in released.keys() | read.keys() if released.get(key) != read.get(key)}
+    asked = launchrequest.stated(released)
+    if isinstance(asked, str):
+        return None
+    for remedy in (last.remedy, last.alternative):
+        if not (isinstance(remedy, Edit) and remedy.approves):
+            continue
+        wanted = dict(remedy.set)
+        if changed != set(wanted) or any(released.get(k) != v for k, v in wanted.items()):
+            continue
+        if remedy.plan is not None:
+            return remedy.plan if isinstance(remedy.plan, NewClone) else None
+        if launchrequest.holds_own(asked.policy, True):
+            return None
+        plan = last.plan
+        if isinstance(plan, RequestedWorktree | RequestedInPlace):
+            rung = dataclasses.replace(
+                plan.rung, asked=asked.policy, contained=launchrequest.contained(asked)
+            )
+            return dataclasses.replace(plan, rung=rung)
+        return plan
+    return None
 
 
 def _released_args_as_sent(pending: PendingApproval) -> dict[str, object] | None:
@@ -560,6 +675,147 @@ def approve_held(state: ReviewState, pending: PendingApproval) -> bool:
     if isinstance(reading, Rereading):
         return reading.asked
     return isinstance(reading, RequestHeld)
+
+
+@dataclass(frozen=True)
+class HeldLine:
+    """
+    The one line a row draws beside a disabled approve, and the way forward it offers:
+    ``remedy`` is None where only the requester can change the call.
+    """
+
+    text: str
+    remedy: Remedy | None = None
+    alternative: Remedy | None = None
+
+
+def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | None:
+    """
+    Why approve is disabled on this row (``approve_held``), in one line, with the
+    remedy a hold offers; None when approve is not held. **Every row whose approve
+    is held has a line** (``tests/test_spinoff_holds.py`` asks it of each way a
+    request is held), so a disabled button never stands with nothing beside it.
+    """
+    if not is_session_request(pending):
+        return None
+    reading = request_reading(state, pending, note=False)
+    if isinstance(reading, Rereading):
+        if not reading.asked:
+            return None
+        return HeldLine("the edited request is being read; approve is held until the row shows it")
+    if isinstance(reading, RequestHeld):
+        return HeldLine(reading.line or reading.reason, reading.remedy, reading.alternative)
+    return None
+
+
+def remedy_plans(
+    state: ReviewState | None, pending: PendingApproval, held: RequestHeld
+) -> list[tuple[Edit, NewWorktree | NewClone | InPlace]]:
+    """
+    The plan each one-press remedy of ``held`` (``Edit.approves``) would approve, in
+    the order the row offers them: what the call resolves to once the remedy's fields
+    are set (``_lifted_by_remedy``), which is what the row draws beside the button and
+    what ``plan_refusal`` holds the press to. ``state`` is the operator's draft of the
+    call, or the call as the agent made it for None. Pure.
+    """
+    args = _released_args(state, pending) if state is not None else _released_args_as_sent(pending)
+    if args is None:
+        return []
+    plans: list[tuple[Edit, NewWorktree | NewClone | InPlace]] = []
+    for remedy in (held.remedy, held.alternative):
+        if isinstance(remedy, Edit) and remedy.approves:
+            plan = _lifted_by_remedy({**args, **dict(remedy.set)}, args, held)
+            if plan is not None:
+                plans.append((remedy, plan))
+    return plans
+
+
+def plan_refusal(
+    state: ReviewState, pending: PendingApproval, remedy: Edit, now: float | None = None
+) -> str | None:
+    """
+    Why the one-press ``remedy`` may not be pressed yet, or None. The press approves
+    the plan the remedy makes of the call (``remedy_plans``), which the operator was
+    shown nothing of until the row drew it beside the button; so, as the single
+    approve waits on its body (``withheld``), it waits ``ARM_DELAY_S`` from when that
+    plan was first on screen, unbroken, and refuses one never drawn or drawn in a frame
+    other than the panes' newest or the one before. ``now`` is the monotonic clock when
+    not given.
+    """
+    reading = request_reading(state, pending, now, note=False)
+    if not isinstance(reading, RequestHeld):
+        return PLAN_TOO_SOON
+    plan = next(
+        (plan for each, plan in remedy_plans(state, pending, reading) if each == remedy), None
+    )
+    run = state.plans_shown.get(pending.id, {}).get(remedy.label)
+    seen = state.bodies.get(pending.id)
+    if plan is None or run is None or run[0] != plan or not seen:
+        return PLAN_TOO_SOON
+    if run[2] < max(frame for frame, _ in seen.values()) - 1:
+        return PLAN_TOO_SOON
+    at = time.monotonic() if now is None else now
+    return PLAN_TOO_SOON if at - run[1] < ARM_DELAY_S else None
+
+
+def apply_remedy(
+    bridge: Bridge,
+    state: ReviewState,
+    pending: PendingApproval,
+    remedy: Edit | ReadAgain,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """
+    The press of a hold's remedy button. An ``Edit`` sets its fields in the operator's
+    draft of the call (the one approve would send, as the editor holds it) and the
+    row reads the edited call again like any edit; an ``Edit`` that ``approves`` is
+    then approved at once, through ``resolve``, so the body must be whole and the
+    dwell run as for any approve (``withheld``) and a refusal is left on the row; and
+    first, **the plan the press approves must have been on screen whole for the dwell**
+    (``plan_refusal``), since the body the dwell is kept on is the call's and not what
+    the remedy makes of it. ``ReadAgain`` reads the same call once more. The edit stamp
+    is the gate's, set when approve sends arguments that differ from the agent's.
+    """
+    match remedy:
+        case ReadAgain():
+            read_again(state, pending)
+        case Edit(set=fields, approves=approves):
+            import json
+
+            args = _released_args(state, pending)
+            if args is None:
+                state.edit_error = "arguments are not valid JSON - not edited"
+                return
+            if approves:
+                early = plan_refusal(state, pending, remedy, clock())
+                if early is not None:
+                    state.refusal = Refusal(frozenset({pending.id}), early)
+                    return
+            state.edits[pending.id] = json.dumps({**args, **dict(fields)}, indent=2, sort_keys=True)
+            state.refusal = None
+            if approves:
+                resolve(bridge, state, pending, approved=True, clock=clock)
+
+
+def read_again(state: ReviewState, pending: PendingApproval) -> None:
+    """
+    Read the call approve would send once more, though it is unchanged: for a hold
+    git could not answer (``ReadAgain``). One at a time, as ``ask_reread`` is.
+    """
+    kept = state.rereads.get(pending.id)
+    if kept is not None and kept.future is not None and not kept.future.done():
+        return
+    args = _released_args(state, pending)
+    if args is None or state.reread is None:
+        return
+    repo = _repo_of(args)
+    state.rereads[pending.id] = Reread(
+        None if isinstance(repo, _Unread) else repo,
+        state.reread(pending, args),
+        args=dict(args),
+        repo_edited=False,
+    )
 
 
 def ask_reread(state: ReviewState, pending: PendingApproval) -> None:

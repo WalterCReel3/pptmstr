@@ -2256,3 +2256,53 @@ def test_a_checkout_that_would_fetch_fails_instead(repo: Path, tmp_path: Path) -
     control = tmp_path / "control"
     git(partial, "worktree", "add", "-q", "-b", "control", str(control), "main")
     assert (control / "tracked.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# resolve_base: a branch or commit name as the commit it is, for a request's base
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_base_gives_the_commit_a_branch_a_tag_and_an_id_name(repo: Path) -> None:
+    first = made_at(repo)
+    git(repo, "branch", "feat/stacked")
+    git(repo, "tag", "v1")
+    second = commit(repo, "second.txt")
+    git(repo, "branch", "-f", "feat/stacked", second)
+
+    assert worktree.resolve_base(str(repo), "feat/stacked") == second
+    assert worktree.resolve_base(str(repo), "v1") == first
+    assert worktree.resolve_base(str(repo), first) == first
+    assert worktree.resolve_base(str(repo), first[:10]) == first
+
+
+def test_resolve_base_of_a_branch_is_read_in_the_repository_it_is_run_in(
+    repo: Path, tmp_path: Path
+) -> None:
+    """
+    A branch is a ref of the main repository whichever worktree is checked out: asked
+    in the main checkout, which is on ``main``, a branch another worktree has
+    checked out and moved on resolves to that worktree's commit.
+    """
+    other = tmp_path / "other-checkout"
+    git(repo, "worktree", "add", "-q", "-b", "feat/elsewhere", str(other))
+    moved = commit(other, "elsewhere.txt")
+
+    assert made_at(repo) != moved
+    assert worktree.resolve_base(str(repo), "feat/elsewhere") == moved
+    assert worktree.resolve_base(str(repo), "feat/elsewhere") == worktree.resolve_base(
+        str(other), "feat/elsewhere"
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["no-such-branch", "main:tracked.txt", "main^{tree}", "--path-format=x", "-x", "^main"]
+)
+def test_resolve_base_of_anything_that_is_not_a_commit_is_not_a_commit(
+    repo: Path, name: str
+) -> None:
+    assert worktree.resolve_base(str(repo), name) == BaseNotACommit(name)
+
+
+def test_resolve_base_of_a_directory_that_is_no_repository_fails(tmp_path: Path) -> None:
+    assert isinstance(worktree.resolve_base(str(tmp_path), "main"), GitFailed)

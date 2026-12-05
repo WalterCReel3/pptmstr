@@ -1474,6 +1474,23 @@ def author_document(
         )
 
 
+def author_parts(text: str) -> tuple[Part, ...]:
+    """
+    An agent's document as the parts ``author_document`` draws: ``text`` made
+    drawable first (``author_text``), then ``typeset.prose_parts`` of it with
+    ``wrapped=True``.
+
+    **The one builder of an agent document's parts** where the pane cannot scroll
+    sideways. What it returns holds only ``Kind.MARKDOWN`` and ``Kind.WRAPPED_EXACT``
+    parts, none with an ink, a role or a ``Hosted`` host of the agent's choosing,
+    and every heading demoted below the pane's own, so nothing in the text can
+    be set as a line of the pane's or as pptmstr's own control. Drawable first
+    because a part the seam does not hand the library is ImGui's text, on which a
+    lone surrogate raises.
+    """
+    return typeset.prose_parts(author_text(text), wrapped=True)
+
+
 def clip_lines(text: str, limit: int) -> tuple[str, int]:
     """
     ``clip``, with the cut moved back to the end of a line when there is one near.

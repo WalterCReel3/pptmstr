@@ -74,7 +74,8 @@ def _without(name: str) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("asked", "says"),
     [
-        ({**_ASKED, "situation": " \n "}, "situation is what this is about"),
+        # A call with no situation to read is the shape that has a body, and is told so.
+        ({**_ASKED, "situation": " \n "}, "body is what this is about"),
         (
             {**_ASKED, "situation": "s" * (MAX_DECISION_TEXT_CHARS + 1)},
             f"situation is {MAX_DECISION_TEXT_CHARS + 1} characters",
@@ -264,7 +265,7 @@ def test_a_bare_string_source_is_one_id() -> None:
 @pytest.mark.parametrize(
     ("name", "says"),
     [
-        ("situation", "situation is what this is about"),
+        ("situation", "body is what this is about"),
         ("options", "options is required"),
         ("sources", "sources is required"),
     ],
@@ -283,21 +284,32 @@ def test_the_handler_refuses_a_missing_field_by_name_too(name: str, says: str) -
     assert said.startswith("The decision was NOT raised.") and says in said, said
 
 
-def test_the_schema_requires_the_three_fields() -> None:
+def test_the_schema_requires_what_both_shapes_need_and_the_handler_requires_the_body() -> None:
+    """
+    ``body`` is required, and the schema does not say so: the server checks
+    ``required`` before the handler, in words that name no field, and a session
+    holding the schema from before ``body`` sends ``situation`` instead and must
+    still get through (``bus.RAISE_DECISION_REQUIRED``).
+    """
     import jsonschema
 
+    from pptmstr.bus import RAISE_DECISION_REQUIRED
     from tests.test_bus import DOCUMENTED_CALLS, _announced_schemas
 
     schema = _announced_schemas(contained=False)["raise_decision"]
     required = schema["required"]
     assert isinstance(required, list)
-    assert {"situation", "options", "sources"} <= set(required)
+    assert set(required) < set(RAISE_DECISION_REQUIRED)
+    assert set(RAISE_DECISION_REQUIRED) - set(required) == {"body"}
     documented = DOCUMENTED_CALLS["raise_decision"]
-    for name in ("situation", "options", "sources"):
+    for name in required:
         args = {k: v for k, v in documented.items() if k != name}
         # The server's refusal, ahead of the handler's; it names the field.
         said = [e.message for e in jsonschema.Draft202012Validator(schema).iter_errors(args)]
         assert said == [f"'{name}' is a required property"], said
+    # The older shape passes the schema and is the handler's to read.
+    older = {k: v for k, v in _ASKED.items() if k != "body"}
+    assert not list(jsonschema.Draft202012Validator(schema).iter_errors(older))
     # Any value at all reaches the handler, which names the field it refuses;
     # the validator's type sentence ("None is not of type ...") names none.
     properties = schema["properties"]
@@ -308,8 +320,6 @@ def test_the_schema_requires_the_three_fields() -> None:
         for value in ([], "t1", "[]", None, {}, 5, True):
             args = {**documented, name: value}
             assert not list(jsonschema.Draft202012Validator(schema).iter_errors(args)), args
-    # The schema says what the handler does of a null.
-    assert "null or a blank string is refused" in properties["sources"]["description"]
 
 
 # -- R5: an irreversible decision is not ratified after the fact ---------------------

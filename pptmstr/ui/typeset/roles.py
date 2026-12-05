@@ -209,6 +209,7 @@ class Pane(enum.Enum):
     CONTEXT = "context"
     BOARD = "board"
     BRIEF = "brief"
+    DIGEST = "digest"
 
 
 PANE_DOCKS: dict[Pane, panes.Dock] = {
@@ -217,9 +218,10 @@ PANE_DOCKS: dict[Pane, panes.Dock] = {
     Pane.CONTEXT: panes.CONTEXT,
     Pane.BOARD: panes.BOARD,
     Pane.BRIEF: panes.BRIEF,
+    Pane.DIGEST: panes.DIGEST,
 }
 """
-The dock each switch is named for. A switch is not a dock: only five docks have
+The dock each switch is named for. A switch is not a dock: only six docks have
 one, and its value is the key ``settings.typeset_panes`` persists, which does
 not follow the dock's title.
 """

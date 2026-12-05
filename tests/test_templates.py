@@ -59,7 +59,11 @@ def test_an_attended_solo_session_briefs_the_going_ahead_paragraph_and_its_comma
     is; an uncontained one's briefing is the paragraph alone, as before.
     """
     assert lead_briefing(SOLO, policy, contained) == "\n".join(
-        [*templates._going_ahead_lines(contained), *templates._command_lines(contained)]
+        [
+            *templates._going_ahead_lines(contained),
+            *templates._asking_lines(),
+            *templates._command_lines(contained),
+        ]
     )
 
 
@@ -85,6 +89,7 @@ def test_an_unattended_solo_session_briefs_the_paragraph_then_the_unattended_rul
         == "\n".join(
             [
                 *templates._going_ahead_lines(contained),
+                *templates._asking_lines(),
                 *templates._unattended_rule_lines(policy),
                 *templates._unattended_environment_lines(policy, contained),
                 *templates._capacity_lines(policy, spawns=True),
@@ -406,6 +411,7 @@ def test_a_requested_solo_lead_is_briefed_on_its_check_in_and_nothing_else(
                 *templates._practice_lines(contained),
                 "",
                 *templates._going_ahead_lines(contained),
+                *templates._asking_lines(),
                 *(
                     [
                         *templates._unattended_rule_lines(policy),
@@ -516,6 +522,10 @@ _ALLOWED_COUNTS = (
     "read-only file system",
     # When an operator-only question is asked, which counts nothing.
     "is asked at once with",
+    # How many questions the operator is asked at a time and how long an answer to a
+    # status nudge is: they count questions and lines, and say nothing of agents.
+    "one question at a time",
+    "in one line",
 )
 
 
@@ -1342,6 +1352,13 @@ The first agent in a role is addressed by the bare role name, the second as
   earlier run — unless an agent that can still be woken holds it: ask that
   holder to release it first. A declarer still running withdraws its own
   task: ask it.
+- `stop_agent(agent, reason)` stops a worker, `stop_agent(role=..., reason)`
+  every worker in a role, and `agent='all'` all of them, when what they are
+  doing must not go on — a design you found wrong, work already replaced. Their
+  next tool call of any kind is refused, at every policy and unattended too,
+  and the tasks they held go back to the board marked as stopped by you, with
+  the files their calls were allowed to write. Nothing lifts it: spawn another
+  agent for the work.
 - Workers call `claim_task()` to take the oldest unblocked item, one at a
   time. Declare the work and let them claim it rather than assigning it by
   hand; another agent in the same role is how the board drains faster.
@@ -1385,9 +1402,12 @@ The first agent in a role is addressed by the bare role name, the second as
   marked `INCIDENT` reports something that went wrong; a concern without
   the mark does not say nothing did.
 - `read_digest()` is your report to the operator: what changed since you
-  last read it, what is waiting on them, what nobody said was run, and
-  what went wrong. Report from it at the end of a round, not at each
-  worker's return, and pass on its UNVERIFIED and INCIDENTS slots in full.
+  last read it, what nobody said was run, and what went wrong. Report
+  from it at the end of a round, not at each worker's return, and pass on
+  its UNVERIFIED and INCIDENTS slots in full. What waits on the operator
+  it counts and does not describe: they see each item in their own pane,
+  the open question pinned above their input, so a report names no
+  question's text and does not re-list what is open.
 - `release_task(task_id)` gives back a task you hold. You can also release a
   task whose holder is an agent of an earlier run of this session — from
   before pptmstr was restarted or the session was resumed — and is not
@@ -1397,17 +1417,25 @@ The first agent in a role is addressed by the bare role name, the second as
   pane. It then reads completed and `closed by the operator`, with their
   reason and no result: the work was not done, what waited on it becomes
   claimable, and work still wanted is declared again under a new id.
-- `raise_decision(situation, question, standing, options, sources,
-  if_unanswered, blocks, evidence, recommendation, reversible)` puts a
+- `raise_decision(question, body, standing, options, sources,
+  if_unanswered, blocks, reversible)` puts a
   decision in front of the operator, who answers it in their own pane. Use it
-  for what the operator alone can settle; for what another agent can answer,
-  post a concern. Work continues while it waits — nothing is parked.
-  The operator reads it without having seen your work, so `situation` says in
-  plain words what is going on, `options` are 2 to 4 choices, each with its
-  consequence for the operator, and `sources` name what it rests on that the
-  operator may not have seen, as a JSON list: `[]` for nothing, and not the
-  string `"[]"`. `situation`, `question`, `standing`, `options`, `sources` and
-  `if_unanswered` are required, and the rest are optional.
+  for what the operator alone can settle, when nobody is in the conversation
+  or the ask must outlive it, and while the operator is writing to you ask
+  in your reply instead; for what another agent can answer, post a concern.
+  Work continues while it waits — nothing is parked.
+  The operator reads it without having seen your work, so `body` is Markdown
+  that says in plain words what is going on, each option with what choosing it
+  changes, and what you would choose, and `question` is what you ask, in a
+  sentence. `options` are 2 to 4 short labels that become the operator's
+  buttons, and `sources` name what it rests on that the operator may not have
+  seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. `question`,
+  `body` and `standing` are required, and the rest are optional.
+  The operator answers one question at a time, with a count of those behind it,
+  so raise the next only when the open one is answered or withdrawn, and not
+  what you can settle yourself within what you are allowed to settle. Write for
+  the operator in their terms: ids and internal names belong in `sources` and in
+  the evidence at the end of `body`, and not in `question`.
   `blocks` is a list of task ids from the board and nothing else.
   `read_decisions()` lists every decision raised in your session, your
   workers' included, each marked with who raised it;
@@ -1531,8 +1559,9 @@ carries nothing by itself: what bears on your other links is yours to carry.
 `request_session(branch, task, reason)` asks the operator to start a new
 session in a new git worktree on a new branch, made from your own
 checkout or from the checkout named as `repo`, the absolute path of a git
-checkout's top level; `template`, `model`, `effort`, `policy`, `links` and
-`repo` are optional.
+checkout's top level; `template`, `model`, `effort`, `policy`, `links`,
+`repo` and `base` are optional. Give `directory` and no `branch` to start
+the session in an existing directory instead.
 Ask for a session when the work is independent of this session's,
 belongs on a branch of its own or in another repository, and is the size
 of a lead's work rather than a worker's task. Work you can do yourself, or
@@ -1546,10 +1575,10 @@ sends a request. The new session may be asked for at any rung, `autonomous`
 included. Like every session, it is contained when its rung is
 `autonomous` and at no other, whatever your own is. A step its sandbox denies
 goes to a lead over its link, or to the operator as a command request. It has
-no grants and may run no more sub-agents than you may. Its worktree starts
-from the checkout's HEAD as it was when you asked, and a commit made while
-the request waits refuses the launch. A session started from a request
-cannot request another.
+no grants and may run no more sub-agents than you may. Unless you name
+`base`, its worktree starts from the checkout's HEAD as it was when you
+asked, and a commit made while the request waits refuses the launch. A
+session started from a request cannot request another.
 
 **Lead the brief with the work.** `task` is the new session's first
 message and its whole brief, read as New Task text is; nothing is put on
@@ -1582,6 +1611,26 @@ directory first, so it outlives the request. Then ask with `repo` set to that
 repository's top level; when you ask through another lead, ask it to set `repo`
 the same way. Do not create the worktree or its branch first: pptmstr places the
 worktree, and a branch that already exists refuses the launch.
+
+**This is the plain way to spin off a worktree and a session.** On the
+operator's approval pptmstr makes the branch and the worktree where it keeps
+them, starts the session there and links it to you; make neither yourself
+first. To stack the work on a branch not merged anywhere, name `base`, a
+branch or commit of the main repository of the checkout, with `repo` the
+repository's top level: pptmstr pins the commit and the operator sees it on
+the row. A `repo` that is a worktree pptmstr made is followed to its main
+repository and is held when git does not confirm it. With `directory` and no
+`branch`, `repo` or `base`, the session starts in that existing directory,
+named as its real path, and makes its own worktrees as yours may. The row
+the operator reads says why a request is held, beside the button, and offers
+a fix to press where a fix exists: the next free branch name, a `base` for
+uncommitted changes, a rung that is not `autonomous` on pptmstr's own
+repository. On that repository the operator may instead approve a separate
+clone with its own `.git`: it is registered nowhere in the original, so its
+branch is not there until it is fetched, with the `git fetch` the reply
+names, which checks objects as it copies, run in the original by the operator or
+by whoever merges there, and never plain git inside the clone. The branch of
+an ordinary worktree is already in its repository.
 
 **When a request is refused, say so in your result.** Where nobody
 attends this session it is refused at once. Name the session you asked
@@ -1668,6 +1717,22 @@ make.** It says what goes ahead while a question to the operator is open, and
 what does not. Except when your session opens by telling you to wait, as a
 restart that narrowed its mode does: that is a hold, so load nothing, make no
 call and let nothing go ahead until the operator writes again.
+
+## Asking the operator
+
+The operator's attention is the scarce thing here, and a question is not done
+when you send it but when it is answered. While the operator is in the
+conversation, ask in your reply, in Markdown they can read without having seen
+your work, in their terms, with ids and internal names kept to the evidence.
+`raise_decision` is for when nobody is in the conversation or the ask must
+outlive it: it is pinned above the operator's input until answered. Ask one
+question at a time, and not what you can settle yourself within the going-ahead
+rule. While a question you asked in a reply is open, end every reply with it in
+one line; do not stack another on it, re-list a queue or bury it under a report.
+A decision you raised is already in front of the operator, so a report does not
+repeat it. When a message asks you to say what you are doing, answer in one
+line, not a recap. None of this narrows what your gate asks: a call it holds is
+the operator's to approve.
 
 Break the work into tasks and put them on the board, then start the workers
 the board needs — one per independent task, not one per role. Then **wait**
@@ -3051,7 +3116,10 @@ def test_the_request_section_names_only_tools_and_arguments_the_server_has(
             or word in sent["write_request"]["properties"]
             or word in {member.value for member in Policy}
         ), word
-    assert {"branch", "task", "reason"} <= set(tools["request_session"].schema["required"])
+    # ``branch`` is offered and not required: a request names a branch or, to start in an
+    # existing directory, a ``directory``, and a schema's top level cannot say "one of".
+    assert {"task", "reason"} <= set(tools["request_session"].schema["required"])
+    assert {"branch", "directory"} <= set(requested)
 
 
 @pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
@@ -3066,7 +3134,19 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
     told = _told(_request_section(lead_briefing(FEATURE, policy)))
     for said in (
         "request_session(branch, task, reason) asks the operator to start a new session",
-        "template, model, effort, policy, links and repo are optional",
+        "template, model, effort, policy, links, repo and base are optional",
+        "Give directory and no branch to start the session in an existing directory instead",
+        "This is the plain way to spin off a worktree and a session",
+        "On the operator's approval pptmstr makes the branch and the worktree where it keeps them",
+        "To stack the work on a branch not merged anywhere, name base",
+        "pptmstr pins the commit and the operator sees it on the row",
+        "A repo that is a worktree pptmstr made is followed to its main repository",
+        "says why a request is held, beside the button, and offers a fix to press "
+        "where a fix exists",
+        "which checks objects as it copies",
+        "run in the original by the operator or by whoever merges there, and never "
+        "plain git inside the clone",
+        "Unless you name base, its worktree starts from the checkout's HEAD",
         "made from your own checkout or from the checkout named as repo",
         "independent of this session's",
         "in another repository",
@@ -3355,7 +3435,9 @@ def test_unattended_is_the_rows_and_not_the_conversation(template: WorkTemplate)
     ):
         assert said in told, said
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
-        assert "in the conversation" not in lead_briefing(template, policy)
+        assert "It does not mean nobody is in the conversation" not in lead_briefing(
+            template, policy
+        )
 
 
 @pytest.mark.parametrize("contained", [False, True])
@@ -3750,14 +3832,14 @@ def test_every_raise_decision_spelling_names_the_required_fields(
     policy: Policy, contained: bool
 ) -> None:
     """
-    dq-fields made situation, options and sources required. A briefing that
-    spells the call without them sends an agent to a refusal, so every spelling
-    names every required field and nothing the schema does not hold.
+    A briefing that spells the call without a required field sends an agent to a
+    refusal, so every spelling names every required field and nothing the schema
+    does not hold.
     """
     from pptmstr import bus
 
     schema = bus.RAISE_DECISION.schema
-    required = set(schema["required"])
+    required = set(bus.RAISE_DECISION_REQUIRED)
     known = set(schema["properties"]) | {"..."}
     for template in (SOLO, FEATURE, RESEARCH):
         prompts = [lead_briefing(template, policy, contained)] + [
@@ -3777,8 +3859,10 @@ def test_the_new_raise_fields_are_said_what_they_are_for() -> None:
         worker_prompt(FEATURE.roles[0], "/briefs/s1", Policy.STRICT),
     ):
         told = _told(prompt)
-        assert "situation says in plain words what is going on" in told
-        assert "options are 2 to 4 choices, each with its consequence for the operator" in (told)
+        assert "body is Markdown that says in plain words what is going on" in told
+        assert "each option with what choosing it changes" in told
+        assert "question is what you ask, in a sentence" in told
+        assert "options are 2 to 4 short labels that become the operator's buttons" in told
         assert "sources name what it rests on that the operator may not have seen" in told
 
 
@@ -3802,7 +3886,7 @@ def test_the_raise_field_line_names_exactly_the_required_fields(
     """
     from pptmstr import bus
 
-    required = set(bus.RAISE_DECISION.schema["required"])
+    required = set(bus.RAISE_DECISION_REQUIRED)
     for prompt in (
         lead_briefing(FEATURE, policy, contained),
         worker_prompt(FEATURE.roles[0], "/briefs/s1", policy, contained),
@@ -3853,7 +3937,7 @@ def test_the_unattended_block_settles_only_what_is_already_approved(
         for said in (
             _SETTLED,
             "settle it, record the decision and the reason where the next reader will meet it",
-            "Anything else, new behaviour above all, is asked at once with raise_decision, "
+            "Anything else, new behaviour above all, is asked at once with raise_decision",
             "and the work that waits on it waits while the rest goes on",
             "make it something that is yours to settle",
             "being on the board does not approve it",
