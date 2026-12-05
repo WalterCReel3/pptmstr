@@ -127,7 +127,7 @@ write landing.
 **What this borrows that has itself never run.** The transcript location
 (`project_key_for_directory` under `CLAUDE_CONFIG_DIR` or `~/.claude`), the wait for a
 nonce to reach it and the two id readings are `scripts/verify_resume_session_id.py`'s.
-`planning/2026-08-31-sessions-can-be-resumed-and-bookmarked.md` D3 records that script
+`planning/archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md` D3 records that script
 as never run and not to be quoted, with its id readings reviewed as sound and its
 defects in the failure and disagreement arms; none of those arms is here, and neither
 is `tools=[]`, which the same section rejects. If the derivation is wrong the readings

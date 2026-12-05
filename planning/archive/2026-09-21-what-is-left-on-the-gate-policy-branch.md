@@ -36,7 +36,9 @@ The 09-21 work was uncommitted and staged. It is committed now, along with the f
   cold resume that the one rung with a sandbox attached to it did not exist.
 - `driver.py` — policy per session, per-node scoping so sub-agents do not inherit.
 - Launcher dial, `LaunchSpec.policy`, HEALTH gate display, status-bar count.
-- `scripts/measure_bash_burst.py` — the acceptance test (see below).
+- `scripts/measure_bash_burst.py` — the acceptance test (see below). Removed since; in git
+  history at `f82af9e`. Its last run is under "The numbers" below; the corpus was the
+  machine's own transcripts, so it is not reproducible.
 
 ## The two tasks that made it usable, and what came after them
 
@@ -124,7 +126,7 @@ Four commits, all in `pptmstr/shellscan.py`, each with an adversarial corpus blo
 
 ## The numbers, and what they are worth
 
-`scripts/measure_bash_burst.py`, run 2026-09-22 after every widening above landed and
+`scripts/measure_bash_burst.py` (removed; git history `f82af9e`), run 2026-09-22 after every widening above landed and
 after the script itself was repaired — it had been measuring with the pre-quote-aware
 split while claiming to use the classifier's own. **Exit status 0**, self check 14/14,
 monotonicity clean. 149 transcript files, 85 with a Bash call, 2755 Bash calls.

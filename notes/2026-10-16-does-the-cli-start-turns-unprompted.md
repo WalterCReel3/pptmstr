@@ -1,7 +1,11 @@
 # Does the CLI start root turns that nobody sent?
 
 2026-10-16. Task `unprompted-turn-probe`, which was raised by rv-tool-block-fix finding 2.
-Script: `scripts/probe_unprompted_turn.py`. Test: `tests/test_probe_unprompted_turn.py`.
+Script and test: removed in the lean-cleanup branch. They are in git history at `32fb3d3`, as
+`scripts/probe_unprompted_turn.py` and `tests/test_probe_unprompted_turn.py`
+(`git show 32fb3d3:scripts/probe_unprompted_turn.py`). The plan below runs that script, so the
+safeguarded session restores it from there first. Command lines below name it by its old
+path, `scripts/probe_unprompted_turn.py`, once restored.
 
 **Status.** The operator deferred the live runs to a session with more safeguards, in
 these words: "Don't do that again. Make notes of adversarial testing you wish to do and
@@ -79,7 +83,7 @@ and safe to run anywhere:
 
     .venv/bin/python scripts/probe_unprompted_turn.py --self-check
     .venv/bin/python scripts/probe_unprompted_turn.py --dry-run [--operator-login]
-    .venv/bin/python -m pytest tests/test_probe_unprompted_turn.py
+    .venv/bin/python -m pytest tests/test_probe_unprompted_turn.py   # restored with the script
 
 ### Attempts so far
 
@@ -183,13 +187,13 @@ promises nothing about others.
   --repeat 3 --base /tmp/unprompted-turn-probe`. It ran the control, bg-bash and bg-agent
   arms of round 1 and was cancelled in monitor. The logs are in
   `/tmp/unprompted-turn-probe/*/events.jsonl` on the operator's machine. The bg-bash log is
-  embedded in the test as `RECORDED_BG_BASH`, with its 15 `thinking_tokens` frames removed.
+  embedded in the removed test as `RECORDED_BG_BASH`, with its 15 `thinking_tokens` frames removed.
 
 ## Classifier
 
 `classify` pairs root ResultMessages with queries in order. A result whose origin is
 anything but human or absent counts as injected, whatever the count says. Root activity
 (an AssistantMessage, a root UserMessage, or a stream `message_start`) with no query
-outstanding starts an unprompted turn. The tests cover each case from SDK message objects
+outstanding starts an unprompted turn. The removed tests covered each case from SDK message objects
 through `describe`, plus two arms driven over a fake client through the live reader. Seven
 mutations of `classify`/`verdict`/`describe` were each killed by at least one test.

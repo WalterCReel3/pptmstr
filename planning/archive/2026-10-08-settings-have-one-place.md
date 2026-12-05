@@ -6,7 +6,7 @@
 comprehensive settings dialog is needed. Per pane setting for the font selections is
 what's driving me that direction."* Then, on scope: *"I don't want settings to get
 too fiddly."* ·
-**Read with:** `planning/2026-10-07-which-fonts-ship.md` §0, where the second sentence
+**Read with:** `planning/archive/2026-10-07-which-fonts-ship.md` §0, where the second sentence
 was first said — about line spacing, and it is the reason line spacing is not below —
 and `planning/archive/2026-08-10-launcher-as-a-modal.md`, whose mechanics this reuses and in
 two places departs from ·
@@ -31,7 +31,7 @@ added one setting (§3) and exposed no constant.
 
 **Amended 2026-10-15:** "one screen, no tabs" no longer holds. The sections are pages
 behind a left-side navigation list, at the operator's request
-([`2026-10-15-ui-rework.md`](2026-10-15-ui-rework.md), "Settings Dialog"). Everything
+([`2026-10-15-ui-rework.md`](../2026-10-15-ui-rework.md), "Settings Dialog"). Everything
 else in this record stands: no Apply, no cancel, apply and save on click, a defaults
 button per section, every field either a control or listed read-only. The same day,
 `context_mode` (below) stopped being a control, because the render mode is no longer chosen
@@ -146,7 +146,7 @@ by `Settings…`.
 
 - **A connector editor.** `admitted_connectors` are records with an account
   identifier, and admitting one decides what every session can reach
-  (`planning/2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`). No
+  (`planning/archive/2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`). No
   editor exists to embed. The dialog lists name and URL — not the identifier — and
   the path of the file. `settings.py` points at `scripts/verify_mcp_status.py` for
   re-reading an identifier and **that script is not in the tree**.

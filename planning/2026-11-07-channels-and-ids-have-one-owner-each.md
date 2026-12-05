@@ -463,7 +463,7 @@ It holds:
 - Its pure half (the facts, the codec, `restore`, `assess`, `judge`, `outcomes`) rides on
   `boardlog`'s `Record`/`Unrecognised`. B1 is replacing that with a journal substrate.
 - `ChannelWriter` is being merged with `BoardWriter` by B3
-  (2026-11-07-two-journals-share-one-serial-worker.md).
+  (archive/2026-11-07-two-journals-share-one-serial-worker.md).
 - Splitting the module now would decide both of those designs' interfaces ahead of them.
 - After both land, the pure half becomes `channels/facts.py` and `log.py` keeps the disk and the
   thread. That is a step on its own (step 7).
@@ -480,7 +480,7 @@ It holds:
 ### Move order, with each step checked against H+ → P
 
 P is not scheduled anywhere (B9 found the same, by reading). What P changes is set out in
-m2-judgement.md §(e):
+M2 (e) in [the peer-message-shape evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-peer-message-shape-research-m1-m3):
 - a `PeerMessage` type;
 - `peer-posted` restoring into it, not into `Concern`;
 - either a union in `Snapshot.concerns` (P1) or a `Snapshot.peers` map (P2);

@@ -222,7 +222,8 @@ The strongest property, at the largest cost, and not on every rung. **Deferred**
 
 ## V0 measured (run, operator command `cmd-20261120T212841Z-667a733a9dab`, 2026-11-20)
 
-`scripts/verify_role_on_gate.py --runs 3`, sonnet, bundled CLI 2.1.300, each run in a fresh temp
+`scripts/verify_role_on_gate.py --runs 3` (removed; in git history at `3e8ea21`), sonnet, bundled
+CLI 2.1.300 (SDK version not recorded), each run in a fresh temp
 directory, 0 of 3 runs excluded:
 - **O1:** a sub-agent's `PreToolUse` carried `agent_type` equal to its `AgentDefinition` name
   (`probe-reader`) 2 of 2 times it made a call; the lead's `PreToolUse` carried none, 0 of 3. And
@@ -253,7 +254,7 @@ V0 first; V1 has no dependency; V2 needs V0 and V1; V3 and V4 need V2.
 
 | Task | Files | Must not break |
 |---|---|---|
-| **V0 — probe.** A live run, one template with a restricted sub-agent: does `PreToolUse` from a sub-agent carry `agent_type`, equal to its `AgentDefinition` name; does `SubagentStart` precede that sub-agent's first `PreToolUse`; does the CLI refuse a tool outside the sub-agent's tuple. Report n and CLI build. | `scripts/verify_role_on_gate.py` | "An absent field is reported absent, with its n, never defaulted." |
+| **V0 — probe.** A live run, one template with a restricted sub-agent: does `PreToolUse` from a sub-agent carry `agent_type`, equal to its `AgentDefinition` name; does `SubagentStart` precede that sub-agent's first `PreToolUse`; does the CLI refuse a tool outside the sub-agent's tuple. Report n and CLI build. | `scripts/verify_role_on_gate.py` (removed after the run; see V0 measured) | "An absent field is reported absent, with its n, never defaulted." |
 | **V1 — the matcher.** `gate/checks.py`, pure: parse a check table from text, `is_check(command, table)`, `verifier_refusal(tool_name, tool_input, table) -> str \| None` (R1, R3, R4). Adversarial corpus, extended whenever the table's shape is: `make test; rm x`, `make test FOO=1`, `make -f x test`, `VAR=1 make test`, `make format`, pytest with `-p`, `-k`, `--basetemp=pptmstr`, `../`, a glob, a newline. | `pptmstr/gate/checks.py`, `tests/test_gate_checks.py` | "No command but an exact table entry, the one pytest shape, or a `shellscan`-read-only command is admitted for a verifier." |
 | **V2 — the gate.** `_gate_tool_use` calls `verifier_refusal` after the cap deny and before `classify`, keyed per V0's answer; the table is an `AgentSession` argument. Tests under all three rungs. | `pptmstr/driver.py`, `tests/test_driver.py` | "No verifier call reaches `classify` unless `verifier_refusal` returned None, and every other role's calls are classified exactly as before." |
 | **V3 — the table on disk.** Read `config_dir()/checks.toml` at launch, keyed by repository root; a malformed file refuses with its reason and the session launches with an empty table. | `pptmstr/checkfile.py`, `pptmstr/app.py`, `tests/test_checkfile.py` | "A check table is read only from operator configuration, and a malformed one never admits a command." |

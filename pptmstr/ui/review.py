@@ -65,7 +65,8 @@ SHORTCUTS: tuple[tuple[str, str], ...] = (
 # How many lines of one text a pane puts on screen unasked; past it the pane sets
 # the head and offers the rest (``head_lines``). A text handed to the typesetting
 # library is read and laid out whole in the frame that first draws it, 33 ms for
-# each thousand lines of markdown (``scripts/profile_seam.py``): four frames at
+# each thousand lines of markdown (``profile_seam.py``, in git history at ``5a547fb``;
+# ``HANDOFF-advtext.md`` has the table): four frames at
 # this bound, once, and a stall the operator did not ask for past it -- so they
 # are asked.
 #

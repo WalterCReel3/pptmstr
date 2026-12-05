@@ -59,7 +59,10 @@ the settings samples hand over bodies bounded far under the first figure, so
 `views.py` builds nothing over frames. An approval body and a transcript are
 not bounded: the tests stay parked for the step that adopts those and times
 its own content. **By a run (`SEAM-2`, 2026-10-12, `scripts/profile_seam.py`,
-headless, load average 0.4): the budget goes.** Settled markdown is 15.5 ms
+headless, load average 0.4; the script is removed, in git history at `5a547fb`, and
+its whole table is in `HANDOFF-advtext.md` under "Costs measured in pptmstr"; the
+library version of the run is not recorded, only that this record reads against
+advtext `38f5fac` and imtypeset `c9f8902`): the budget goes.** Settled markdown is 15.5 ms
 for 400 lines and 65.9 ms for 2,000 on its first draw, 0.09 ms a frame after,
 and 6.7 ms for a new width at 2,000 lines; a reply arriving 40 characters a
 frame, read again every frame, is a median of 0.70 ms (p95 1.17) with 400
@@ -164,7 +167,8 @@ dialog draws its samples through the same calls.
 `stream()` is a `MarkdownStream` under a `TypesetStreamView`, made by the draw
 and fed there, so a pane appends where it holds its text and nothing raises
 outside the seam's catch. `diff()` is a `TypesetDiffView` **that no pane
-calls**: by `scripts/measure_typeset_diff.py` its rows are drawn in steps of 7
+calls**: by `scripts/measure_typeset_diff.py` (removed, in git history at `70f2c9b`; the
+run is in `HANDOFF-advtext.md`, "the diff view's adoption") its rows are drawn in steps of 7
 and 8 px against a baked 8, rows disagree at a column by up to 13 px, and a
 press on a drawn glyph is answered as a neighbouring character for 40 of 64
 glyphs of a row, so an approval's diff is each pane's own renderer under

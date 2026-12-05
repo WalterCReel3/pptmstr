@@ -55,7 +55,8 @@ everything else is still ImGui's**, through the seam, in views held in
 * **A turn still arriving is a stream**, bounded from its start. See ``_narration``.
 * **Nothing is built over more than one frame.** A text is read and laid out in
   the call that first draws it: 15 ms for 400 lines of markdown and 66 ms for
-  2,000, once (``scripts/profile_seam.py``, 2026-10-12, load average 0.4); a
+  2,000, once (``profile_seam.py``, in git history at ``5a547fb``, 2026-10-12, load
+  average 0.4; ``HANDOFF-advtext.md`` has the table); a
   frame after that is 0.09 ms whatever the length, and a new width 7 ms at 2,000
   lines. So the bound on a document is ``review.SETTLED_LINES``, past which it
   shows its head and a button that sets the rest.

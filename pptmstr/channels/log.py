@@ -8,7 +8,8 @@ log: a copy in each member's log makes a log unappendable for good in ordinary
 use (an unlink logged by a member closed at link time is a stray) and a link
 landing on a session mid-resume goes unrecorded. Not under ``boards/`` either,
 which is ``boardsync.migrate``'s legacy root and would be carried off as a
-session. The reasoning is in ``planning/2026-10-17-sqlite-inspection/q5-link-home.md``.
+session. The reasoning is in section Q5 of the sqlite-inspection evidence in
+``planning/2026-10-17-two-leads-in-one-window-share-a-channel.md``.
 
 **One log per link, not per name** (Decided 9, revised). A name is unique only
 among live links, so linking a name again -- after its earlier links were

@@ -12,6 +12,7 @@ record's field accounting is ``tests/test_boardlog.py``'s.
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 
 import pytest
@@ -271,24 +272,40 @@ _NAMES = (
 )
 
 
+def _directory_refuses(name: str) -> bool:
+    """
+    The oracle: whether ``name`` cannot be one directory entry. It refuses what
+    the channel directories ``config/channels/<name>/<id>`` could not hold: empty,
+    a leading dot, a separator or NUL, a name that does not encode, or one longer
+    than an entry's 255 bytes.
+    """
+    if not name or name.startswith(".") or any(c in name for c in ("/", "\\", "\0")):
+        return True
+    if os.altsep is not None and os.altsep in name:
+        return True
+    try:
+        return len(os.fsencode(name)) > 255
+    except UnicodeEncodeError:
+        return True
+
+
 @pytest.mark.parametrize("name", _NAMES)
 def test_every_channel_name_is_a_name_a_directory_can_have(name: str) -> None:
     """
-    ``records._channel_refusal`` does not import ``requests.address_refusal``
-    (``records`` imports nothing from pptmstr), and is narrower than it by construction.
-    This keeps the narrowing true: whatever the directory rule refuses, the
-    channel rule refuses, and every name the channel rule takes is its own
-    drawable form, so the name checked is the name stored and logged. The empty
-    name is refused before either runs: a blank channel is no channel.
+    ``records._channel_refusal`` imports nothing from pptmstr, and is narrower than
+    the directory-name rule (``_directory_refuses``) by construction. This keeps
+    the narrowing true: whatever the directory rule refuses, the channel rule
+    refuses, and every name the channel rule takes is its own drawable form, so
+    the name checked is the name stored and logged. The empty name is refused
+    before either runs: a blank channel is no channel.
     """
-    from pptmstr import requests
     from pptmstr.channels.records import _channel_refusal
 
     if not name:
         assert stated_provenance(name, None, None) is None
         return
     if _channel_refusal(name) is None:
-        assert requests.address_refusal(name) is None
+        assert not _directory_refuses(name)
         assert drawable.text(name) == name
         assert name.isascii() and name == name.lower()
 

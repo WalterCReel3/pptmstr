@@ -7,6 +7,14 @@ with no raster. Nothing in `pptmstr/` was changed. The probe replaces
 marked native is drawn by `NativeFigure`, and one in any other pane is drawn by
 today's `FigureWidget`.
 
+The window half of the probe has since been cut from the script: the `run` mode,
+`NativeFigure`, `inks` and the geometry builder. The raster figure they compared
+against is gone, and `pptmstr/figures/host.py` is the native drawing now. They are
+in git history, last present at commit `6d89070`
+(`git show 6d89070:scripts/displaylist_proto.py`); sections 3 onward describe that
+code as it was, and the `run` numbers stand here. The script keeps the schema, the
+SVG-to-display-list conversion in the render child, `selftest` and `dump`.
+
 How each claim is tagged:
 
 - **[ran]**: executed here; the command is under "Reproduce".
@@ -461,9 +469,14 @@ Before it replaces the raster stack:
 
     .venv/bin/python -B scripts/displaylist_proto.py selftest
     .venv/bin/python -B scripts/displaylist_proto.py dump      # writes shots/displaylist/dump.json
-    XVFB_SHOT_SCREEN=1600x1400x24 scripts/xvfb_shot.sh -- \
-        .venv/bin/python -B scripts/displaylist_proto.py run   # writes results.json and the PNGs
 
-All three were run on the final script, exit 0. The window run took 1 470
-frames, with no ImGui assertion and no exception in its log. `/shots/` is
-gitignored, so the PNGs and JSON are not in the tree.
+Both exit 0 on the current script. The window numbers in this note came from a
+third mode, `run`:
+
+    XVFB_SHOT_SCREEN=1600x1400x24 scripts/xvfb_shot.sh -- \
+        .venv/bin/python -B scripts/displaylist_proto.py run   # wrote results.json and the PNGs
+
+That mode is cut; reproducing it means checking out `6d89070`, with the raster
+figure and `scripts/figure_probe.py`'s dependencies that this tree no longer has.
+It took 1 470 frames, with no ImGui assertion and no exception in its log. `/shots/`
+is gitignored, so the PNGs and JSON are not in the tree.

@@ -44,8 +44,7 @@ _RECORD = re.compile(r"^([0-9]{8}|[1-9][0-9]{8,})\.json$")
 # The most one record's file may hold. ``append`` refuses a record whose text is
 # longer and ``read`` takes no more than this from a file, so what was appended can
 # always be read back and a file of any size under a record's name costs a reader
-# this much memory and no more. ``requests.MAX_RECORD_BYTES`` is the same figure
-# for the same reason.
+# this much memory and no more.
 MAX_RECORD_BYTES = 1 << 20
 
 # The longest name most filesystems take for one directory entry, in bytes.

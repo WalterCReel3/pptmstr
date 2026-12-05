@@ -27,7 +27,7 @@ and why it was wanted.
 
 ## The probes
 
-1. **Does the CLI start a root turn nobody sent?** `scripts/probe_unprompted_turn.py`, task
+1. **Does the CLI start a root turn nobody sent?** `scripts/probe_unprompted_turn.py` (removed; in git history at `32fb3d3`), task
    unprompted-turn-probe. Its plan, arms and command lines are in
    `notes/2026-10-16-does-the-cli-start-turns-unprompted.md`. Why: turn-boundary opens a turn only
    on a send (a SYSTEM line, and NOTICE once wake-asker lands). If the CLI starts turns on its

@@ -217,16 +217,6 @@ def test_a_log_reached_through_a_linked_directory_reads_whole(tmp_path: Path) ->
     )
 
 
-def test_the_bound_on_a_record_is_the_one_the_request_files_use() -> None:
-    """
-    Two modules, one figure, for one reason. Spelled twice so neither imports the
-    other, and pinned here so they do not drift.
-    """
-    from pptmstr import requests
-
-    assert files.MAX_RECORD_BYTES == requests.MAX_RECORD_BYTES == 1 << 20
-
-
 # -- the append -------------------------------------------------------------------
 
 

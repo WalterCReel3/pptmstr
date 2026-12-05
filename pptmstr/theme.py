@@ -1452,7 +1452,8 @@ def keep_baked_sizes(generation: object = None) -> int:
     as the size lives. Seen as letters of another size inside a heading; any
     font drawn at two sizes can have it, the chrome's included
     (``tests/test_baked_sizes.py`` makes it happen, and
-    ``scripts/measure_heading_glyphs.py`` reads it in a window). Nothing is
+    ``measure_heading_glyphs.py``, in git history at ``66af79e``, read it in a
+    window; ``HANDOFF-advtext.md`` records what it found). Nothing is
     moved while nothing is discarded, and ImGui discards only what was not
     used, so every size is marked used: ``ImFont.get_font_baked`` of a size
     that exists finds it and does that.

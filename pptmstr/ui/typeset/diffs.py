@@ -32,8 +32,8 @@ at, with nothing asked of the view** (``gate.diff_view``, which makes both the
 view a pane draws and the view that is measured, and passes no ``cell``: the
 library lays a diff out on the whole-pixel cell ImGui draws the code face at
 by itself, from imtypeset 0.4). Measured in pptmstr on 2026-10-13
-(``scripts/measure_typeset_diff.py``, a window under Xvfb, imscribe ``0.2.0b1``
-and the imtypeset ``0.4.1.192900`` wheel, the chrome font and the vendored
+(``measure_typeset_diff.py``, in git history at ``70f2c9b``, a window under Xvfb,
+imscribe ``0.2.0b1`` and the imtypeset ``0.4.1.192900`` wheel, the chrome font and the vendored
 bold as the application loads them, load average 3.5 to 4.2, vertices read
 and no pixel), with the diff role at each pixel height from 12 to 24, which is
 every text scale and role step there is: adjacent columns are one step apart

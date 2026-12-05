@@ -165,7 +165,8 @@ what is on screen then is not the text.
 
 A text is read and laid out in the call that first draws it, and a stream
 reads what arrived in the draw after it arrived. Timed in pptmstr on
-2026-10-12 (``scripts/profile_seam.py``: headless, no rasteriser, load average
+2026-10-12 (``profile_seam.py``, in git history at ``5a547fb``, tabled in
+``HANDOFF-advtext.md``: headless, no rasteriser, load average
 0.4, the library's ``demo/sample.md`` repeated, a 700 px window):
 
 - settled markdown, first draw: 15.5 ms for 400 lines and 65.9 ms for 2,000;

@@ -2,7 +2,7 @@
 
 **Dated:** 2026-10-16 · **Status:** measurement at HEAD 4d94a32; the proposed fixes
 are the builder's and nothing here is decided · **Probe:** `scripts/probe_pane_layout.py`
-· **Board task:** `layout-probe`; the fixes are `pane-margins` and a launcher task to be
+(removed; in git history at `32fb3d3`, see "How it was measured") · **Board task:** `layout-probe`; the fixes are `pane-margins` and a launcher task to be
 declared
 
 **This is not a planning record.** It answers two things the operator said:
@@ -39,6 +39,12 @@ The probe takes each number from two independent places:
 
 The two sources agree to within the half pixel of an antialiased edge. The images and
 `measurements-*.json` / `raw-*.json` are in `shots/layout-probe/`, which is gitignored.
+
+**The probe is removed from the tree**; it is in git history at `32fb3d3`
+(`git show 32fb3d3:scripts/probe_pane_layout.py`), and the commands above ran it. The
+numbers below are what it printed, and are the record of the measurement. The
+`imgui-bundle` version is **not recorded**; the run used `--fake`, so no CLI was
+involved; the rasteriser is Xvfb with llvmpipe at 1x, as stated above.
 
 ## 1. The session pane's side margins
 

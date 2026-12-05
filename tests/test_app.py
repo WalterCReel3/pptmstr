@@ -111,7 +111,10 @@ def _run_launch(
     bridge = Bridge()
     bridge.start()
     try:
-        state = AppState(store=Store(), bridge=bridge, settings=settings or Settings())
+        # Grants are on unless a test says otherwise: most of what is driven here
+        # is the grant path, and ``Settings.launch_grants`` is off by default.
+        held = settings or Settings(launch_grants=True)
+        state = AppState(store=Store(), bridge=bridge, settings=held)
         state.pool = _RecordingPool()  # type: ignore[assignment]
         state.channel_writer = channel_writer
         out.state = state
@@ -350,6 +353,49 @@ def test_grants_on_a_launch_that_is_not_contained_start_nothing(
     assert _refusals(out) == ["grants were given to a launch that is not contained"]
 
 
+def test_a_launch_carrying_grants_starts_nothing_while_grants_are_switched_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``Settings.launch_grants`` is checked where every launch passes, whatever built the spec."""
+    spec = _granted(tmp_path, _echo_grant(str(tmp_path)))
+    out = _run_launch(spec, monkeypatch, check=_MEETS, settings=Settings())
+    assert out.sessions == []
+    assert _refusals(out) == ["grants are switched off: launch_grants in settings.json"]
+
+
+def test_a_launch_without_grants_is_unaffected_by_the_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _run_launch(_spec(), monkeypatch, settings=Settings())
+    assert len(out.sessions) == 1 and _refusals(out) == []
+
+
+def test_the_grants_setting_is_fed_to_the_launcher_and_the_resume_forms_each_frame() -> None:
+    from pptmstr import app
+
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    form = state.resume.open_for(
+        session_id="s",
+        cwd="/tmp",
+        task="t",
+        template=None,
+        policy=Policy.STRICT,
+        contained=False,
+        model="claude-sonnet-5",
+        subagent_cap=None,
+        brief=None,
+        last_message=None,
+    )
+    form.grants_enabled = True
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is False
+    assert state.resume.grants_enabled is False and form.grants_enabled is False
+    state.settings = state.settings.merged(launch_grants=True)
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is True
+    assert state.resume.grants_enabled is True and form.grants_enabled is True
+
+
 def _resolved(cwd: Path, line: str) -> Any:
     """``line`` resolved as New Task and the resume form resolve one in ``cwd``."""
     from pptmstr.ui import launcher
@@ -525,6 +571,7 @@ def test_a_launchs_kept_grants_come_back_through_the_resume_form_and_arm_only_wh
     worker.join()
     gate.poll()
     forms = resume_form.ResumeForms()
+    forms.allow_grants(True)
 
     def resume(*, confirm: bool) -> AgentSession:
         form = forms.open_for(

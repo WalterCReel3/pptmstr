@@ -373,7 +373,7 @@ _SEND = {"channel": "brand", "subject": "hi", "body": "b"}
 
 def test_a_call_given_up_at_the_timeout_says_the_cli_did_not_run_it() -> None:
     """
-    Measured on CLI 2.1.300 (scripts/verify_hook_timeout.failopen.last.txt): a
+    Measured on CLI 2.1.300 (planning/2026-11-29-a-session-never-fails-silently.md, A2): a
     call whose hook outlives its timeout is not executed. So that case says so.
     """
     sent = _row(_abandon(_linked(), _parked(PEER_MESSAGE_TOOL, _SEND))).call

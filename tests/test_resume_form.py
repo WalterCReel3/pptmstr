@@ -89,6 +89,7 @@ def _open(
         "last_message": "carry on with the lexer",
     }
     facts.update(over)
+    forms.allow_grants(True)
     return forms.open_for(session_id=session_id, as_policy=as_policy, **facts)  # type: ignore[arg-type]
 
 
@@ -1196,6 +1197,33 @@ def test_a_confirmed_review_arms_exactly_what_was_shown(work: Path, own: str) ->
     form = _contained(work, own)
     shown = _confirm_what_is_shown(form)
     assert _grants_of(press(form, _answered(), checkout=own)) == tuple(each.read for each in shown)
+
+
+def test_a_new_resume_form_offers_no_kept_grants_until_the_setting_is_on() -> None:
+    assert ResumeForms().grants_enabled is False
+
+
+def test_with_grants_off_the_kept_grants_are_not_shown_and_nothing_confirmed_arms(
+    work: Path, own: str
+) -> None:
+    _kept(ECHO, PRINTF)
+    forms = ResumeForms()
+    form = _contained(work, own)
+    shown = _confirm_what_is_shown(form)
+    # The form the shell feeds, as it does each frame.
+    forms.forms[SESSION] = form
+    forms.allow_grants(False)
+    assert form.grants_enabled is False
+    assert form.shown is not None and form.shown_grants(form.shown) is None
+    assert not form.grants_confirmed
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+    # A confirmation given earlier does not survive the setting either.
+    form._confirmed = shown
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+    # Kept on disk: on again, the same grants are offered to confirm.
+    forms.allow_grants(True)
+    assert form.shown is not None and form.shown_grants(form.shown) is not None
+    assert [each.line for each in form.shown_grants(form.shown) or ()] == [ECHO, PRINTF]
 
 
 def test_a_dropped_grant_is_not_armed_and_dropping_takes_the_confirmation_back(

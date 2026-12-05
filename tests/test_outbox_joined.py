@@ -1,8 +1,8 @@
 """
 Where a prompt handed during a running turn lands is settled by what follows the
 hand-over (measured on CLI 2.1.300, 2026-11-30, ``scripts/verify_mid_turn_query.py
---mode order`` and ``--mode last-reply``, logs in
-``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``):
+--mode order`` and ``--mode last-reply``, quoted in
+``planning/2026-11-29-a-session-never-fails-silently.md``, A4):
 
 - Handed during a tool call, it joins that turn beside the tool result, and the
   turn's one result covers it. In SDK order after the hand-over: the tool
@@ -20,8 +20,8 @@ and the transcript opens its turn at that turn's ``init``.
 A result ends the turn in progress whatever its origin, including one the CLI
 injected by itself: a prompt handed after a task-notification turn's ``init``
 and before its tool call joined that turn, and its one result carried the
-injected ``origin`` (``--mode injected``, cmd-20261130T195428Z-fe2a4b99b24a, log
-in ``scripts/verify_mid_turn_query.injected.last.txt``). And a prompt whose
+injected ``origin`` (``--mode injected``, cmd-20261130T195428Z-fe2a4b99b24a, quoted
+in ``planning/2026-11-29-a-session-never-fails-silently.md``, A4). And a prompt whose
 hand-over raised owes nothing, and a result read while the sub-agent drain was
 ending is not lost.
 """

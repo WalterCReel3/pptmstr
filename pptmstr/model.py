@@ -1656,7 +1656,7 @@ class AbandonCause(enum.Enum):
       failure -- so nothing is said of who ended it. Whether the call ran is not
       measured.
     - ``TIMEOUT``: the run was going and the wait reached the hook's timeout.
-      Measured on CLI 2.1.300 (scripts/verify_hook_timeout.failopen.last.txt)
+      Measured on CLI 2.1.300 (planning/2026-11-29-a-session-never-fails-silently.md, A2)
       for Bash and pptmstr's own tools: such a call is not executed. No other
       tool was measured, so of those nothing is claimed
       (``AbandonedCall.ran``).

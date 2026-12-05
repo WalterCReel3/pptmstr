@@ -9,7 +9,8 @@ after 2026-10-18". · **Found by:** the operator,
 watching a lead run the ui-rework board: "Do you need graph tools to help with the board? I'm
 wondering if it's being resolved the hard way through inference." The answer is yes, and this
 records what went wrong and what would have prevented it. **Evidence:** the ui-rework session's
-board (about 70 tasks over two days) and `notes/2026-10-16-lead-handoff.md`.
+board (about 70 tasks over two days) and the lead's handoff note from it, whose process
+lessons are condensed under "What the lead got wrong that the operator corrected" below.
 
 ## What the board does today (read from its tool descriptions; not re-measured here)
 
@@ -47,6 +48,30 @@ board (about 70 tasks over two days) and `notes/2026-10-16-lead-handoff.md`.
 5. **No ready view.** Before starting each builder, the lead inferred what was claimable now and
    which chain mattered most. Several builders were handed ordered lists with "if claimable"
    clauses, a sign the board did not answer the question.
+
+## What the lead got wrong that the operator corrected
+
+From the lead's handoff note (2026-10-16, deleted once these were kept here). These are
+conduct, not board mechanics, and nothing else records them as a list.
+
+- **Read `read_decisions` and `read_inbox` at the start of every turn.** Nothing notified the
+  lead of an answer (the wake-asker work changed that), and builders waited 25-75 minutes on
+  concerns. Answer a builder's "may I edit X" within minutes; every unanswered one ended in a
+  fallback or an incident.
+- **Never cite a lead default back to the operator as their requirement** (the reserved
+  scrollbar strip, accepted only "for now"). Where the operator has not picked, build the stated
+  default, record it as the lead's, and keep going ("You shouldn't be waiting on _anything_.").
+- **A catch with a lasting cost is its own explicit yes/no before anything is boarded.**
+  `rich_pane` was boarded for deletion on a "yes" to a recommendation whose catch sat one line
+  under "what it buys"; the operator reversed it. State the catch correctly: the
+  setting_sources decision wrongly said CLAUDE.md was unaffected. "Looks like the current state"
+  may still be an open request (the fleet dock).
+- **Measure before fixing, with a positive control for every "no".** Several reviewer blockers
+  were refuted by a run and several confirmed.
+- **No live CLI or adversarial probes from a lead session**; they are listed in
+  `notes/2026-10-16-adversarial-probes-deferred.md` for a session with more safeguards.
+- **A lead's tool policy can refuse TaskStop, SendMessage and ListAgents**; a running agent is
+  then reachable only through a board concern addressed to its exact name.
 
 ## What would have prevented each (proposals; none built, none decided)
 
