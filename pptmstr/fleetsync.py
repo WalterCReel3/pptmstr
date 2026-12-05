@@ -680,7 +680,8 @@ def launched(
     ``tools`` is the fingerprint of pptmstr's tools as this build defines them
     (``bus.tools_fingerprint``), written at every started run, so the next
     resume compares against the tools this run was served and a notice of
-    their change is sent once (``driver.tools_change_notice``).
+    their change is sent once (``driver.tools_change_notice``), with
+    ``bus.tools_shapes`` beside it for the notice to name the parameters by.
 
     The end of an earlier run is cleared and the session put on the fleet here
     as well as at the announce: a session resumed from the picker after it was
@@ -701,6 +702,7 @@ def launched(
         "contained": contained,
         "subagent_cap": spec.subagent_cap if subagent_cap is None else subagent_cap,
         "tools": bus.tools_fingerprint(commandbus.TOOLS),
+        "tool_shapes": bus.tools_shapes(commandbus.TOOLS),
     }
     # A restart was opened with pptmstr's notice and nothing of the
     # operator's, so the message the file has is still the last one they sent.

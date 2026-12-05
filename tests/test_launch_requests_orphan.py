@@ -90,7 +90,13 @@ def _orphan(request_id: str, planned: Planned | None, cwd: str = "/repo") -> Non
     assert isinstance(launchrequestfile.write_request(request), launchrequestfile.Written)
 
 
-def _real_plan(request_id: str, cwd: str | None, branch: str) -> Planned | str:
+def _real_plan(
+    request_id: str,
+    cwd: str | None,
+    branch: str,
+    base: str | None = None,
+    checkout: str | None = None,
+) -> Planned | str:
     """
     What ``app._plan_requested`` hands the handler: ``plan_worktree`` of the
     checkout as the park read it, inside ``worktree.untrusted``.
@@ -99,7 +105,7 @@ def _real_plan(request_id: str, cwd: str | None, branch: str) -> Planned | str:
 
     assert cwd is not None
     with worktree.untrusted():
-        read = launcher.read_checkout(cwd)
+        read = launcher.read_checkout(cwd, base)
     plan = launcher.plan_worktree(read, branch)
     return plan.reason if isinstance(plan, launcher.WorktreeHeld) else Planned.of(plan)
 

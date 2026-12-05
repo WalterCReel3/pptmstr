@@ -107,8 +107,10 @@ def test_a_tracked_change_still_holds_a_requested_launch_naming_the_checkout(
     request named, not the requester's own directory -- and the ``status`` that
     found the change ran inside ``worktree.untrusted``.
     """
-    (project / "a.txt").write_text("changed\n")
     state, plan = _parked(steward, project)
+    # Dirtied after the park, which asks the same question and holds a checkout that is
+    # dirty then (tests/test_spinoff_holds.py): the approve asks it again.
+    (project / "a.txt").write_text("changed\n")
     statuses: list[bool] = []
     real = worktree._run
 
@@ -140,8 +142,8 @@ def test_an_untracked_file_does_not_hold_new_task(steward: Path, project: Path) 
 
 
 def test_new_task_still_holds_on_a_tracked_change(steward: Path, project: Path) -> None:
-    (project / "a.txt").write_text("changed\n")
     _, plan = _parked(steward, project)
+    (project / "a.txt").write_text("changed\n")
 
     made = launcher.make_worktree(plan)
 

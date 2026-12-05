@@ -844,6 +844,19 @@ class TaskReleased:
     may give back a task whose holder is an agent of an earlier run of the
     session (``store.tasks._may_reclaim``). That is a release only --
     the same root's ``TaskCompleted`` for that task is refused like anybody's.
+
+    **The other is the lead's stop of the holder** (``stop_note``): the root of
+    the task's session giving back a claim held by a sub-agent it has stopped
+    (``bus.stop_agent``, ``driver.AgentSession.stop_subagents``), whether or not
+    that agent has ended, because a stopped agent may be idle and holding a task
+    across a wait. The store cannot see a stop, so the flag is the emitter's
+    statement and carries the authority of the root alone: no tool argument sets
+    it, and ``store.tasks._may_stop_claim`` takes it from the root of the task's
+    session, for a sub-agent's claim, and from no one else. It narrows: the
+    holder's claim ends, and its later ``complete_task`` or ``release_task`` on
+    the task is refused as ``TaskRefusal.STOPPED_BY_LEAD`` with nothing kept
+    (``Task.stopped``). It is the one release that is allowed at every
+    policy rung, as the stop itself is.
     """
 
     node_id: NodeId
@@ -853,6 +866,11 @@ class TaskReleased:
     # ``at``. None for a caller with no clock to offer -- the fake driver, a test --
     # and the store then stamps the release with the frame it is applied in.
     at: float | None = None
+    # None for every release but a stop's. Text, when the root is releasing a
+    # stopped holder's claim: the lead's account of the stop, stored on the task
+    # (``Task.stopped``). Text and not a flag, so the record of a stop cannot be
+    # a bare mark that says nothing of what the holder had written.
+    stop_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

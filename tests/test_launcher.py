@@ -27,7 +27,7 @@ from pptmstr import cli_version, grant, grantpresets, templates
 from pptmstr.commandrun import SessionWritable
 from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy
-from pptmstr.model import LaunchSpec, LinkAsked, NewWorktree, Snapshot
+from pptmstr.model import HoldKind, LaunchSpec, LinkAsked, NewWorktree, Snapshot
 from pptmstr.model_catalog import DEFAULT_MODEL, FALLBACK_MODELS
 from pptmstr.sessions import Overlay, SessionMark, SessionRow, load_overlay, overlay_path
 from pptmstr.ui import launch_facts, launcher, widgets
@@ -6146,7 +6146,7 @@ def test_the_setup_notice_presumes_no_checkout_the_worktree_came_from() -> None:
 
 
 def test_a_held_worktree_says_nothing_about_setting_one_up() -> None:
-    held = launcher.WorktreeHeld("not a git repository")
+    held = launcher.WorktreeHeld("not a git repository", HoldKind.NO_CHECKOUT)
     assert _unset(launcher.worktree_notices(held, None)) == []
 
 

@@ -25,9 +25,9 @@ from pptmstr.driver import AgentSession
 from pptmstr.gate.policy import Policy
 from pptmstr.intents import ApprovalRequested
 from pptmstr.launchrequest import Asked, Launched, Request, Requester
-from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
+from pptmstr.model import HoldKind, NewWorktree, NodeId, PendingApproval, RequestHeld
 from pptmstr.ui import command_view, inbox, review
-from tests.test_launch_requests import launch_as_released
+from tests.test_launch_requests import clear_park_checks, launch_as_released
 
 ROOT: NodeId = ("s", None)
 REQUEST_TOOL = launchrequest.QUALIFIED
@@ -76,7 +76,7 @@ def _pending(
 
 
 def test_a_held_request_is_not_sent_by_any_approve_and_says_the_holds_words() -> None:
-    held = _pending(resolved=RequestHeld("the branch is checked out at /x"))
+    held = _pending(resolved=RequestHeld("the branch is checked out at /x", HoldKind.IN_USE))
     state = review.ReviewState()
     state.body_shown(review.INBOX, held.id, 0, frame=1, now=0.0)
     for unread in (False, True):
@@ -93,7 +93,7 @@ def test_a_held_request_is_not_sent_by_any_approve_and_says_the_holds_words() ->
 
 def test_a_hold_is_only_a_requests() -> None:
     """Another tool's call is never held by a ``resolved`` it should not carry."""
-    other = _pending(tool="Bash", resolved=RequestHeld("x"))
+    other = _pending(tool="Bash", resolved=RequestHeld("x", HoldKind.REFUSED))
     assert review.request_hold(other) is None
     assert review.request_hold(_pending(resolved=PLAN)) is None
     assert review.request_hold(_pending(resolved=None)) is None
@@ -155,15 +155,15 @@ def test_the_dwell_starts_again_when_the_body_left_the_screen_or_was_short() -> 
 def test_the_row_shows_the_path_the_pinned_base_and_main_root_as_a_claim() -> None:
     said = inbox.request_said(_pending())
     texts = [text for _, text in said]
-    assert any(PLAN.path in t for t in texts)
-    assert any(PLAN.base[:12] in t and "a commit made since refuses the launch" in t for t in texts)
+    assert any(PLAN.path in t and PLAN.base[:12] in t for t in texts)
+    assert any("a commit made since refuses the launch" in t for t in texts)
     (claim,) = [(who, t) for who, t in said if PLAN.main_root in t and "claims" in t]
     assert claim[0] == inbox.WARN
     assert any("uncommitted changes" in t and "after approve" in t for t in texts)
 
 
 def test_the_row_says_a_hold_in_its_words_and_nothing_for_another_tool() -> None:
-    said = inbox.request_said(_pending(resolved=RequestHeld("taken\udc80")))
+    said = inbox.request_said(_pending(resolved=RequestHeld("taken\udc80", HoldKind.IN_USE)))
     assert said == [
         (inbox.WARN, "starts nothing as it stands, and approve is held: taken\\u{DC80}")
     ]
@@ -184,7 +184,9 @@ def test_the_approve_button_is_disabled_on_a_held_request(
     fake.button.return_value = False
     draw_through(monkeypatch, fake)
     state = review.ReviewState()
-    inbox.approval_controls(state, MagicMock(), _pending(resolved=RequestHeld("x")), 0)
+    inbox.approval_controls(
+        state, MagicMock(), _pending(resolved=RequestHeld("x", HoldKind.REFUSED)), 0
+    )
     assert fake.begin_disabled.call_args.args == (True,)
     fake.reset_mock()
     inbox.approval_controls(state, MagicMock(), _pending(resolved=PLAN), 0)
@@ -215,6 +217,7 @@ class _Git:
         monkeypatch.setattr(launcher, "plan_worktree", plan_worktree)
         # The planned base holds no project settings (``app._project_hold``).
         monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
+        clear_park_checks(monkeypatch)
 
 
 def _state(fake: bool = False) -> Any:
@@ -245,9 +248,11 @@ def test_a_worktree_that_cannot_be_planned_is_a_hold_in_the_launchers_words(
     from pptmstr.app import _measure_request
     from pptmstr.ui import launcher
 
-    _Git(monkeypatch, plan=launcher.WorktreeHeld("taken"))
+    _Git(monkeypatch, plan=launcher.WorktreeHeld("taken", HoldKind.IN_USE))
     resolved = asyncio.run(_measure_request(_state(), "ask", str(tmp_path), ARGS))
-    assert resolved == RequestHeld("no worktree can be made from your checkout: taken")
+    assert isinstance(resolved, RequestHeld)
+    assert resolved.reason == "no worktree can be made from your checkout: taken"
+    assert resolved.kind is HoldKind.IN_USE
 
 
 @pytest.mark.parametrize(

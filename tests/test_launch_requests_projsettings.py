@@ -28,7 +28,7 @@ from pptmstr import launchrequest, worktree
 from pptmstr.bridge import Bridge
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
-from pptmstr.model import NewWorktree, RequestHeld
+from pptmstr.model import HoldKind, NewWorktree, RequestHeld
 
 _HERE = Path(__file__).resolve().parent.parent
 BASE = "0123456789abcdef0123456789abcdef01234567"
@@ -47,6 +47,11 @@ def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         if name.startswith("GIT_") and name not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path.resolve() / "home"))
+    # ``commit_unseen`` commits objects and the index and writes nothing to the working
+    # tree, as a contained session does behind the CLI's mask, so ``status`` reads
+    # every such file as deleted. Whether the checkout is clean is not what these
+    # tests ask (tests/test_spinoff_holds.py does).
+    monkeypatch.setattr(worktree, "uncommitted", lambda directory, **kw: False)
 
 
 def git(cwd: Path, *args: str, stdin: str | None = None) -> str:
@@ -500,7 +505,7 @@ def test_a_task_over_the_handlers_limit_is_held_in_its_words(
     held = _measure(_state(), "/repo", {**ARGS, "task": task})
     said = launchrequest.length_refusal("task", task, bus.MAX_TEXT_CHARS)
     assert said is not None
-    assert held == RequestHeld(f"the request would be refused: {said}")
+    assert held == RequestHeld(f"the request would be refused: {said}", HoldKind.REFUSED)
 
 
 def test_bus_words_every_length_refusal_with_the_moved_function() -> None:
@@ -538,7 +543,7 @@ def test_the_shell_binds_the_live_requester_and_the_gate_hands_it_the_node(
 
         async def measure(pid: str, cwd: str | None, args: Any, node: Any) -> Any:
             handed.append(node)
-            return RequestHeld("held")
+            return RequestHeld("held", HoldKind.REFUSED)
 
         session = AgentSession(bridge, task="lead", cwd="/w")
         session.measure_request = measure

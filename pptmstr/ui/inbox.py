@@ -43,7 +43,7 @@ from typing import Any, assert_never
 
 from imgui_bundle import imgui
 
-from .. import launchrequest
+from .. import launchrequest, worktree
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..command import (
@@ -74,12 +74,16 @@ from ..model import (
     AgentRecord,
     AgentState,
     ApprovalNeeded,
+    ByHand,
     CallAbandoned,
     CheckInDue,
     CommandOwed,
     Decision,
     DecisionOwed,
+    Edit,
+    InPlace,
     LaunchSpec,
+    NewClone,
     NewWorktree,
     NodeId,
     Obligation,
@@ -88,6 +92,10 @@ from ..model import (
     PendingApproval,
     ProjectRules,
     QuestionPending,
+    ReadAgain,
+    Remedy,
+    RequestedClone,
+    RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
     RequestRung,
@@ -1693,16 +1701,25 @@ def request_said(
             ]
         # The rung the draft asks for is pure to say, so it is said while the rest
         # is read: from the park's reading of the requester, as before any re-read.
-        if isinstance(pending.resolved, RequestedWorktree):
+        if isinstance(pending.resolved, RequestedWorktree | RequestedClone | RequestedInPlace):
             said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
-        return [
+        stood = [
             (
                 WARN,
                 f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
             )
         ]
+        way = _way_forward(resolved.remedy)
+        if way is not None:
+            stood.append((PANE, way))
+        stood.extend(remedy_plans_said(pending, state, resolved))
+        return stood
+    if isinstance(resolved, InPlace):
+        return in_place_said(resolved, draft)
+    if isinstance(resolved, NewClone):
+        return clone_said(resolved, draft)
     if not isinstance(resolved, NewWorktree):
         return [
             (
@@ -1730,19 +1747,29 @@ def request_said(
             )
         ]
     )
+    named = resolved.base_ref is not None
     return [
+        plan_said(resolved, runs),
         (
             WARN,
-            f"made from the checkout the requester chose, yours to judge: "
-            f"{visible(resolved.run_in)}",
+            (
+                "git runs in the main repository, yours to judge: "
+                if named
+                else "made from the checkout the requester chose, yours to judge: "
+            )
+            + visible(resolved.run_in),
         ),
         runs,
         *rules,
-        (PANE, f"worktree: {visible(resolved.path)}"),
         (
             PANE,
-            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, read when it "
-            "parked; a commit made since refuses the launch rather than moving the base",
+            (
+                f"the base is pinned: {visible(resolved.base_ref or '')} was that commit in "
+                "the main repository when it parked, so nothing made since moves it"
+                if named
+                else "the base is read from the checkout's HEAD when it parked; a commit made "
+                "since refuses the launch rather than moving the base"
+            ),
         ),
         (
             WARN,
@@ -1752,10 +1779,295 @@ def request_said(
         git_reach_said(resolved.main_root),
         (
             PANE,
-            "uncommitted changes in the checkout are asked only after approve, and "
-            "hold the launch then",
+            (
+                "no checkout's HEAD or uncommitted changes are asked: the base is the "
+                "pinned commit"
+                if named
+                else "the checkout had no uncommitted changes to tracked files when it "
+                "parked; they are asked again after approve, and hold the launch then"
+            ),
         ),
     ]
+
+
+def plan_line(plan: NewWorktree | NewClone | InPlace) -> tuple[str, str]:
+    """
+    The one line that says what approving ``plan`` does, as (who, text): the
+    repository, the base commit, the placement (a worktree's path, a clone's path and
+    the source it copies and where its branch comes back, or the directory a session
+    starts in), and the policy. The first line of the plan's own lines, so a row that
+    offers the plan as a button says what the row of the plan says.
+    """
+    match plan:
+        case NewClone():
+            return clone_said(plan, None)[0]
+        case InPlace():
+            return in_place_said(plan, None)[0]
+        case NewWorktree():
+            runs = (
+                runs_said(plan.rung, None)
+                if isinstance(plan, RequestedWorktree)
+                else (WARN, "the rung it runs under was not measured when it parked")
+            )
+            return plan_said(plan, runs)
+    assert_never(plan)
+
+
+def remedy_plans_said(
+    pending: PendingApproval, state: review.ReviewState | None, held: RequestHeld
+) -> list[tuple[str, str]]:
+    """
+    One line for each one-press remedy of ``held``: its button's label and the plan
+    pressing it approves (``review.remedy_plans``, ``plan_line``). Those buttons edit
+    the call and approve in the one press, so this line is the only place the operator
+    sees what they start; ``review.plan_refusal`` holds the press until it has been on
+    screen.
+    """
+    return [
+        (who, f"{remedy.label}: {text}")
+        for remedy, plan in review.remedy_plans(state, pending, held)
+        for who, text in (plan_line(plan),)
+    ]
+
+
+def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
+    """
+    What approving a request as a separate clone does, as (who, text) lines: the one
+    line first (the clone's path, the repository it copies, the branch and the base
+    commit, the policy), where the branch comes back, and that what the clone's
+    isolation rests on is **unmeasured** (M1), which every row of a clone says.
+
+    The source is pptmstr's own repository as pptmstr located it (``app._clone_source``),
+    never a string the requester wrote, and is shown as that. The clone has its own
+    ``.git`` and its objects are copied, so a session in it cannot write the running
+    copy's git directory; what has not been measured is whether it can replace the
+    clone's own ``.git`` as a directory entry, which would make a later ``git fetch`` or
+    ``git status`` as the operator in the clone run the session's configuration
+    (``scripts/verify_worktree_containment.py --only clone``).
+    """
+    if isinstance(plan, RequestedClone):
+        runs = runs_said(plan.rung, draft)
+        rules = project_rules_said(plan.project_rules)
+    else:
+        runs = (
+            WARN,
+            "the rung it runs under and whether it is sandboxed were not measured "
+            "when it parked",
+        )
+        rules = [
+            (WARN, "what its committed project settings will deny was not read when it parked")
+        ]
+    who, said = runs
+    came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
+    return [
+        (
+            who,
+            f"will make a separate clone at {visible(plan.path)}, a copy of "
+            f"{visible(plan.source)}, on new branch {visible(plan.branch)} from "
+            f"{plan.base[:12]} ({visible(came)}); policy {_policy_said(said)}; returns by "
+            f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}",
+        ),
+        runs,
+        *rules,
+        (
+            PANE,
+            f"{visible(plan.source)} is pptmstr's own repository as pptmstr locates it, "
+            "not a path the requester wrote. The clone has its own .git, its objects copied "
+            "and shared with nothing, and is registered nowhere in the original: the session "
+            "cannot write the running copy's git directory. The branch comes back by "
+            f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}, "
+            "run in the original, which checks every object it receives, and no plain git "
+            "inside the clone",
+        ),
+        (
+            WARN,
+            "not measured (M1): whether a contained session can replace the clone's own "
+            ".git, which would make the operator's git in the clone run the session's "
+            "configuration. Run scripts/verify_worktree_containment.py --only clone before "
+            "relying on it. The base is pinned: no checkout's HEAD or uncommitted changes "
+            "are asked",
+        ),
+    ]
+
+
+def _way_forward(remedy: Remedy | None) -> str | None:
+    """
+    The line a hold's body gives for a remedy that is not a button: what the operator
+    does elsewhere (``ByHand``). An ``Edit`` and ``ReadAgain`` are the buttons
+    ``approval_controls`` draws, and a hold with none says nothing here, since its
+    reason is the requester's to act on.
+    """
+    if isinstance(remedy, ByHand):
+        return f"way forward: {visible(remedy.how)}"
+    return None
+
+
+def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
+    """
+    What approving a request does, in one line, as (who, text): the repository
+    (``main_root``, **a claim**, as the row says beside it), the base commit and
+    where it came from, the placement path, and the policy. Drawn from the plan
+    and from ``runs``, ``runs_said``'s line, so it says what the lines around it
+    say and cannot be another worktree than theirs. The colour is ``runs``': a
+    session sandboxed when its requester is not is a warning.
+    """
+    who, said = runs
+    policy = _policy_said(said)
+    came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
+    return (
+        who,
+        f"will make {visible(plan.path)}, a worktree of {visible(plan.main_root)}, on "
+        f"new branch {visible(plan.branch)} from {plan.base[:12]} ({visible(came)}); "
+        f"policy {policy}",
+    )
+
+
+def _policy_said(runs: str) -> str:
+    """The rung and sandbox half of ``runs_said``'s text, for a row's one line."""
+    if "runs: " in runs:
+        return runs.split("runs: ", 1)[1]
+    if runs.startswith("as edited, the request would be refused"):
+        return "none, the draft would be refused"
+    return "not measured when it parked"
+
+
+def in_place_said(resolved: InPlace, draft: str | None) -> list[tuple[str, str]]:
+    """
+    What a request that starts a session in an existing directory says of it
+    when it parked, as (who, text) in ``write_request_said``'s terms: no
+    worktree is made, so the lines are the directory, what it is to git, its
+    ``HEAD`` as a fact and not a pin, the rung and whether it is sandboxed, on
+    one line first (``in_place_line``); then the rung, what its project settings
+    deny, what the session can write of git (``in_place_reach_said``), and a
+    warning for each live session already running in the directory
+    (``RequestedInPlace.live_here``).
+    """
+    if isinstance(resolved, RequestedInPlace):
+        runs = runs_said(resolved.rung, draft)
+        rules = project_rules_said(resolved.project_rules)
+        live = resolved.live_here
+    else:
+        runs = (
+            WARN,
+            "the rung it runs under and whether it is sandboxed were not measured "
+            "when it parked",
+        )
+        rules = [
+            (
+                WARN,
+                "what its project settings will deny was not read when it parked",
+            )
+        ]
+        live = ()
+    said = [in_place_line(resolved, runs), runs, *rules, in_place_reach_said(resolved)]
+    if live:
+        named = ", ".join(visible(each) for each in live)
+        said.append(
+            (
+                WARN,
+                f"{len(live)} live session{'s' if len(live) != 1 else ''} already "
+                f"run{'s' if len(live) == 1 else ''} in this directory ({named}): two "
+                "sessions in one directory get no protection from each other. A "
+                "worktree instead: ask with a branch, and repo if it is not your own "
+                "directory, and no directory",
+            )
+        )
+    said.append(
+        (
+            PANE,
+            "no branch or worktree is made: the session manages its own worktrees. "
+            "HEAD is shown as read when it parked, not pinned; the directory's project "
+            "settings are read again at the launch",
+        )
+    )
+    return said
+
+
+def in_place_line(plan: InPlace, runs: tuple[str, str]) -> tuple[str, str]:
+    """
+    What approving a request with a directory does, in one line, as (who, text):
+    the directory, what git says it is (a checkout and which kind), its ``HEAD``,
+    and the policy with whether it is sandboxed, from ``runs`` (``plan_said``'s
+    form of the same line for a worktree).
+    """
+    who, said = runs
+    return (
+        who,
+        f"will start a session in {visible(plan.directory)}, {_layout_said(plan)}"
+        f"{_head_said(plan)}; policy {_policy_said(said)}",
+    )
+
+
+def _layout_said(plan: InPlace) -> str:
+    """What git says ``plan``'s directory is, in a few words. **A claim** for a linked worktree."""
+    layout = plan.layout
+    match layout:
+        case worktree.MainCheckout(root=root):
+            if root == plan.directory:
+                return "the main checkout of its repository"
+            return f"inside the main checkout at {visible(root)}"
+        case worktree.LinkedWorktree(root=root, main_root=main_root):
+            of = f"of {visible(main_root)}, as its .git claims"
+            if root == plan.directory:
+                return f"a linked worktree {of}"
+            return f"inside the linked worktree at {visible(root)} {of}"
+        case worktree.NotARepository():
+            return "not in a git repository"
+        case worktree.Unclassified(reason=reason):
+            return f"not placed by git ({visible(reason)})"
+    assert_never(layout)
+
+
+def _head_said(plan: InPlace) -> str:
+    """``plan``'s ``HEAD`` as ", HEAD <commit>", or why there is none, or nothing."""
+    head = plan.head
+    match head:
+        case None:
+            return ""
+        case str():
+            return f", HEAD {head[:12]}"
+        case worktree.BaseNotACommit():
+            return ", HEAD names no commit yet"
+        case worktree.GitFailed(detail=detail):
+            return f", HEAD could not be read ({visible(detail)})"
+    assert_never(head)
+
+
+def in_place_reach_said(plan: InPlace) -> tuple[str, str]:
+    """
+    What a session started in ``plan``'s directory can write of git, as (who, text):
+    in a linked worktree the git directory it shares with its main repository, as
+    ``git_reach_said`` says; in a main checkout the whole working tree and its
+    ``.git``, which is wider than a worktree's; in no repository nothing there.
+    Said sandboxed or not.
+    """
+    layout = plan.layout
+    match layout:
+        case worktree.LinkedWorktree(main_root=main_root):
+            return git_reach_said(main_root)
+        case worktree.MainCheckout(root=root):
+            if root == plan.directory:
+                return (
+                    WARN,
+                    "the session can write this whole checkout, its git directory "
+                    f"included, sandboxed or not: {visible(os.path.join(root, '.git'))} "
+                    "(refs and HEAD, the index, objects, every worktree's admin "
+                    "directory; a sandbox protects hooks/ and config there)",
+                )
+            return (
+                WARN,
+                f"the session starts below the checkout at {visible(root)}: what its "
+                "Bash can write of that checkout's git directory from here is not "
+                "measured",
+            )
+        case worktree.NotARepository():
+            return (
+                PANE,
+                "the directory is in no git repository: there is no git directory to reach",
+            )
+        case worktree.Unclassified():
+            return (WARN, "what git governs this directory with is not known")
+    assert_never(layout)
 
 
 # Why an ask rule is a denial here, and what does and does not let a call through.
@@ -1872,6 +2184,13 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
             _warning(text)
         else:
             imgui.text_colored(P.text_dim.vec4, text)
+    # What each one-press remedy would approve was just drawn, whole: the press waits on
+    # that (``review.plan_refusal``).
+    held = review.request_reading(state, pending, note=False)
+    if isinstance(held, RequestHeld):
+        frame = int(imgui.get_frame_count())
+        for remedy, plan in review.remedy_plans(state, pending, held):
+            state.plan_shown(pending.id, remedy.label, plan, frame)
 
 
 def _expand_approval(
@@ -2020,6 +2339,35 @@ def approval_controls(
     _normal()
     if unset > 0:
         _warning(_NOT_ON_SCREEN)
+    held = review.approve_line(state, pending)
+    if held is not None:
+        _held_beside(state, bridge, pending, held)
+
+
+def _held_beside(
+    state: review.ReviewState, bridge: Bridge, pending: PendingApproval, held: review.HeldLine
+) -> None:
+    """
+    Why approve is disabled, in the one line under the buttons, and the way forward
+    on the same line: the remedy a hold offers as a button of its own (``Edit``,
+    ``ReadAgain``), or the words of one that is done elsewhere (``ByHand``). A held
+    approve is never disabled with nothing said.
+    """
+    remedy = held.remedy
+    if isinstance(remedy, Edit | ReadAgain):
+        label = remedy.label
+        if imgui.button(f"{visible(label)}##remedy"):
+            review.apply_remedy(bridge, state, pending, remedy)
+        imgui.same_line()
+    other = held.alternative
+    if isinstance(other, Edit | ReadAgain):
+        if imgui.button(f"{visible(other.label)}##alternative"):
+            review.apply_remedy(bridge, state, pending, other)
+        imgui.same_line()
+    text = f"held: {visible(held.text)}"
+    if isinstance(remedy, ByHand):
+        text += f" -- {visible(remedy.how)}"
+    _warning(text)
 
 
 def _warning(text: str) -> None:

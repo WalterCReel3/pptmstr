@@ -1342,6 +1342,13 @@ The first agent in a role is addressed by the bare role name, the second as
   earlier run — unless an agent that can still be woken holds it: ask that
   holder to release it first. A declarer still running withdraws its own
   task: ask it.
+- `stop_agent(agent, reason)` stops a worker, `stop_agent(role=..., reason)`
+  every worker in a role, and `agent='all'` all of them, when what they are
+  doing must not go on — a design you found wrong, work already replaced. Their
+  next tool call of any kind is refused, at every policy and unattended too,
+  and the tasks they held go back to the board marked as stopped by you, with
+  the files their calls were allowed to write. Nothing lifts it: spawn another
+  agent for the work.
 - Workers call `claim_task()` to take the oldest unblocked item, one at a
   time. Declare the work and let them claim it rather than assigning it by
   hand; another agent in the same role is how the board drains faster.
@@ -1531,8 +1538,9 @@ carries nothing by itself: what bears on your other links is yours to carry.
 `request_session(branch, task, reason)` asks the operator to start a new
 session in a new git worktree on a new branch, made from your own
 checkout or from the checkout named as `repo`, the absolute path of a git
-checkout's top level; `template`, `model`, `effort`, `policy`, `links` and
-`repo` are optional.
+checkout's top level; `template`, `model`, `effort`, `policy`, `links`,
+`repo` and `base` are optional. Give `directory` and no `branch` to start
+the session in an existing directory instead.
 Ask for a session when the work is independent of this session's,
 belongs on a branch of its own or in another repository, and is the size
 of a lead's work rather than a worker's task. Work you can do yourself, or
@@ -1546,10 +1554,10 @@ sends a request. The new session may be asked for at any rung, `autonomous`
 included. Like every session, it is contained when its rung is
 `autonomous` and at no other, whatever your own is. A step its sandbox denies
 goes to a lead over its link, or to the operator as a command request. It has
-no grants and may run no more sub-agents than you may. Its worktree starts
-from the checkout's HEAD as it was when you asked, and a commit made while
-the request waits refuses the launch. A session started from a request
-cannot request another.
+no grants and may run no more sub-agents than you may. Unless you name
+`base`, its worktree starts from the checkout's HEAD as it was when you
+asked, and a commit made while the request waits refuses the launch. A
+session started from a request cannot request another.
 
 **Lead the brief with the work.** `task` is the new session's first
 message and its whole brief, read as New Task text is; nothing is put on
@@ -1582,6 +1590,26 @@ directory first, so it outlives the request. Then ask with `repo` set to that
 repository's top level; when you ask through another lead, ask it to set `repo`
 the same way. Do not create the worktree or its branch first: pptmstr places the
 worktree, and a branch that already exists refuses the launch.
+
+**This is the plain way to spin off a worktree and a session.** On the
+operator's approval pptmstr makes the branch and the worktree where it keeps
+them, starts the session there and links it to you; make neither yourself
+first. To stack the work on a branch not merged anywhere, name `base`, a
+branch or commit of the main repository of the checkout, with `repo` the
+repository's top level: pptmstr pins the commit and the operator sees it on
+the row. A `repo` that is a worktree pptmstr made is followed to its main
+repository and is held when git does not confirm it. With `directory` and no
+`branch`, `repo` or `base`, the session starts in that existing directory,
+named as its real path, and makes its own worktrees as yours may. The row
+the operator reads says why a request is held, beside the button, and offers
+a fix to press where a fix exists: the next free branch name, a `base` for
+uncommitted changes, a rung that is not `autonomous` on pptmstr's own
+repository. On that repository the operator may instead approve a separate
+clone with its own `.git`: it is registered nowhere in the original, so its
+branch is not there until it is fetched, with the `git fetch` the reply
+names, which checks objects as it copies, run in the original by the operator or
+by whoever merges there, and never plain git inside the clone. The branch of
+an ordinary worktree is already in its repository.
 
 **When a request is refused, say so in your result.** Where nobody
 attends this session it is refused at once. Name the session you asked
@@ -3051,7 +3079,10 @@ def test_the_request_section_names_only_tools_and_arguments_the_server_has(
             or word in sent["write_request"]["properties"]
             or word in {member.value for member in Policy}
         ), word
-    assert {"branch", "task", "reason"} <= set(tools["request_session"].schema["required"])
+    # ``branch`` is offered and not required: a request names a branch or, to start in an
+    # existing directory, a ``directory``, and a schema's top level cannot say "one of".
+    assert {"task", "reason"} <= set(tools["request_session"].schema["required"])
+    assert {"branch", "directory"} <= set(requested)
 
 
 @pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
@@ -3066,7 +3097,19 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
     told = _told(_request_section(lead_briefing(FEATURE, policy)))
     for said in (
         "request_session(branch, task, reason) asks the operator to start a new session",
-        "template, model, effort, policy, links and repo are optional",
+        "template, model, effort, policy, links, repo and base are optional",
+        "Give directory and no branch to start the session in an existing directory instead",
+        "This is the plain way to spin off a worktree and a session",
+        "On the operator's approval pptmstr makes the branch and the worktree where it keeps them",
+        "To stack the work on a branch not merged anywhere, name base",
+        "pptmstr pins the commit and the operator sees it on the row",
+        "A repo that is a worktree pptmstr made is followed to its main repository",
+        "says why a request is held, beside the button, and offers a fix to press "
+        "where a fix exists",
+        "which checks objects as it copies",
+        "run in the original by the operator or by whoever merges there, and never "
+        "plain git inside the clone",
+        "Unless you name base, its worktree starts from the checkout's HEAD",
         "made from your own checkout or from the checkout named as repo",
         "independent of this session's",
         "in another repository",
