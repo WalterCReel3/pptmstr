@@ -16,7 +16,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from pptmstr import launchrequest
-from pptmstr.model import ApprovalNeeded, NewWorktree, NodeId, PendingApproval, RequestHeld
+from pptmstr.model import (
+    ApprovalNeeded,
+    HoldKind,
+    NewWorktree,
+    NodeId,
+    PendingApproval,
+    RequestHeld,
+)
 from pptmstr.theme import P
 from pptmstr.ui import detail, inbox, review, typeset
 from tests.conftest import draw_through
@@ -75,7 +82,7 @@ def _row_says(parked: ApprovalNeeded) -> list[str]:
 
 @pytest.mark.parametrize(
     "resolved",
-    [PLAN, RequestHeld("the branch is checked out at /x"), None],
+    [PLAN, RequestHeld("the branch is checked out at /x", HoldKind.IN_USE), None],
     ids=["placed", "held", "unmeasured"],
 )
 @pytest.mark.parametrize("acting", [False, True], ids=["reading", "acting"])
@@ -105,7 +112,10 @@ def test_detail_shows_the_path_base_and_main_root_claim() -> None:
 def test_a_hold_is_drawn_as_a_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _fake(monkeypatch)
     detail._approval(
-        review.ReviewState(), detail.DetailState(), _parked(RequestHeld("taken")), None
+        review.ReviewState(),
+        detail.DetailState(),
+        _parked(RequestHeld("taken", HoldKind.IN_USE)),
+        None,
     )
     warned = [
         str(call.args[1])
@@ -120,7 +130,7 @@ def test_the_lines_stay_while_the_call_is_open_for_editing(
 ) -> None:
     """An edit does not lift a hold, so the editor does not hide it."""
     fake = _fake(monkeypatch)
-    parked = _parked(RequestHeld("taken"))
+    parked = _parked(RequestHeld("taken", HoldKind.IN_USE))
     state = review.ReviewState()
     state.editing = parked.approval.id
     state.edits[parked.approval.id] = json.dumps(ARGS)
@@ -132,7 +142,7 @@ def test_the_lines_stay_while_the_call_is_open_for_editing(
 
 def test_another_tools_body_gains_no_line(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _fake(monkeypatch)
-    parked = _parked(RequestHeld("x"), tool="Bash")
+    parked = _parked(RequestHeld("x", HoldKind.REFUSED), tool="Bash")
     assert _row_says(parked) == []
     detail._approval(review.ReviewState(), detail.DetailState(), parked, None)
     drawn = " ".join(_drawn(fake))

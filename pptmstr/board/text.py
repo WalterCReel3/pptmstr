@@ -388,6 +388,20 @@ _WITHDRAWN_UNDER_YOU = (
 )
 
 
+# What a holder is told whose claim the lead ended by stopping it, and whose
+# later complete_task or release_task is refused for it (``TaskRefusal.STOPPED_BY_LEAD``).
+# Nothing it sends is kept, a result included, and the task is not its to hold
+# again: the answer is to stop, not to retry or to claim.
+_STOPPED_UNDER_YOU = (
+    "The lead of this session stopped you, and your claim on this task was given "
+    "back to the board: complete_task and release_task on it are refused, and "
+    "nothing sent with either is recorded -- a result included. Another agent may "
+    "claim it and write the files it named, so stop all work on it and on anything "
+    "else, and report what you did and left half-done to the lead if you can still "
+    "reach it."
+)
+
+
 # A dependency on an id nothing in this window has, on a row. Capitals because
 # it is a blocker that never clears by waiting. An id another session's task has
 # is not said this way: a reader told "never declared" goes on to declare it
@@ -928,6 +942,14 @@ def _task_lines(
         lines.append(f"held by {row.owner}, but {_stranded(row, root)}")
     else:
         lines.append(f"held by {row.owner}")
+    for stopped_holder, stopped_note in row.stopped:
+        # The lead's reason and the holder's declared writes, a text an agent
+        # had a hand in: behind the quote mark, one line in for each line out.
+        account_lines, _ = _quoted(stopped_note, len(stopped_note), "")
+        lines += [
+            f"Stopped by the lead, and its claim given back: {_one_line(stopped_holder)}",
+            *account_lines,
+        ]
     if row.depends_on:
         lines.append(f"depends on: {', '.join(row.depends_on)}")
     if _waiting_on(row):
@@ -1360,6 +1382,8 @@ def _refusal_text(refusal: TaskRefusal) -> str:
             )
         case TaskRefusal.WITHDRAWN:
             return _WITHDRAWN_UNDER_YOU
+        case TaskRefusal.STOPPED_BY_LEAD:
+            return _STOPPED_UNDER_YOU
         case TaskRefusal.RESERVED_ID:
             return (
                 f"The id {ALL_WRITERS!r} is reserved: in depends_on it means every task "

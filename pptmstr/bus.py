@@ -77,6 +77,12 @@ releases it; the handler then launches through the shell's callback
 (``Team.launch_requested``) and answers with what came of it. It is apart from
 ``BUS_TOOLS`` (``SESSION_TOOLS``), so a restricted worker is not offered a tool
 that refuses every sub-agent.
+
+``stop_agent`` is the lead's call to stop its sub-agents. It is on every
+session's server, apart from ``BUS_TOOLS`` for the same reason
+(``LEAD_TOOLS``), and in ``gate.tools.BUS_AUTO``, so it runs on every rung:
+stopping only narrows. The stop is the session's (``Team.stop_subagents``);
+the handler then gives back what each stopped agent held, marked as a stop's.
 """
 
 from __future__ import annotations
@@ -1213,6 +1219,35 @@ class LinkLog(Protocol):
     def behind(self, link: LinkKey) -> Behind | None: ...
 
 
+class StoppedAgent(Protocol):
+    """
+    One agent a stop reached, as ``driver.StoppedAgent`` has it. Structural, because
+    the driver imports the bus and the bus may not import it back.
+    """
+
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def agent_id(self) -> str: ...
+
+    @property
+    def via(self) -> str: ...
+
+    @property
+    def wrote(self) -> tuple[str, ...]: ...
+
+
+class StopReport(Protocol):
+    """``driver.StopReport``, for ``StoppedAgent``'s reason."""
+
+    @property
+    def stopped(self) -> tuple[StoppedAgent, ...]: ...
+
+    @property
+    def refused(self) -> tuple[str, ...]: ...
+
+
 class Team(Protocol):
     """
     As much of ``driver.AgentSession`` as the bus reads: the bridge its handlers
@@ -1232,6 +1267,10 @@ class Team(Protocol):
     the requester's directory and the branch as released, the plan or why there
     is none -- and its way to start that session, each None where nothing will,
     and why this session may not request one at all, or None.
+
+    ``stop_subagents`` is read by ``stop_agent`` alone: it makes the stop and
+    answers who it reached, synchronously and on the asyncio thread, so no call
+    of theirs runs between it and the handler's next line.
     """
 
     @property
@@ -1261,7 +1300,13 @@ class Team(Protocol):
     @property
     def plan_requested(
         self,
-    ) -> Callable[[str, str | None, str], launchrequest.Planned | str] | None: ...
+    ) -> (
+        Callable[
+            [str, str | None, str | None, str | None, str | None],
+            launchrequest.Planned | launchrequest.PlannedInPlace | str,
+        ]
+        | None
+    ): ...
 
     @property
     def launch_requested(
@@ -1270,6 +1315,8 @@ class Team(Protocol):
 
     @property
     def request_refusal(self) -> str | None: ...
+
+    def stop_subagents(self, selector: str, reason: str) -> StopReport: ...
 
 
 # The five reads a handler makes of the board beside its own call. Each takes the
@@ -3439,6 +3486,223 @@ WITHDRAW_TASK = Tool(
 )
 
 
+# The longest reason a stop is given, and the most files one stopped agent's
+# note names: both land on a board row and in a stopped agent's refusals.
+MAX_STOP_REASON_CHARS = 600
+_MAX_STOP_FILES_LISTED = 20
+
+
+def _stop_note(reason: str, address: str, wrote: tuple[str, ...]) -> str:
+    """
+    The lead's account of one stop, as the claim it ended carries it
+    (``model.Task.stopped``): why, and the files the agent's calls had declared
+    writing. One line each, because the paths are the agent's and are not
+    checked for line breaks where they are written.
+    """
+    shown = [_named(path) for path in wrote[:_MAX_STOP_FILES_LISTED]]
+    more = len(wrote) - len(shown)
+    if not wrote:
+        files = (
+            "no file write of its was allowed through the gate (a Bash command's writes are "
+            "not listed)"
+        )
+    else:
+        files = (
+            "files its calls were allowed to write: "
+            + ", ".join(shown)
+            + (f", and {more} more" if more else "")
+            + " (a Bash command's writes are not listed)"
+        )
+    return f"{_one_line(reason)} -- {_one_line(address)}: {files}"
+
+
+async def _stop_release(
+    bridge: Bridge, me: NodeId, who: NodeId, note: str
+) -> tuple[list[TaskId], list[tuple[TaskId, TaskRefusal]]]:
+    """
+    Give back every task ``who`` holds, marked as the lead's stop of it
+    (``intents.TaskReleased.stop_note``): the ids released, and each one the store
+    turned away with why. A read of the board and then one release per held task,
+    each on its own answer; a task ``who`` finished or gave back between the
+    two is not held, and is turned away by the store as it would be anyone's.
+    """
+    request_id = ids.request()
+    future = bridge.ask(request_id, BoardDelivered(request_id=request_id, tasks=()))
+    bridge.emit(BoardRead(node_id=me, request_id=request_id))
+    answer = await future
+    if not isinstance(answer, BoardDelivered):
+        return [], []
+    released: list[TaskId] = []
+    turned_away: list[tuple[TaskId, TaskRefusal]] = []
+    for row in answer.tasks:
+        if row.state is not TaskState.CLAIMED or row.holder != who:
+            continue
+        release_id = ids.request()
+        settled_future = _park(bridge, release_id)
+        bridge.emit(
+            TaskReleased(
+                node_id=me,
+                task_id=row.id,
+                request_id=release_id,
+                at=time.monotonic(),
+                stop_note=note,
+            )
+        )
+        settled = await _outcome(settled_future)
+        if settled.refusal is None:
+            released.append(row.id)
+        else:
+            turned_away.append((row.id, settled.refusal))
+    return released, turned_away
+
+
+async def stop_agent(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
+    """
+    Stop one sub-agent, every sub-agent in a role, or all of them, and give back
+    what they held.
+
+    **The lead's alone, and the one call a stopped agent's lead can still make
+    on every rung.** A sub-agent that calls it is refused here, whatever the
+    gate let through. The lead naming itself is refused: a stop is for the agents
+    it started. Stopping only narrows what runs, so the gate asks no one on any
+    rung (``gate.tools.BUS_AUTO``), and the lead on an unattended rung is the
+    reader this exists for.
+
+    The stop itself is the session's (``Team.stop_subagents``): the agent's next
+    tool call is refused at the gate and what it already started finishes. Then
+    each stopped agent's claimed tasks are released as a stop's
+    (``intents.TaskReleased.stop_note``), so what it had written is on the row
+    and its later ``complete_task`` is refused as the stopped agent's. A task it
+    completed before the stop landed is complete, and is not held, so this
+    gives back what is held now and says so. **A second call naming one agent
+    that is already stopped gives back what it holds again**, for a claim that
+    was in flight when the first one swept; it does not restop it. The other two
+    selectors do not: they have no list of the agents they stopped.
+    """
+    refused = "Nobody was stopped."
+    if me[1] is not None:
+        return (
+            f"{refused} Only the lead of a session can stop agents. If an agent is doing "
+            f"something it should not, say so to the lead in a concern."
+        )
+    agent = str(args.get("agent") or "").strip()
+    role = str(args.get("role") or "").strip()
+    if bool(agent) == bool(role):
+        return (
+            f"{refused} Name exactly one of agent (an address such as builder-2, or "
+            f"'all') and role (a role such as builder, for every agent in it)."
+        )
+    reason = str(args.get("reason") or "")
+    if not reason.strip():
+        return (
+            f"{refused} You gave no reason. The stopped agent is told it, and it is "
+            f"what the board shows on each task it held."
+        )
+    too_long = _length_refusal(
+        "reason", reason, MAX_STOP_REASON_CHARS, "Put the long form in a file and name its path."
+    )
+    if too_long is not None:
+        return f"{refused} {too_long}"
+    if agent and agent.lower() != "all" and session.resolve_role(agent) == me:
+        return f"{refused} {_named(agent)} is you, the lead: a stop is for the agents you started."
+    selector = f"role:{role}" if role else agent
+    report = session.stop_subagents(selector, reason.strip())
+
+    lines: list[str] = []
+    again: list[tuple[str, NodeId]] = []
+    if not report.stopped and agent and agent.lower() != "all":
+        # A second stop of one agent: its claims are given back again. Only when
+        # the session says the name is an agent of its own that is already stopped.
+        who = session.resolve_role(agent)
+        if who is not None and who != me and any("already stopped" in r for r in report.refused):
+            again.append((agent, who))
+    if not report.stopped and not again:
+        return " ".join([refused, *(_one_line(r) for r in report.refused)])
+    for stopped in report.stopped:
+        wrote = (
+            ", ".join(_named(path) for path in stopped.wrote[:_MAX_STOP_FILES_LISTED])
+            or "no file write it was allowed through the gate"
+        )
+        lines.append(
+            f"- {_one_line(stopped.address)} ({_one_line(stopped.via)}) is stopped; "
+            f"files its calls were allowed to write: {wrote}."
+        )
+        released, turned_away = await _stop_release(
+            bridge,
+            me,
+            (me[0], stopped.agent_id),
+            _stop_note(reason.strip(), stopped.address, stopped.wrote),
+        )
+        lines += _stop_release_lines(released, turned_away)
+    for address, who in again:
+        lines.append(f"- {_one_line(address)} was already stopped; its claims, given back again:")
+        released, turned_away = await _stop_release(
+            bridge, me, who, _stop_note(reason.strip(), address, ())
+        )
+        lines += _stop_release_lines(released, turned_away)
+    said = [
+        "Stopped. Each agent's next tool call, of any kind, is refused at the gate on "
+        "every rung; a call it is in the middle of finishes, and nothing lifts the stop "
+        "for this session. Their claims are released and marked as stopped by you.",
+        *lines,
+    ]
+    said += [f"Not stopped: {_one_line(r)}" for r in report.refused]
+    return "\n".join(said)
+
+
+def _stop_release_lines(
+    released: Sequence[TaskId], turned_away: Sequence[tuple[TaskId, TaskRefusal]]
+) -> list[str]:
+    """What a stop's sweep of one agent's claims did, one line, or none when it held none."""
+    lines = []
+    if released:
+        lines.append(f"  released: {', '.join(_named(t) for t in released)}")
+    for task_id, why in turned_away:
+        lines.append(f"  NOT released: {_named(task_id)} ({why.value})")
+    return lines
+
+
+STOP_AGENT = Tool(
+    "stop_agent",
+    "Lead only. Stop one sub-agent, every sub-agent in a role, or all of them, "
+    "because the work they are doing must not go on -- a design found wrong, a "
+    "task replaced, an agent doing harm. From the moment you call it their next "
+    "tool call of any kind is refused, on every policy rung and unattended too; a "
+    "call already under way finishes. Agents they started are stopped with them. "
+    "Every task they hold is given back to the board and marked as stopped by you, "
+    "with the files their calls were allowed to write; their later complete_task or "
+    "release_task is refused and nothing it sends is kept. You are told what each "
+    "had written, which does not list what a Bash command wrote. Nothing lifts a "
+    "stop in this session: a stopped agent is not started again, so spawn another "
+    "for the work. It cannot stop you.",
+    _schema(
+        {
+            "agent": {
+                "type": "string",
+                "description": (
+                    "An agent's address, such as builder-2, or 'all' for every "
+                    "sub-agent. Give this or role, not both."
+                ),
+            },
+            "role": {
+                "type": "string",
+                "description": "A role, such as builder: every agent in it.",
+            },
+            "reason": {
+                "type": "string",
+                "description": (
+                    "Why they are stopped. Required: each agent is told it, and "
+                    "the board shows it on every task they held. "
+                    f"At most {MAX_STOP_REASON_CHARS} characters."
+                ),
+            },
+        },
+        required=("reason",),
+    ),
+    stop_agent,
+)
+
+
 async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[str, Any]) -> str:
     root = me[1] is None
     refused = "The decision was NOT raised."
@@ -5051,7 +5315,11 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
         return None
     nothing: set[str] = set()
     for each in found:
-        if each.outcome is not None or each.planned is None or each.id in _LAUNCHING:
+        if (
+            each.outcome is not None
+            or not isinstance(each.planned, launchrequest.Planned)
+            or each.id in _LAUNCHING
+        ):
             continue
         if await asyncio.to_thread(launchrequestfile.launched_nothing, each.planned):
             nothing.add(each.id)
@@ -5141,7 +5409,7 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
         snap=world[1],
         requester=me[0],
         request_id=str(request_id),
-        branch=asked.branch,
+        branch=asked.label,
         written=launchrequest.links_written(written_by),
     )
     if isinstance(links, launchrequest.LinksRefused):
@@ -5151,7 +5419,13 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
     if plan is None:
         return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
     # Pure and on this thread, as ``launch`` is: the shell's own state.
-    planned = plan(str(request_id), launchrequest.checkout_of(requester, asked), asked.branch)
+    planned = plan(
+        str(request_id),
+        launchrequest.checkout_of(requester, asked),
+        asked.branch,
+        asked.base,
+        asked.checkout,
+    )
     if isinstance(planned, str):
         return launchrequest.reply(launchrequest.Refused(planned))
     request = launchrequest.Request(
@@ -5212,7 +5486,10 @@ async def _launch_recorded(
         outcome = launchrequest.Refused(f"{type(exc).__name__}: {exc}")
     ended = await asyncio.to_thread(launchrequestfile.write_outcome, request, outcome, time.time())
     said = launchrequest.reply(outcome)
-    if isinstance(outcome, launchrequest.Launched):
+    if isinstance(
+        outcome,
+        launchrequest.Launched | launchrequest.LaunchedClone | launchrequest.LaunchedInPlace,
+    ):
         said += launchrequest.links_said(request.links)
     if isinstance(ended, launchrequestfile.Unwritten):
         said += f" (How it ended was not recorded: {ended.reason}.)"
@@ -5221,29 +5498,41 @@ async def _launch_recorded(
 
 REQUEST_SESSION = Tool(
     launchrequest.TOOL_NAME,
-    "Ask the operator to start a new session, in a new git worktree on a new branch, "
-    "made from your own checkout or from the one you name as repo. Only the root of a "
-    "session may ask, and a session started from a request may not: it asks the "
-    "session that requested it, over its link. Ask when the work is independent of "
-    "yours, belongs on its own branch or in another repository, and is the size of a "
-    "lead's work; work you can do yourself stays with you. The call waits until the "
-    "operator approves or refuses it on its own row, and may be edited there first; a "
-    "batch approve never sends it, and where nobody attends it is refused at once. On "
-    "approval pptmstr makes the worktree and starts the session, and the reply says "
-    "what came of it: the session's id, or why none was started. The new session may run "
-    "under any rung, autonomous included, and like every session it is contained exactly "
-    "when its rung is autonomous, whatever yours is. It has no grants, and a "
-    "session running autonomous cannot request one. The operator approving is the only "
-    "thing that starts one. When a request "
-    "is refused, say in your result what session you asked for, its branch, its task "
-    "and why, so the operator can start it from New Task.",
+    "Ask the operator to start a new session, by default in a new git worktree on a "
+    "new branch: the plain way to spin off a worktree and a session, in one approval. "
+    "pptmstr places the worktree under its worktrees root, makes it from your own "
+    "checkout or from the one you name as repo, starts the session there and links it "
+    "to you; make neither the branch nor the worktree yourself first. Name base to "
+    "stack the work on a branch not merged anywhere. Give directory and no branch to "
+    "start the session in an existing directory instead, with no new branch or "
+    "worktree. Only the root of a session may ask, and a session started from a "
+    "request may not: it asks the session that requested it, over its link. Ask when "
+    "the work is independent of yours, belongs on its own branch or in another "
+    "repository, and is the size of a lead's work; work you can do yourself stays "
+    "with you. The call waits until the operator approves or refuses it on its own "
+    "row, and may be edited there first; a batch approve never sends it, and where "
+    "nobody attends it is refused at once. A request the operator cannot approve as "
+    "it stands is held on its row with the reason beside the button and, where there "
+    "is a fix, a way to press it: the next free branch name, a base for uncommitted "
+    "changes, a rung other than autonomous on pptmstr's own repository. There the "
+    "operator may instead approve a separate clone with its own .git; its branch is "
+    "not in the original until it is fetched, and the reply names the git fetch to "
+    "run there. On approval pptmstr makes the worktree and starts the session, and "
+    "the reply says what came of it: the session's id, or why none was started. The "
+    "new session may run under any rung, autonomous included, and like every session "
+    "it is contained exactly when its rung is autonomous, whatever yours is. It has "
+    "no grants, and a session running autonomous cannot request one. The operator "
+    "approving is the only thing that starts one. When a request is refused, say in "
+    "your result what session you asked for, its branch, its task and why, so the "
+    "operator can start it from New Task.",
     _schema(
         {
             "branch": {
                 "type": "string",
                 "description": (
                     "The new branch the session's worktree is on. pptmstr places "
-                    "the worktree; you name no directory."
+                    "the worktree; you name no directory. Give directory instead, and "
+                    "no branch, to start the session in an existing directory."
                 ),
             },
             "task": {
@@ -5305,13 +5594,31 @@ REQUEST_SESSION = Tool(
                 "description": (
                     "The absolute path of the top level of the git checkout to make "
                     "the worktree from, when it is not your own directory: the "
-                    "repository the work belongs to. Its HEAD is the base. pptmstr "
-                    "still places the worktree, and the operator sees the checkout on "
-                    "the row. Omit it to use your own directory."
+                    "repository the work belongs to. Its HEAD is the base unless you "
+                    "name base. pptmstr still places the worktree, and the operator "
+                    "sees the checkout on the row. Omit it to use your own directory."
+                ),
+            },
+            "base": {
+                "type": "string",
+                "description": (
+                    "A branch or commit of the main repository of that checkout, for "
+                    "the new branch to start from instead of the checkout's HEAD: how "
+                    "work is stacked on a branch not merged anywhere. pptmstr resolves "
+                    "it to a commit and the operator sees that commit on the row."
+                ),
+            },
+            "directory": {
+                "type": "string",
+                "description": (
+                    "The absolute path of an existing directory to start the session "
+                    "in, with no new branch or worktree: it then manages its own "
+                    "worktrees. Give it instead of branch, and with no repo or base. "
+                    "Name the directory as it is spelled, with no link in it."
                 ),
             },
         },
-        required=("branch", "task", "reason"),
+        required=("task", "reason"),
     ),
     request_session,
 )
@@ -5343,6 +5650,7 @@ TOOLS: tuple[Tool[Team], ...] = (
     COMPLETE_TASK,
     RELEASE_TASK,
     WITHDRAW_TASK,
+    STOP_AGENT,
     RAISE_DECISION,
     READ_DECISIONS,
     WITHDRAW_DECISION,
@@ -5453,6 +5761,49 @@ def tools_fingerprint(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, str]
     return {spec.name: tool_digest(spec) for spec in (*TOOLS, *command_tools)}
 
 
+def _digest_of(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+_SHAPED_KEYS = ("properties", "required")
+
+
+def tool_shape(spec: Tool[Any]) -> dict[str, Any]:
+    """
+    One tool's definition cut into the parts a resume names a change by: the
+    digest of its description, the names it requires, the digest of each
+    parameter's schema under ``properties``, and ``other``, the digest of the
+    schema's remaining keys. Enough to say which parameter was added, removed,
+    changed or made required, and nothing of what they say -- the current
+    schema is in the tool, and the notice sends it. ``other`` is how the
+    notice knows the parts account for the whole change: where it moved, the
+    tool is sent whole (``driver.tools_change_notice``).
+    """
+    schema = spec.schema
+    properties = schema.get("properties")
+    required = schema.get("required")
+    return {
+        "description": _digest_of(spec.description),
+        "required": sorted(required) if isinstance(required, list) else [],
+        "other": _digest_of({k: v for k, v in schema.items() if k not in _SHAPED_KEYS}),
+        "parameters": (
+            {name: _digest_of(each) for name, each in properties.items()}
+            if isinstance(properties, dict)
+            else {}
+        ),
+    }
+
+
+def tools_shapes(command_tools: Sequence[Tool[Any]] = ()) -> dict[str, dict[str, Any]]:
+    """
+    ``tool_shape`` of every tool pptmstr defines, by name, over the same set as
+    ``tools_fingerprint`` and written beside it, so a resume that finds a
+    digest changed can say which parameters moved.
+    """
+    return {spec.name: tool_shape(spec) for spec in (*TOOLS, *command_tools)}
+
+
 # The tools between leads of linked sessions. On every session's server and
 # stamped like the rest, and apart from ``BUS_TOOLS`` because that list is also
 # what every restricted role is given (``templates.BUS_TOOL_NAMES``): a worker has
@@ -5481,10 +5832,18 @@ PEER_TOOLS = frozenset(
 # name, and tests/test_launch_requests.py holds the two together.
 SESSION_TOOLS = frozenset({qualified(REQUEST_SESSION.name)})
 
+# The tool a lead stops its sub-agents with (``stop_agent``). On every session's
+# server and stamped like the rest, and apart from ``BUS_TOOLS`` for
+# ``SESSION_TOOLS``' reason: a restricted worker is not offered a tool whose
+# handler refuses every sub-agent, and it is never in ``templates.BUS_TOOL_NAMES``.
+LEAD_TOOLS = frozenset({qualified(STOP_AGENT.name)})
+
 # Every other tool on every session's server, which the gate must stamp. Read off
 # the table, so a tool registered is a tool stamped: one missing here would reach
 # its handler unstamped and raise.
-BUS_TOOLS = frozenset(qualified(spec.name) for spec in TOOLS) - PEER_TOOLS - SESSION_TOOLS
+BUS_TOOLS = (
+    frozenset(qualified(spec.name) for spec in TOOLS) - PEER_TOOLS - SESSION_TOOLS - LEAD_TOOLS
+)
 
 # The four tools only a contained session's server has, which the gate stamps
 # for that session and for no other. Spelled here and not read off
@@ -5515,7 +5874,7 @@ def offered_tools(contained: bool, granted: bool = False) -> frozenset[str]:
     grants. ``build_server`` registers by the same two facts, so the two cannot
     name different sessions.
     """
-    offered = BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
+    offered = BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS | LEAD_TOOLS
     if not contained:
         return offered
     return offered | COMMAND_TOOLS | (GRANTED_TOOLS if granted else frozenset())

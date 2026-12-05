@@ -364,11 +364,9 @@ def test_a_hold_on_the_edited_repo_blocks_the_approve(
     assert isinstance(_release(state, steward, named(other)), str)
 
 
-def test_an_edit_into_pptmstrs_worktrees_is_held_before_any_git(
-    steward: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_an_edit_into_pptmstrs_worktrees_is_read_like_any_other_directory(
+    steward: Path, project: Path, tmp_path: Path
 ) -> None:
-    from pptmstr.ui import launcher
-
     state = _state()
     _session(state, steward)
     rs = review.ReviewState()
@@ -377,15 +375,10 @@ def test_an_edit_into_pptmstrs_worktrees_is_held_before_any_git(
     pending = _parked(state, steward, named(project))
     inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
     inside.mkdir(parents=True)
-
-    def no_git(directory: str) -> Any:
-        raise AssertionError(f"git ran in {directory}")
-
-    monkeypatch.setattr(launcher, "read_checkout", no_git)
     _edit(rs, pending, named(inside))
     review.ask_reread(rs, pending)
     answer = rereads.finish()
-    assert isinstance(answer, RequestHeld) and "where pptmstr keeps the worktrees" in answer.reason
+    assert isinstance(answer, RequestHeld) and "git finds no repository there" in answer.reason
 
 
 # -- an edit that removes repo reads the requester's own directory ----------------------

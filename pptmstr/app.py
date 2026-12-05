@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import signal
+import stat
 import tempfile
 import threading
 import time
@@ -123,16 +124,24 @@ from .model import (
     MID_TURN,
     AgentRecord,
     AgentState,
+    ByHand,
     Concern,
     ConcernId,
     DecisionId,
     DetachRefusal,
+    Edit,
+    HoldKind,
+    InPlace,
     LaunchSpec,
+    NewClone,
     NewWorktree,
     NodeId,
     PeerStop,
     PendingApproval,
     ProjectRules,
+    ReadAgain,
+    RequestedClone,
+    RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
     RequestResolution,
@@ -1140,7 +1149,7 @@ class AppState:
     # one small plan each, for a release the handler refuses after planning --
     # the count, or a record it cannot write or that a release of the same id
     # wrote first.
-    request_plans: dict[str, NewWorktree] = field(default_factory=dict)
+    request_plans: dict[str, NewWorktree | NewClone | InPlace] = field(default_factory=dict)
     # The links of a held launch the pool discarded before announcing it
     # (``AgentSession.on_discarded``): put here on the asyncio thread, and said
     # and taken out of ``launch_links`` on the draw thread
@@ -4330,8 +4339,14 @@ async def _start_launch(
     if spec.worktree is not None:
         if state.fake:
             return LaunchRefused("--fake makes no worktrees; clear the branch to launch")
-        make = _make_requested if spec.from_request else launcher.make_worktree
-        made = await asyncio.to_thread(make, spec.worktree)
+        if spec.from_request:
+            made = await asyncio.to_thread(_make_requested, spec.worktree)
+        elif isinstance(spec.worktree, NewClone):
+            # A clone's source is pptmstr's own location and is only ever planned for
+            # a request (``_plan_requested``); a launch that is not one makes none.
+            return LaunchRefused("a separate clone is made only for a requested session")
+        else:
+            made = await asyncio.to_thread(launcher.make_worktree, spec.worktree)
         match made:
             case None:
                 LOG.info("app", f"worktree at {spec.cwd} on {spec.worktree.branch} is ready")
@@ -4623,12 +4638,13 @@ REQUEST_NEEDS_FILTER = (
 
 
 def _make_requested(
-    plan: NewWorktree,
+    plan: NewWorktree | NewClone,
 ) -> launcher.WorktreeRefused | launcher.UncommittedFound | None:
     """
     ``launcher.make_worktree`` for a request, inside ``worktree.untrusted``, with
     every refusal worded for the requester. **Blocking**, for ``_start_launch``'s
-    worker, as ``_untrusted`` is.
+    worker, as ``_untrusted`` is. A ``NewClone`` is made by ``_make_clone_requested``
+    instead, which asks its own refusal first.
 
     ``make_worktree``'s own reasons are New Task's: they speak of the modal, of
     pressing launch again, and of setting the directory, none of which a
@@ -4643,11 +4659,15 @@ def _make_requested(
       and ask again. Every reason names ``plan.run_in``, the checkout the worktree
       is made from, which is the ``repo`` a request named and not its own directory;
     - ``status`` unreadable for any other reason: refused, with git's words;
-    - the path or the branch taken since the park: refused, naming only the
-      request's own branch and path;
+    - the path or the branch in use: refused, naming only the request's own branch
+      and path and claiming nothing of when it was taken (the park asks the same
+      question, ``_park_holds``, so a request that parked was not held for it then,
+      but a path or a branch another launch took since reads the same way);
     - any other refusal: git's failure as ``make_worktree`` words it, which
       offers nothing to press.
     """
+    if isinstance(plan, NewClone):
+        return _make_clone_requested(plan)
     with worktree.untrusted() as met:
         made = launcher.make_worktree(plan)
     if made is None:
@@ -4665,8 +4685,8 @@ def _make_requested(
                 )
             if in_use:
                 return launcher.WorktreeRefused(
-                    f"the branch {plan.branch!r} or the path {plan.path} was taken after "
-                    f"the request parked, {nothing}; ask again with another branch"
+                    f"the branch {plan.branch!r} or the path {plan.path} is in use now, "
+                    f"{nothing}; ask again with another branch"
                 )
             return made
         case launcher.UncommittedFound(unread=unread):
@@ -4682,6 +4702,55 @@ def _make_requested(
             )
         case _:
             assert_never(made)
+
+
+def _make_clone_requested(plan: NewClone) -> launcher.WorktreeRefused | None:
+    """
+    Make the separate clone ``plan`` asks for and return None, or why none was
+    made, in the requester's words. **Blocking**, for ``_start_launch``'s worker.
+
+    First ``_clone_refusal``: the source is cloned only while it is still pptmstr's
+    own repository as pptmstr locates it, whatever the plan says. Then
+    ``worktree.clone_checkout``, inside ``worktree.untrusted``: no hook, fsmonitor or
+    filter runs, and a filter that was needed refuses the launch
+    (``REQUEST_NEEDS_FILTER``), as it does for a worktree. A branch or path taken
+    since the park, and a clone that failed or was left half made, each refuse and say
+    which; nothing here retries or removes anything.
+    """
+    refusal = _clone_refusal(plan)
+    if refusal is not None:
+        return launcher.WorktreeRefused(refusal)
+    with worktree.untrusted() as met:
+        made = worktree.clone_checkout(plan.source, plan.branch, plan.base, plan.path)
+    if isinstance(made, worktree.Cloned):
+        return None
+    nothing = "so nothing was launched"
+    if met.needed_filter:
+        return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
+    match made:
+        case worktree.CloneFailed(returncode=code, detail=detail, left=left):
+            kept = f"; something is at {plan.path} and was not removed" if left else ""
+            return launcher.WorktreeRefused(
+                f"git could not clone {plan.source} to {plan.path} (exit {code}): {detail}"
+                f"{kept}, {nothing}"
+            )
+        case worktree.CloneLeft(returncode=code, detail=detail):
+            return launcher.WorktreeRefused(
+                f"the clone of {plan.source} was made at {plan.path} but putting the branch "
+                f"{plan.branch!r} at {plan.base[:12]} in it failed (exit {code}): {detail}; "
+                f"the clone was left as it is for the operator to remove, {nothing}"
+            )
+        case _:
+            # preflight's: the branch or path is taken now, or git could not answer.
+            reason = launcher.worktree_refusal(made, plan.branch, plan.path)
+            in_use = isinstance(made, launcher.IN_USE)
+            if in_use:
+                return launcher.WorktreeRefused(
+                    f"the branch {plan.branch!r} or the path {plan.path} is in use now, "
+                    f"{nothing}; ask again with another branch",
+                    in_use=True,
+                )
+            return launcher.WorktreeRefused(f"{reason}, {nothing}")
 
 
 def _project_reading(plan: NewWorktree) -> str | ProjectRules:
@@ -4716,6 +4785,177 @@ def _project_reading(plan: NewWorktree) -> str | ProjectRules:
         return held
     return project_rules(
         [(path, read(path)) for path in launchrequest.SETTINGS_FILES if path in by_path]
+    )
+
+
+# How many names a branch is tried under, ``<branch>-2`` onward, for the one the row
+# offers when the branch or its path is taken.
+_FREE_BRANCH_TRIES = 8
+
+
+def _next_free_branch(read: launcher.CheckoutRead, branch: str) -> str | None:
+    """
+    The first of ``<branch>-2``, ``<branch>-3``... that a worktree can be made on
+    now, or None: planned from ``read`` (``launcher.plan_worktree``, so the path is
+    ``worktree.place``'s and the worktrees git has registered are the park's) and
+    pre-flighted (``worktree.preflight``, which sees a branch that exists with no
+    worktree). **Blocking**, so for a worker inside ``worktree.untrusted``.
+    """
+    unfinished = launcher.UNFINISHED.snapshot()
+    for number in range(2, _FREE_BRANCH_TRIES + 2):
+        candidate = f"{branch}-{number}"
+        plan = launcher.plan_worktree(read, candidate, unfinished)
+        if not isinstance(plan, NewWorktree):
+            continue
+        placement = worktree.Placement(
+            run_in=plan.run_in, main_root=plan.main_root, branch=plan.branch, path=plan.path
+        )
+        outcome = worktree.preflight(placement, plan.base)
+        if isinstance(outcome, worktree.Cleared):
+            return candidate
+        if not isinstance(outcome, launcher.IN_USE):
+            return None
+    return None
+
+
+def _in_use_hold(reason: str, line: str, read: launcher.CheckoutRead, branch: str) -> RequestHeld:
+    """
+    The hold for a branch or a placed path that is taken: ``reason`` and the one
+    ``line`` beside the button, and the remedy of asking for the next free name
+    (``_next_free_branch``), or, when none is free, only that the requester asks
+    again. **Blocking**, so for a worker inside ``worktree.untrusted``.
+    """
+    free = _next_free_branch(read, branch)
+    remedy = (
+        Edit(f"use branch {free}", (("branch", free),))
+        if free is not None
+        else ByHand("ask again with another branch name: none of the next few is free")
+    )
+    return RequestHeld(reason, HoldKind.IN_USE, remedy, line=line)
+
+
+def _held_by_plan(held: tuple[launcher.CheckoutRead, str, launcher.WorktreeHeld]) -> RequestHeld:
+    """
+    ``launcher.plan_worktree``'s hold as a request's: its words once
+    (``_no_worktree``), its kind, and for a worktree already at the path or on the
+    branch the remedy of the next free branch. **Blocking** for that, so for a
+    worker inside ``worktree.untrusted``.
+    """
+    read, branch, plan = held
+    reason = _no_worktree(plan)
+    if plan.kind is HoldKind.IN_USE:
+        return _in_use_hold(
+            reason, f"a worktree is already at the path or on the branch {branch!r}", read, branch
+        )
+    return RequestHeld(reason, plan.kind)
+
+
+def _park_holds(parked: tuple[launcher.CheckoutRead, NewWorktree]) -> RequestHeld | None:
+    """
+    The two questions ``launcher.make_worktree`` asks after the press, asked at
+    park so the row can show them with a way forward: whether the branch and path
+    are free (``worktree.preflight``), and, for a base that is the checkout's
+    ``HEAD``, whether the checkout has uncommitted changes to tracked files that the
+    worktree will not have (``worktree.uncommitted``). **Blocking**, so for a
+    worker; it opens its own ``worktree.untrusted`` block, since a filter the
+    checkout needs (``Untrusted.needed_filter``) is a hold of its own.
+
+    ``status`` runs under ``untrusted``, which empties every filter and sets
+    ``required``, so it cannot run a program the checkout names; a checkout that
+    needs one fails and is held (``REQUEST_NEEDS_FILTER``). A named base asks neither
+    ``HEAD`` nor ``status``: it is an object pinned at park. The release asks both
+    again (``_make_requested``), since either can change while the call is parked.
+
+    The remedies are edits of the call: the next free branch for a taken name, and
+    for uncommitted changes a ``base`` naming the commit the checkout holds, which
+    is the worktree made without them, as New Task's accepted press makes it.
+    """
+    read, plan = parked
+    placement = worktree.Placement(
+        run_in=plan.run_in, main_root=plan.main_root, branch=plan.branch, path=plan.path
+    )
+    with worktree.untrusted() as met:
+        outcome = worktree.preflight(placement, plan.base)
+        dirty: bool | worktree.GitFailed = False
+        if isinstance(outcome, worktree.Cleared) and plan.base_ref is None:
+            dirty = worktree.uncommitted(plan.run_in)
+        in_use = (
+            _in_use_hold(
+                launcher.worktree_refusal(outcome, plan.branch, plan.path) or "",
+                _in_use_line(outcome, plan),
+                read,
+                plan.branch,
+            )
+            if isinstance(outcome, launcher.IN_USE)
+            else None
+        )
+    if met.needed_filter:
+        return RequestHeld(
+            REQUEST_NEEDS_FILTER,
+            HoldKind.PROJECT,
+            ByHand(_FROM_NEW_TASK),
+            line="the checkout needs a filter driver, and a request runs none",
+        )
+    if in_use is not None:
+        return in_use
+    if not isinstance(outcome, worktree.Cleared):
+        reason = launcher.worktree_refusal(outcome, plan.branch, plan.path) or ""
+        if isinstance(outcome, worktree.GitFailed):
+            return RequestHeld(reason, HoldKind.UNREAD, ReadAgain(), line=reason)
+        if isinstance(outcome, worktree.BaseNotACommit):
+            return RequestHeld(reason, HoldKind.BASE)
+        return RequestHeld(reason, HoldKind.REFUSED)
+    if isinstance(dirty, worktree.GitFailed):
+        return RequestHeld(
+            f"whether {plan.run_in} has uncommitted changes could not be read "
+            f"({dirty.detail}), so no worktree was planned",
+            HoldKind.UNREAD,
+            ReadAgain(),
+            line=f"git could not say whether {plan.run_in} has uncommitted changes",
+        )
+    if dirty:
+        return _uncommitted_hold(read, plan)
+    return None
+
+
+def _in_use_line(outcome: worktree.CreateOutcome, plan: NewWorktree) -> str:
+    """The short form beside the button of why a branch or a path is taken."""
+    match outcome:
+        case worktree.BranchExists():
+            return f"the branch {plan.branch!r} already exists"
+        case worktree.PathExists() | worktree.PathRegistered():
+            return f"the path {plan.path} is taken"
+        case _:
+            return f"another worktree's transcript directory would be shared with {plan.path}"
+
+
+def _branch_ref(branch: str) -> str:
+    """
+    ``branch`` as the full name of the branch, for a remedy that fills ``base`` with it.
+    A bare ``main`` is resolved by ``git rev-parse`` as ``refs/main``, then
+    ``refs/tags/main``, and only then ``refs/heads/main``, so a tag of that name, which
+    the requester can make, would be the base the operator approves in place of the
+    branch the remedy names.
+    """
+    return branch if branch.startswith("refs/") else f"refs/heads/{branch}"
+
+
+def _uncommitted_hold(read: launcher.CheckoutRead, plan: NewWorktree) -> RequestHeld:
+    """
+    The hold for a checkout with uncommitted changes to tracked files, whose remedy
+    is to name as ``base`` the branch it has checked out, or its commit when it is on
+    none: the worktree is then made from that commit in the main repository, with
+    the changes left behind, which is what New Task's second press accepts.
+    """
+    held = next((e.branch for e in _entries(read) if e.path == plan.run_in), None)
+    named = _branch_ref(held) if held is not None else plan.base
+    shown = held.removeprefix("refs/heads/") if held is not None else plan.base[:12]
+    return RequestHeld(
+        f"{plan.run_in}, the checkout the worktree is made from, has changes to tracked "
+        "files that are not committed, and the worktree will not have them",
+        HoldKind.UNCOMMITTED,
+        Edit(f"leave them behind: base {shown}", (("base", named),)),
+        line=f"{plan.run_in} has uncommitted changes the worktree will not have",
     )
 
 
@@ -4802,13 +5042,21 @@ async def _measure_request(
     ``requester`` is the session id ``_start_launch`` binds; a caller that
     names none is asked nothing about links here, and the release still is.
 
+    **A request with a** ``directory`` **and no** ``branch`` starts a session in
+    that existing directory and makes no worktree: after the links it is
+    ``_measure_in_place``'s, which reads the directory and holds it its own way.
+
     **The checkout** is the request's ``repo`` when it names one, else ``cwd``,
     the requester's directory (``launchrequest.checkout_of``). A named ``repo``
-    is held before any git when it resolves into pptmstr's own worktrees or
-    below ``cwd`` (``_below_requester``), and after the read unless git answers
-    for it as a checkout's top level that is in neither (``_unusable_repo``); a
-    ``cwd`` in no repository is held with words that name ``repo``
-    (``_no_repository``). A named repository is no more trusted than ``cwd``:
+    is held before any git when it resolves below ``cwd`` (``_below_requester``),
+    and after the read unless git answers for it as a checkout's top level that is
+    not below ``cwd`` and, for a linked worktree, whose main repository lists it
+    and which was placed for that repository (``_unusable_repo``,
+    ``_worktree_as_repo_hold``): a worktree pptmstr made is a checkout to stack
+    on, wherever it lies. A requester that names no ``repo`` and sits in a linked
+    worktree whose claimed main repository lies below its directory is held too
+    (``_claimed_main_below``). A ``cwd`` in no repository is held with words that
+    name ``repo`` (``_no_repository``). A named repository is no more trusted than ``cwd``:
     the requester chose it, so everything below runs in it exactly as it would
     in ``cwd``. Whichever it is, a rung that writes unattended is held when its
     main repository is pptmstr's own (``_own_repository_refusal``, asked again
@@ -4828,8 +5076,30 @@ async def _measure_request(
       config --name-only -z --get-regexp ^filter\\.``, which lists the
       drivers it empties.
 
-    No ``status``: whether the checkout has uncommitted changes is asked
-    after the press, inside ``make_worktree``, and comes back as ``Held``.
+    Then, once planned, the two questions ``make_worktree`` asks after the press
+    (``_park_holds``): ``worktree.preflight``, so a taken branch or path is a hold
+    with the next free name as its remedy, and, for a base that is the checkout's
+    ``HEAD``, ``status`` (``--untracked-files=no``), under ``untrusted``, which
+    empties every filter, so no program the checkout names runs; both are asked
+    again after the press.
+
+    **Every hold is a** ``RequestHeld`` **with a kind** (``HoldKind``), the one
+    line the row draws beside the disabled approve, and the way forward where one
+    exists (``Edit``, ``ReadAgain``, ``ByHand``). Pptmstr's own repository at a
+    rung that writes unattended is the one a pure edit of the call lifts, so it is
+    judged last and keeps its plan (``_own_hold``).
+
+    **A named** ``base`` is resolved in the main repository the checkout belongs
+    to (``launcher.read_checkout``) and pinned there as a commit: every git call
+    after that runs in the main repository, the checkout's ``HEAD`` is not read,
+    and the approve asks neither that nor ``status``, since the base is an object
+    no state of a checkout moves. A name that is no commit is a hold.
+
+    **A separate clone** (``checkout`` is ``launchrequest.CLONE``) of pptmstr's own
+    repository is the one other shape the answer takes: ``launcher.plan_clone`` of
+    the worktree it would have been, at any rung, from the source
+    ``_clone_source`` locates and never from the request's strings. A hold for
+    pptmstr's own repository offers it as its second remedy (``_own_hold``).
 
     The answer is the worktree ``launcher.plan_worktree`` places, kept by the
     park's id for ``_plan_requested`` to plan from at release, or a
@@ -4848,73 +5118,457 @@ async def _measure_request(
     """
     asked = launchrequest.stated(args)
     if isinstance(asked, str):
-        return RequestHeld(f"the request would be refused: {asked}")
+        return RequestHeld(f"the request would be refused: {asked}", HoldKind.REFUSED)
     too_long = launchrequest.length_refusal("task", asked.task, bus.MAX_TEXT_CHARS)
     if too_long is not None:
-        return RequestHeld(f"the request would be refused: {too_long}")
+        return RequestHeld(f"the request would be refused: {too_long}", HoldKind.REFUSED)
     now = live(node) if node is not None and live is not None else None
     if now is not None:
         beyond = launchrequest.ceiling_refusal(now, asked)
         if beyond is not None:
-            return RequestHeld(f"the request would be refused: {beyond}")
+            return RequestHeld(f"the request would be refused: {beyond}", HoldKind.REFUSED)
     source = asked.repo if asked.repo is not None else cwd
     if source is None:
         return RequestHeld(
-            f"the requesting session has no recorded directory; {launchrequest.NAME_A_REPO}"
+            f"the requesting session has no recorded directory; {launchrequest.NAME_A_REPO}",
+            HoldKind.REFUSED,
         )
     if state.fake:
-        return RequestHeld("--fake makes no worktrees, so it starts no requested session")
+        return RequestHeld(
+            "--fake makes no worktrees, so it starts no requested session", HoldKind.UNAVAILABLE
+        )
     if requester is not None:
         links = launchrequest.resolve_links(
             asked.links,
             snap=state.store.snapshot(),
             requester=requester,
             request_id=request_id,
-            branch=asked.branch,
+            branch=asked.label,
             written=asked.links or (),
         )
         if isinstance(links, launchrequest.LinksRefused):
-            return RequestHeld(f"the request would be refused: {links.detail}")
+            return RequestHeld(f"the request would be refused: {links.detail}", HoldKind.REFUSED)
         # The agent writes no charter, so only the listing can refuse here.
         unlinkable = link_form.shell_refusal("", 0, state.channels_unlisted) if links else None
         if unlinkable is not None:
-            return RequestHeld(f"the request's links cannot be made: {unlinkable}")
-    if asked.repo is not None and await asyncio.to_thread(_inside_worktrees, asked.repo):
-        return RequestHeld(_in_worktrees(asked.repo))
+            return RequestHeld(
+                f"the request's links cannot be made: {unlinkable}", HoldKind.REFUSED
+            )
+    if asked.directory is not None:
+        return await _measure_in_place(state, request_id, asked, cwd, now)
+    if asked.branch is None:
+        return RequestHeld("the request would be refused: branch is required", HoldKind.REFUSED)
     if (
         asked.repo is not None
         and cwd is not None
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
-        return RequestHeld(_in_requester(asked.repo, cwd))
-    read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
+        return RequestHeld(_in_requester(asked.repo, cwd), HoldKind.BELOW_REQUESTER)
+    reader = (
+        launcher.read_checkout
+        if asked.base is None
+        else functools.partial(launcher.read_checkout, base=asked.base)
+    )
+    read = await asyncio.to_thread(_untrusted, reader, source)
     if asked.repo is not None:
-        unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
+        unusable = await asyncio.to_thread(
+            _untrusted, functools.partial(_unusable_repo, cwd=cwd), read
+        )
         if unusable is not None:
-            return RequestHeld(unusable)
-    plan = launcher.plan_worktree(read, asked.branch, launcher.UNFINISHED.snapshot())
+            return unusable
+    elif cwd is not None:
+        claimed = await asyncio.to_thread(_claimed_main_below, read, cwd)
+        if claimed is not None:
+            return claimed
+    unfinished = launcher.UNFINISHED.snapshot()
+    plan = launcher.plan_worktree(read, asked.branch, unfinished)
     if isinstance(plan, launcher.WorktreeHeld):
         if isinstance(read.checkout, worktree.NotARepository):
-            return RequestHeld(_no_repository(read.directory, asked.repo is not None))
-        return RequestHeld(_no_worktree(plan))
-    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
-    if own is not None:
-        return RequestHeld(f"the request would be refused: {own}")
+            return RequestHeld(
+                _no_repository(read.directory, asked.repo is not None), HoldKind.NO_CHECKOUT
+            )
+        return await asyncio.to_thread(_untrusted, _held_by_plan, (read, asked.branch, plan))
     reading = await asyncio.to_thread(_untrusted, _project_reading, plan)
     if isinstance(reading, str):
-        return RequestHeld(reading)
+        return RequestHeld(reading, HoldKind.PROJECT, ByHand(_FROM_NEW_TASK))
+    parked = await asyncio.to_thread(_park_holds, (read, plan))
+    if parked is not None:
+        return parked
     state.request_reads[request_id] = read
-    if now is None:
-        return plan
-    return RequestedWorktree(
-        **{f.name: getattr(plan, f.name) for f in fields(plan)},
-        rung=RequestRung(
-            asked=asked.policy,
-            contained=launchrequest.contained(asked),
-            requester=now.policy,
-            requester_contained=now.contained,
-        ),
-        project_rules=reading,
+    resolved: NewWorktree = plan
+    if now is not None:
+        resolved = RequestedWorktree(
+            **{f.name: getattr(plan, f.name) for f in fields(plan)},
+            rung=RequestRung(
+                asked=asked.policy,
+                contained=launchrequest.contained(asked),
+                requester=now.policy,
+                requester_contained=now.contained,
+            ),
+            project_rules=reading,
+        )
+    if asked.checkout is not None:
+        # A separate clone was asked for (the operator's remedy, or whoever wrote the
+        # call): of pptmstr's own repository only, and at any rung, since the session
+        # then writes its own ``.git`` and not the running copy's.
+        source = await asyncio.to_thread(_clone_source, plan.main_root)
+        if source is None:
+            state.request_reads.pop(request_id, None)
+            return RequestHeld(
+                f"checkout={asked.checkout} makes a separate clone of pptmstr's own "
+                f"repository, as pptmstr locates it, and {plan.main_root} is not that "
+                "repository, or it could not be read",
+                HoldKind.REFUSED,
+                ByHand("omit checkout: a worktree is made of any other repository"),
+                line="a separate clone is made only of pptmstr's own repository",
+            )
+        return _clone_of(resolved, source)
+    # Last, so that a request held for something that has no way forward on the row
+    # is not shown one that leads nowhere: the plan it keeps is one that is whole.
+    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
+    if own is not None:
+        source = await asyncio.to_thread(_clone_source, plan.main_root)
+        clone = None if source is None else _clone_of(resolved, source)
+        return _own_hold(asked.policy, own, resolved, clone=clone)
+    return resolved
+
+
+async def _measure_in_place(
+    state: AppState,
+    request_id: str,
+    asked: launchrequest.Asked,
+    cwd: str | None,
+    now: launchrequest.Requester | None,
+) -> RequestResolution:
+    """
+    What a parked request with a ``directory`` and no ``branch`` resolves to:
+    the session starts in that existing directory, with no new branch or
+    worktree, and manages any worktrees itself. Called by ``_measure_request``
+    once the arguments, the ceiling and the links are judged, and answers as it
+    does: the plan, kept by the park's id for ``_plan_requested``, or a
+    ``RequestHeld``.
+
+    Less operator git than a worktree request, and every hold that does not
+    depend on a worktree being made stays (the table of "A session without a
+    worktree branch" in planning/2026-12-03-spinning-off-a-session-is-one-approval.md):
+
+    - **the directory** must exist, be a directory and be spelled as the
+      directory it is (``_in_place_directory_hold``), before any git;
+    - **not below the requester** (``_below_requester``), before any git, and
+      neither the root of its checkout nor the main repository it claims
+      (``_unusable_in_place``): their files can be rewritten while the launch is
+      made. The requester's own directory is not below itself;
+    - **git** is asked only ``worktree.detect`` and the ``HEAD`` of the checkout
+      (``launcher.read_checkout`` with ``in_place``), on a worker inside
+      ``worktree.untrusted`` as every request's git is. A directory git does not
+      place is held: whatever it is, the shared git directory a sandbox admits
+      for a linked worktree would be the one a ``.git`` there names;
+    - **pptmstr's own repository**, for a rung that writes unattended
+      (``_own_in_place_refusal``), asked again at release;
+    - **the project settings** the directory holds now (``_in_place_project_reading``),
+      read from the disk with no link followed and again at the launch, since there
+      is no snapshot to hold them still. A contained requester cannot write
+      ``.claude/**``; an uncontained one has each write reviewed;
+    - and a warning, not a hold: the live sessions already running in the
+      directory (``RequestedInPlace.live_here``).
+
+    The count, depth, links, rung and dwell are the request's, as for a worktree.
+    """
+    directory = asked.directory
+    assert directory is not None
+    unusable = await asyncio.to_thread(_in_place_directory_hold, directory)
+    if unusable is not None:
+        return unusable
+    if cwd is not None and await asyncio.to_thread(_below_requester, directory, cwd):
+        return RequestHeld(
+            _in_requester_directory(directory, cwd),
+            HoldKind.BELOW_REQUESTER,
+            line=f"{directory} lies inside the requester's directory",
+        )
+    read = await asyncio.to_thread(
+        _untrusted, functools.partial(launcher.read_checkout, in_place=True), directory
+    )
+    held = await asyncio.to_thread(_unusable_in_place, read, cwd)
+    if held is not None:
+        return held
+    plan = launcher.plan_in_place(read)
+    if isinstance(plan, launcher.WorktreeHeld):
+        return RequestHeld(plan.reason, plan.kind)
+    reading = await asyncio.to_thread(_in_place_project_reading, directory)
+    if isinstance(reading, str):
+        return RequestHeld(reading, HoldKind.PROJECT, ByHand(_FROM_NEW_TASK))
+    state.request_reads[request_id] = read
+    resolved: InPlace = plan
+    if now is not None:
+        resolved = RequestedInPlace(
+            directory=plan.directory,
+            layout=plan.layout,
+            head=plan.head,
+            rung=RequestRung(
+                asked=asked.policy,
+                contained=launchrequest.contained(asked),
+                requester=now.policy,
+                requester_contained=now.contained,
+            ),
+            project_rules=reading,
+            live_here=launchrequest.sessions_in(state.store.snapshot(), plan.directory),
+        )
+    own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+    if own is not None:
+        return _own_hold(asked.policy, own, resolved, in_place=True)
+    return resolved
+
+
+def _directory_held(directory: str) -> tuple[str, str | None] | None:
+    """
+    Why ``directory`` is no place to start a session in, as ``(words, the spelling
+    to name instead)``, or None. **Blocking** (it stats the disk), so for a worker;
+    no git.
+
+    It must exist and be a directory, and be named as it is spelled once its
+    links are resolved: the session starts in the spelling it is handed, and a
+    link a requester can retarget between the park and the launch would put it
+    somewhere the row did not show. The words give the spelling to use, which is
+    the second item when that is the whole fix.
+    """
+    try:
+        mode = os.stat(directory).st_mode
+        resolved = os.path.realpath(directory)
+    except (OSError, ValueError):
+        return f"directory {directory} does not exist, or cannot be read", None
+    if not stat.S_ISDIR(mode):
+        return f"directory {directory} is not a directory", None
+    if resolved != directory:
+        return (
+            f"directory {directory} is not spelled as the directory it is: a link, a "
+            f"trailing component or '..' leads to {resolved}; name that, so the session "
+            "starts where the operator is shown",
+            resolved,
+        )
+    return None
+
+
+def _in_place_directory_hold(directory: str) -> RequestHeld | None:
+    """
+    ``_directory_held`` as a hold: with the remedy of naming the spelling it gives.
+    **Blocking**, so for a worker.
+    """
+    held = _directory_held(directory)
+    if held is None:
+        return None
+    words, spelled = held
+    return RequestHeld(
+        words,
+        HoldKind.REFUSED,
+        None if spelled is None else Edit(f"name {spelled}", (("directory", spelled),)),
+        line=words.split(";")[0],
+    )
+
+
+def _in_requester_directory(directory: str, cwd: str) -> str:
+    """A request whose ``directory`` lies inside its requester's directory, as its hold says it."""
+    return (
+        f"directory {directory} lies inside your session's directory ({cwd}), whose files "
+        "you can rewrite while the session is being started there, so no session is "
+        "started in it; name a directory outside it, or your own"
+    )
+
+
+def _unusable_in_place(read: launcher.CheckoutRead, cwd: str | None) -> RequestHeld | None:
+    """
+    Why the directory ``read`` is of is not one to start a session in, from what
+    git said of it, or None. **Blocking** (``_below_requester``), so for a worker.
+
+    A directory in no repository is fine. One git does not place (a submodule, a
+    bare repository, a ``.git`` that does not name it back) is held, and so is one
+    whose checkout root, or whose main repository as the directory claims it, lies
+    below ``cwd`` (``_below_requester``): a repository the requester built there
+    can be rewritten while the session starts.
+    """
+    directory = read.directory
+    checkout = read.checkout
+    match checkout:
+        case worktree.NotARepository():
+            return None
+        case worktree.Unclassified(reason=reason):
+            return RequestHeld(
+                f"git does not place directory {directory} as a checkout or as outside "
+                f"every repository ({reason}), so a session is not started in it from a "
+                f"request; the operator can {_FROM_NEW_TASK}",
+                HoldKind.NO_CHECKOUT,
+                ByHand(_FROM_NEW_TASK),
+                line=f"git does not place {directory} as a checkout",
+            )
+        case worktree.MainCheckout(root=root) | worktree.LinkedWorktree(root=root):
+            main = checkout.main_root if isinstance(checkout, worktree.LinkedWorktree) else root
+            if cwd is not None and (_below_requester(root, cwd) or _below_requester(main, cwd)):
+                return RequestHeld(
+                    _in_requester_directory(directory, cwd),
+                    HoldKind.BELOW_REQUESTER,
+                    line=f"the checkout of {directory} lies inside the requester's directory",
+                )
+            return None
+    assert_never(checkout)
+
+
+def _main_root_of(layout: worktree.Checkout) -> str | None:
+    """The main checkout of the repository ``layout`` is in, or None for a directory in none."""
+    match layout:
+        case worktree.MainCheckout(root=root):
+            return root
+        case worktree.LinkedWorktree(main_root=main_root):
+            return main_root
+        case worktree.NotARepository() | worktree.Unclassified():
+            return None
+    assert_never(layout)
+
+
+def _own_in_place_refusal(policy: Policy, plan: InPlace) -> str | None:
+    """
+    Why a session at ``policy`` may not start in ``plan``'s directory, or None:
+    ``_own_repository_refusal`` for a session in place. **Blocking**, so for a
+    worker.
+
+    Held when a rung that writes unattended would have the session write pptmstr's
+    own trees: the directory lies in the checkout pptmstr runs from
+    (``launcher.refusal_for``, which also answers yes to a path it cannot resolve),
+    or its repository's main checkout is one of them (``_holds_own_repository``),
+    or **it holds one of them** (``_holds_own_trees``): the session's region is its
+    directory and everything below, so a directory above pptmstr's checkout, or above
+    the worktrees root, is a region that contains them. In place the session writes
+    the working tree itself, and in a main checkout the ``.git`` too, so this is wider
+    than a worktree's. A lower rung is not held, because each of its writes is
+    reviewed.
+    """
+    if not requires_containment(policy):
+        return None
+    main = _main_root_of(plan.layout)
+    if (
+        launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT) is None
+        and not (main is not None and _holds_own_repository(policy, main))
+        and not _holds_own_trees(plan.directory)
+    ):
+        return None
+    return (
+        f"the directory {plan.directory} is in pptmstr's own repository, or holds it or "
+        "the worktrees pptmstr makes, or cannot be resolved at all, and a session under "
+        f"the {policy.value} policy writes there without asking, so it was not started; "
+        "ask for a lower rung, whose writes are each reviewed"
+    )
+
+
+# More entries than a ``.claude`` holds that a request would admit: it admits two
+# settings files and one instructions file, so a listing this long is held, not read.
+_MAX_PROJECT_ENTRIES = 1000
+
+
+def _lstat_entries(directory: str) -> list[tuple[str, str, int | None]] | str:
+    """
+    What is at ``.claude`` in ``directory`` now, as ``(path, mode, size)`` in the
+    modes ``git ls-tree`` lists (``launchrequest.project_hold``): from ``lstat``
+    and ``scandir`` with no link followed, directories descended, paths from
+    ``directory``. A string, the reason, when it cannot be listed or holds more
+    than ``_MAX_PROJECT_ENTRIES``. **Blocking**.
+    """
+    entries: list[tuple[str, str, int | None]] = []
+
+    def mode_of(info: os.stat_result) -> str:
+        if stat.S_ISDIR(info.st_mode):
+            return "040000"
+        if stat.S_ISLNK(info.st_mode):
+            return "120000"
+        if stat.S_ISREG(info.st_mode):
+            return "100755" if info.st_mode & 0o111 else "100644"
+        return "000000"
+
+    def walk(relative: str) -> str | None:
+        try:
+            info = os.lstat(os.path.join(directory, relative))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return f"{relative} could not be read: {type(exc).__name__}: {exc}"
+        size = info.st_size if stat.S_ISREG(info.st_mode) else None
+        entries.append((relative, mode_of(info), size))
+        if len(entries) > _MAX_PROJECT_ENTRIES:
+            return f"{relative} and more: over {_MAX_PROJECT_ENTRIES} entries under .claude"
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        try:
+            with os.scandir(os.path.join(directory, relative)) as listing:
+                names = sorted(entry.name for entry in listing)
+        except OSError as exc:
+            return f"{relative} could not be listed: {type(exc).__name__}: {exc}"
+        for name in names:
+            failed = walk(f"{relative}/{name}")
+            if failed is not None:
+                return failed
+        return None
+
+    failed = walk(".claude")
+    return entries if failed is None else failed
+
+
+def _read_plain_file(path: str, limit: int) -> bytes | None:
+    """
+    At most ``limit`` + 1 bytes of the regular file at ``path`` with no link
+    followed, or None when it is not one or cannot be read: opened
+    ``O_NOFOLLOW | O_NONBLOCK`` and checked once open, so a file replaced by a
+    link or a pipe since it was listed is refused and never waited on.
+    **Blocking**.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _in_place_project_reading(directory: str) -> str | ProjectRules:
+    """
+    ``_project_reading`` for a session started in ``directory`` as it is on the
+    disk now: why it must not be launched for the project settings it holds
+    (``launchrequest.project_hold`` with no base), or, when nothing holds it, the
+    permission rules those settings carry (``project_rules``). **Blocking**.
+
+    The settings are read from ``.claude`` itself with no link followed
+    (``_lstat_entries``, ``_read_plain_file``), because the CLI loads what is
+    there when it starts and no commit holds it still. Asked at park and again
+    at the launch (``_launch_from_request``), which closes the window to the
+    launch; it cannot close the one between this read and the CLI's own. A
+    session that can write ``.claude/**`` can change it in that window: a
+    contained one cannot (``gate.sandbox`` protects the path), and an uncontained
+    one has each write reviewed. No git is run.
+    """
+    listed = _lstat_entries(directory)
+    if isinstance(listed, str):
+        return (
+            f"the project settings of {directory}, the directory the session would "
+            f"start in, could not be read: {listed}"
+        )
+    present = {path for path, _, _ in listed}
+    kept: dict[str, bytes | None] = {}
+    limit = launchrequest.MAX_SETTINGS_BYTES
+
+    def read(path: str) -> bytes | None:
+        if path not in kept:
+            raw = _read_plain_file(os.path.join(directory, path), limit)
+            kept[path] = raw if raw is not None and len(raw) <= limit else None
+        return kept[path]
+
+    held = launchrequest.project_hold(directory, None, listed, read)
+    if held is not None:
+        return held
+    return project_rules(
+        [(path, read(path)) for path in launchrequest.SETTINGS_FILES if path in present]
     )
 
 
@@ -4946,13 +5600,107 @@ def _inside_worktrees(path: str) -> bool:
         return True
 
 
-def _in_worktrees(repo: str) -> str:
-    """A request whose ``repo`` is one of pptmstr's own worktrees, as its hold says it."""
-    return (
-        f"repo {repo} is inside {_worktrees_root()}, where pptmstr keeps the worktrees "
-        "it makes for sessions, and a request is never made from one of those; name "
-        "the checkout they were made from"
+# What a hold with no remedy on the row says where New Task is the way: it runs git as
+# the operator typed it, which a request's git is not (``worktree.untrusted``).
+_FROM_NEW_TASK = "start it from New Task"
+
+
+def _worktree_as_repo_hold(
+    read: launcher.CheckoutRead, checkout: worktree.LinkedWorktree
+) -> RequestHeld | None:
+    """
+    Why the linked worktree ``checkout``, named as ``repo``, is not one a request
+    may make its worktree from, or None. **Blocking** (it asks git to list the
+    main repository's worktrees), so for a worker inside ``worktree.untrusted``.
+
+    A pptmstr-made worktree is a checkout like any other here, so that work can be
+    stacked on the branch it holds, and what its ``main_root`` says is a claim
+    (``worktree.LinkedWorktree``), judged from both sides:
+
+    - the main repository ``detect`` found must list it among its worktrees, which
+      is git's answer from the main repository's side (``worktree.list_worktrees``),
+      not the worktree's own ``.git`` file's;
+    - one under ``~/.pptmstr/worktrees`` must be where pptmstr puts a worktree of
+      that repository, ``<root>/<repository's directory name>/<slug>``
+      (``worktree.placed_under``): a worktree that is elsewhere under the root was
+      not placed for that repository, and a decoy only has to be named for one to
+      pass, so this is a weak anchor and the first of a pair, not a defence.
+
+    Neither is evidence of the main repository: no program runs on either answer
+    (``worktree.untrusted``), and the row shows the repository as the claim it is.
+    The remedy is the way the same work is stacked from the main repository: name it
+    as ``repo`` and the branch the worktree holds as ``base``.
+    """
+    root, main = checkout.root, checkout.main_root
+    held_branch = next((e.branch for e in _entries(read) if e.path == root), None)
+    named_base = (
+        _branch_ref(held_branch)
+        if held_branch is not None
+        else read.head if isinstance(read.head, str) else None
     )
+    fix = Edit(
+        f"stack on it from {main}",
+        (("repo", main),) + ((("base", named_base),) if named_base is not None else ()),
+    )
+    placed = os.path.join(_worktrees_root(), os.path.basename(main))
+    if _inside_worktrees(root) and os.path.dirname(root) != placed:
+        return RequestHeld(
+            f"repo {root} is under {_worktrees_root()}, where pptmstr keeps the worktrees "
+            f"it makes, but not in {placed}, where it puts a worktree of {main}, the "
+            "repository its .git file names: it was not placed for that repository",
+            HoldKind.WORKTREE_AS_REPO,
+            fix,
+            line=f"{root} was not placed for {main}, the repository it claims",
+        )
+    listed = worktree.list_worktrees(main)
+    if isinstance(listed, worktree.GitFailed):
+        return RequestHeld(
+            f"the worktrees of {main}, the main repository repo {root} claims, could not "
+            f"be read: {listed.detail}",
+            HoldKind.UNREAD,
+            ReadAgain(),
+            line=f"git could not list the worktrees of {main}",
+        )
+    if os.path.realpath(root) not in {os.path.realpath(entry.path) for entry in listed}:
+        return RequestHeld(
+            f"repo {root} says it is a worktree of {main}, and {main} does not list it "
+            "among its worktrees: the two disagree about which repository it belongs to",
+            HoldKind.WORKTREE_AS_REPO,
+            fix,
+            line=f"{main} does not list {root} as one of its worktrees",
+        )
+    return None
+
+
+def _entries(read: launcher.CheckoutRead) -> tuple[worktree.WorktreeEntry, ...]:
+    """The worktrees ``read`` listed, or none when git could not list them."""
+    return read.entries if isinstance(read.entries, tuple) else ()
+
+
+def _claimed_main_below(read: launcher.CheckoutRead, cwd: str) -> RequestHeld | None:
+    """
+    Why a request that names no ``repo`` may not be planned from the checkout of
+    its own directory, or None: that checkout is a linked worktree whose main
+    repository, as the worktree claims it (``worktree.LinkedWorktree``), lies below
+    ``cwd``. **Blocking** (``_below_requester``), so for a worker.
+
+    A requester sitting in a linked worktree is the requester's own checkout and
+    stays allowed (``_unusable_repo``), but git is run in ``main_root`` once the base
+    is a pinned commit, and a repository the requester built below its own
+    directory can be rewritten between ``worktree.untrusted``'s listings and the
+    call they were made for: the same reason a named ``repo`` below ``cwd`` is held.
+    """
+    checkout = read.checkout
+    if isinstance(checkout, worktree.LinkedWorktree) and _below_requester(checkout.main_root, cwd):
+        return RequestHeld(
+            f"the main repository your checkout claims, {checkout.main_root}, lies inside "
+            f"your session's directory ({cwd}), whose files you can rewrite while the "
+            "worktree is being made, so no worktree is made from it; name a checkout "
+            "outside your directory with repo",
+            HoldKind.BELOW_REQUESTER,
+            line=f"the repository your checkout claims lies inside {cwd}",
+        )
+    return None
 
 
 def _no_repository(directory: str, named: bool) -> str:
@@ -5035,6 +5783,44 @@ def _own_repository() -> tuple[str, ...] | None:
     return own
 
 
+def _in_own_repository(main_root: str) -> bool:
+    """
+    Whether the repository whose main checkout is ``main_root`` is pptmstr's own:
+    ``main_root`` lies inside one of its trees (``_own_repository``), or those
+    cannot be read, which is answered as yes. Inside rather than equal, as
+    ``tree.lies_inside_checkout`` asks, which also answers yes to a path it cannot
+    resolve. **Blocking**, so for a worker.
+    """
+    own = _own_repository()
+    return own is None or any(tree.lies_inside_checkout(main_root, each) for each in own)
+
+
+def _holds_own_trees(directory: str) -> bool:
+    """
+    Whether ``directory`` is or holds one of pptmstr's own trees
+    (``_own_repository``, or just ``launcher.OWN_CHECKOUT`` when those cannot be
+    read) or the root the worktrees pptmstr makes are placed under
+    (``_worktrees_root``). ``tree.lies_inside_checkout`` asked the other way round,
+    so it answers yes to a path it cannot resolve. **Blocking**, so for a worker.
+    """
+    trees = _own_repository() or (launcher.OWN_CHECKOUT,)
+    return any(tree.lies_inside_checkout(each, directory) for each in (*trees, _worktrees_root()))
+
+
+def _holds_own_repository(policy: Policy, main_root: str) -> bool:
+    """
+    Whether a session at ``policy`` in a repository whose main checkout is
+    ``main_root`` is held for pptmstr's own repository (``launchrequest.holds_own``):
+    the one predicate the worktree refusal (``_own_repository_refusal``), the one
+    for a session in place (``_own_in_place_refusal``) and the rung the row offers
+    instead (``launchrequest.highest_allowed``) all read. The repository is read
+    only for a rung that could be held. **Blocking**, so for a worker.
+    """
+    return requires_containment(policy) and launchrequest.holds_own(
+        policy, _in_own_repository(main_root)
+    )
+
+
 def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     """
     Why a request at ``policy`` may not make its worktree from the repository
@@ -5053,14 +5839,9 @@ def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     pptmstr's own trees, or when those cannot be read; a lower rung is not,
     because each of its writes is reviewed. ``main_root`` is git's common
     directory's parent (``worktree.classify_checkout``), so it is the repository
-    the session would write, whichever checkout of it was named. Inside rather
-    than equal, as ``lies_inside_checkout`` asks, which also answers yes to a
-    path it cannot resolve.
+    the session would write, whichever checkout of it was named.
     """
-    if not requires_containment(policy):
-        return None
-    own = _own_repository()
-    if own is not None and not any(tree.lies_inside_checkout(main_root, each) for each in own):
+    if not _holds_own_repository(policy, main_root):
         return None
     return (
         f"the worktree would be made from {main_root}, which is pptmstr's own "
@@ -5071,34 +5852,178 @@ def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     )
 
 
-def _unusable_repo(read: launcher.CheckoutRead, cwd: str | None = None) -> str | None:
+def _own_hold(
+    policy: Policy,
+    refusal: str,
+    plan: NewWorktree | InPlace,
+    *,
+    in_place: bool = False,
+    clone: NewClone | None = None,
+) -> RequestHeld:
+    """
+    The hold for pptmstr's own repository at ``policy``, which keeps ``plan``: the
+    one hold a pure edit of the call lifts. Its remedy is the rung the request may
+    have instead (``launchrequest.highest_allowed``, asked with the hold's own
+    cause), which changes only what the operator is asked to approve, so the plan,
+    read once, stands and the row offers it as one press that edits ``policy`` and
+    approves (``model.Edit.approves``). ``review.request_reading`` re-judges the edit
+    purely, and the release asks the refusal again of the rung as released
+    (``_launch_from_request``).
+
+    **A separate clone is the second remedy**, given as ``clone`` when pptmstr
+    locates its own repository where the request's is (``_clone_of``): offered, not
+    substituted, beside the lower rung. It changes the shape of the plan and not one
+    field of it, so its edit carries the plan it lifts to (``Edit.plan``) and the
+    release asks its own refusal again (``_clone_refusal``). Whether a contained
+    session can replace a clone's own ``.git`` (M1 of
+    planning/2026-12-03-spinning-off-a-session-is-one-approval.md) is unmeasured, and
+    the hold says so beside the button.
+    """
+    rung = launchrequest.highest_allowed(policy, True)
+    reaches = (
+        "write in pptmstr's own repository" if in_place else "write pptmstr's own git directory"
+    )
+    reason = f"the request would be refused: {refusal}"
+    line = f"{policy.value} would let the session {reaches}"
+    alternative = None
+    if clone is not None:
+        alternative = Edit(
+            CLONE_REMEDY, (("checkout", launchrequest.CLONE),), approves=True, plan=clone
+        )
+        reason += f"; {CLONE_OFFER}"
+        line += f"; {CLONE_UNMEASURED}"
+    return RequestHeld(
+        reason,
+        HoldKind.OWN_REPO,
+        Edit(f"approve at {rung.value}", (("policy", rung.value),), approves=True),
+        line=line,
+        plan=plan,
+        alternative=alternative,
+    )
+
+
+# The remedy button that approves the request as a separate clone, and the sentences
+# that go with it. M1 is the question a clone's isolation rests on: whether a contained
+# session can replace its ``.git`` as a directory entry. Nobody has measured it, so
+# every row that offers or shows a clone says it is open.
+CLONE_REMEDY = "approve as a separate clone: own .git, returns by fetch"
+CLONE_UNMEASURED = (
+    "a clone is not proven: whether a contained session can replace its .git is " "unmeasured (M1)"
+)
+CLONE_OFFER = (
+    "a separate clone of pptmstr's own repository can be approved instead, with its own "
+    ".git and its objects copied, so that the session cannot write the running copy's "
+    "git directory, and the branch comes back by git fetch; "
+    + CLONE_UNMEASURED
+    + ": run scripts/verify_worktree_containment.py --only clone before relying on it"
+)
+
+
+def _clone_source(main_root: str, *, known: bool = False) -> str | None:
+    """
+    The repository to clone for a request whose repository is ``main_root``, or
+    None: the main checkout of pptmstr's own repository **as pptmstr locates it**
+    (``_own_repository``, read from where this code is), and only when ``main_root`` is
+    that repository. Never a path a requester wrote: ``main_root`` only selects whether
+    to offer the clone, and what is cloned is what this returns.
+
+    ``known`` answers from what ``_own_repository`` has already read and runs no git,
+    for the release on the asyncio thread; a process that has read none answers None.
+    **Blocking** otherwise (git, and ``realpath``), so for a worker. None as well when
+    pptmstr is not in a repository at all, as an installed package is not: there is
+    nothing to clone.
+    """
+    own = _OWN_REPOSITORY.get(launcher.OWN_CHECKOUT) if known else _own_repository()
+    if own is None or len(own) < 2:
+        return None
+    source = own[-1]
+    try:
+        same = os.path.realpath(main_root) == os.path.realpath(source)
+    except (OSError, ValueError):
+        return None
+    return source if same else None
+
+
+def _clone_refusal(plan: NewClone, *, known: bool = False) -> str | None:
+    """
+    Why a separate clone may not be made from ``plan.source``, or None: it is still
+    pptmstr's own repository as pptmstr locates it now (``_clone_source``). Asked at
+    release and again as the clone is made, so a plan carrying any other source, however
+    it came to, makes nothing. For a worker, or with ``known`` on the asyncio thread.
+    """
+    if _clone_source(plan.source, known=known) is None:
+        return (
+            f"a separate clone is made only of pptmstr's own repository as pptmstr locates "
+            f"it, and {plan.source} is not that, or it could not be read, so nothing was "
+            "launched"
+        )
+    return None
+
+
+def _clone_of(resolved: NewWorktree, source: str) -> NewClone:
+    """
+    The clone that stands where the worktree ``resolved`` would be made
+    (``launcher.plan_clone``), carrying the rung and project rules of ``resolved``
+    when it has them, so the row draws it as it draws a worktree. Pure.
+    """
+    clone = launcher.plan_clone(resolved, source)
+    if isinstance(resolved, RequestedWorktree):
+        return RequestedClone(
+            **{f.name: getattr(clone, f.name) for f in fields(clone)},
+            rung=resolved.rung,
+            project_rules=resolved.project_rules,
+        )
+    return clone
+
+
+def _unusable_repo(read: launcher.CheckoutRead, cwd: str | None = None) -> RequestHeld | None:
     """
     Why the checkout a request named as ``repo`` is not one to make its worktree
     from, or None, before ``launcher.plan_worktree`` is asked. **Blocking**
-    (``_inside_worktrees``), so for a worker.
+    (``_below_requester``, and git for a linked worktree), so for a worker inside
+    ``worktree.untrusted``.
 
-    It must be a checkout's top level, and git's answer for it must not lie in
-    pptmstr's worktrees, whatever the path said before git resolved it. Nor,
-    given ``cwd``, the requester's directory, may it or its main checkout lie
-    below that directory (``_below_requester``). The requester's own directory
-    is held to none of these: it may be anywhere in its checkout, as it always
-    could.
+    It must be a checkout's top level, and, given ``cwd``, the requester's
+    directory, neither it nor its main checkout may lie below that directory
+    (``_below_requester``). The requester's own directory is held to neither: it may
+    be anywhere in its checkout, as it always could. A linked worktree, one pptmstr
+    made included, is a checkout like any other and is judged from both sides
+    (``_worktree_as_repo_hold``); where it lies is no longer a hold, the weak
+    category the hold was. Asked before any git that reads the checkout's own
+    repository, so a repository below ``cwd`` is refused before it is listed.
     """
     top = f"repo {read.directory} is not a git checkout's top level"
     checkout = read.checkout
     match checkout:
         case worktree.NotARepository():
-            return _no_repository(read.directory, named=True)
+            return RequestHeld(
+                _no_repository(read.directory, named=True),
+                HoldKind.NO_CHECKOUT,
+                line=f"git finds no repository at {read.directory}",
+            )
         case worktree.Unclassified(reason=reason):
-            return f"no worktree can be made from repo {read.directory}: {reason}"
+            return RequestHeld(
+                f"no worktree can be made from repo {read.directory}: {reason}",
+                HoldKind.NO_CHECKOUT,
+                line=f"git does not place {read.directory} as a checkout",
+            )
         case worktree.MainCheckout(root=root) | worktree.LinkedWorktree(root=root):
             if read.below is not None:
-                return f"{top}: it lies inside the checkout at {root}; name that instead"
-            if _inside_worktrees(root):
-                return _in_worktrees(read.directory)
+                return RequestHeld(
+                    f"{top}: it lies inside the checkout at {root}; name that instead",
+                    HoldKind.NO_CHECKOUT,
+                    Edit(f"name {root}", (("repo", root),)),
+                    line=f"{read.directory} is inside the checkout at {root}",
+                )
             main = checkout.main_root if isinstance(checkout, worktree.LinkedWorktree) else root
             if cwd is not None and (_below_requester(root, cwd) or _below_requester(main, cwd)):
-                return _in_requester(read.directory, cwd)
+                return RequestHeld(
+                    _in_requester(read.directory, cwd),
+                    HoldKind.BELOW_REQUESTER,
+                    line=f"{read.directory} lies inside the requester's directory",
+                )
+            if isinstance(checkout, worktree.LinkedWorktree):
+                return _worktree_as_repo_hold(read, checkout)
             return None
     assert_never(checkout)
 
@@ -5138,20 +6063,29 @@ async def _reread(
     measure = None if session is None else session.measure_request
     if session is None or measure is None:
         return RequestHeld(
-            "the edited repository could not be read: the session that asked is not " "running here"
+            "the edited repository could not be read: the session that asked is not running here",
+            HoldKind.UNAVAILABLE,
         )
     try:
         return await measure(request_id, session.cwd, dict(args), node)
     except Exception as exc:  # noqa: BLE001 - a hold, as the park's own failure is
         LOG.error("app", f"an edited session request could not be resolved: {exc!r}")
-        return RequestHeld(f"the edited request could not be resolved: {exc}")
+        return RequestHeld(
+            f"the edited request could not be resolved: {exc}", HoldKind.UNREAD, ReadAgain()
+        )
 
 
 def _plan_requested(
-    state: AppState, request_id: str, cwd: str | None, branch: str
-) -> launchrequest.Planned | str:
+    state: AppState,
+    request_id: str,
+    cwd: str | None,
+    branch: str | None,
+    base: str | None = None,
+    checkout: str | None = None,
+) -> launchrequest.Planned | launchrequest.PlannedInPlace | str:
     """
-    The worktree a released request's launch makes, or why there is none:
+    The worktree a released request's launch makes, or the directory a session
+    in place starts in (no ``branch``), or why there is none:
     ``AgentSession.plan_requested`` for every session ``_start_launch`` lets
     request, called by ``bus.request_session`` on the asyncio thread before it
     records the request, so ``request.json`` names this plan.
@@ -5169,10 +6103,31 @@ def _plan_requested(
     ``repo`` is followed by reading the edited checkout before the approve
     (``_reread_request``), which replaces the reading here, so the plan is made
     from the checkout the row showed and no git runs past the approve. A
-    released checkout that is not the one read -- an approve that reached the
-    handler without the row's reading of it -- is refused, not read here.
+    released checkout, or ``base``, that is not the one read -- an approve that
+    reached the handler without the row's reading of it -- is refused, not read
+    here: the base is the commit that name was when it parked, and the edit of
+    ``branch`` is the only one a plan takes without a new reading. So is a reading
+    of the other kind: one taken for a session in place is not a worktree's, and a
+    worktree's has not read the settings of the directory a session in place would
+    start in.
     """
     read = state.request_reads.get(request_id)
+    if read is not None and read.in_place != (branch is None):
+        return (
+            "the reading of your request is of "
+            + ("a session in place" if read.in_place else "a new worktree")
+            + " and the request released is of "
+            + ("a new worktree" if read.in_place else "a session in place")
+            + ", so there is nothing the operator was shown to start; ask again if the "
+            "session is still wanted"
+        )
+    if read is not None and read.base_asked != base:
+        return (
+            f"the reading of your checkout is of the base {read.base_asked!r} and not of "
+            f"{base!r}, the base released, so there is no commit the operator was shown to "
+            "make the worktree from, and none is read after the approve; ask again if the "
+            "session is still wanted"
+        )
     if read is None or cwd is None or read.directory != cwd:
         if read is None or cwd is None:
             return (
@@ -5188,11 +6143,26 @@ def _plan_requested(
             "make from it, and no checkout is read after the approve; ask again if the "
             "session is still wanted"
         )
-    plan = launcher.plan_worktree(read, branch, launcher.UNFINISHED.snapshot())
+    plan = launcher.plan_launch(read, branch, launcher.UNFINISHED.snapshot())
     if isinstance(plan, launcher.WorktreeHeld):
         return _no_worktree(plan)
+    if checkout == launchrequest.CLONE:
+        # The released call asks for a separate clone, of the source the park located
+        # (read from what it kept, since no git runs here): a clone of anything else, or
+        # of a read taken for a session in place, is no plan.
+        source = (
+            _clone_source(plan.main_root, known=True) if isinstance(plan, NewWorktree) else None
+        )
+        if source is None or not isinstance(plan, NewWorktree):
+            return (
+                "the request asks for a separate clone of pptmstr's own repository, and "
+                "the repository the operator was shown is not that one, or pptmstr's own "
+                "location was not read when it parked, so nothing was launched; ask again "
+                "if the session is still wanted"
+            )
+        plan = launcher.plan_clone(plan, source)
     state.request_plans[request_id] = plan
-    return launchrequest.Planned.of(plan)
+    return launchrequest.planned_for(plan)
 
 
 async def _launch_from_request(
@@ -5209,9 +6179,10 @@ async def _launch_from_request(
     directory (``bus.request_session``). What is left needs this window: the
     model against its catalog, the template against what it has loaded, and
     the worktree ``_plan_requested`` planned before the handler recorded the
-    request, which is the one ``request.json`` names (no git runs here). A
-    request with no such plan, or a plan that is not the recorded one, is
-    refused.
+    request, which is the one ``request.json`` names (no git runs here, but for
+    a session in place, whose ``worktree.detect`` is asked again,
+    ``_in_place_release_hold``). A request with no such plan, or a plan that is not
+    the recorded one, is refused.
 
     Then the launch every surface makes (``_go``): containment checks, the
     worktree made, the brief seeded for a team, the pool. **The answer is the
@@ -5239,13 +6210,34 @@ async def _launch_from_request(
     shape = templates.by_name(asked.template) if asked.template else templates.SOLO
     if shape is None:
         return launchrequest.Refused(f"template {asked.template!r} is not one this window has")
-    if plan is None or launchrequest.Planned.of(plan) != request.planned:
+    if plan is None or launchrequest.planned_for(plan) != request.planned:
         return launchrequest.Refused(
             "the worktree this request records is not the one planned for its launch"
         )
     # Asked again of the rung as released, which an operator's edit may have
     # raised since the park asked it.
-    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
+    if isinstance(plan, InPlace):
+        # No snapshot holds a directory still, so what it is and what it holds are read
+        # again here, as late as this side can, before the rung is judged on them.
+        changed = await asyncio.to_thread(_in_place_release_hold, plan)
+        if changed is not None:
+            return launchrequest.Refused(changed)
+        own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+    elif isinstance(plan, NewClone):
+        # The clone is the one way past the own-repository hold, and only when its
+        # source is still pptmstr's own, and when the call released asks for it.
+        own = await asyncio.to_thread(_clone_refusal, plan)
+        if own is None and asked.checkout != launchrequest.CLONE:
+            own = "the plan is a separate clone and the request released does not ask for one"
+        if own is None and not request.approval.edited:
+            # The gate takes ``checkout`` out of a requester's call, so a clone that
+            # arrives unedited is one the operator did not set.
+            own = (
+                "the plan is a separate clone, which only the operator's own edit of the "
+                "call asks for, and the call was released as the requester wrote it"
+            )
+    else:
+        own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
         return launchrequest.Refused(own)
     # The shell's own refusals of a link, asked here rather than left to
@@ -5265,7 +6257,8 @@ async def _launch_from_request(
         if each.said is None:
             return launchrequest.Refused(launchrequest.OPERATORS_LINK)
         return launchrequest.Refused(f"#{each.link.name} could not be linked: {unlinkable}")
-    session_base = await asyncio.to_thread(tree.session_base, plan.path)
+    started_in = plan.directory if isinstance(plan, InPlace) else plan.path
+    session_base = await asyncio.to_thread(tree.session_base, started_in)
     spec = launchrequest.spec_for(
         asked,
         requester,
@@ -5278,12 +6271,19 @@ async def _launch_from_request(
     )
     LOG.info(
         "app",
-        f"{requester.node[0]} asked for a session on {plan.branch} and the operator "
-        f"approved it (request {request.id})",
+        f"{requester.node[0]} asked for a session "
+        + (f"in {plan.directory}" if isinstance(plan, InPlace) else f"on {plan.branch}")
+        + f" and the operator approved it (request {request.id})",
     )
     outcome = await _go(state, spec, shape, REQUEST_ORIGIN)
     match outcome:
         case LaunchStarted(session_id=session_id):
+            if isinstance(plan, InPlace):
+                return launchrequest.LaunchedInPlace(session_id, plan.directory)
+            if isinstance(plan, NewClone):
+                return launchrequest.LaunchedClone(
+                    session_id, plan.path, plan.branch, plan.base, plan.source
+                )
             return launchrequest.Launched(session_id, plan.path, plan.branch, plan.base)
         case LaunchRefused(reason=reason):
             return launchrequest.Refused(reason)
@@ -5291,6 +6291,35 @@ async def _launch_from_request(
             return launchrequest.Held(reason)
         case _:
             assert_never(outcome)
+
+
+def _in_place_release_hold(plan: InPlace) -> str | None:
+    """
+    Why a session in place may no longer start in ``plan``'s directory now the
+    operator has approved, or None: the directory as ``_in_place_directory_hold`` sees
+    it, what git places it as (``worktree.detect`` again, inside ``worktree.untrusted``,
+    which must be what the row showed), and its project settings as
+    ``_in_place_project_reading`` reads them, all again. **Blocking**, so for a worker.
+
+    The layout is what the sandbox's reach is made from: a linked worktree's session
+    may write the git directory its ``.git`` pointer names, and a requester that could
+    write the directory can plant that pointer between the park and the approve. Only
+    ``detect`` is run, as at the park; the ``HEAD`` shown is a fact and is not compared.
+    """
+    directory = plan.directory
+    held = _directory_held(directory)
+    if held is not None:
+        return f"{held[0]}, now that the request is approved, so nothing was started"
+    layout = _untrusted(worktree.detect, directory)
+    if layout != plan.layout:
+        return (
+            f"git places {directory} as {layout!r}, and placed it as {plan.layout!r} when "
+            "the request parked, so nothing was started"
+        )
+    reading = _in_place_project_reading(directory)
+    if isinstance(reading, str):
+        return f"{reading} (read again at the launch), so nothing was started"
+    return None
 
 
 async def _recorded(state: AppState, spec: LaunchSpec) -> sessionfile.SessionFile | None:

@@ -169,6 +169,7 @@ from ..model import (
     PendingApproval,
     Recalled,
     Snapshot,
+    StoppedClaim,
     TaskId,
     TaskRefusal,
     TaskState,
@@ -1550,7 +1551,8 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
         case TaskReleased():
             refused = _ownership_refusal(tasks, intent.task_id, intent.node_id)
             # The one release that is not its holder's: a session's root giving
-            # back a task whose holder is of an earlier run (``_may_reclaim``). Asked here and
+            # back a task whose holder is of an earlier run, or one it stopped
+            # (``_may_reclaim``). Asked here and
             # not inside ``_ownership_refusal``, which the completion arm shares:
             # there it would let the root finish a gone holder's task, and the
             # row would carry the root's result under the holder's name. Deleting
@@ -1570,12 +1572,24 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 declined = released.released_by
                 if intent.node_id not in declined:
                     declined += (intent.node_id,)
+                # A stop's release is marked on the task for the holder's calls
+                # still in flight (``TaskRefusal.STOPPED_BY_LEAD``). Past the
+                # guard, the flag with a holder that is not the releaser is the
+                # lead's stop and nothing else.
+                stop_marks = released.stopped
+                if (
+                    intent.stop_note is not None
+                    and released.claimed_by is not None
+                    and released.claimed_by != intent.node_id
+                ):
+                    stop_marks += (StoppedClaim(released.claimed_by, intent.stop_note),)
                 tasks[intent.task_id] = dataclasses.replace(
                     released,
                     state=TaskState.PENDING,
                     claimed_by=None,
                     claimed_version=None,
                     released_by=declined,
+                    stopped=stop_marks,
                     # The emitter's clock when it gave one, so the stamp orders
                     # against a digest mark taken on the same clock in the same
                     # frame. The frame clock otherwise.

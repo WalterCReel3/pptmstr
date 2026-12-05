@@ -54,8 +54,11 @@ from ..gate.policy import Disposition, Policy, requires_containment
 from ..model import (
     EFFORT_LEVELS,
     Effort,
+    HoldKind,
+    InPlace,
     LaunchSpec,
     LinkAsked,
+    NewClone,
     NewWorktree,
     Restart,
     Snapshot,
@@ -1197,6 +1200,10 @@ _HOLD_NOT_A_REPO = (
     "the working directory is not in a git repository, so no worktree can be made from "
     "it -- clear the branch to launch there"
 )
+_HOLD_IN_PLACE_READ = (
+    "the directory was read for a session started in it, with no branch, and holds "
+    "nothing a worktree is placed from"
+)
 
 # What is drawn beside a held button: one line for each reason above, which is
 # then the explanation behind that line's question mark. Keyed by the reason and
@@ -1482,6 +1489,15 @@ class CheckoutRead:
     spelling git lists; ``shared``, the main repository's ``.git`` resolved; and
     ``below``, the part of ``directory`` under the checkout's root when the field
     names a subdirectory.
+
+    A read asked for a ``base`` (``read_checkout``) carries it: ``base_asked`` is
+    the name as given and ``base`` what it was in the main repository, a commit's
+    object id or why it is none. Its ``head`` is not read, and its ``entries`` are
+    the main repository's, since nothing else about the checkout is asked of it.
+
+    A read ``in_place`` is of a directory a session starts in with no worktree: its
+    ``checkout`` and ``head`` and nothing a worktree is placed from, so
+    ``plan_worktree`` holds it and only ``plan_in_place`` takes it.
     """
 
     directory: str
@@ -1491,16 +1507,31 @@ class CheckoutRead:
     placed_in: str | None = None
     shared: str | None = None
     below: str | None = None
+    base_asked: str | None = None
+    base: str | worktree_mod.BaseNotACommit | worktree_mod.GitFailed | None = None
+    in_place: bool = False
 
 
 CheckoutReader = Callable[[str], CheckoutRead]
 
 
-def read_checkout(directory: str) -> CheckoutRead:
+def read_checkout(
+    directory: str, base: str | None = None, *, in_place: bool = False
+) -> CheckoutRead:
     """
     ``worktree.detect`` of ``directory`` and, for a checkout a worktree can be made
     from, its ``HEAD`` as a commit and the worktrees git has registered.
     **Blocking**; for a worker only.
+
+    **Given a** ``base``, a branch or commit in the main repository, it is resolved
+    there to a commit and pinned (``worktree.resolve_base``), and no git runs in
+    ``directory``'s checkout after ``detect``: the checkout's ``HEAD`` is not what
+    the base means, so it is not read, and the worktree list is the main
+    repository's. For a linked worktree ``main_root`` is what the checkout claims
+    and ``detect`` has judged (``worktree.LinkedWorktree``).
+
+    **For a session in place** (``in_place``) only ``detect`` and the checkout's
+    ``HEAD`` are asked: nothing is made, so no worktree is listed or placed.
 
     **No** ``status``. This is asked as soon as a branch is typed, before any press,
     of a directory that may be a session's: a linked worktree whose ``.git`` names a
@@ -1512,19 +1543,28 @@ def read_checkout(directory: str) -> CheckoutRead:
     """
     checkout = worktree_mod.detect(directory)
     if not isinstance(checkout, worktree_mod.MainCheckout | worktree_mod.LinkedWorktree):
-        return CheckoutRead(directory, checkout)
+        return CheckoutRead(directory, checkout, base_asked=base, in_place=in_place)
+    if in_place:
+        return CheckoutRead(
+            directory, checkout, head=worktree_mod.head_commit(checkout.root), in_place=True
+        )
     main_root = (
         checkout.root if isinstance(checkout, worktree_mod.MainCheckout) else checkout.main_root
     )
     here = os.path.realpath(directory)
+    # Where git runs from here on: the checkout for its own ``HEAD``, the main
+    # repository for a base, which is an object there and not a checkout's state.
+    git_in = checkout.root if base is None else main_root
     return CheckoutRead(
         directory,
         checkout,
-        head=worktree_mod.head_commit(checkout.root),
-        entries=worktree_mod.list_worktrees(checkout.root),
+        head=worktree_mod.head_commit(checkout.root) if base is None else None,
+        entries=worktree_mod.list_worktrees(git_in),
         placed_in=os.path.realpath(worktree_mod.placed_under(checkout)),
         shared=os.path.realpath(os.path.join(main_root, ".git")),
         below=None if here == checkout.root else os.path.relpath(here, checkout.root),
+        base_asked=base,
+        base=None if base is None else worktree_mod.resolve_base(main_root, base),
     )
 
 
@@ -1602,9 +1642,14 @@ class CheckoutReading:
 
 @dataclass(frozen=True, slots=True)
 class WorktreeHeld:
-    """A branch is typed and no worktree can be planned yet, and why."""
+    """
+    A branch is typed and no worktree can be planned yet, and why. ``kind`` is what
+    it is held for (``HoldKind``), which a request's row reads to offer the way
+    forward; New Task draws ``reason`` alone.
+    """
 
     reason: str
+    kind: HoldKind
 
 
 # Beside the button when a reason ``plan_worktree`` gives has no line of its own
@@ -1613,14 +1658,83 @@ class WorktreeHeld:
 _HOLD_LINE_WORKTREE = "held: no worktree from this directory"
 
 
+# What ``plan_worktree`` answers: the worktree a typed branch launches into, or why
+# not. ``LaunchPlan`` is what ``plan_launch`` answers, the one planning answer for a
+# launch from a directory, which New Task (``LauncherState.worktree_plan``) and a
+# request (``app._measure_request``, ``app._plan_requested``) both ask, so a worktree
+# or a session in place that one of them would make is the one the other would. A
+# clone is a variant added to ``LaunchPlan``, and mypy points at every ``match`` that
+# has not met it.
+Plan = NewWorktree | WorktreeHeld
+LaunchPlan = NewWorktree | NewClone | InPlace | WorktreeHeld
+
+
+def plan_launch(
+    read: CheckoutRead | None, branch: str | None, unfinished: Mapping[str, str] | None = None
+) -> LaunchPlan:
+    """
+    What a launch from the directory ``read`` is of does: a new worktree on
+    ``branch`` (``plan_worktree``), or, with no branch, a session in the directory
+    itself (``plan_in_place``). The one place the empty branch field of New Task and
+    a request with a ``directory`` and no ``branch`` are told apart from a
+    worktree's. Pure.
+    """
+    if branch is None or not branch.strip():
+        return plan_in_place(read)
+    return plan_worktree(read, branch, unfinished)
+
+
+def plan_clone(plan: NewWorktree, source: str) -> NewClone:
+    """
+    The separate clone of ``source`` that stands where the worktree ``plan`` would
+    have been made: the same branch, the same base commit and the same path, which is
+    ``worktree.place``'s, so a clone is found where a worktree of that repository
+    would be. Pure.
+
+    ``source`` is the caller's and is the one thing this does not judge: it is the
+    path pptmstr located its own repository at (``app._clone_source``), and ``plan``
+    must have been read from that repository, so that its base is an object there.
+    """
+    return NewClone(
+        source=source,
+        branch=plan.branch,
+        path=plan.path,
+        base=plan.base,
+        base_ref=plan.base_ref,
+    )
+
+
+def plan_in_place(read: CheckoutRead | None) -> InPlace | WorktreeHeld:
+    """
+    The launch into the directory ``read`` is of, with no new branch or worktree:
+    where it is, what git says it is (``layout``) and its ``HEAD``. Pure.
+
+    **Never held for what the directory is**, a directory in no repository and one
+    git does not place included: nothing is made from it, so there is nothing to
+    refuse, and the launch is what New Task's empty branch field has always been.
+    What a request refuses on it -- a directory git does not place, and the rest --
+    are the request's holds (``app._measure_request``), not part of the plan. Held
+    only while the directory has not been read.
+    """
+    if read is None:
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
+    return InPlace(directory=read.directory, layout=read.checkout, head=read.head)
+
+
 def plan_worktree(
     read: CheckoutRead | None, branch: str, unfinished: Mapping[str, str] | None = None
-) -> NewWorktree | WorktreeHeld:
+) -> Plan:
     """
     The worktree a draft with ``branch`` typed launches into, given the read of its
     directory, or why the launch is held. Pure: everything on disk it answers from
     was read on the worker (``read_checkout``), and what this process left
     unfinished is handed in (``UnfinishedWorktrees.snapshot``).
+
+    **The base** is the checkout's ``HEAD``, or, when the read was given one, the
+    commit that branch or commit name is in the main repository, pinned in the
+    read: the plan then runs git in the main repository (``NewWorktree.run_in``)
+    and ``make_worktree`` asks nothing of any checkout's state. A name that is no
+    commit holds the launch, in words that name it.
 
     **The path is final here**, before anything is on disk, because the spec's
     ``cwd`` and ``session_base`` are resolved from it on the draw thread and three
@@ -1646,42 +1760,64 @@ def plan_worktree(
     operator typed the directory, which is the ground for taking it.
     """
     if read is None:
-        return WorktreeHeld(_HOLD_READING)
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
+    if read.in_place:
+        return WorktreeHeld(_HOLD_IN_PLACE_READ, HoldKind.UNREAD)
     checkout = read.checkout
     match checkout:
         case worktree_mod.NotARepository():
-            return WorktreeHeld(_HOLD_NOT_A_REPO)
+            return WorktreeHeld(_HOLD_NOT_A_REPO, HoldKind.NO_CHECKOUT)
         case worktree_mod.Unclassified(reason=reason):
-            return WorktreeHeld(f"no worktree can be made from this directory: {reason}")
+            return WorktreeHeld(
+                f"no worktree can be made from this directory: {reason}", HoldKind.NO_CHECKOUT
+            )
         case worktree_mod.MainCheckout() | worktree_mod.LinkedWorktree():
             placed = worktree_mod.place(checkout, branch)
         case _:
             assert_never(checkout)
     if isinstance(placed, worktree_mod.NothingToName):
         return WorktreeHeld(
-            f"the branch {branch!r} has no letter or digit to name a directory after"
+            f"the branch {branch!r} has no letter or digit to name a directory after",
+            HoldKind.REFUSED,
         )
-    head, entries = read.head, read.entries
-    if isinstance(head, worktree_mod.BaseNotACommit):
+    # The base is the checkout's HEAD, or the commit a named base was in the main
+    # repository, and git is run where that was read.
+    named = read.base_asked
+    base = read.head if named is None else read.base
+    run_in = placed.run_in if named is None else placed.main_root
+    entries = read.entries
+    if isinstance(base, worktree_mod.BaseNotACommit):
+        if named is not None:
+            return WorktreeHeld(
+                f"the base {named!r} is not a commit in {placed.main_root}, the main "
+                "repository: name a branch or a commit that exists there",
+                HoldKind.BASE,
+            )
         return WorktreeHeld(
-            "the checkout's HEAD is not a commit -- a repository with no commits reads this way"
+            "the checkout's HEAD is not a commit -- a repository with no commits reads this way",
+            HoldKind.NO_CHECKOUT,
         )
-    if isinstance(head, worktree_mod.GitFailed):
-        return WorktreeHeld(f"the checkout's HEAD could not be read: {head.detail}")
+    if isinstance(base, worktree_mod.GitFailed):
+        what = "the checkout's HEAD" if named is None else f"the base {named!r}"
+        return WorktreeHeld(f"{what} could not be read: {base.detail}", HoldKind.UNREAD)
     if isinstance(entries, worktree_mod.GitFailed):
-        return WorktreeHeld(f"the worktrees git has registered could not be read: {entries.detail}")
-    if head is None or read.placed_in is None:
-        return WorktreeHeld(_HOLD_READING)
+        return WorktreeHeld(
+            f"the worktrees git has registered could not be read: {entries.detail}",
+            HoldKind.UNREAD,
+        )
+    if base is None or read.placed_in is None:
+        return WorktreeHeld(_HOLD_READING, HoldKind.UNREAD)
     path = os.path.join(read.placed_in, os.path.basename(placed.path))
     there = _registered(entries, path, placed.branch)
     if there is not None:
-        return WorktreeHeld(_already_there(there, unfinished or {}))
+        return WorktreeHeld(_already_there(there, unfinished or {}), HoldKind.IN_USE)
     return NewWorktree(
-        run_in=placed.run_in,
+        run_in=run_in,
         main_root=placed.main_root,
         branch=placed.branch,
         path=path,
-        base=head,
+        base=base,
+        base_ref=named,
     )
 
 
@@ -1847,7 +1983,7 @@ UNFINISHED = UnfinishedWorktrees()
 """This process's record; ``make_worktree`` and ``LauncherState`` use it unless given another."""
 
 
-def worktree_notices(plan: NewWorktree | WorktreeHeld, read: CheckoutRead | None) -> list[Notice]:
+def worktree_notices(plan: Plan, read: CheckoutRead | None) -> list[Notice]:
     """
     What the modal says under the branch field: where the session will run, or why
     it cannot; that the worktree is a fresh checkout that may need setting up
@@ -2040,7 +2176,10 @@ def make_worktree(
 
     **Made at** ``plan.base`` **only while the checkout's** ``HEAD`` **still names
     it**: a ``HEAD`` that moved since the read means the modal showed a base that is
-    no longer the checkout's, and the draft goes back to be read again.
+    no longer the checkout's, and the draft goes back to be read again. A plan with
+    a named base (``plan.base_ref``) has no such check and no uncommitted-changes
+    question: its base is an object, and ``preflight`` has just found it still a
+    commit.
 
     **Uncommitted changes are asked here, after the press**, and nowhere before it.
     ``git status`` runs programs the checkout's ``config`` names, and before the press
@@ -2109,6 +2248,10 @@ def _checked(
     cleared = worktree_mod.preflight(placement, plan.base)
     if not isinstance(cleared, worktree_mod.Cleared):
         return _refused(cleared, plan)
+    if plan.base_ref is not None:
+        # A named base is an object pinned at park, and nothing in a checkout's
+        # ``HEAD`` or working tree is in the worktree that is made from it.
+        return None
     head = worktree_mod.head_commit(plan.run_in)
     if head != plan.base:
         now = head[:_SHORT_OID] if isinstance(head, str) else worktree_refusal(head, "", "")
@@ -2136,7 +2279,7 @@ def _checked(
 # What ``worktree.create`` and ``preflight`` answer when the placed path or the
 # branch is taken: by a branch, a directory, a registered worktree, or another
 # worktree's transcript directory.
-_IN_USE = (
+IN_USE = (
     worktree_mod.BranchExists,
     worktree_mod.PathExists,
     worktree_mod.PathRegistered,
@@ -2152,7 +2295,7 @@ def _refused(outcome: worktree_mod.CreateOutcome, plan: NewWorktree) -> Worktree
     reason = worktree_refusal(outcome, plan.branch, plan.path)
     if reason is None:
         return None
-    return WorktreeRefused(reason, in_use=isinstance(outcome, _IN_USE))
+    return WorktreeRefused(reason, in_use=isinstance(outcome, IN_USE))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2773,7 +2916,7 @@ class LauncherState:
         """
         return self.picker.picked is None and bool(self.branch.strip())
 
-    def worktree_plan(self) -> NewWorktree | WorktreeHeld | None:
+    def worktree_plan(self) -> Plan | None:
         """
         The worktree this draft launches into, why it is held, or None for a draft
         that asks for none. Reads no disk: the checkout was read on a worker
@@ -2805,7 +2948,7 @@ class LauncherState:
         """
         return self._launch_directory(self.worktree_plan())
 
-    def _launch_directory(self, plan: NewWorktree | WorktreeHeld | None) -> LaunchDirectory:
+    def _launch_directory(self, plan: Plan | None) -> LaunchDirectory:
         if isinstance(plan, NewWorktree):
             return FieldDirectory(plan.path)
         return launch_directory(self.picker.picked, field_directory(self.cwd))
