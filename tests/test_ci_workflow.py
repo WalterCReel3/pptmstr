@@ -10,8 +10,9 @@ checked from inside a checkout:
 2.  It starts on a push to main and on a pull request into main, and on nothing
     else.
 3.  Its one job runs on Ubuntu over every CPython the pinned imtypeset has a
-    wheel for, and runs, in this order: bootstrap, lint, typecheck, lock-gate,
-    the suite with the library, and the suite with it switched off.
+    wheel for, and runs, in this order: bootstrap, the merman check, lint,
+    typecheck, lock-gate, the suite with the library, and the suite with it
+    switched off.
 4.  Every `make <target>` it runs is a target of the `Makefile`, and every
     `NAME=value` it hands to `make` is a name the `Makefile` uses.
 5.  Every `run:` is a command a person can paste into a shell: no workflow
@@ -634,8 +635,167 @@ def test_every_action_is_named_by_a_commit_and_says_which_version_it_is() -> Non
     for step in _steps():
         if "uses" in step:
             assert step["uses"].split("@")[0] in ACTIONS, step
-    # The cache the workflow uses is setup-python's own: no action for it is named.
+    # No cache of any kind: setup-python's `cache:` and an action for one are both absent.
     assert "actions/cache" not in _live_text()
+
+
+def test_setup_python_is_given_no_cache() -> None:
+    """
+    bootstrap.sh installs with uv when it is on PATH, which never writes pip's cache
+    directory; whether setup-python's post step tolerates that cannot be checked
+    offline, so it is not asked to cache.
+    """
+    for step in _steps():
+        if step.get("uses", "").startswith("actions/setup-python@"):
+            assert set(step["with"]) == {"python-version"}, step
+
+
+_ALIVE = "!cancelled()"
+_AFTER_THE_VENV = "steps.venv.outcome == 'success'"
+
+
+def _legs() -> list[dict[str, Any]]:
+    """
+    The steps after the venv check: the legs that must run whatever the others did.
+    """
+    steps = _steps()
+    at = next(i for i, step in enumerate(steps) if step.get("id") == "venv")
+    return steps[at + 1 :]
+
+
+def test_every_leg_after_the_venv_check_runs_when_another_leg_is_red() -> None:
+    """
+    A step without `if:` is `if: success()` and is skipped behind a red step, so
+    a red lint would hide typecheck, lock-gate and both suites. Each leg says it
+    runs unless the run was cancelled, once the venv check passed.
+    """
+    steps = _steps()
+    names = [step["name"] for step in steps]
+    venv = next(step for step in steps if step.get("id") == "venv")
+    assert venv["name"] == "The venv is the matrix's Python"
+    assert "if" not in venv, "the check runs only when bootstrap passed"
+    assert (
+        names.index(venv["name"])
+        == names.index(
+            next(step["name"] for step in steps if step["name"].startswith("bootstrap.sh"))
+        )
+        + 1
+    )
+    legs = _legs()
+    assert [leg["name"].split(" ")[0] for leg in legs] == [
+        "merman,",
+        "make",
+        "make",
+        "make",
+        "Which",
+        "make",
+        "The",
+        "make",
+    ]
+    ids = [step["id"] for step in steps if "id" in step]
+    assert len(ids) == len(set(ids)) and set(ids) == {"venv", "typeset", "switch"}
+    for leg in legs:
+        condition = leg.get("if")
+        assert condition is not None, f"{leg['name']!r} would be skipped behind a red step"
+        terms = [term.strip() for term in condition.split("&&")]
+        assert terms[0] == _ALIVE and terms[1] == _AFTER_THE_VENV, leg["name"]
+        for term in terms[2:]:
+            found = re.fullmatch(r"steps\.(\w+)\.outcome == 'success'", term)
+            assert found is not None and found.group(1) in ids, (leg["name"], term)
+
+
+_MERMAN_STEP = "merman, at the version the repository pins, imports from the venv"
+
+
+def _merman_code() -> str:
+    step = next(s for s in _steps() if s["name"] == _MERMAN_STEP)
+    words = shlex.split(step["run"].strip())
+    assert words[:3] == [".venv/bin/python", "-P", "-c"] and len(words) == 4
+    return words[3]
+
+
+def test_the_merman_step_follows_the_venv_check_and_reads_the_repositorys_pin() -> None:
+    """
+    bootstrap.sh only warns when merman does not install, so the step is what
+    turns that into a red leg. It runs where the other legs do, straight after
+    the venv check, and the version it compares against is read from
+    `pptmstr.figures.mermaid.REQUIREMENT`: no second copy of it in ci.yml.
+    """
+    steps = _steps()
+    names = [step["name"] for step in steps]
+    assert names.index(_MERMAN_STEP) == names.index("The venv is the matrix's Python") + 1
+    step = steps[names.index(_MERMAN_STEP)]
+    assert step["if"] == f"{_ALIVE} && {_AFTER_THE_VENV}"
+    assert "env" not in step and "id" not in step
+    code = _merman_code()
+    assert "REQUIREMENT" in code and "DISTRIBUTION" in code
+    assert not re.search(r"\d+\.\d+\.\d+", _live_text()), "a version is spelled in ci.yml"
+    # The pin it reads is the one bootstrap.sh and pyproject.toml spell.
+    from pptmstr.figures import mermaid
+
+    assert f'MERMAID_REQUIREMENT="{mermaid.REQUIREMENT}"' in _BOOTSTRAP.read_text("utf-8")
+    assert mermaid.REQUIREMENT == "merman==" + mermaid.REQUIREMENT.partition("==")[2]
+    assert mermaid.DISTRIBUTION == "merman"
+
+
+def _stand_in(root: Path, version: str, imports: bool) -> None:
+    """
+    A `merman` of this version on a path that comes before site-packages, whether
+    or not it imports, so the step is run against each case without the real one.
+    """
+    (root / "merman").mkdir()
+    body = "" if imports else "raise ImportError('no wheel for this platform')\n"
+    (root / "merman" / "__init__.py").write_text(body, encoding="utf-8")
+    info = root / f"merman-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: merman\nVersion: {version}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "imports", "code"),
+    [("pinned", True, 0), ("0.0.1", True, 1), ("pinned", False, 1)],
+    ids=["the pinned version imports", "another version", "the import fails"],
+)
+def test_the_merman_step_is_red_unless_the_pinned_version_imports(
+    tmp_path: Path, version: str, imports: bool, code: int
+) -> None:
+    from pptmstr.figures import mermaid
+
+    if version == "pinned":
+        version = mermaid.REQUIREMENT.partition("==")[2]
+    _stand_in(tmp_path, version, imports)
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", _merman_code()],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == code, done.stderr
+    if code and imports:
+        assert version in done.stderr and mermaid.REQUIREMENT.partition("==")[2] in done.stderr
+
+
+def test_each_suite_runs_only_after_the_guard_for_its_library_passed() -> None:
+    """
+    `make test` needs the typeset step (the library loads with nothing set), and
+    `make test IMSCRIBE_NO_TYPESET=1` needs the switch step (imscribe answers 3),
+    so a suite never runs against the library it was not meant for. The guard
+    before a suite is the one named, and it runs earlier in the job.
+    """
+    steps = _steps()
+    names = [step["name"] for step in steps]
+    wanted = {"make test (the library": "typeset", "make test IMSCRIBE_NO_TYPESET=1": "switch"}
+    for prefix, guard in wanted.items():
+        suite = next(step for step in steps if step["name"].startswith(prefix))
+        assert f"steps.{guard}.outcome == 'success'" in suite["if"], suite["name"]
+        guarded = next(step for step in steps if step.get("id") == guard)
+        assert names.index(guarded["name"]) < names.index(suite["name"])
+    for leg in _legs():
+        if not leg["name"].startswith("make test"):
+            assert leg["if"].count("&&") == 1, f"{leg['name']!r} waits on more than the venv"
 
 
 def test_the_checkout_leaves_no_token_behind() -> None:
