@@ -293,6 +293,7 @@ def test_every_source_a_pane_draws_is_searched() -> None:
         standing=Standing.TAKEN,
         reversible=True,
         raised_at=1.0,
+        body="upsilon-body",
     )
     command = Command("m1", ROOT, "rho-asked", "sigma-reason", "tau-expects", 1.0)
     snap = dataclasses.replace(
@@ -316,6 +317,7 @@ def test_every_source_a_pane_draws_is_searched() -> None:
         "xi-": (Kind.DECISION, "d1"),
         "omicron": (Kind.DECISION, "d1"),
         "pi-": (Kind.DECISION, "d1"),
+        "upsilon": (Kind.DECISION, "d1"),
         "rho": (Kind.COMMAND, "m1"),
         "sigma": (Kind.COMMAND, "m1"),
         "tau": (Kind.COMMAND, "m1"),

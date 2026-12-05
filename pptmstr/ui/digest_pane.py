@@ -70,13 +70,13 @@ from ..command import Command
 from ..fleetsearch import Kind
 from ..model import Answered, Decision, DecisionOwed, Dismissed, Snapshot
 from ..theme import P
-from . import command_view, decision_view, fleet_find, inbox, widgets
+from . import command_view, decision_view, fleet_find, inbox, typeset, widgets
+from .author_views import AuthorViews
 from .board_pane import Line, Tone, absent_line, bound_rows, shows_board, tone_colour
 from .command_view import command_text, log_path
 from .decision_view import asker_role
 from .focus import FocusState
 from .widgets import (
-    author,
     author_inline,
     ellipsis,
     ellipsis_by,
@@ -131,7 +131,10 @@ def draw(
         draw_history(snap, session_id, now, decisions, commands)
         return
 
-    if imgui.begin_child("##digest"):
+    # A table or a code block in a typeset text is wider than the pane and the
+    # library has no scroll of its own for one: the child is what scrolls.
+    sideways = int(imgui.WindowFlags_.horizontal_scrollbar)
+    if imgui.begin_child("##digest", imgui.ImVec2(0.0, 0.0), 0, sideways):
         mark = digest_mark(snap, session_id)
         whole = digest(snap, session_id)
         marked = whole if mark is None else digest(snap, session_id, mark)
@@ -148,15 +151,37 @@ def draw(
             f"{label}###{rest_id(session_id)}",
             int(imgui.TreeNodeFlags_.span_avail_width),
         ):
-            for row in rest_rows(whole, mark):
-                if row.tone is Tone.AUTHOR:
-                    author(row.text)
-                else:
-                    imgui.text_colored(tone_colour(row.tone).vec4, row.text)
+            draw_rest(rest_rows(whole, mark), rest_id(session_id))
             imgui.tree_pop()
         imgui.pop_text_wrap_pos()
         draw_history(snap, session_id, now, decisions, commands)
     imgui.end_child()
+
+
+# The typeset views of the folded rows' agent texts. Held here for the reason
+# ``decision_view._VIEWS`` is: ``draw`` is handed no presentation state of this
+# pane's own.
+_AUTHORED = AuthorViews()
+
+
+def draw_rest(rows: Sequence[Line], key: str) -> None:
+    """
+    The folded rows in order: the pane's own words in their tone, and each
+    ``Tone.AUTHOR`` row behind the author's bar -- a typeset document where
+    ``typeset.enabled(Pane.DIGEST)`` this frame, ImGui's text otherwise.
+
+    **One document to a row, never one to a run of rows.** Each is a different
+    text -- a change's line, an unverified statement -- and set as one
+    document a fence or a list one of them left open would take in the next, which
+    is another author's words in the first's block. ``key`` names the digest
+    (``rest_id``), so two sessions' rows are not each other's.
+    """
+    on = typeset.enabled(typeset.Pane.DIGEST)
+    for index, row in enumerate(rows):
+        if row.tone is Tone.AUTHOR:
+            _AUTHORED.draw((key, index), row.text, typeset_on=on)
+        else:
+            imgui.text_colored(tone_colour(row.tone).vec4, row.text)
 
 
 def draw_history(
@@ -328,6 +353,7 @@ def draw_ended_commands(snap: Snapshot, rows: inbox.CommandRows | None, session_
                 log_path=log_path(command),
                 restored=restored,
                 snap=snap,
+                pane=typeset.Pane.DIGEST,
             )
             imgui.tree_pop()
         imgui.pop_id()

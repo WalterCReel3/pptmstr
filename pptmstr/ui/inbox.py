@@ -117,6 +117,7 @@ from ..writematch import (
     write_match,
 )
 from . import command_view, decision_view, projects, review, typeset, widgets
+from .author_views import AuthorViews
 from .compose import INBOX_BOX, ComposeState, reply_box, said_why, wants_send
 from .focus import FocusState
 from .widgets import (
@@ -701,6 +702,7 @@ def draw_command(
     *,
     wrap: bool = True,
     enabled: bool = True,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     The body of a command that owes a row, through ``command_view`` and
@@ -747,6 +749,7 @@ def draw_command(
         restored=command.id in rows.restored,
         presses=enabled,
         snap=snap,
+        pane=pane,
     )
     if not live:
         imgui.end_disabled()
@@ -1412,7 +1415,7 @@ def _row(
                     imgui.text_colored(P.accent.vec4, counted)
                 decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
             case CommandOwed():
-                draw_command(snap, commands, obligation.command, wrap=wrap)
+                draw_command(snap, commands, obligation.command, wrap=wrap, pane=typeset.Pane.INBOX)
             case WakeChainHeld():
                 _expand_wake_chain(snap, bridge, actions, obligation)
             case PeerQuestionUnanswered():
@@ -1613,19 +1616,47 @@ def request_links_said(
     return said
 
 
+# The typeset views of the inbox row's write-request texts. DETAIL draws the same
+# request in the same frame and holds its own (``detail._REQUESTERS``): one set to
+# a pane and never shared between panes (``typeset``'s rule).
+_REQUESTERS = AuthorViews()
+
+
 def write_request(snap: Snapshot, pending: PendingApproval, draft: str | None = None) -> None:
+    """
+    ``draw_write_request`` for the inbox row: a requester's text is a document
+    where ``typeset.enabled(Pane.INBOX)`` this frame.
+    """
+    draw_write_request(
+        snap, pending, draft, _REQUESTERS, typeset_on=typeset.enabled(typeset.Pane.INBOX)
+    )
+
+
+def draw_write_request(
+    snap: Snapshot,
+    pending: PendingApproval,
+    draft: str | None,
+    requesters: AuthorViews,
+    *,
+    typeset_on: bool,
+) -> None:
     """
     ``write_request_said``, drawn: each hand in its own colour, a requester's text
     behind the author bar, then the peer each link of a request for a session
     reaches (``request_links_said``). The inbox row and DETAIL both draw it, with
     the kept edit as ``draft``.
+
+    A requester's text is a typeset document behind the same bar when
+    ``typeset_on`` -- the caller's own pane is typeset this frame, which each pane
+    asks for itself -- held in that pane's ``requesters``, and ImGui's text
+    otherwise.
     """
     said = write_request_said(snap, pending, draft)
     said += request_links_said(snap, pending, draft)
-    for who, text in said:
+    for index, (who, text) in enumerate(said):
         match who:
             case "requester":
-                widgets.author(text)
+                requesters.draw((pending.id, index), text, typeset_on=typeset_on)
             case "operator":
                 imgui.text_colored(P.text.vec4, author_text(text))
             case "diff":

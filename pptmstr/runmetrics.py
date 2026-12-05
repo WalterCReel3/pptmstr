@@ -78,6 +78,7 @@ _RAISE_TOOL = "raise_decision"
 # The argument names a refusal's first word may be, in ``raise_decision``'s schema.
 _RAISE_FIELDS = frozenset(
     {
+        "body",
         "situation",
         "question",
         "if_unanswered",

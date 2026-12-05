@@ -187,33 +187,31 @@ def test_sources_are_said_once_each_and_stripped_as_the_handler_files_them() -> 
     assert said[-3:-1] == [("heading", 0, "sources"), ("said", 1, "dq-2")]
 
 
-def test_a_raise_without_the_new_fields_reads_as_refused_never_as_empty() -> None:
+def test_a_raise_with_neither_a_body_nor_a_situation_reads_as_refused_never_as_empty() -> None:
     """
-    The schema requires all three, but a parked call is read before the handler
-    runs, so an old-shaped raise can be what the operator is asked to approve.
-    Approving it raises nothing, and the block says why for each field.
+    A parked call is read before the handler runs, so a raise missing what it
+    needs can be what the operator is asked to approve. Approving it raises
+    nothing, and the block says why: the handler refuses it for its missing body
+    (``bus.raise_decision``), so that is the field this block names, and the
+    options and sources a raise with a body may leave out are not drawn as missing.
     """
-    old = {"question": "ship it?", "standing": "operators", "if_unanswered": "I wait"}
-    assert _said(raised_decision(RAISE, dict(old, channel="brand"))) == [
-        ("heading", 0, "situation"),
+    bare = {"question": "ship it?", "standing": "operators", "if_unanswered": "I wait"}
+    assert _said(raised_decision(RAISE, dict(bare, channel="brand"))) == [
+        ("heading", 0, "what is going on"),
         ("refused", 1, "none given, which the bus refuses"),
         ("heading", 0, "question"),
         ("said", 1, "ship it?"),
         ("heading", 0, "if you do not answer"),
         ("said", 1, "I wait"),
-        ("heading", 0, "options"),
-        ("refused", 1, "none given, which the bus refuses"),
-        ("heading", 0, "sources"),
-        ("refused", 1, "none given, which the bus refuses"),
     ]
 
 
 def test_blank_texts_are_refused_and_a_text_over_the_limit_is_not_drawn() -> None:
     long = "x" * (MAX_DECISION_TEXT_CHARS + 1)
-    said = _said(raised_decision(RAISE, dict(_FULL, situation="  ", question=long)))
-    assert said[:4] == [
+    said = _said(raised_decision(RAISE, dict(_FULL, if_unanswered="  ", question=long)))
+    assert said[:6] == [
         ("heading", 0, "situation"),
-        ("refused", 1, "none given, which the bus refuses"),
+        ("said", 1, _FULL["situation"]),
         ("heading", 0, "question"),
         (
             "refused",
@@ -222,6 +220,8 @@ def test_blank_texts_are_refused_and_a_text_over_the_limit_is_not_drawn() -> Non
             f"{MAX_DECISION_TEXT_CHARS}, which the bus refuses; it is whole in the "
             "arguments below",
         ),
+        ("heading", 0, "if you do not answer"),
+        ("refused", 1, "none given, which the bus refuses"),
     ]
 
 

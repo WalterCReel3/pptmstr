@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum
 
 from imgui_bundle import imgui
 
@@ -31,6 +32,7 @@ from ..model import AgentState, NodeId, Snapshot
 from ..theme import P
 from ..transcript import SegmentKind
 from . import transcript_pane, widgets
+from .widgets import ellipsis
 
 
 @dataclass
@@ -174,13 +176,36 @@ INBOX_BOX = "inbox"
 BOXES = (SESSION_BOX, INBOX_BOX)
 
 
-def said_why(state: ComposeState, node: NodeId) -> None:
+def said_why(state: ComposeState, node: NodeId, *, width: float | None = None) -> None:
     """
     Why the text in ``node``'s box came back, over the box, until it is sent.
+
+    One line, however many messages came back and however long their reasons: the
+    box under it moves when this line's height does, and a reason is read once, at
+    the moment the operator looks at the box. A line that does not fit is clipped
+    with an ellipsis, and the whole of it is the tooltip. ``width`` is where the
+    line may run to; the window's edge when not given.
     """
     came_back = state.returned.get(node)
     if came_back is not None:
-        imgui.text_colored(P.danger.vec4, came_back)
+        line = why_line(came_back)
+        edge = imgui.get_content_region_avail().x if width is None else width
+        imgui.text_colored(P.danger.vec4, ellipsis(line, edge))
+        if imgui.is_item_hovered():
+            imgui.set_tooltip(came_back)
+
+
+def why_line(returned: str) -> str:
+    """
+    The one line said over the box for ``ComposeState.returned``: its first
+    reason, and how many more follow it. Pure.
+    """
+    reasons = [each for each in returned.splitlines() if each.strip()]
+    if not reasons:
+        return ""
+    if len(reasons) == 1:
+        return reasons[0]
+    return f"{reasons[0]} (+{len(reasons) - 1} more)"
 
 
 def reply_box(
@@ -238,6 +263,92 @@ def reply_box(
     return submitted, draft, fresh
 
 
+class Tone(Enum):
+    """How a state line is inked: ``draw_conversation`` maps each to a palette colour."""
+
+    QUIET = "quiet"
+    AWAITING = "awaiting"
+    SUPERVISING = "supervising"
+
+
+@dataclass(frozen=True)
+class StateLine:
+    """
+    The line over the composer. ``text`` is one line and short enough for a
+    narrow pane; ``detail`` is the whole of what it is saying, shown as its
+    tooltip. Nothing the operator needs to act on is only in the tooltip: the
+    text says where a message sent now goes, and the detail says what follows.
+    """
+
+    text: str
+    tone: Tone
+    detail: str = ""
+
+
+# The longest ``StateLine.text``, in characters. A pane the operator drags this
+# narrow clips with an ellipsis (``widgets.ellipsis``) rather than wrapping.
+STATE_LINE_MAX = 64
+
+
+def state_line(state: AgentState, *, notice_turn: bool) -> StateLine:
+    """
+    What the composer says about where a message sent to a session in ``state``
+    goes. ``notice_turn`` is whether the turn running is one pptmstr's own notice
+    opened. Pure, so every variant's length is pinned without a frame.
+    """
+    if state.is_terminal:
+        return StateLine(f"session {state.value} - it can no longer be messaged", Tone.QUIET)
+    if notice_turn:
+        # A turn pptmstr's own notice opened is running. The Outbox holds the
+        # operator's prompt until that turn's result (sb-4, ``driver.Outbox``),
+        # then hands it over at rest, where it opens a turn of its own. Checked
+        # ahead of the state: ``AgentSession.notify`` moves no state, so a card
+        # can still read waiting or supervising while the notice is answered.
+        return StateLine(
+            f"{state.value} - held until pptmstr's notice is answered",
+            Tone.QUIET,
+            "pptmstr's own notice is being answered; a message sent now is held "
+            "until that turn ends, then gets a turn of its own",
+        )
+    if state is AgentState.AWAITING_INPUT:
+        return StateLine("this session is waiting for you", Tone.AWAITING)
+    if state is AgentState.SUPERVISING:
+        # The lead's own turn has ended, so a prompt sent now is handed between
+        # turns: it is dispatched as its own turn and answered without waiting
+        # for the fan-out (scripts/verify_lead_turn_via_agent_session.py,
+        # ANSWERED-IN-WAIT-LOOP, 2026-08-22). The 2.1.300 joining below is
+        # about a prompt handed while a turn is under way, which this is not.
+        return StateLine(
+            "supervising - a message is read now",
+            Tone.SUPERVISING,
+            "supervising its sub-agents - a message will be read now, not after them",
+        )
+    if state is AgentState.SPAWNING:
+        # No client yet: the pool answers DROPPED and ``app._send`` gives the
+        # text back with its reason.
+        return StateLine(
+            f"{state.value} - not connected yet; a message comes back",
+            Tone.QUIET,
+            "a message sent before the session has connected is not delivered "
+            "and comes back to the box",
+        )
+    # Mid-turn, in a turn the operator or the CLI itself opened. On CLI 2.1.300
+    # what follows the hand-over decides it: a prompt handed during a tool call
+    # is attached beside that call's result; one handed during the turn's last
+    # reply runs as a turn of its own (2026-11-30, the A4 "Measured again"
+    # paragraph of planning/2026-11-29-a-session-never-fails-silently.md). Which
+    # of the two comes is not known when it is sent. A notice of pptmstr's held
+    # behind this turn holds the prompt too (``Outbox.admit``), which this
+    # cannot see; its receipt says queued.
+    return StateLine(
+        f"{state.value} - a message now joins this turn or runs next",
+        Tone.QUIET,
+        "a message sent now joins this turn beside the next tool result if the "
+        "model calls another tool; otherwise, or if a notice of pptmstr's is "
+        "waiting to go first, it gets a turn of its own",
+    )
+
+
 def draw_conversation(
     snap: Snapshot,
     state: ComposeState,
@@ -293,55 +404,23 @@ def draw_conversation(
             imgui.text_disabled(closed)
             return
 
-        if record.state.is_terminal:
-            imgui.text_disabled(f"session {record.state.value} - it can no longer be messaged")
-        elif record.transcript.turn_opened_by() is SegmentKind.NOTICE:
-            # A turn pptmstr's own notice opened is running. The Outbox holds the
-            # operator's prompt until that turn's result (sb-4, ``driver.Outbox``),
-            # then hands it over at rest, where it opens a turn of its own. Checked
-            # ahead of the state: ``AgentSession.notify`` moves no state, so a card
-            # can still read waiting or supervising while the notice is answered.
-            imgui.text_disabled(
-                f"{record.state.value} - pptmstr's own notice is being answered; a message "
-                "sent now is held until that turn ends, then gets a turn of its own"
-            )
-        elif record.state is AgentState.AWAITING_INPUT:
-            imgui.text_colored(P.state_awaiting_input.vec4, "this session is waiting for you")
-        elif record.state is AgentState.SUPERVISING:
-            # The lead's own turn has ended, so a prompt sent now is handed between
-            # turns: it is dispatched as its own turn and answered without waiting
-            # for the fan-out (scripts/verify_lead_turn_via_agent_session.py,
-            # ANSWERED-IN-WAIT-LOOP, 2026-08-22). The 2.1.300 joining below is
-            # about a prompt handed while a turn is under way, which this is not.
-            imgui.text_colored(
-                P.state_supervising.vec4,
-                "supervising its sub-agents - a message will be read now, not after them",
-            )
-        elif record.state is AgentState.SPAWNING:
-            # No client yet: the pool answers DROPPED and ``app._send`` gives the
-            # text back with its reason.
-            imgui.text_disabled(
-                f"{record.state.value} - a message sent before the session has "
-                "connected is not delivered and comes back to the box"
-            )
-        else:
-            # Mid-turn, in a turn the operator or the CLI itself opened. On CLI
-            # 2.1.300 what follows the hand-over decides it: a prompt handed during
-            # a tool call is attached beside that call's result; one handed during
-            # the turn's last reply runs as a turn of its own (2026-11-30, the A4
-            # "Measured again" paragraph of
-            # planning/2026-11-29-a-session-never-fails-silently.md). Which of the
-            # two comes is not known when it is sent. A notice of pptmstr's held
-            # behind this turn holds the prompt too (``Outbox.admit``), which this
-            # cannot see; its receipt says queued.
-            imgui.text_disabled(
-                f"{record.state.value} - a message sent now joins this turn beside the "
-                "next tool result if the model calls another tool; otherwise, or if a "
-                "notice of pptmstr's is waiting to go first, it gets a turn of its own"
-            )
+        line = state_line(
+            record.state, notice_turn=record.transcript.turn_opened_by() is SegmentKind.NOTICE
+        )
+        edge = right - imgui.get_cursor_screen_pos().x
+        shown = ellipsis(line.text, edge)
+        match line.tone:
+            case Tone.AWAITING:
+                imgui.text_colored(P.state_awaiting_input.vec4, shown)
+            case Tone.SUPERVISING:
+                imgui.text_colored(P.state_supervising.vec4, shown)
+            case Tone.QUIET:
+                imgui.text_disabled(shown)
+        if line.detail and imgui.is_item_hovered():
+            imgui.set_tooltip(line.detail)
 
         imgui.spacing()
-        said_why(state, selected)
+        said_why(state, selected, width=edge)
 
         disabled = record.state.is_terminal
         if disabled:

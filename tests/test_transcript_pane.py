@@ -464,11 +464,13 @@ def accounted(feed: TypesetFeed) -> int:
     return feed.skipped + feed.held + (feed.open.lines if feed.open is not None else 0)
 
 
-def test_prose_is_markdown_a_prompt_is_as_written_and_everything_else_is_literal() -> None:
+def test_prose_is_markdown_a_prompt_is_as_written_and_the_rest_is_wrapped() -> None:
     """
     A tool result is full of ``_`` and ``*``. Read as markdown it would lose them
     and gain emphasis nobody wrote. A prompt is what was sent, in the prose role:
     every character of it, the ``>`` that marks it as the operator's included.
+    A tool line no entry holds, an error and a compaction are as written too, and
+    broken at the pane's edge (never a line the log scrolls sideways to).
     """
     feed, _, _ = fed(
         (SegmentKind.REASONING, "thinking *hard*\n"),
@@ -484,11 +486,11 @@ def test_prose_is_markdown_a_prompt_is_as_written_and_everything_else_is_literal
     assert [(part.kind, part.colour) for part in parts] == [
         (typeset.Kind.MARKDOWN, "text_dim"),
         (typeset.Kind.MARKDOWN, None),
-        (typeset.Kind.LITERAL, "accent"),
-        (typeset.Kind.LITERAL, "diff_context"),
-        (typeset.Kind.LITERAL, "danger"),
+        (typeset.Kind.WRAPPED_EXACT, "accent"),
+        (typeset.Kind.WRAPPED_EXACT, "diff_context"),
+        (typeset.Kind.WRAPPED_EXACT, "danger"),
         (typeset.Kind.WRAPPED_EXACT, "text_dim"),
-        (typeset.Kind.LITERAL, "warn"),
+        (typeset.Kind.WRAPPED_EXACT, "warn"),
     ]
     assert parts[5] == typeset.Part(
         "> again", typeset.Kind.WRAPPED_EXACT, "text_dim", role=typeset.Role.PROSE
@@ -1053,12 +1055,10 @@ def test_the_settled_report_is_one_document_and_the_open_run_and_shows_all_of_it
     assert feed.skipped == 0
     for key in feed.views.keys():
         assert feed.views.unbuilt(key) == 0, key
-    # Every run is a view of its own: a markdown run's, and a literal run's as
-    # one host code block wherever the library keeps its columns.
-    literal = [run for run in held.runs if run.parts[0].kind is typeset.Kind.LITERAL]
-    fit = [run for run in literal if typeset.views.literal_unfit(run.parts[0]) is None]
-    assert fit and len(feed.views.views(held.key)) == len(held.runs) - len(literal) + len(fit)
-    assert sum(is_literal(view) for view in feed.views.views(held.key)) == len(fit)
+    # Every markdown run is a view of its own; a run set as written is ImGui's.
+    markdown = [run for run in held.runs if run.parts[0].kind is typeset.Kind.MARKDOWN]
+    assert markdown and len(feed.views.views(held.key)) == len(markdown)
+    assert not any(is_literal(view) for view in feed.views.views(held.key))
     text = "\n".join(block_texts(feed))
     for needle in ("<lead>", "Optional<int>", "<!--", "<details>", LAST_LINE):
         assert needle in text, needle
@@ -1570,8 +1570,8 @@ def test_an_open_literal_run_is_set_as_it_arrives_and_keeps_its_unfinished_line(
     seam: Any,
 ) -> None:
     """
-    A result arriving a token at a time is one host code block of the
-    library's, whole lines and the line still arriving alike, under one key.
+    A result arriving a token at a time is one wrapped part, whole lines and the
+    line still arriving alike, under one key.
     """
     transcript = Transcript()
     state = typeset_state()
@@ -1593,8 +1593,7 @@ def test_an_open_literal_run_is_set_as_it_arrives_and_keeps_its_unfinished_line(
         "row one, first half and second\nrow two, more",
         "row one, first half and second\nrow two, more\nrow 3",
     ]
-    (view,) = feed.views.views(("open", 1))
-    assert is_literal(view) and tuple(view.texts) == (seen[-1],)
+    assert not feed.views.views(("open", 1))
     assert block_texts(feed) == ["Looking.", seen[-1]]
 
     transcript.append(SegmentKind.OUTPUT, "Done.")
@@ -2324,22 +2323,19 @@ def test_a_prompt_keeps_its_mark_in_wrap(imgui: Any, monkeypatch: pytest.MonkeyP
     assert "> glob **/*.py and **/*.md" in wrapped
 
 
-def test_a_long_tool_result_beside_a_prompt_is_still_one_unbroken_line(
+def test_a_long_tool_result_no_entry_holds_beside_a_prompt_is_broken_at_the_edge(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Only the prompt became prose. A tool's output keeps its columns: one line of
-    a code block of the library's that the log scrolls sideways to.
+    A tool line no entry holds is as written, every character of it, and broken
+    at the pane's edge: the log has nothing to scroll sideways to.
     """
     result = "Read -> " + "|".join(f"col{n:03}" for n in range(60))
     snap = session(prompted("short", (SegmentKind.TOOL_RESULT, f"{result}\n")))
     state = typeset_state()
     drawn = drawn_narrow(seam, monkeypatch, snap, state)
-    assert drawn["scroll_x"] > 0.0
-    feed = state.feeds[ROOT]
-    tool = [view for view in feed.views.views(feed.generations[0].key) if is_literal(view)]
-    tool += [view for view in feed.views.views(("open", 2)) if is_literal(view)]
-    assert [tuple(view.texts) for view in tool] == [(result,)]
+    assert drawn["scroll_x"] == 0.0
+    assert result in block_texts(state.feeds[ROOT])
 
 
 def test_a_prompt_that_closes_stays_where_it_was(
@@ -2836,8 +2832,8 @@ def test_find_in_typeset_text_reaches_what_the_library_sets_and_not_a_prompt(
     seam: Any, pane: Any
 ) -> None:
     """
-    Closed runs and the open one, prose and the tool runs the library sets as
-    literal blocks. A prompt is ImGui's text in this mode and is not searched.
+    Closed runs and the open one, prose. A prompt, and a tool line no entry holds,
+    are ImGui's text in this mode and are not searched.
     """
     transcript = Transcript()
     transcript.append(SegmentKind.OUTPUT, "closed prose checksum here.\n")
@@ -2850,9 +2846,9 @@ def test_find_in_typeset_text_reaches_what_the_library_sets_and_not_a_prompt(
     view.state.find.show()
     view.state.find.needle = "checksum"
     view.frames(3)
-    assert view.state.find.count == 4
+    assert view.state.find.count == 2
     found = transcript_pane._typeset_matches(view.state.feeds[ROOT], True, "checksum")
-    assert [key for key, _, _ in found] == [("closed", 1)] * 3 + [("open", 4)]
+    assert [key for key, _, _ in found] == [("closed", 1), ("open", 4)]
 
 
 # -- following a log that does not overflow, a node switch, Escape in the field -------

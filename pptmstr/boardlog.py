@@ -551,6 +551,10 @@ class Raised:
     # reads as not stated.
     sources: tuple[str, ...] = ()
     sources_stated: bool = False
+    # The Markdown body of a decision raised in the shape that has one
+    # (``model.Decision.body``). "" in a record written before the field, which
+    # is a key a build older than it ignores.
+    body: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -936,6 +940,7 @@ class RestoredDecision:
     situation: str = ""
     options: tuple[model.DecisionOption, ...] = ()
     sources: tuple[str, ...] | None = None
+    body: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1368,6 +1373,7 @@ def _raised(record: Raised) -> RestoredDecision:
         situation=record.situation,
         options=_options(record.choices, record.consequences),
         sources=record.sources if record.sources_stated else None,
+        body=record.body,
     )
 
 

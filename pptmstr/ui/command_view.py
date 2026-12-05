@@ -31,7 +31,8 @@ onto the screen:
 - the asker's reason and expectation, only as the value on the body's
   ``reason =`` and ``expects =`` lines, inside the body's border;
 - what the asker says the command writes and how to undo it, only behind the
-  author bar (``board_pane.author``) under a heading of this pane's that names
+  author bar (``board_pane.author``, or the same bar around a typeset document
+  where the pane is typeset: ``_author``) under a heading of this pane's that names
   them as the asker's statement (``writes_heading``, ``undo_heading``), first
   under the command and above the reason. The one line about them that is
   pptmstr's own -- that its reading cannot confirm "nothing" (``unconfirmed``)
@@ -74,7 +75,7 @@ import enum
 import functools
 import posixpath
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import assert_never
 
@@ -121,7 +122,8 @@ from ..commandrun import PROFILE_WARNING
 from ..ids import ID_HEX_CHARS
 from ..model import Snapshot
 from ..theme import Color, P, hint_colour
-from . import board_pane, decision_view, fleet_find, widgets
+from . import board_pane, decision_view, fleet_find, typeset, widgets
+from .author_views import AuthorViews
 from .clip import clip
 from .widgets import author_text, format_elapsed, help_mark, multiline_input, one_line
 
@@ -826,8 +828,41 @@ def undo_heading(command: Command, role: str) -> Line | None:
     return Line(f"how to undo it, in {role}'s words, not checked by pptmstr:", Tone.DIM)
 
 
-def _writes(command: Command, text: str, role: str, roots: tuple[str, ...] = ()) -> None:
-    """What the asker says the command writes, and how to undo it, drawn first."""
+# The typeset views of the asker's texts, one set to a pane and never shared
+# between panes (``typeset``'s rule): this module is handed no presentation state
+# of a pane's own to hold them in, as ``decision_view`` is not.
+_VIEWS: dict[typeset.Pane, AuthorViews] = {}
+
+
+def _author(
+    pane: typeset.Pane | None, key: Hashable, text: str, colour: Color | None = None
+) -> None:
+    """
+    One of the asker's texts behind the author bar: a typeset document where
+    ``pane`` is typeset this frame, ImGui's text otherwise -- and always for a
+    caller that names no pane, which draws what it drew before.
+    """
+    if pane is None:
+        board_pane.author(text, colour)
+    else:
+        _VIEWS.setdefault(pane, AuthorViews()).draw(
+            key, text, colour, typeset_on=typeset.enabled(pane)
+        )
+
+
+def _writes(
+    command: Command,
+    text: str,
+    role: str,
+    roots: tuple[str, ...] = (),
+    pane: typeset.Pane | None = None,
+) -> None:
+    """
+    What the asker says the command writes, and how to undo it, drawn first.
+
+    Each target stays ImGui's text in the warning colour: it is an environment
+    and a path, not prose, and a ``_`` or a ``*`` in one is not emphasis.
+    """
     _line(writes_heading(command, role))
     colour = P.warn if isinstance(command.writes, tuple) else None
     for said in writes_texts(command):
@@ -839,7 +874,7 @@ def _writes(command: Command, text: str, role: str, roots: tuple[str, ...] = ())
     if heading is not None:
         _line(heading)
         if command.unreadable_reason("undo") is None:
-            _authored(command.undo or "")
+            _authored(command.undo or "", pane=pane, key=f"{command.id}:undo")
 
 
 # -- reviews ----------------------------------------------------------------------
@@ -862,16 +897,16 @@ def review_heading(review: Review, now: float) -> Line:
     )
 
 
-def _reviews(command: Command, now: float) -> None:
+def _reviews(command: Command, now: float, pane: typeset.Pane | None = None) -> None:
     """Each review behind the author bar under its heading, or that there is none."""
     imgui.spacing()
     if not command.reviews:
         _line(Line(NOT_REVIEWED, Tone.DIM))
         return
     _line(Line(REVIEWS_ADVISORY, Tone.WARN))
-    for review in command.reviews:
+    for index, review in enumerate(command.reviews):
         _line(review_heading(review, now))
-        board_pane.author(review.finding)
+        _author(pane, (command.id, "review", index), review.finding)
 
 
 def review_text(command: Command) -> list[str]:
@@ -1525,12 +1560,17 @@ def _command(command: Command, text: str, role: str, heading: str) -> None:
     _hidden(text)
 
 
-def _authored(text: str, snap: Snapshot | None = None, key: str = "") -> None:
+def _authored(
+    text: str,
+    snap: Snapshot | None = None,
+    key: str = "",
+    pane: typeset.Pane | None = None,
+) -> None:
     if not text.strip():
         imgui.text_disabled(NOTHING_WRITTEN)
         return
     shown, dropped = clip(text, _ASKER_CHARS)
-    board_pane.author(shown)
+    _author(pane, (key, "text"), shown)
     if dropped:
         imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown")
     _glosses(snap, shown, key)
@@ -1545,16 +1585,18 @@ def _glosses(snap: Snapshot | None, shown: str, key: str) -> None:
         fleet_find.draw_glosses(snap, shown, key)
 
 
-def _asker_texts(command: Command, role: str, snap: Snapshot | None = None) -> None:
+def _asker_texts(
+    command: Command, role: str, snap: Snapshot | None = None, pane: typeset.Pane | None = None
+) -> None:
     imgui.spacing()
-    _writes(command, command.asked if command.run is None else command.run.text, role)
+    _writes(command, command.asked if command.run is None else command.run.text, role, pane=pane)
     if granted(command):
         imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
         return
     imgui.text_colored(P.text_dim.vec4, f"why {role} asks, in its words:")
-    _authored(command.reason, snap, f"{command.id}:reason")
+    _authored(command.reason, snap, f"{command.id}:reason", pane)
     imgui.text_colored(P.text_dim.vec4, f"what {role} expects it to change, in its words:")
-    _authored(command.expects, snap, f"{command.id}:expects")
+    _authored(command.expects, snap, f"{command.id}:expects", pane)
 
 
 def asker_value(text: str) -> str:
@@ -1578,6 +1620,7 @@ def _body(
     running: bool = False,
     roots: tuple[str, ...] = (),
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     The body of a run, as a Bash approval's body is drawn: a bordered box with
@@ -1589,7 +1632,10 @@ def _body(
     has neither, and one line says so where they would be.
     """
     flags = int(imgui.ChildFlags_.borders) | int(imgui.ChildFlags_.auto_resize_y)
-    if imgui.begin_child("##body", imgui.ImVec2(-8.0, 0.0), flags):
+    # Sideways scrolling is the box's, for a table or a code block in a typeset
+    # undo that is wider than it: the library has no scroll of its own for one.
+    sideways = int(imgui.WindowFlags_.horizontal_scrollbar)
+    if imgui.begin_child("##body", imgui.ImVec2(-8.0, 0.0), flags, sideways):
         # A child is a window of its own, and starts with no wrap.
         imgui.push_text_wrap_pos(0.0)
         edited = _changed_by_you(command, text)
@@ -1599,7 +1645,7 @@ def _body(
             imgui.text_colored(P.text_dim.vec4, asked_field(role, running))
             command_block(command.asked, key="asked", dim=True)
         _scripts(command)
-        _writes(command, text, role, roots)
+        _writes(command, text, role, roots, pane)
         if granted(command):
             imgui.text_colored(P.text_dim.vec4, NO_REASON_GRANTED)
         else:
@@ -1649,6 +1695,7 @@ def draw_row(
     restored: bool = False,
     presses: bool = True,
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     The row for a command, whatever state it is in: ``CLOSED`` under its
@@ -1667,6 +1714,10 @@ def draw_row(
     ``snap`` is what an id in the asker's reason and expectation is resolved
     against, each glossed under its text (``fleet_find.draw_glosses``); None, as
     from a caller with no snapshot, draws no gloss.
+
+    ``pane`` is the pane this is drawn in. Where it is typeset (``typeset.enabled``,
+    asked on every frame) the asker's undo, reason, expectation and each review
+    are documents behind the author bar; None draws them as ImGui's text.
     """
     role = one_line(role)
     state.lapse(int(imgui.get_frame_count()))
@@ -1681,11 +1732,11 @@ def draw_row(
         return
     match command.state:
         case CommandState.ASKED:
-            _asked(state, command, role, where, actions, wrap, among, now, presses, snap)
+            _asked(state, command, role, where, actions, wrap, among, now, presses, snap, pane)
         case CommandState.RUNNING:
-            _running(state, command, role, where, actions, now, among, presses, snap)
+            _running(state, command, role, where, actions, now, among, presses, snap, pane)
         case CommandState.ENDED:
-            _ended(command, role, now, log_path, restored, snap)
+            _ended(command, role, now, log_path, restored, snap, pane)
         case _:
             assert_never(command.state)
     imgui.pop_text_wrap_pos()
@@ -1703,6 +1754,7 @@ def _asked(
     now: float,
     presses: bool,
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     frozen = state.frozen_run(command.id)
     text = state.candidate(command) if frozen is None else frozen.text
@@ -1717,8 +1769,8 @@ def _asked(
         # What the box holds now, which is what run would freeze this frame.
         text = state.candidate(command)
     else:
-        _body(command, text, role, roots=where.roots, snap=snap)
-    _reviews(command, now)
+        _body(command, text, role, roots=where.roots, snap=snap, pane=pane)
+    _reviews(command, now, pane)
     if presses:
         imgui.spacing()
         _choices(state, command, where, actions, text)
@@ -1845,6 +1897,7 @@ def _running(
     among: Among | None,
     presses: bool,
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     run = command.run
     if run is None:
@@ -1857,8 +1910,8 @@ def _running(
         f"glass:{command.id}",
         explanations(run.text, ran_in),
     )
-    _body(command, run.text, role, running=True, roots=ran_in.roots, snap=snap)
-    _reviews(command, now)
+    _body(command, run.text, role, running=True, roots=ran_in.roots, snap=snap, pane=pane)
+    _reviews(command, now, pane)
     if not presses or command.stop_asked_at is not None:
         return
     imgui.spacing()
@@ -1880,17 +1933,18 @@ def draw_ended(
     log_path: str | None = None,
     restored: bool = False,
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     DETAIL's body for a command that has ended: how, what ran, what the asker
     wrote, and the end of what the process wrote. Draws nothing for one that
     has not ended, and no control but the copy of the log's path. ``snap`` is
-    ``draw_row``'s.
+    ``draw_row``'s, and so is ``pane``.
     """
     if command.end is None:
         return
     imgui.push_id(f"command:{command.id}")
-    _ended(command, one_line(role), now, log_path, restored, snap)
+    _ended(command, one_line(role), now, log_path, restored, snap, pane)
     imgui.pop_id()
 
 
@@ -1901,6 +1955,7 @@ def _ended(
     log_path: str | None,
     restored: bool = False,
     snap: Snapshot | None = None,
+    pane: typeset.Pane | None = None,
 ) -> None:
     end = command.end
     if end is None:
@@ -1915,8 +1970,8 @@ def _ended(
         imgui.text_colored(P.text_dim.vec4, f"what {role} asked to run - it did not run:")
         command_block(command.asked, dim=True)
         _hidden(command.asked)
-    _asker_texts(command, role, snap)
-    _reviews(command, now)
+    _asker_texts(command, role, snap, pane)
+    _reviews(command, now, pane)
     if ran(end.outcome):
         imgui.spacing()
         imgui.text_colored(P.text_dim.vec4, output_heading(end.output_bytes, end.tail))

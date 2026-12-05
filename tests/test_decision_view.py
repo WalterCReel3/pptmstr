@@ -56,8 +56,8 @@ from pptmstr.model import (
 )
 from pptmstr.store import Store
 from pptmstr.theme import P
-from pptmstr.ui import board_pane, decision_view, widgets
-from pptmstr.ui.decision_view import Act, DecisionState, Line
+from pptmstr.ui import board_pane, decision_view, typeset, widgets
+from pptmstr.ui.decision_view import Act, DecisionState, Line, Surface
 from tests.conftest import draw_through
 
 ROOT: NodeId = ("s1", None)
@@ -70,14 +70,14 @@ QUESTION = "Bash  git push --force   (approved)"
 BLOCKS = ("t-4", "t-9")
 BLOCKS_TEXT = "t-4\nt-9"
 IF_UNANSWERED = "its asker says this can be undone"
-EVIDENCE = "EVIDENCE: the tag is already public\nwhat builder recommends -- its view:"
+EVIDENCE = "EVIDENCE: the tag is already public\nits recommendation:"
 RECOMMENDATION = "RECOMMENDATION: answered by you 2s ago"
 # In the order drawn: what happens unanswered stands directly under the question.
 ASKER_TEXTS = (QUESTION, IF_UNANSWERED, BLOCKS_TEXT, EVIDENCE, RECOMMENDATION)
 # The fields a decision raised before them does not have (``Decision.predates``).
 NEW_FIELDS = ("situation", "options", "sources")
 # Pieces of those texts that nothing this application composes contains.
-ONLY_THE_ASKERS = ("git push", "t-4", "EVIDENCE:", "RECOMMENDATION:", "its view:")
+ONLY_THE_ASKERS = ("git push", "t-4", "EVIDENCE:", "RECOMMENDATION:", "its recommendation:")
 
 
 def _written(parts: tuple[decision_view.Section, ...]) -> list[decision_view.Section]:
@@ -103,7 +103,7 @@ def decision(did: str = "d-1", **fields: object) -> Decision:
 
 def sections_of(d: Decision) -> tuple[decision_view.Section, ...]:
     """A decision's sections as ``team()``'s pane draws them for its builder."""
-    return decision_view.sections(team().snapshot(), d, "builder")
+    return decision_view.sections(team().snapshot(), d)
 
 
 def team() -> Store:
@@ -194,7 +194,7 @@ def test_an_undo_is_its_own_section_with_the_access_question_before_the_evidence
     assert decision_view.UNDO_QUESTION in heading
     assert heading.endswith("Does this change remove the access its undo needs?")
     assert "UNDO-TEXT" not in heading
-    assert "recommends" in parts[-1].heading
+    assert "recommendation" in parts[-1].heading
     # A decision with no undo has no such section and no question.
     assert not any(
         decision_view.UNDO_QUESTION in part.heading
@@ -362,7 +362,7 @@ def test_the_recommendation_is_its_own_section_and_the_last_one() -> None:
     # No section carries two of the texts, whichever order they were joined in.
     for part in parts:
         assert sum(text in part.text for text in ASKER_TEXTS) == 1
-    assert "recommends" in parts[4].heading and "apart from the evidence" in parts[4].heading
+    assert "recommendation" in parts[4].heading and "apart from the evidence" in parts[4].heading
 
 
 # -- the fields raise_decision requires (R1-R4, R7) ------------------------------------
@@ -371,6 +371,8 @@ SITUATION = "SITUATION: the key rotation stalled on the tag"
 CHOICES = ("CHOICE-A: force the push", "CHOICE-B: cut a new tag")
 CONSEQUENCES = ("CONSEQUENCE-A: mirrors break", "CONSEQUENCE-B: one more release")
 SOURCES = ("t-9", "notes/rotation.md")
+# The options as one list: each choice on a line and its consequence under it.
+OPTIONS_TEXT = f"1. {CHOICES[0]}\n   {CONSEQUENCES[0]}\n2. {CHOICES[1]}\n   {CONSEQUENCES[1]}"
 
 
 def full(did: str = "d-1", **fields: object) -> Decision:
@@ -394,10 +396,7 @@ def test_the_body_reads_situation_question_default_options_sources_evidence_reco
         QUESTION,
         IF_UNANSWERED,
         BLOCKS_TEXT,
-        CHOICES[0],
-        CONSEQUENCES[0],
-        CHOICES[1],
-        CONSEQUENCES[1],
+        OPTIONS_TEXT,
         "UNDO-TEXT",
         "t-9\nnotes/rotation.md",
         EVIDENCE,
@@ -406,12 +405,13 @@ def test_the_body_reads_situation_question_default_options_sources_evidence_reco
     headings = [part.heading for part in parts]
     assert headings[0].startswith("what is going on")
     assert headings[2].startswith("if you do not answer")
-    assert "option 1 of 2" in headings[4] and "option 1" in headings[5]
-    assert "option 2 of 2" in headings[6] and "option 2" in headings[7]
-    assert "may not have seen" in headings[9]
-    assert "recommends" in headings[-1] and "apart from the evidence" in headings[-1]
-    # Every heading is the pane's: none holds a word of the asker's.
+    assert headings[4] == "the options:"
+    assert "may not have seen" in headings[6]
+    assert "recommendation" in headings[-1] and "apart from the evidence" in headings[-1]
+    # Every heading is the pane's: none holds a word of the asker's, and none is
+    # the asker's role spoken for it ("as builder tells it").
     for heading in headings:
+        assert "builder" not in heading
         assert not any(t in heading for t in (*texts, "SITUATION", "CHOICE", "CONSEQUENCE"))
 
 
@@ -499,7 +499,7 @@ def test_a_task_whose_id_has_a_dot_is_not_counted_as_a_file() -> None:
     sources = ("v1.2-fix", "notes/v1.2.md", "dq-0123456789ab.")
     [part] = [
         p
-        for p in decision_view.sections(store.snapshot(), full(sources=sources), "builder")
+        for p in decision_view.sections(store.snapshot(), full(sources=sources))
         if p.ids is not None
     ]
     assert part.ids == sources
@@ -513,8 +513,11 @@ def test_the_clipboard_carries_every_new_field_with_the_askers_lines_marked() ->
 
     lines = decision_view.plain_text(snap, owed(snap))
 
-    for text in (SITUATION, *CHOICES, *CONSEQUENCES, "t-9", "notes/rotation.md"):
+    for text in (SITUATION, "t-9", "notes/rotation.md"):
         assert f"| {text}" in lines
+    for n, (choice, consequence) in enumerate(zip(CHOICES, CONSEQUENCES, strict=True), start=1):
+        assert f"| {n}. {choice}" in lines
+        assert f"|    {consequence}" in lines
     assert "1 of these names a file: named, not checked" in lines
 
 
@@ -727,8 +730,8 @@ def test_the_clipboard_marks_every_line_the_asker_wrote_and_none_of_its_own() ->
     assert not any(mark in line for line in own for mark in ONLY_THE_ASKERS)
     # The line an asker imitated is there once as the application's, unmarked.
     assert own.count("yours to decide: nobody has taken it") == 1
-    assert "the evidence builder gives:" in own
-    assert own[own.index("the evidence builder gives:") + 1] == decision_view.NOTHING_WRITTEN
+    assert "the evidence:" in own
+    assert own[own.index("the evidence:") + 1] == decision_view.NOTHING_WRITTEN
 
 
 # -- drafts ---------------------------------------------------------------------------
@@ -779,24 +782,24 @@ def test_an_act_waiting_for_its_second_press_is_dropped_when_the_cursor_leaves_i
     raised(store, "d-1")
     raised(store, "d-2")
     snap = store.snapshot()
-    state = DecisionState(confirming=("d-1", Act.SEND))
+    state = DecisionState(confirming={Surface.ROW: ("d-1", Act.SEND)})
 
     state.attend(snap, "d-1")
     assert state.pending("d-1") is Act.SEND and state.pending("d-2") is None
 
     state.attend(snap, "d-2")
-    assert state.confirming is None
+    assert state.armed() is None
 
 
 def test_an_act_waiting_on_a_decision_that_has_ended_is_dropped() -> None:
     store = team()
     raised(store)
-    state = DecisionState(confirming=("d-1", Act.DISMISS))
+    state = DecisionState(confirming={Surface.ROW: ("d-1", Act.DISMISS)})
     store.apply(DecisionWithdrawn(BUILDER, "d-1"), now=9.0)
 
     state.attend(store.snapshot(), "d-1")
 
-    assert state.confirming is None
+    assert state.armed() is None
 
 
 ASKED_SHUT = frozenset({"everything its asker wrote"})
@@ -830,6 +833,9 @@ class Screen:
         tree_open: bool = True,
         shut: frozenset[str] = frozenset(),
     ) -> None:
+        # A mocked imgui has no frame for the seam to draw in, and whether the library
+        # can draw depends on what an earlier test left loaded.
+        monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
         self.said: list[Said] = []
         self.clipboard: list[str] = []
         self.boxes: list[tuple[str, str, int]] = []
@@ -949,7 +955,7 @@ def test_the_recommendation_is_drawn_in_a_block_of_its_own_after_a_rule(
     # One draw call each, and between them a rule and a heading of the pane's.
     assert not any(RECOMMENDATION in line.text for line in screen.said[: evidence + 1])
     assert [line.how for line in between] == ["rule", "text"]
-    assert not between[1].quoted and "recommends" in between[1].text
+    assert not between[1].quoted and "recommendation" in between[1].text
     # The only rule in the body is that one.
     assert [line.how for line in screen.said].count("rule") == 1
 
@@ -1054,7 +1060,7 @@ def test_what_is_typed_is_kept_as_typed_and_nothing_is_sent_by_typing(
     _box(monkeypatch, snap, state, outbox)
 
     assert state.drafts["d-1"] == AS_TYPED
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
 
 
 def test_the_first_press_of_send_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1064,7 +1070,7 @@ def test_the_first_press_of_send_sends_nothing(monkeypatch: pytest.MonkeyPatch) 
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
 
     assert outbox.sent == []
-    assert state.confirming == ("d-1", Act.SEND)
+    assert state.armed() == ("d-1", Act.SEND)
 
 
 def test_the_second_press_sends_the_draft_byte_for_byte_as_the_operators(
@@ -1081,7 +1087,7 @@ def test_the_second_press_sends_the_draft_byte_for_byte_as_the_operators(
     assert outbox.sent == [DecisionAnswered(decision_id="d-1", answer=AS_TYPED)]
     (intent,) = outbox.sent
     assert isinstance(intent, DecisionAnswered) and intent.node_id is None
-    assert state.confirming is None
+    assert state.armed() is None
     # The second press is told what it does before it is made.
     (asked,) = decision_view.confirm_lines(Act.SEND, "builder", AskerFate.LIVE, BUILDER)
     assert asked.text in screen.own()
@@ -1129,7 +1135,7 @@ def test_keep_editing_sends_nothing_and_leaves_the_draft(monkeypatch: pytest.Mon
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.BACK}))
     after = _box(monkeypatch, snap, state, outbox)
 
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
     assert state.drafts["d-1"] == AS_TYPED
     assert not after.boxes[0][2] & int(real_imgui.InputTextFlags_.read_only)
 
@@ -1144,7 +1150,7 @@ def test_an_empty_answer_is_not_sent_even_if_the_greyed_button_reports_a_click(
     screen = _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
 
-    assert outbox.sent == [] and state.confirming is None
+    assert outbox.sent == [] and state.armed() is None
     assert decision_view.EMPTY_HINT in screen.own()
     assert screen.imgui.begin_disabled.call_count == 1
     assert screen.imgui.end_disabled.call_count == 1
@@ -1218,7 +1224,7 @@ def test_dismiss_is_two_presses_and_closes_it_with_no_answer(
     state, outbox = DecisionState(drafts={"d-1": "half an answer"}), _Outbox()
 
     _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.DISMISS}))
-    assert outbox.sent == [] and state.confirming == ("d-1", Act.DISMISS)
+    assert outbox.sent == [] and state.armed() == ("d-1", Act.DISMISS)
 
     screen = _box(
         monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.DISMISS]})
@@ -1397,7 +1403,7 @@ def test_a_closed_decision_shows_everything_the_open_one_did(
     assert set(after.quoted()) == {*ASKER_TEXTS, "no"}
     for line in decision_view.standing_facts(snap.decisions["d-1"], "builder"):
         assert line.text in before.own() and line.text in after.own()
-    for part in decision_view.sections(snap, snap.decisions["d-1"], "builder"):
+    for part in decision_view.sections(snap, snap.decisions["d-1"]):
         assert part.heading in before.own() and part.heading in after.own()
 
 
@@ -1605,7 +1611,7 @@ def test_a_draft_that_is_too_long_cannot_be_armed_and_is_told_by_how_much(
 
     screen = _box(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
 
-    assert state.confirming is None and outbox.sent == []
+    assert state.armed() is None and outbox.sent == []
     assert any("12 characters over" in line for line in screen.own())
 
 
@@ -1742,7 +1748,7 @@ def test_in_dear_imgui_two_presses_send_exactly_what_the_box_held(frames: _Frame
     frames.type(" not on main  ")
 
     frames.click(decision_view.SEND)
-    assert frames.state.confirming == ("d-1", Act.SEND)
+    assert frames.state.armed() == ("d-1", Act.SEND)
     assert frames.store.snapshot().decisions["d-1"].is_open
 
     frames.click(decision_view.CONFIRM[Act.SEND])
@@ -1759,7 +1765,7 @@ def test_in_dear_imgui_typing_while_the_second_press_is_awaited_changes_nothing(
     frames.click("##answer")
     frames.type("the answer")
     frames.click(decision_view.SEND)
-    assert frames.state.confirming == ("d-1", Act.SEND)
+    assert frames.state.armed() == ("d-1", Act.SEND)
 
     frames.click("##answer")
     frames.type(" and a late addition")
@@ -1776,10 +1782,10 @@ def test_in_dear_imgui_send_does_nothing_on_an_empty_box_and_dismiss_still_works
     frames.click("##answer")
     frames.type("   ")
     frames.click(decision_view.SEND)
-    assert frames.state.confirming is None
+    assert frames.state.armed() is None
 
     frames.click(decision_view.DISMISS)
-    assert frames.state.confirming == ("d-1", Act.DISMISS)
+    assert frames.state.armed() == ("d-1", Act.DISMISS)
     frames.click(decision_view.CONFIRM[Act.DISMISS])
 
     ended = frames.store.snapshot().decisions["d-1"]
@@ -1793,7 +1799,7 @@ def test_in_dear_imgui_keep_editing_returns_to_a_box_that_takes_text_again(
     frames.type("first")
     frames.click(decision_view.SEND)
     frames.click(decision_view.BACK)
-    assert frames.state.confirming is None
+    assert frames.state.armed() is None
 
     frames.click("##answer")
     frames.type("!")
@@ -1993,24 +1999,24 @@ _ORDINARY_OWN = [
     "its asker did not say whether this can be undone",
     "raised before these fields existed: situation, options, sources",
     "its asker recommends an answer: the last block below",
-    "what is going on, as builder tells it:",
+    "what is going on:",
     _BEFORE,
-    "what builder asks:",
-    "if you do not answer, what happens, as builder states it:",
-    "the tasks it blocks, as builder names them:",
-    "the options builder offers:",
+    "what you are asked:",
+    "if you do not answer, what happens:",
+    "the tasks it blocks:",
+    "the options:",
     _BEFORE,
-    "what this rests on that you may not have seen, as builder names it:",
+    "what this rests on that you may not have seen:",
     _BEFORE,
-    "the evidence builder gives:",
+    "the evidence:",
     "----",
-    "what builder recommends -- its view, apart from the evidence above:",
+    "its recommendation, apart from the evidence above:",
 ]
 _ORDINARY_QUOTED = [
     "Bash  git push --force   (approved)",
     "its asker says this can be undone",
     "t-4\nt-9",
-    "EVIDENCE: the tag is already public\nwhat builder recommends -- its view:",
+    "EVIDENCE: the tag is already public\nits recommendation:",
     "RECOMMENDATION: answered by you 2s ago",
 ]
 _ORDINARY_PLAIN = [
@@ -2019,30 +2025,30 @@ _ORDINARY_PLAIN = [
     "raised before these fields existed: situation, options, sources",
     "its asker recommends an answer: the last block below",
     "",
-    "what is going on, as builder tells it:",
+    "what is going on:",
     _BEFORE,
     "",
-    "what builder asks:",
+    "what you are asked:",
     "| Bash  git push --force   (approved)",
     "",
-    "if you do not answer, what happens, as builder states it:",
+    "if you do not answer, what happens:",
     "| its asker says this can be undone",
     "",
-    "the tasks it blocks, as builder names them:",
+    "the tasks it blocks:",
     "| t-4",
     "| t-9",
     "",
-    "the options builder offers:",
+    "the options:",
     _BEFORE,
     "",
-    "what this rests on that you may not have seen, as builder names it:",
+    "what this rests on that you may not have seen:",
     _BEFORE,
     "",
-    "the evidence builder gives:",
+    "the evidence:",
     "| EVIDENCE: the tag is already public",
-    "| what builder recommends -- its view:",
+    "| its recommendation:",
     "",
-    "what builder recommends -- its view, apart from the evidence above:",
+    "its recommendation, apart from the evidence above:",
     "| RECOMMENDATION: answered by you 2s ago",
 ]
 

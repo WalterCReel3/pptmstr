@@ -85,3 +85,12 @@ def test_each_paragraph_is_judged_on_its_own() -> None:
 
 def test_a_body_that_is_empty_is_no_parts() -> None:
     assert typeset.prose_parts("") == () and typeset.prose_parts(" \n\n") == ()
+
+
+def test_escape_markdown_marks_every_punctuation_character_and_nothing_else() -> None:
+    mark = typeset.parts.AS_WRITTEN
+    assert typeset.escape_markdown("a b") == "a b"
+    assert typeset.escape_markdown("# *x*") == f"{mark}# {mark}*x{mark}*"
+    assert typeset.escape_markdown("1. [a](b)") == (f"1{mark}. {mark}[a{mark}]{mark}(b{mark})")
+    # A mark already in the text is itself marked, as ``prose_parts`` leaves it.
+    assert typeset.escape_markdown(mark) == mark + mark

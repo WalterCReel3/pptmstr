@@ -343,6 +343,7 @@ def _sources(snap: Snapshot, rec: AgentRecord) -> Iterable[tuple[Kind, str | Non
         yield Kind.DECISION, d.id, d.question, (
             (Field.TEXT, d.id),
             (Field.TEXT, d.question),
+            (Field.TEXT, d.body),
             (Field.TEXT, d.evidence),
             (Field.TEXT, d.recommendation),
             (Field.TEXT, d.if_unanswered),

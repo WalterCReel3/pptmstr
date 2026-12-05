@@ -125,9 +125,11 @@ def test_it_never_tells_a_lead_to_commit() -> None:
 def test_it_stays_short() -> None:
     """
     Every lead loads it at launch and again before every raise and completion.
-    The bound has room for the hold clause skill-ahead2 added and little more.
+    The bound has room for the hold clause skill-ahead2 added and for the one
+    bullet on spending the operator's attention (tests/test_guidance_text.py),
+    and little more.
     """
-    assert len(_split()[1].split()) <= 240
+    assert len(_split()[1].split()) <= 370
 
 
 def test_it_runs_nothing_as_it_loads() -> None:

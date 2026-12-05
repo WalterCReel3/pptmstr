@@ -3509,9 +3509,9 @@ def test_a_decision_copies_whole_with_every_line_of_the_askers_marked_as_quoted(
     # The operator's mark, on a decision nobody has answered, is on no line.
     assert not any(line.startswith("> ") for line in lines)
     # The evidence and the recommendation are under two headings, not one.
-    evidence = lines.index("the evidence lead gives:")
+    evidence = lines.index("the evidence:")
     recommendation = next(
-        i for i, line in enumerate(lines) if line.startswith("what lead recommends")
+        i for i, line in enumerate(lines) if line.startswith("its recommendation")
     )
     assert recommendation > evidence + 1
 

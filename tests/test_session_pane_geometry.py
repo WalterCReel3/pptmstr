@@ -322,16 +322,17 @@ def test_the_typeset_log_has_the_margin_at_its_text_size(
     assert margins(tall) == (10.0, 10.0)
 
 
-def test_a_line_wider_than_a_short_typeset_log_has_a_bar_to_reach_it_by(
+def test_a_table_wider_than_a_short_typeset_log_has_a_bar_to_reach_it_by(
     seam: Any, log: Any
 ) -> None:
     """
-    Literal runs are never broken, so a short log can still be scrolled sideways,
-    by the bar along its foot.
+    The library never breaks a table, so a short log can still be scrolled
+    sideways, by the bar along its foot. (A tool line no entry holds is broken at
+    the edge instead: ``tests/test_transcript_tool_wrap.py``.)
     """
     transcript = Transcript()
-    transcript.append(SegmentKind.OUTPUT, "A short log.\n")
-    transcript.append(SegmentKind.TOOL_RESULT, "Read -> " + "x" * 400 + "\n")
+    transcript.append(SegmentKind.OUTPUT, "A short log.\n\n| a | b |\n|---|---|\n")
+    transcript.append(SegmentKind.OUTPUT, "| " + "x" * 400 + " | 1 |\n")
     wide = log(session(transcript))
     wide.state.mode = RenderMode.TYPESET
     wide.frames(4)

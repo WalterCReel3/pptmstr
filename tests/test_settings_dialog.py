@@ -182,6 +182,7 @@ def test_the_defaults_are_every_row_at_its_default_and_nothing_to_restore() -> N
         "CONTEXT",
         "BOARD",
         "BRIEF",
+        "DIGEST",
     ]
     assert all(each.on and each.disabled is None for each in model.pane_switches)
     assert model.reasoning.on and model.reasoning.label == "show reasoning"
@@ -408,7 +409,7 @@ def test_typesetting_switched_off_disables_its_rows_and_keeps_the_switch() -> No
     assert not model.typeset.on and model.typeset.disabled is None
     assert model.family.disabled == dialog.TEXT_OFF and model.scale.disabled == dialog.TEXT_OFF
     assert all(each.disabled == dialog.TEXT_OFF for each in model.pane_switches)
-    assert [each.on for each in model.pane_switches] == [True, True, True, True, False]
+    assert [each.on for each in model.pane_switches] == [True, True, True, True, False, True]
     assert not model.previews
 
 

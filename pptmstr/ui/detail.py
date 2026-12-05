@@ -149,12 +149,18 @@ from . import (
     typeset,
     widgets,
 )
+from .author_views import AuthorViews
 from .blocks import Block, BlockCursor
 from .clip import clip
 from .effort_text import effort_line as effort_line
 from .focus import FocusState, OnLink
 from .session_menu import whose_move_text
 from .widgets import author, author_document, clip_lines, format_elapsed
+
+# The typeset views of the write request's requester texts that DETAIL draws,
+# held here as the inbox row holds its own (``inbox._REQUESTERS``): they are two
+# panes' and never one set.
+_REQUESTERS = AuthorViews()
 
 # Bounds. Generous, because a truncating detail pane is a contradiction, and every
 # one of them announces itself in the pane when it bites.
@@ -1086,7 +1092,7 @@ def _command(
         # which the arm delay runs before a first press is taken.
         if widgets.small_button(OPEN_COMMAND):
             commands.state.open(command.id, float(imgui.get_time()))
-    inbox.draw_command(snap, commands, command, wrap=wrap, enabled=acts)
+    inbox.draw_command(snap, commands, command, wrap=wrap, enabled=acts, pane=typeset.Pane.DETAIL)
     if not acts:
         imgui.spacing()
         imgui.text_disabled(COMMAND_FROM_ROW)
@@ -1425,7 +1431,13 @@ def _approval(
     # words. Above the editor too: an edit of ``repo`` is read again before it
     # can lift a hold or launch, and the row says so.
     if snap is not None:
-        inbox.write_request(snap, pending, state.edits.get(pending.id))
+        inbox.draw_write_request(
+            snap,
+            pending,
+            state.edits.get(pending.id),
+            _REQUESTERS,
+            typeset_on=typeset.enabled(typeset.Pane.DETAIL),
+        )
     inbox.request_resolution(state, pending)
     frame = int(imgui.get_frame_count())
     if bridge is not None and state.editing == pending.id:
