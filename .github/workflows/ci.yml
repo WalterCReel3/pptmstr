@@ -1,0 +1,233 @@
+# pptmstr's gate, on GitHub's runners: the repository's own make targets, on every
+# push to main and every pull request into main.
+#
+# One job, run once for each CPython 3.11 to 3.14. Its steps, in order:
+#
+#   bootstrap.sh     what `make bootstrap` runs: a fresh ./.venv, installed the way
+#                    a developer's is, from requirements-dev.lock when the
+#                    repository has one, else from pyproject.toml's floors and
+#                    exact pins (which brings imscribe, imtypeset and imgui-bundle
+#                    as wheels). Called with --python, for the reason under PYTHON
+#                    below, which `make bootstrap` cannot pass on.
+#   merman           the mermaid extra is installed at the repository's pin and
+#                    imports (see MERMAN below)
+#   make lint        ruff check, black --check
+#   make typecheck   mypy over pptmstr/
+#   make lock-gate   the lock agrees with pyproject.toml, and passes where there
+#                    is no lock yet. It is part of `make check`, which this file
+#                    otherwise spells out leg by leg so that one run names each
+#                    leg that failed (see LEGS below); it is offline and takes
+#                    seconds, and from the day requirements-dev.lock is committed
+#                    it is the only thing that notices a lock gone stale beside
+#                    pyproject.toml.
+#   make test        the suite with the imtypeset wheel bootstrap installed
+#   make test IMSCRIBE_NO_TYPESET=1
+#                    the suite with the library switched off: what pptmstr is
+#                    where imtypeset has no wheel (Linux aarch64, CPython 3.15)
+#
+# `make check` is lint, typecheck, lock-gate and test; the second test run is the
+# one leg `make check` does not have.
+#
+# NOTHING HERE PUBLISHES OR DEPLOYS. The only actions are checkout and
+# setup-python, the workflow can read the repository and nothing else, and no
+# secret is named. tests/test_ci_workflow.py holds the file to that.
+#
+# WRITTEN WITHOUT BEING RUN. No session that wrote this file could reach GitHub,
+# so it has never started there and no action in it was resolved. A first run
+# that goes red is the expected way to find out which assumption below was wrong.
+# What was run instead, in an offline virtualenv on CPython 3.11 and not on a
+# runner: `make lint`, `make typecheck`, `make test` and `make test
+# IMSCRIBE_NO_TYPESET=1` (see the pull request for how each ended),
+# `python -P -m imscribe.typesetter` with the switch set (exit 3, imscribe 0.2.0)
+# and without (exit 0), and tests/test_ci_workflow.py, which reads this file.
+# What was NOT run, and what a red first run would then show:
+#
+#   * Each action's commit. Newer ones could not be looked up offline: the two
+#     below were copied from imscribe's .github/workflows/release.yml, where each
+#     is named by the commit it was read as (checkout v7.0.1, setup-python v7.0.0),
+#     and the version is on the line above each `uses`. Nothing newer is claimed.
+#   * That imtypeset's wheels install on every CPython 3.11 to 3.14 here. pyproject.toml
+#     says they exist (cp311 to cp314, Linux x86-64, glibc 2.28 or later), and
+#     imscribe's own CI runs this stack on all four; this repository has not. A
+#     leg red at bootstrap is an interpreter the pin has no wheel for.
+#   * That the package list below is enough for bootstrap's window probe (the last
+#     stage of bootstrap.sh) to open a window on llvmpipe. The probe is the
+#     one place a missing library shows up as "no window" and not an ImportError.
+#   * That the suite passes on a runner. The tests were run offline on one
+#     CPython; a test that needs the Claude CLI, a login or a real display is
+#     named in the pull request that adds this file, with the reason it is
+#     skipped, and PYTEST_ADDOPTS=-rs below puts every skip and its reason in the
+#     log.
+#   * That merman's wheel installs on a runner. merman 0.9.1's manylinux_2_35
+#     wheel was judged to fit ubuntu-24.04's glibc 2.39 by reading its tag, and
+#     was not fetched. A leg red at the merman step, with bootstrap.sh's install
+#     warning above it, is that assumption wrong.
+#
+# LEGS. A step that follows a red step is skipped unless it says otherwise, so
+# every step after the venv check carries `if: !cancelled() && steps.venv.outcome
+# == 'success'`: lint, typecheck, lock-gate and the two guards run whatever the
+# others did, and the run names each one that is red. A cancelled run still
+# stops. The test steps also name their own guard (steps.typeset, steps.switch)
+# so that a suite never runs against the wrong library: with the library
+# installed it is the guard's exit 0 that says it loads, and with the switch set
+# it is the guard's exit 3 that says it is off. A leg red because its guard is
+# red shows as skipped under the guard's name, which is the cause. The venv check
+# itself runs only after bootstrap passed, so everything after it is skipped
+# when there is no ./.venv, or one of the wrong version, to run against.
+# tests/test_ci_workflow.py holds every step after the venv check to this.
+#
+# MERMAN. The repository calls merman optional: its one Linux wheel is
+# manylinux_2_35 and pptmstr's floor is glibc 2.28, so bootstrap.sh only warns
+# when it does not install. This workflow requires it all the same. ubuntu-24.04
+# has glibc 2.39, which clears the wheel on every CPython here, so a leg where
+# merman is missing is a fault to show and not an optional miss, and without the
+# step it would stay green with every test that needs merman skipped. The step
+# reads the version from pptmstr/figures/mermaid.py's REQUIREMENT, which
+# tests/test_bootstrap_mermaid.py holds equal to bootstrap.sh's and pyproject.toml's.
+#
+# NO PIP CACHE. setup-python is given no `cache:`. bootstrap.sh installs with uv
+# when uv is on PATH, which does not write ~/.cache/pip, and a cache keyed on a
+# directory that stays empty is a post step with nothing to save. The install
+# downloads every leg's wheels on each run, which costs time and nothing else.
+#
+# PYTHON. bootstrap.sh makes the venv with the newest of python3.14 to
+# python3.11 on PATH that the pinned imtypeset installs on. A runner's own
+# /usr/bin/python3.12 is on PATH beside the one setup-python puts first, so on
+# the 3.11 leg that would be a 3.12 venv. The step runs bootstrap.sh with
+# --python, which it documents, and names the interpreter setup-python gave;
+# the step after it is red unless ./.venv is the version the leg asked for.
+#
+# THE DISPLAY. The suite does not need a window of its own: `make test` is not
+# wrapped by the Makefile (its HEADLESS/GUI wrapper is for the window targets).
+# The test steps run under xvfb-run all the same, with the 24-bit screen the
+# Makefile's XVFB_RUN names (an 8-bit one gets no OpenGL 3.3 core context), so a
+# test that does start imgui has a display. With DISPLAY set the Makefile does
+# not wrap again. bootstrap.sh runs with no DISPLAY on purpose: its window
+# probe starts its own xvfb-run when it finds none.
+#
+# SOFTWARE GL. No GPU on a runner: Mesa's llvmpipe, selected by the two variables
+# under `env:`. The package list names what the imgui-bundle wheel links (libX11,
+# libXext, libxcb) and what its vendored GLFW loads by name at run time (libGL,
+# libXrandr, libXinerama, libXcursor, libXi, libXrender, libXxf86vm): the ten X11
+# runtime libraries of scripts/probe.py's X11_RUNTIME_LIBS, with xvfb from its
+# tool list. Beyond that list it adds xauth (xvfb-run needs it), Mesa's GLX and
+# DRI drivers (libglx0, libglx-mesa0, libgl1-mesa-dri: llvmpipe itself), and
+# make and git.
+#
+# Every `run:` below is a command a person can paste into a shell at the top of
+# a checkout: none contains a workflow expression. A value that comes from the
+# matrix arrives as an environment variable named in that step's `env:`.
+# tests/test_ci_workflow.py holds the file to that, to the make targets and
+# variables it names, and to a small subset of YAML (block style, whole-line
+# comments only), because the project's virtualenv has no YAML parser.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "ci-${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  GALLIUM_DRIVER: llvmpipe
+  PYTEST_ADDOPTS: "-rs"
+
+jobs:
+  check:
+    name: "make check, with and without the typesetting library, CPython ${{ matrix.python }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python:
+          - "3.11"
+          - "3.12"
+          - "3.13"
+          - "3.14"
+    steps:
+      - name: "Check out pptmstr"
+        # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: "Python from the matrix"
+        # v7.0.0
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "${{ matrix.python }}"
+
+      - name: "System packages (a display, software GL, what the wheel loads)"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            make git xvfb xauth \
+            libgl1 libglx0 libglx-mesa0 libgl1-mesa-dri \
+            libx11-6 libxext6 libxcb1 libxrandr2 libxinerama1 libxcursor1 libxi6 libxrender1 \
+            libxxf86vm1
+
+      - name: "bootstrap.sh, with the matrix's Python"
+        run: ./bootstrap.sh --python "$(command -v python)"
+
+      - name: "The venv is the matrix's Python"
+        id: venv
+        env:
+          WANT: "${{ matrix.python }}"
+        run: |
+          .venv/bin/python -P -c 'import os, sys; got = "%d.%d" % sys.version_info[:2]; sys.exit(0 if got == os.environ["WANT"] else "venv is %s, matrix asked %s" % (got, os.environ["WANT"]))'
+
+      - name: "merman, at the version the repository pins, imports from the venv"
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        run: |
+          .venv/bin/python -P -c 'import importlib.metadata as md, merman; from pptmstr.figures.mermaid import DISTRIBUTION, REQUIREMENT; want = REQUIREMENT.partition("==")[2]; got = md.version(DISTRIBUTION); raise SystemExit(0 if got == want else "%s is %s, the repository pins %s" % (DISTRIBUTION, got, want))'
+
+      - name: "make lint"
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        run: make lint
+
+      - name: "make typecheck"
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        run: make typecheck
+
+      - name: "make lock-gate"
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        run: make lock-gate
+
+      - name: "Which imtypeset bootstrap installed, and that it loads with nothing set (exit 0 only then)"
+        id: typeset
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        run: |
+          test -z "${IMTYPESET_LIBRARY:-}"
+          test -z "${IMTYPESET_PYTHON:-}"
+          make typeset-env
+          .venv/bin/python -P -m imscribe.typesetter
+
+      - name: "make test (the library installed)"
+        if: "!cancelled() && steps.venv.outcome == 'success' && steps.typeset.outcome == 'success'"
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" make test
+
+      - name: "The switch keeps imscribe from looking for the installed library"
+        id: switch
+        if: "!cancelled() && steps.venv.outcome == 'success'"
+        env:
+          IMSCRIBE_NO_TYPESET: "1"
+        run: |
+          code=0
+          .venv/bin/python -P -m imscribe.typesetter || code=$?
+          test "$code" = 3
+
+      - name: "make test IMSCRIBE_NO_TYPESET=1 (the library switched off)"
+        if: "!cancelled() && steps.venv.outcome == 'success' && steps.switch.outcome == 'success'"
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" make test IMSCRIBE_NO_TYPESET=1
