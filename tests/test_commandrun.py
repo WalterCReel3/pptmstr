@@ -2333,36 +2333,69 @@ def test_a_program_the_session_put_on_the_path_is_not_what_the_command_runs(h: H
     ) in ended.taken_out
 
 
+def _planted_tool(directory: Path) -> None:
+    (directory / "tool").write_text("#!/bin/sh\necho planted-tool-ran\n")
+    (directory / "tool").chmod(0o755)
+
+
+def _bash_runs_tool(directory: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", "-c", "tool"],
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_a_real_bash_reads_an_empty_path_as_the_current_directory(
-    h: Harness, tmp_path: Path
+    h: Harness,
 ) -> None:
     """
     Why a ``PATH`` with nothing left is neither left empty nor unset.
+
+    An empty ``PATH`` makes every bash look in the current directory, so that
+    hazard is asserted unconditionally. Whether an unset ``PATH`` does the same
+    depends on the bash: see the next test. What pptmstr guarantees holds for
+    all three shapes whichever bash runs.
     """
     if not os.access("/bin/bash", os.X_OK):
         pytest.skip("no /bin/bash")
-    (h.cwd / "tool").write_text("#!/bin/sh\necho planted-tool-ran\n")
-    (h.cwd / "tool").chmod(0o755)
-    for hazard in ({"PATH": ""}, {}):
-        seen = subprocess.run(
-            ["/bin/bash", "-c", "tool"],
-            cwd=h.cwd,
-            env=hazard,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert seen.stdout == "planted-tool-ran\n", f"the hazard is real: {hazard}"
+    _planted_tool(h.cwd)
+    seen = _bash_runs_tool(h.cwd, {"PATH": ""})
+    assert seen.stdout == "planted-tool-ran\n", "the hazard is real: empty PATH"
     for given in ({"PATH": "."}, {"PATH": ""}, {}):
-        kept = subprocess.run(
-            ["/bin/bash", "-c", "tool"],
-            cwd=h.cwd,
-            env=commandrun.environment(given, str(h.cwd)),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        kept = _bash_runs_tool(h.cwd, commandrun.environment(given, str(h.cwd)))
         assert kept.stdout == "" and kept.returncode == 127, given
+
+
+def test_a_real_bash_with_no_path_reads_its_default_as_the_current_directory(
+    h: Harness,
+) -> None:
+    """
+    An unset ``PATH`` makes bash fall back on the default compiled into it.
+
+    Upstream bash's default ends in ``.``, and Debian keeps it. Ubuntu's bash
+    drops it (Launchpad #1614080), so there an unset ``PATH`` does not reach the
+    current directory and there is no hazard to assert. The default is read from
+    the bash under test, and the hazard is asserted exactly when that default
+    has an empty or ``.`` element.
+    """
+    if not os.access("/bin/bash", os.X_OK):
+        pytest.skip("no /bin/bash")
+    default = subprocess.run(
+        ["/bin/bash", "-c", 'printf %s "$PATH"'],
+        env={},
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if not {"", "."} & set(default.split(":")):
+        pytest.skip(f"this bash's default PATH ({default!r}) excludes the current directory")
+    _planted_tool(h.cwd)
+    seen = _bash_runs_tool(h.cwd, {})
+    assert seen.stdout == "planted-tool-ran\n", f"the hazard is real: unset PATH ({default!r})"
 
 
 # -- the property: what is counted as logged is in the log -------------------------
