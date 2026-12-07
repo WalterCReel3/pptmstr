@@ -127,11 +127,25 @@ hold treats the whole root as that category.
 
 **Is it covered now?** For channel A, yes, and the category is the wrong cut.
 
-- Programs: `untrusted` gives every child `core.hooksPath=/dev/null`, `core.fsmonitor=false`
-  and empty `smudge`/`clean`/`process` with `required=true` for each listed driver, and
-  refuses any include whose scope is not `global` or `system`. A relative `core.hooksPath`,
-  a committed filter program and a decoy's hooks were each measured running without it and not
-  with it (S11; `test_launch_requests_hooks.py`, `_includeif.py`, **run**, pass).
+- Programs: every git child `untrusted` starts, its two `git config` listings included,
+  starts behind a Python wrapper that sets `RLIMIT_NPROC` to 0 and then executes git
+  (`worktree._NO_CHILDREN`). So no program its configuration names (a filter, an fsmonitor,
+  a hook) can start, whatever that configuration says when git reads it. Before any
+  untrusted child runs, a shell-free probe (`worktree._limit_holds`) checks that a fork behind
+  the wrapper is refused. Where it is not (root, `CAP_SYS_RESOURCE`, a system that does not
+  enforce the limit, a probe that does not answer), no untrusted git runs, and the call
+  answers with a reason that names the limit and New Task: it fails closed. Two children
+  start git themselves and check nothing out, so they run without the limit:
+  `worktree add --no-checkout`, whose checkout is then a limited `reset --hard`, and
+  `clone --no-checkout`. Every child also gets `core.hooksPath=/dev/null`,
+  `core.fsmonitor=false`, git's own threads off, and empty `smudge`/`clean`/`process` with
+  `required=true` for each listed driver. `untrusted` refuses any include whose scope is not
+  `global` or `system` (**read**, `worktree.untrusted` at `0e2839d`). A relative
+  `core.hooksPath`, a committed filter program and a decoy's hooks were each measured running
+  without `untrusted` and not with it (S11; `test_launch_requests_hooks.py`, `_includeif.py`,
+  **run**, pass). The limit is A1's fix, made under D2 of
+  [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md)
+  (commit `115d72d`).
 - The decoy: `detect` refuses a linked worktree whose admin directory's `gitdir` does not name
   it, whose main checkout lies inside it, or whose main repository git does not read as a main
   checkout. Not covered, and stated by the docstring: a decoy outside the worktree that names
@@ -731,7 +745,17 @@ reproduced with a failing test before it was fixed (`tests/test_spinoff_review.p
   a stop by role or address is an inference.
 - **F9, `untrusted` disables hooks only through `core.hooksPath=/dev/null`.** Hooks defined
   in configuration (`hook.<name>.command`, in newer git) may ignore it. Safe on git 2.39.5,
-  the version measured; a newer git is unmeasured.
+  the version measured; a newer git is unmeasured. *What holds now* (**read**,
+  `worktree.untrusted` at `0e2839d`): the heading is true only of the two children
+  `untrusted` starts without the process limit, `worktree add --no-checkout` and
+  `clone --no-checkout`, and of the git each starts (`symbolic-ref`, `upload-pack`), which
+  inherits the overrides but no limit. Every other untrusted child starts with
+  `RLIMIT_NPROC=0` behind a Python wrapper, so a hook of either kind is a program it cannot
+  start. Where a shell-free probe does not see the limit hold, no untrusted git runs at all,
+  those two included. Still unmeasured: a configuration-defined hook on those two children,
+  on a git that has such hooks. What changed this gap is A1's fix, D2 of
+  [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md)
+  (commit `115d72d`; `tests/test_untrusted_limit.py`, **run** by its builder).
 - **F10, a clone's release does not re-check `HEAD` or uncommitted changes** as a
   worktree's does (the base is a pinned object, so neither is asked of the source's
   checkout; a clone is of the source's objects, not of its working tree).

@@ -3,7 +3,8 @@
 **Dated:** 2026-12-06, from rulings given on 2026-12-05 · **Status:** decisions recorded. The
 fix work they direct is on branch `fix/merges-26-27`, from `main` at `e58f6b3`, one commit per
 area, not pushed; landing it is the operator's. This record holds the rulings and their reasons,
-not what each fix built: each area's commit says that. · **Found by:** the audit of the two
+and the fix lead's own reversible calls (the last section), not what each fix built: each
+area's commit says that. · **Found by:** the audit of the two
 merges, `research/MERGE-AUDIT-26-27.md` on branch `review/merges-26-27` · **Builds on:**
 [`2026-12-03-spinning-off-a-session-is-one-approval.md`](2026-12-03-spinning-off-a-session-is-one-approval.md)
 (#26),
@@ -25,7 +26,8 @@ this writer. Nothing was run for this record.
 
 **Tags**, as in the 2026-10-07 record. **(D)** is an operator decision: the decision is what the
 quoted words say and no more, and the prose around a quote is the lead's wording or this
-writer's. **(O)** is open: nobody has chosen. D2 carries neither, and says why.
+writer's. **(O)** is open: nobody has chosen. D2 carries neither, and says why. Neither do
+the calls in "Calls the fix lead made": they are the lead's, not the operator's.
 
 The audit report and the decisions file are on a branch that is never merged into `main`, so a
 relative link from here would not resolve. **Sources**, at the end, gives the commands that read
@@ -198,6 +200,52 @@ here", each with an example taken from the rulings above.
 | 3. Follow established conventions instead of inventing mechanisms. | D5: the SIGTERM rule; D3: directory trust |
 | 4. The operator is the authority on their own machine. A hold says what it protects and offers a way through; a trust decision is asked once and remembered. | D3: the trust prompt |
 | 5. Work that can no longer be used is ended, not left pending. | D5: A7's withdrawal |
+
+## Calls the fix lead made (reversible)
+
+None of these is an operator ruling. Each is the fix lead's call, made while the fixes were
+built, where the rulings above were silent, and each can be reversed without touching one of
+them. The first has been put to the operator and waits for an answer. The code each names was
+read by this writer at `0e2839d` (**read**). What the CLI does was read from the bundled CLI
+by the builders, and is **relayed**. Nothing was run for this section.
+
+- **Trust is matched on the exact real path, pending the operator's answer.** A directory
+  below a trusted one is not trusted by it (`trust.trusts`, commit `7397c52`). Claude Code's
+  rule, as read from the CLI the SDK bundles, is wider: a directory is trusted when it or a
+  directory above it is; the walk up stops at the enclosing git root; and trust of the home
+  directory lasts the session and is never persisted. `trust.py`'s module docstring records
+  the difference. The lead has put the choice to the operator, and as of 2026-12-07 no answer
+  has come (**relayed**). Adopting Claude Code's rule later is a change to `trust.trusts`
+  alone, with the git root passed in; the store's format does not change.
+- **An agent's in-place request inside pptmstr's own trees can be lifted by trust, as New
+  Task's can** (commit `be17a5b`). Such a directory is `SensitiveKind.IN_OWN_TREES`, held as
+  `HoldKind.UNTRUSTED` with "trust this directory and approve", so New Task and agent requests
+  decide alike. A directory in a linked worktree of pptmstr's repository stays
+  `HoldKind.OWN_REPO`, which trust does not lift (`app._own_in_place_refusal`): its session
+  writes the shared git directory, which lies outside the trusted directory and which the
+  reach text never names.
+- **A stop ends what the agent left running through the CLI's own `stop_task`, with the
+  CLI's fixed 1.5 s grace** (`driver.AgentSession._end_in_cli`, commit `663df25`). D5 left the
+  grace period unruled. Only the CLI knows which processes are an agent's, so pptmstr asks it
+  to stop each stopped agent and its descendants rather than attributing processes and
+  timing the kill itself (principle 3). The CLI sends SIGTERM to the process group and every
+  descendant, then SIGKILL 1.5 s later; the length is the CLI's and not configurable
+  (**relayed**: read from CLI 2.1.300's embedded JS, not run). Known gap: a double-forked
+  daemon, reparented away from the shell's tree before the kill, is in neither the group nor
+  the descendants, and escapes.
+- **The resume form has no trust control** (commit `be17a5b`). A resume from it into an
+  untrusted directory that reaches something is refused at the press, with the reach text and
+  "trust the directory from New Task" (`region.untrusted_said`).
+- **The region walk stops at 250,000 entries** (`region.MAX_ENTRIES`, commit `b1f0452`). Past
+  it, or at a directory it cannot list, the answer is `RepositoriesNotKnown`, which needs
+  trust: the walk fails closed. So a large untrusted tree, one after `npm install` for
+  example, asks for trust once. That such a tree passes the cap is inferred from the
+  constant, not run.
+- **The process-limit probe runs at the first untrusted git call, not at startup**
+  (`worktree._limit_holds`, called from `worktree._git`, commit `115d72d`). Only a yes is
+  kept, so a no is asked again by the next call. D2's check on a first Mac launch therefore
+  shows at the first request that needs untrusted git, as that request's hold reason, not as
+  a notice when pptmstr starts.
 
 ---
 
