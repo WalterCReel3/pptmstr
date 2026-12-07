@@ -448,8 +448,9 @@ it is:
 - *The remedy is a different kind of edit from the rung's.* The rung is one field of the
   same plan; a clone is another plan. So `model.Edit` gained `plan` (what the call resolves
   to once the edit is made) and `RequestHeld` gained `alternative`, a second remedy drawn as
-  its own button: "approve as a separate clone: own .git, returns by fetch" beside "approve
-  at permissive". Both are one press that edits the call and approves, keep the S4 dwell,
+  its own button: "approve as a separate clone" beside "approve at permissive". The label is
+  short so that the remedy's whole policy fits on its first line in a 654 px pane (audit A2).
+  Both are one press that edits the call and approves, keep the S4 dwell,
   and are read purely (`review._lifted_by_remedy`, which matches the call's changed fields
   to exactly a remedy's own). The clone's edit sets one field, `checkout`, to `clone`; the
   rung stays what was asked, because a clone writes its own `.git`. It is offered only when
