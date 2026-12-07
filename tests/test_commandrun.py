@@ -1388,7 +1388,17 @@ def test_a_command_handed_over_twice_runs_once_and_ends_once(h: Harness) -> None
 def test_a_failure_of_the_runner_itself_is_still_one_end(
     h: Harness, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
+    # ``_exited`` is first asked right after the process spawns, so a patch
+    # that raises from the start would break the runner before ``inner`` has
+    # printed: it breaks only once the test has seen the whole session start.
+    armed = threading.Event()
+    if where != "while it runs":
+        armed.set()
+    real_exited = commandrun._exited
+
     def broken(*args: Any, **kwargs: Any) -> Any:
+        if not armed.is_set():
+            return real_exited(*args, **kwargs)
         raise RuntimeError("broken on purpose")
 
     name = {
@@ -1398,6 +1408,10 @@ def test_a_failure_of_the_runner_itself_is_still_one_end(
     }
     monkeypatch.setattr(commandrun, name[where], broken)
     command = h.start(OWN_GROUP if where == "while it runs" else "echo ran")
+    pids: list[int] = []
+    if where == "while it runs":
+        pids = h.pids(command, "shell", "inner")
+        armed.set()
     ended = h.wait(command)
     time.sleep(0.2)
     assert len(h.ended) == 1
@@ -1410,7 +1424,7 @@ def test_a_failure_of_the_runner_itself_is_still_one_end(
         assert _outcome(ended) == EndUnknown()
         if where == "while it runs":
             # Its session, and not only the shell's group.
-            assert _gone(h.pids(command, "shell", "inner"))
+            assert _gone(pids)
     assert commandfile.read_command("s1", command.id, h.root) == ended.command
     monkeypatch.undo()
     assert _outcome(h.run("echo next")) == Exited(0)
