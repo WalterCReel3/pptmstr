@@ -13,6 +13,7 @@ import concurrent.futures
 import contextlib
 import json
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -2745,6 +2746,9 @@ class _FakeClient:
     UI thread draining the bridge on its own cadence. The hazard these tests cover
     is a state that is only right once a *later* intent lands, so a test that
     inspects the world solely at the end of the stream cannot see it.
+
+    ``parked`` is True once a ``stay_open`` stream has handed over every message and
+    waits for good (``_settle``).
     """
 
     def __init__(
@@ -2757,6 +2761,7 @@ class _FakeClient:
         self._messages = messages
         self._on_frame = on_frame
         self._stay_open = stay_open
+        self.parked = False
 
     async def __aenter__(self) -> _FakeClient:
         return self
@@ -2778,29 +2783,45 @@ class _FakeClient:
             if self._on_frame is not None:
                 self._on_frame()
         if self._stay_open:
+            self.parked = True
             await asyncio.Event().wait()
 
 
-def _fake_client(messages: list[object], **kwargs):
+@contextlib.contextmanager
+def _fake_client(messages: list[object], **kwargs: Any) -> Iterator[_FakeClient]:
     """
-    Patch the SDK client for the duration of a block.
+    Patch the SDK client for the duration of a block, which is given the one client
+    every session started in it connects to.
 
     A context manager rather than the ``monkeypatch`` fixture the tests above use,
     because the cancellation cases need the patch to span an ``asyncio.run`` from
     inside the coroutine that drives the pool.
     """
-    return patch("pptmstr.driver.ClaudeSDKClient", lambda **_: _FakeClient(messages, **kwargs))
+    client = _FakeClient(messages, **kwargs)
+    with patch("pptmstr.driver.ClaudeSDKClient", lambda **_: client):
+        yield client
 
 
-async def _settle(turns: int = 3) -> None:
+# How long a test waits for a session to reach its stream (``_settle``,
+# ``_caught_up``). The longest step before it is the first spawn check in a
+# process, whose git read of pptmstr's own trees takes a fraction of a second on a
+# loaded host, so only a session that will never get there meets this bound.
+_WAIT_BOUND_S = 10.0
+
+
+async def _settle(client: _FakeClient) -> None:
     """
-    Let a freshly created session task reach the point where it parks.
+    Wait until a freshly created session task has read every message ``client``
+    holds and parked in its stay-open wait.
 
-    Nothing in _FakeClient suspends before the stay_open wait, so one turn is
-    enough; the rest are slack against that stopping being true.
+    Waited for on the park itself, not on a count of loop turns: ``run`` reaches
+    the stream only after its spawn check, which it asks on a worker thread
+    (``AgentSession._untrusted_refusal``). Bounded by ``_WAIT_BOUND_S``.
     """
-    for _ in range(turns):
-        await asyncio.sleep(0)
+    deadline = time.monotonic() + _WAIT_BOUND_S
+    while not client.parked:
+        assert time.monotonic() < deadline, "the session never parked on its stream"
+        await asyncio.sleep(0.001)
 
 
 def _drive(
@@ -3031,10 +3052,10 @@ def test_an_operator_close_reads_as_closed() -> None:
     session = AgentSession(bridge, task="do a thing")
 
     async def operator_closes() -> None:
-        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True):
+        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True) as client:
             pool = SessionPool(bridge)
             pool.submit(session)
-            await _settle()
+            await _settle(client)
             task = pool._running[session.node_id]
             await pool.close(session.node_id)
             with contextlib.suppress(asyncio.CancelledError):
@@ -3058,10 +3079,10 @@ def test_quitting_the_application_reads_as_closed() -> None:
     session = AgentSession(bridge, task="do a thing")
 
     async def quit_the_app() -> None:
-        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True):
+        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True) as client:
             pool = SessionPool(bridge)
             pool.submit(session)
-            await _settle()
+            await _settle(client)
             await pool.shutdown()
 
     asyncio.run(quit_the_app())
@@ -3082,9 +3103,9 @@ def test_a_cancel_nobody_asked_for_does_not_read_as_closed() -> None:
     session = AgentSession(bridge, task="do a thing")
 
     async def something_else_cancels() -> None:
-        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True):
+        with _fake_client([result(is_error=True, errors=["overloaded"])], stay_open=True) as client:
             task = asyncio.create_task(session.run())
-            await _settle()
+            await _settle(client)
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -3107,9 +3128,9 @@ def test_a_cancelled_healthy_session_does_not_read_as_closed_either() -> None:
     session = AgentSession(bridge, task="do a thing")
 
     async def something_else_cancels() -> None:
-        with _fake_client([result(terminal_reason="completed")], stay_open=True):
+        with _fake_client([result(terminal_reason="completed")], stay_open=True) as client:
             task = asyncio.create_task(session.run())
-            await _settle()
+            await _settle(client)
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -5002,7 +5023,7 @@ def test_a_containment_string_of_only_whitespace_is_no_containment(blank: str) -
 
 
 def test_a_running_contained_session_narrowed_from_the_top_rung_is_not_widened_back_live(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
     The admission this used to pin is withdrawn (planning/2026-11-25, B5). The
@@ -5020,7 +5041,7 @@ def test_a_running_contained_session_narrowed_from_the_top_rung_is_not_widened_b
         assert session.policy is Policy.STRICT
         assert session._uncontained_autonomy() is None
 
-    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX)
+    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX, cwd=str(tmp_path))
 
 
 def test_containment_has_no_setter_under_its_public_name() -> None:
@@ -7246,14 +7267,14 @@ def _calls_then_results(monkeypatch: pytest.MonkeyPatch, refused: str | None) ->
 
     async def main() -> None:
         running = aio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(calls)
         if refused is not None:
             _refused(session, refused)
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(_results(("tu-a", refused == "tu-a"), ("tu-b", False)))
         await client.feed.put(_results(("tu-a", refused == "tu-a"), ("tu-b", False)))
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(None)
         await running
 
@@ -7315,7 +7336,7 @@ def test_a_root_connector_result_read_while_the_lead_waits_on_its_workers_is_cou
 
     async def main() -> None:
         running = aio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(
             AssistantMessage(
                 content=[
@@ -7325,17 +7346,17 @@ def test_a_root_connector_result_read_while_the_lead_waits_on_its_workers_is_cou
                 model="m",
             )
         )
-        await _quiet()
+        await _caught_up(client)
         _refused(session, "tu-a")
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         session.bridge.drain()
 
         await client.feed.put(_results(("tu-a", True), ("tu-b", False)))
         await client.feed.put(_results(("tu-a", True), ("tu-b", False)))
-        await _quiet()
+        await _caught_up(client)
         assert session._live_subagents, "still in the drain"
         counted.append(
             [i.call.ok for i in session.bridge.drain() if isinstance(i, ConnectorCallEnded)]
@@ -7343,7 +7364,7 @@ def test_a_root_connector_result_read_while_the_lead_waits_on_its_workers_is_cou
 
         session._live_subagents.clear()
         await client.feed.put(_working("done"))
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(None)
         await running
 
@@ -7378,19 +7399,19 @@ def _resumed_into_the_drain(monkeypatch: pytest.MonkeyPatch, in_drain: list[obje
 
     async def main() -> None:
         running = aio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
         await client.feed.put(result(session_id=_RESUMED_ID))
-        await _quiet()
+        await _caught_up(client)
         assert session._live_subagents, "in the drain"
         session.bridge.drain()
         for message in in_drain:
             await client.feed.put(message)
-        await _quiet()
+        await _caught_up(client)
         session._live_subagents.clear()
         await client.feed.put(_working("done"))
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(None)
         await running
 
@@ -7512,11 +7533,11 @@ def _closed_with_a_worker_live(
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
         await client.feed.put(lead_result)
-        await _quiet()
+        await _caught_up(client)
         session.bridge.drain()
         for message in then:
             await client.feed.put(message)
@@ -7601,14 +7622,14 @@ def test_the_briefing_floor_notice_is_said_once_across_turns(
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(_init(_RESUMED_ID, old))
         await client.feed.put(result(session_id=_RESUMED_ID))
-        await _quiet()
+        await _caught_up(client)
         await session.send("and again")
         await client.feed.put(_init(_RESUMED_ID, old))
         await client.feed.put(result(session_id=_RESUMED_ID))
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(None)
         await running
 
@@ -7743,17 +7764,22 @@ class _Turns:
     which keeps every prompt it was handed in order.
 
     Models only what the driver can observe of the CLI: what it was asked, and the
-    messages the test chooses to say came back.
+    messages the test chooses to say came back. For the test it also keeps how many
+    reads wait on ``feed`` now (``reading``) and whether the session has left the
+    client (``closed``), which is what ``_caught_up`` waits on.
     """
 
     def __init__(self) -> None:
         self.asked: list[str] = []
         self.feed: asyncio.Queue[object] = asyncio.Queue()
+        self.reading = 0
+        self.closed = False
 
     async def __aenter__(self) -> _Turns:
         return self
 
     async def __aexit__(self, *exc: object) -> bool:
+        self.closed = True
         return False
 
     async def query(self, prompt: str, session_id: str = "default") -> None:
@@ -7764,7 +7790,11 @@ class _Turns:
 
     async def receive_messages(self):
         while True:
-            message = await self.feed.get()
+            self.reading += 1
+            try:
+                message = await self.feed.get()
+            finally:
+                self.reading -= 1
             if message is None:
                 return
             yield message
@@ -7775,8 +7805,32 @@ def _working(text: str = "working") -> AssistantMessage:
 
 
 async def _quiet() -> None:
+    """
+    Ten turns of the loop, for what is already on it to run. It waits for nothing
+    off the loop, such as a session's start: ``_caught_up`` does.
+    """
     for _ in range(10):
         await asyncio.sleep(0)
+
+
+async def _caught_up(client: _Turns) -> None:
+    """
+    Wait until the session on ``client`` has handled everything fed to it and reads
+    again (a read waits on an empty ``feed``), or has left the client; then
+    ``_quiet``, for what the test's own calls (``set_policy``, ``send``) put on the
+    loop.
+
+    Waited for on the read, not on a count of loop turns: ``run`` reaches its
+    stream only after the spawn check, which it asks on a worker thread
+    (``AgentSession._untrusted_refusal``), and the first check in a process reads
+    pptmstr's own trees with git (``region.own_trees``). Bounded by
+    ``_WAIT_BOUND_S``, so a session that never reads again fails here.
+    """
+    deadline = time.monotonic() + _WAIT_BOUND_S
+    while not (client.closed or (client.reading and client.feed.empty())):
+        assert time.monotonic() < deadline, "the session never got to a read of its stream"
+        await asyncio.sleep(0.001)
+    await _quiet()
 
 
 def _authors_queued_together(asked: list[str], ended: int) -> bool:
@@ -7796,20 +7850,26 @@ def _run_turns(
     scenario: Any,
     policy: Policy = Policy.STRICT,
     containment: str | None = None,
+    cwd: str = "/w",
 ) -> _Turns:
     """
-    Run a session under ``policy`` on a ``_Turns`` client, ``scenario(session,
-    client)`` driving it. A scenario that needs a live notice due is run above
-    ``STRICT`` and narrows, the one live move a running session takes.
+    Run a session under ``policy`` in ``cwd`` on a ``_Turns`` client,
+    ``scenario(session, client)`` driving it once the session reads its stream. A
+    scenario that needs a live notice due is run above ``STRICT`` and narrows, the
+    one live move a running session takes.
+
+    A session started at the top rung is given a ``cwd`` it may start in untrusted,
+    an existing directory with nothing in it (``region.untrusted_reach``): the
+    spawn check refuses it ``/w``, which cannot be listed.
     """
     client = _Turns()
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
-    session = AgentSession(Bridge(), task="first", cwd="/w", policy=policy, containment=containment)
+    session = AgentSession(Bridge(), task="first", cwd=cwd, policy=policy, containment=containment)
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         try:
             await scenario(session, client)
         finally:
@@ -7835,23 +7895,23 @@ def test_a_live_notice_and_an_operator_prompt_typed_mid_turn_go_as_separate_turn
     async def scenario(session: AgentSession, client: _Turns) -> None:
         assert client.asked == ["first"]
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HELD
-        await _quiet()
+        await _caught_up(client)
         assert not _authors_queued_together(client.asked, 0)
         assert client.asked == ["first"], "the turn under way is the operator's"
 
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[1].startswith(PPTMSTR_SAYS), "the notice, at the turn's end"
         assert client.asked[2:] == []
         assert not _authors_queued_together(client.asked, 1)
 
         await client.feed.put(_working("read it"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[2:] == ["second"]
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -7864,7 +7924,7 @@ def test_two_operator_prompts_typed_mid_turn_go_to_the_cli_at_once_as_before(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         assert await session.send("third") is Sent.HANDED
         assert client.asked == ["first", "second", "third"]
@@ -7880,15 +7940,15 @@ def test_a_notice_due_while_the_session_is_idle_goes_at_once(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert len(client.asked) == 2 and client.asked[1].startswith(PPTMSTR_SAYS)
         # And the operator's next message waits for the notice's turn.
         assert await session.send("second") is Sent.HELD
         assert client.asked[2:] == []
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[2:] == ["second"]
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -7916,12 +7976,12 @@ def test_a_result_the_cli_marks_as_its_own_still_ends_the_turn_in_progress(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert client.asked == ["first"], "sb-4: not into the operator's turn"
         await client.feed.put(result(origin={"kind": "task-notification"}))
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[1].startswith(PPTMSTR_SAYS)
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -7940,9 +8000,9 @@ def test_an_operator_prompt_still_held_when_the_stream_ends_says_it_was_not_sent
     async def scenario(session: AgentSession, client: _Turns) -> None:
         sessions.append(session)
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
 
     client = _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -7964,19 +8024,19 @@ def test_a_held_operator_prompt_is_told_handed_once_when_it_goes_and_not_before(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second", lambda: handed.append("second")) is Sent.HELD
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert handed == [] and "second" not in client.asked, "the notice's turn is under way"
 
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[-1] == "second" and handed == ["second"]
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert handed == ["second"]
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -8009,7 +8069,7 @@ def _resumed_under_a_new_gate(
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         try:
             await scenario(session, client)
         finally:
@@ -8033,13 +8093,13 @@ def test_an_opening_held_behind_a_resume_notice_is_said_started_only_when_handed
     async def scenario(session: AgentSession, client: _Turns) -> None:
         assert len(client.asked) == 1 and client.asked[0].startswith(PPTMSTR_SAYS)
         await client.feed.put(_working("read the notice"))
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[1:] == []
         await client.feed.put(result(session_id="sess-old"))
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[1:] == ["carry on"]
         await client.feed.put(result(session_id="sess-old"))
-        await _quiet()
+        await _caught_up(client)
 
     client, started = _resumed_under_a_new_gate(monkeypatch, scenario)
 
@@ -8057,7 +8117,7 @@ def test_an_opening_still_held_when_the_run_ends_is_never_said_started(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working("read the notice"))
-        await _quiet()
+        await _caught_up(client)
 
     client, started = _resumed_under_a_new_gate(monkeypatch, scenario)
 
@@ -8090,16 +8150,16 @@ def test_a_notice_due_behind_a_joined_operator_prompt_goes_at_the_turns_one_resu
                 model="m",
             )
         )
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert client.asked == ["first", "second"]
 
         await client.feed.put(UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="x")]))
         await client.feed.put(_working("went on"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[2].startswith(PPTMSTR_SAYS)
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -8116,24 +8176,24 @@ def test_held_prompts_go_while_the_session_waits_on_its_workers(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
 
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[1].startswith(PPTMSTR_SAYS), "before the drain"
         assert await session.send("second") is Sent.HELD
         assert client.asked[2:] == []
 
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[2:] == ["second"], "released inside the drain"
         session._live_subagents.clear()
         await client.feed.put(_working("done"))
-        await _quiet()
+        await _caught_up(client)
 
     _run_turns(monkeypatch, scenario, Policy.PERMISSIVE)
 
@@ -8159,7 +8219,7 @@ def test_a_running_session_refuses_every_move_up_the_ladder(
         with pytest.raises(WidenedWhileRunning):
             session.set_policy(target)
         assert session.policy is start
-        await _quiet()
+        await _caught_up(client)
         assert client.asked == ["first"]
 
     _run_turns(monkeypatch, scenario, start, SANDBOX)
@@ -8167,7 +8227,7 @@ def test_a_running_session_refuses_every_move_up_the_ladder(
 
 @pytest.mark.parametrize(("start", "target"), _DOWN)
 def test_a_running_session_is_narrowed_live_on_every_move_down(
-    monkeypatch: pytest.MonkeyPatch, start: Policy, target: Policy
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start: Policy, target: Policy
 ) -> None:
     """The brake's first half: in force at once, on a session that is running."""
 
@@ -8176,11 +8236,11 @@ def test_a_running_session_is_narrowed_live_on_every_move_down(
         assert session.policy is target
         assert session._policy_for(None) is target
 
-    _run_turns(monkeypatch, scenario, start, SANDBOX)
+    _run_turns(monkeypatch, scenario, start, SANDBOX, cwd=str(tmp_path))
 
 
 def test_a_session_narrowed_while_running_is_refused_the_rung_it_started_under(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
     The refusal is of any move up from where the gate is now, not of a move
@@ -8196,7 +8256,7 @@ def test_a_session_narrowed_while_running_is_refused_the_rung_it_started_under(
                 session.set_policy(rung)
             assert session.policy is Policy.STRICT
 
-    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX)
+    _run_turns(monkeypatch, scenario, Policy.AUTONOMOUS, SANDBOX, cwd=str(tmp_path))
 
 
 def test_a_move_to_the_level_a_running_session_holds_is_not_refused(
