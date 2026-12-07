@@ -280,12 +280,23 @@ def test_a_press_still_waits_on_the_body_after_the_plan(own: Path, steward: Path
 def test_the_row_reports_each_plan_it_draws_so_the_press_can_wait_on_it(
     monkeypatch: pytest.MonkeyPatch, own: Path, steward: Path
 ) -> None:
-    """The wiring: drawing the resolution is what makes a plan counted as shown."""
+    """
+    The wiring: drawing the resolution is what makes a plan counted as shown. Every line
+    is reported inside the pane's clip rect, so each plan is drawn whole
+    (``inbox._drawn_whole``); tests/test_approval_rows.py draws a cut one in real ImGui.
+    """
+    from types import SimpleNamespace
+
     from tests.conftest import draw_through
 
     held, pending, _ = held_own(own, steward)
     fake = MagicMock()
     fake.get_frame_count.return_value = 7
+    fake.get_item_rect_min.return_value = SimpleNamespace(x=18.0, y=0.0)
+    fake.get_item_rect_max.return_value = SimpleNamespace(x=600.0, y=16.0)
+    clip = fake.get_window_draw_list.return_value
+    clip.get_clip_rect_min.return_value = SimpleNamespace(x=0.0, y=0.0)
+    clip.get_clip_rect_max.return_value = SimpleNamespace(x=1000.0, y=1000.0)
     draw_through(monkeypatch, fake)
     rs = review.ReviewState()
 
@@ -295,7 +306,10 @@ def test_the_row_reports_each_plan_it_draws_so_the_press_can_wait_on_it(
     assert set(shown) == {edit_of(held.remedy).label, edit_of(held.alternative).label}
     assert all(frame == 7 for _, _, frame in shown.values())
     drawn = [c.args[1] for c in fake.text_colored.call_args_list if len(c.args) > 1]
-    assert any(t.startswith("approve at permissive: will make") for t in drawn)
+    assert any(
+        t.startswith("approve at permissive: policy permissive, not sandboxed; will make")
+        for t in drawn
+    )
 
 
 def test_a_session_in_place_is_drawn_and_held_to_its_plan_too(own: Path, steward: Path) -> None:

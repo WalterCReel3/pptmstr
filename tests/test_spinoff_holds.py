@@ -573,7 +573,9 @@ def test_a_worktree_pptmstr_made_is_a_checkout_to_stack_on(
     assert (plan.main_root, plan.run_in) == (str(project), str(where))
     assert plan.path == str(placed / BRANCH)
     row = [text for _, text in inbox.request_said(pending_for(plan))]
-    assert row[0].startswith(f"will make {placed / BRANCH}, a worktree of {project}")
+    assert row[0].startswith(
+        f"policy strict, not sandboxed; will make {placed / BRANCH}, a worktree of {project}"
+    )
     assert f"from {stacked[:12]} (HEAD of the checkout)" in row[0]
     assert not any(text.startswith("worktree: ") for text in row)
 
@@ -930,7 +932,9 @@ def test_the_one_line_is_first_and_the_older_lines_it_makes_redundant_are_gone()
     )
     said = inbox.request_said(pending_for(plan))
     texts = [text for _, text in said]
-    assert texts[0].startswith(f"will make {plan.path}, a worktree of {plan.main_root}")
+    assert texts[0].startswith(
+        f"policy strict, not sandboxed; will make {plan.path}, a worktree of {plan.main_root}"
+    )
     assert not any(text.startswith("worktree: ") for text in texts)
     assert not any(text.startswith(f"branch {plan.branch} from") for text in texts)
 

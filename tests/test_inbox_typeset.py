@@ -1572,7 +1572,9 @@ def test_a_on_the_frame_the_cursor_lands_on_a_row_never_drawn_sends_nothing(
     assert sent == []
     assert review.NOT_DRAWN in said
 
-    # The frame above drew it, whole; the same key now approves it.
+    # The frame above drew it, whole, and so does the next, as the app draws every frame;
+    # the same key now approves it.
+    pane.draw(seam)
     press(pane, seam, seam.Key.a)
     assert sent == ["p2"]
 
@@ -1588,6 +1590,8 @@ def test_a_before_any_pane_has_drawn_sends_nothing_under_either_renderer(
 
         press(pane, seam, seam.Key.a)
         assert sent == [], on
+        # The app draws every frame; a key counts only the frame before's reading.
+        pane.draw(seam)
         press(pane, seam, seam.Key.a)
         assert sent == ["p1"], on
 

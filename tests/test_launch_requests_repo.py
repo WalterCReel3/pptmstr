@@ -255,7 +255,9 @@ def test_the_row_shows_the_named_checkout_as_the_operators_to_judge(
             resolved=plan,
         )
     )
-    assert said[0][1].startswith(f"will make {plan.path}, a worktree of {project}")
+    assert said[0][1].startswith(
+        f"policy not measured when it parked; will make {plan.path}, a worktree of {project}"
+    )
     assert said[1] == (
         inbox.WARN,
         f"made from the checkout the requester chose, yours to judge: {project}",

@@ -81,6 +81,7 @@ from ..model import (
     Decision,
     DecisionOwed,
     Edit,
+    HoldKind,
     InPlace,
     LaunchSpec,
     NewClone,
@@ -881,6 +882,12 @@ def _command_went(snap: Snapshot, left: CommandOwed, now: float) -> str:
     if end is None:
         return "is no longer in the queue"
     if isinstance(end.outcome, Withdrawn):
+        if end.outcome.stop_reason is not None:
+            # The lead's act and not the asker's (``command.Withdrawn.stop_reason``).
+            return (
+                "was withdrawn when the lead stopped its asker: nothing ran. The lead's "
+                f"reason: {one_line(end.outcome.stop_reason)}"
+            )
         return "was withdrawn by its asker: nothing ran"
     if isinstance(end.outcome, Refused):
         return "was refused by you: nothing ran"
@@ -1738,29 +1745,42 @@ def request_said(
             said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
-        stood = [
-            (
-                WARN,
-                f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
-            )
-        ]
-        way = _way_forward(resolved.remedy)
-        if way is not None:
-            stood.append((PANE, way))
-        stood.extend(remedy_plans_said(pending, state, resolved))
+        stood = held_said(resolved)
+        for remedy in remedies_said(pending, state, resolved):
+            stood.extend(remedy.lines)
         return stood
-    if isinstance(resolved, InPlace):
-        return in_place_said(resolved, draft)
-    if isinstance(resolved, NewClone):
-        return clone_said(resolved, draft)
-    if not isinstance(resolved, NewWorktree):
-        return [
-            (
-                WARN,
-                "no worktree was read for this request when it parked: approving it "
-                "starts nothing",
-            )
-        ]
+    if isinstance(resolved, NewWorktree | NewClone | InPlace):
+        return plan_lines(resolved, draft)
+    return [
+        (
+            WARN,
+            "no worktree was read for this request when it parked: approving it starts nothing",
+        )
+    ]
+
+
+def held_said(held: RequestHeld) -> list[tuple[str, str]]:
+    """
+    What a held request's row says of the hold, above its remedies' plans
+    (``remedies_said``): the hold in its own words, and the way forward when it is
+    done elsewhere (``_way_forward``).
+    """
+    said = [(WARN, f"starts nothing as it stands, and approve is held: {visible(held.reason)}")]
+    way = _way_forward(held.remedy)
+    if way is not None:
+        said.append((PANE, way))
+    return said
+
+
+def worktree_said(resolved: NewWorktree, draft: str | None) -> list[tuple[str, str]]:
+    """
+    What approving a request as a new worktree does, as (who, text) lines: the one line
+    first (``plan_said``); the checkout git runs in, **the operator's to judge**; the
+    rung and whether it is sandboxed (``runs_said``) and what its committed project
+    settings will deny (``project_rules_said``); the base; the main repository **as
+    the requester's checkout claims it**, and that the session can write its git
+    directory (``git_reach_said``); and whether uncommitted changes were asked.
+    """
     runs = (
         runs_said(resolved.rung, draft)
         if isinstance(resolved, RequestedWorktree)
@@ -1823,52 +1843,108 @@ def request_said(
     ]
 
 
-def plan_line(plan: NewWorktree | NewClone | InPlace) -> tuple[str, str]:
+def plan_lines(plan: NewWorktree | NewClone | InPlace, draft: str | None) -> list[tuple[str, str]]:
     """
-    The one line that says what approving ``plan`` does, as (who, text): the
-    repository, the base commit, the placement (a worktree's path, a clone's path and
-    the source it copies and where its branch comes back, or the directory a session
-    starts in), and the policy. The first line of the plan's own lines, so a row that
-    offers the plan as a button says what the row of the plan says.
+    Everything a row says of approving ``plan``, as (who, text) lines, the one line
+    (``plan_line``) first: ``worktree_said``, ``clone_said`` or ``in_place_said`` by
+    the kind of plan. ``draft`` is the operator's kept edit of the call, which can name
+    another rung.
     """
     match plan:
         case NewClone():
-            return clone_said(plan, None)[0]
+            return clone_said(plan, draft)
         case InPlace():
-            return in_place_said(plan, None)[0]
+            return in_place_said(plan, draft)
         case NewWorktree():
-            runs = (
-                runs_said(plan.rung, None)
-                if isinstance(plan, RequestedWorktree)
-                else (WARN, "the rung it runs under was not measured when it parked")
-            )
-            return plan_said(plan, runs)
+            return worktree_said(plan, draft)
     assert_never(plan)
+
+
+def plan_line(plan: NewWorktree | NewClone | InPlace) -> tuple[str, str]:
+    """
+    The one line that says what approving ``plan`` does, as (who, text): the policy
+    first, then the repository, the base commit and the placement (a worktree's path, a
+    clone's path and the source it copies and where its branch comes back, or the
+    directory a session starts in). The first of the plan's own lines (``plan_lines``),
+    so a row that offers the plan as a button says what the row of the plan says.
+    """
+    return plan_lines(plan, None)[0]
+
+
+@dataclass(frozen=True)
+class RemedySaid:
+    """
+    What a held row says of one of its one-press remedies: the button's ``remedy``, the
+    ``plan`` pressing it approves, and the ``lines`` that say that plan, its button's
+    label at the head of the first.
+    """
+
+    remedy: Edit | TrustDirectory
+    plan: NewWorktree | NewClone | InPlace
+    lines: tuple[tuple[str, str], ...]
+
+
+def remedies_said(
+    pending: PendingApproval, state: review.ReviewState | None, held: RequestHeld
+) -> list[RemedySaid]:
+    """
+    What the row says of each one-press remedy of ``held`` (``review.remedy_plans``):
+    its button's label at the head of the plan's one line, then the rest of what an
+    unheld row of that plan says (``plan_lines``) -- the checkout and the main
+    repository, the rung, the project settings' rules, what the session can write of
+    git and what else its region reaches, the live sessions already in its directory.
+    Those buttons edit the call and approve in the one press, so these lines are the
+    only place the operator sees what they start; ``review.plan_refusal`` holds the
+    press until they have been on screen whole (``request_resolution``).
+
+    Less what the hold's own reason says, which the row draws above them
+    (``_said_by_hold``).
+    """
+    said = []
+    for remedy, plan in review.remedy_plans(state, pending, held):
+        (who, first), *rest = plan_lines(plan, None)
+        told = _said_by_hold(held, plan)
+        lines = ((who, f"{remedy.label}: {first}"), *(line for line in rest if line not in told))
+        said.append(RemedySaid(remedy, plan, lines))
+    return said
+
+
+def _said_by_hold(
+    held: RequestHeld, plan: NewWorktree | NewClone | InPlace
+) -> list[tuple[str, str]]:
+    """
+    The lines of ``plan`` that ``held``'s reason already carries, which a remedy's lines
+    do not say again. Matched as the lines themselves, made from ``plan`` here, and never
+    as text found in the reason: the reason holds the requester's paths.
+
+    - A clone is offered only by the hold on pptmstr's own repository, and its reason
+      says the clone's isolation is unmeasured (``app.CLONE_OFFER``): the clone's M1
+      line (``CLONE_M1``).
+    - A hold for a directory the operator has not trusted carries what the directory
+      reaches whole in its reason (``app._trust_hold``, ``region.reach_text``): the
+      repositories found below and the sensitive places (``_region_said``).
+    """
+    if isinstance(plan, NewClone):
+        return [CLONE_M1]
+    if held.kind is HoldKind.UNTRUSTED and isinstance(plan, InPlace):
+        return _region_said(plan)
+    return []
 
 
 def remedy_plans_said(
     pending: PendingApproval, state: review.ReviewState | None, held: RequestHeld
 ) -> list[tuple[str, str]]:
-    """
-    One line for each one-press remedy of ``held``: its button's label and the plan
-    pressing it approves (``review.remedy_plans``, ``plan_line``). Those buttons edit
-    the call and approve in the one press, so this line is the only place the operator
-    sees what they start; ``review.plan_refusal`` holds the press until it has been on
-    screen.
-    """
-    return [
-        (who, f"{remedy.label}: {text}")
-        for remedy, plan in review.remedy_plans(state, pending, held)
-        for who, text in (plan_line(plan),)
-    ]
+    """``remedies_said``' lines, one remedy after another."""
+    return [line for said in remedies_said(pending, state, held) for line in said.lines]
 
 
 def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
     """
     What approving a request as a separate clone does, as (who, text) lines: the one
-    line first (the clone's path, the repository it copies, the branch and the base
-    commit, the policy), where the branch comes back, and that what the clone's
-    isolation rests on is **unmeasured** (M1), which every row of a clone says.
+    line first (the policy, the clone's path, the repository it copies, the branch and
+    the base commit, where the branch comes back), the rung, the project settings'
+    rules, what the clone is, and that what the clone's isolation rests on is
+    **unmeasured** (M1, ``CLONE_M1``), which every row of a clone says.
 
     The source is pptmstr's own repository as pptmstr located it (``app._clone_source``),
     never a string the requester wrote, and is shown as that. The clone has its own
@@ -1895,9 +1971,9 @@ def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
     return [
         (
             who,
-            f"will make a separate clone at {visible(plan.path)}, a copy of "
-            f"{visible(plan.source)}, on new branch {visible(plan.branch)} from "
-            f"{plan.base[:12]} ({visible(came)}); policy {_policy_said(said)}; returns by "
+            f"policy {_policy_said(said)}; will make a separate clone at "
+            f"{visible(plan.path)}, a copy of {visible(plan.source)}, on new branch "
+            f"{visible(plan.branch)} from {plan.base[:12]} ({visible(came)}); returns by "
             f"{visible(launchrequest.fetch_command(plan.path, plan.branch))}",
         ),
         runs,
@@ -1912,15 +1988,18 @@ def clone_said(plan: NewClone, draft: str | None) -> list[tuple[str, str]]:
             "run in the original, which checks every object it receives, and no plain git "
             "inside the clone",
         ),
-        (
-            WARN,
-            "not measured (M1): whether a contained session can replace the clone's own "
-            ".git, which would make the operator's git in the clone run the session's "
-            "configuration. Run scripts/verify_worktree_containment.py --only clone before "
-            "relying on it. The base is pinned: no checkout's HEAD or uncommitted changes "
-            "are asked",
-        ),
+        CLONE_M1,
     ]
+
+
+# The line every row of a clone ends on: what its isolation rests on is unmeasured.
+CLONE_M1 = (
+    WARN,
+    "not measured (M1): whether a contained session can replace the clone's own .git, "
+    "which would make the operator's git in the clone run the session's configuration. "
+    "Run scripts/verify_worktree_containment.py --only clone before relying on it. The "
+    "base is pinned: no checkout's HEAD or uncommitted changes are asked",
+)
 
 
 def _way_forward(remedy: Remedy | None) -> str | None:
@@ -1937,21 +2016,25 @@ def _way_forward(remedy: Remedy | None) -> str | None:
 
 def plan_said(plan: NewWorktree, runs: tuple[str, str]) -> tuple[str, str]:
     """
-    What approving a request does, in one line, as (who, text): the repository
-    (``main_root``, **a claim**, as the row says beside it), the base commit and
-    where it came from, the placement path, and the policy. Drawn from the plan
-    and from ``runs``, ``runs_said``'s line, so it says what the lines around it
-    say and cannot be another worktree than theirs. The colour is ``runs``': a
-    session sandboxed when its requester is not is a warning.
+    What approving a request does, in one line, as (who, text): the policy, the
+    placement path, the repository (``main_root``, **a claim**, as the row says
+    beside it), and the base commit and where it came from. Drawn from the plan and
+    from ``runs``, ``runs_said``'s line, so it says what the lines around it say and
+    cannot be another worktree than theirs. The colour is ``runs``': a session
+    sandboxed when its requester is not is a warning.
+
+    **The policy first**, ahead of the paths and the branch, which are as long as the
+    disk and the requester make them: on the first line of the wrapped text, whatever
+    the pane's width.
     """
     who, said = runs
     policy = _policy_said(said)
     came = "HEAD of the checkout" if plan.base_ref is None else plan.base_ref
     return (
         who,
-        f"will make {visible(plan.path)}, a worktree of {visible(plan.main_root)}, on "
-        f"new branch {visible(plan.branch)} from {plan.base[:12]} ({visible(came)}); "
-        f"policy {policy}",
+        f"policy {policy}; will make {visible(plan.path)}, a worktree of "
+        f"{visible(plan.main_root)}, on new branch {visible(plan.branch)} from "
+        f"{plan.base[:12]} ({visible(came)})",
     )
 
 
@@ -2019,15 +2102,15 @@ def in_place_said(resolved: InPlace, draft: str | None) -> list[tuple[str, str]]
 def in_place_line(plan: InPlace, runs: tuple[str, str]) -> tuple[str, str]:
     """
     What approving a request with a directory does, in one line, as (who, text):
-    the directory, what git says it is (a checkout and which kind), its ``HEAD``,
-    and the policy with whether it is sandboxed, from ``runs`` (``plan_said``'s
-    form of the same line for a worktree).
+    the policy with whether it is sandboxed, from ``runs``, first; then the
+    directory, what git says it is (a checkout and which kind), and its ``HEAD``
+    (``plan_said``'s form of the same line for a worktree).
     """
     who, said = runs
     return (
         who,
-        f"will start a session in {visible(plan.directory)}, {_layout_said(plan)}"
-        f"{_head_said(plan)}; policy {_policy_said(said)}",
+        f"policy {_policy_said(said)}; will start a session in {visible(plan.directory)}, "
+        f"{_layout_said(plan)}{_head_said(plan)}",
     )
 
 
@@ -2085,10 +2168,16 @@ def in_place_reach_said(plan: InPlace) -> list[tuple[str, str]]:
     holds (``RequestedInPlace.sensitive``), a warning each. These are the sentences of
     ``region.reach_text``, the text a held request's trust records.
     """
-    said: list[tuple[str, str]] = []
     own = _own_repository_said(plan)
-    if own is not None:
-        said.append(own)
+    return [*(() if own is None else (own,)), *_region_said(plan)]
+
+
+def _region_said(plan: InPlace) -> list[tuple[str, str]]:
+    """
+    ``in_place_reach_said``'s lines after the directory's own repository: the
+    repositories found below it, and each sensitive place it is or holds.
+    """
+    said: list[tuple[str, str]] = []
     below = plan.repositories if isinstance(plan, RequestedInPlace) else None
     if below is None:
         said.append((WARN, "what git repositories lie below it was not looked for when it parked"))
@@ -2239,21 +2328,61 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
     With the editor closed, a kept edit of ``repo`` is read here
     (``review.ask_reread``), so the row shows what the approve would launch
     before it is pressed.
+
+    Every line is wrapped to the pane: the paths in them are as long as the disk
+    and the requester make them. **A one-press remedy's plan is recorded as shown
+    (``ReviewState.plan_shown``, which ``review.plan_refusal`` holds the press on)
+    only in a frame that drew every line of it whole** (``_drawn_whole``), its
+    button's label and the warnings under it alike: what the press approves is
+    those lines, and no other surface says them.
     """
+    if not review.is_session_request(pending):
+        return
     if state.editing != pending.id:
         review.ask_reread(state, pending)
-    for who, text in request_said(pending, state.edits.get(pending.id), state):
-        if who == WARN:
-            _warning(text)
-        else:
-            imgui.text_colored(P.text_dim.vec4, text)
-    # What each one-press remedy would approve was just drawn, whole: the press waits on
-    # that (``review.plan_refusal``).
-    held = review.request_reading(state, pending, note=False)
-    if isinstance(held, RequestHeld):
-        frame = int(imgui.get_frame_count())
-        for remedy, plan in review.remedy_plans(state, pending, held):
-            state.plan_shown(pending.id, remedy.label, plan, frame)
+    reading = review.request_reading(state, pending)
+    if not isinstance(reading, RequestHeld):
+        for who, text in request_said(pending, state.edits.get(pending.id), state):
+            _said_line(who, text)
+        return
+    for who, text in held_said(reading):
+        _said_line(who, text)
+    frame = int(imgui.get_frame_count())
+    for said in remedies_said(pending, state, reading):
+        (who, text), *rest = said.lines
+        _said_line(who, text)
+        whole = _drawn_whole()
+        imgui.indent(12.0)
+        for who, text in rest:
+            _said_line(who, text)
+            whole = _drawn_whole() and whole
+        imgui.unindent(12.0)
+        if whole:
+            state.plan_shown(pending.id, said.remedy.label, said.plan, frame)
+
+
+def _said_line(who: str, text: str) -> None:
+    """One of ``request_said``'s lines, wrapped to the pane, in its writer's colour."""
+    imgui.push_text_wrap_pos(0.0)
+    imgui.text_colored((P.warn if who == WARN else P.text_dim).vec4, text)
+    imgui.pop_text_wrap_pos()
+
+
+def _drawn_whole() -> bool:
+    """
+    Whether the item just drawn lay inside the pane from its left edge to its right:
+    within the clip rect it was drawn under, the pane's or one pushed inside it. Text
+    wrapped to the pane does, unless the pane is narrower than a glyph or something
+    has clipped it narrower than the wrap.
+
+    Across only. A line scrolled above or below the pane's view counts, as a body's
+    lines do (``ReviewState.body_shown``): the operator scrolls to it, and the press
+    is beneath the body, so a check of the view would hold every row taller than its
+    pane.
+    """
+    low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
+    clip = imgui.get_window_draw_list()
+    return bool(low.x >= clip.get_clip_rect_min().x and high.x <= clip.get_clip_rect_max().x)
 
 
 def _expand_approval(

@@ -1566,7 +1566,7 @@ def test_the_approval_keys_do_nothing_on_a_decision_row(monkeypatch, shift: bool
     fake.get_io.return_value.key_alt = False
     fake.get_io.return_value.key_super = False
     action_keys = {_real_imgui.Key.a, _real_imgui.Key.r, _real_imgui.Key.e}
-    fake.is_key_pressed.side_effect = lambda key: key in action_keys
+    fake.is_key_pressed.side_effect = lambda key, repeat=True: key in action_keys
     monkeypatch.setattr(review, "imgui", fake)
     bridge = MagicMock()
     state = review.ReviewState()

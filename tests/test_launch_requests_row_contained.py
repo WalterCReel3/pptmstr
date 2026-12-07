@@ -243,7 +243,7 @@ def test_a_park_without_the_requester_says_the_rung_was_not_measured(
     resolved = asyncio.run(_measure_request(state, RID, str(tmp_path), ARGS))
     assert resolved == PLAN and not isinstance(resolved, RequestedWorktree)
     said = inbox.request_said(_pending(resolved, ARGS))
-    assert said[0][1].endswith("policy not measured when it parked")
+    assert said[0][1].startswith("policy not measured when it parked; ")
     runs = next(text for who, text in said if "were not measured" in text)
     assert (inbox.WARN, runs) in said
 

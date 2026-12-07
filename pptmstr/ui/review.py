@@ -81,7 +81,10 @@ SETTLED_LINES = 2000
 # ``pane_drew``.
 INBOX, DETAIL = "inbox", "detail"
 
-NOT_DRAWN = "not sent - this call's body had not been drawn when approve was asked for; ask again"
+NOT_DRAWN = (
+    "not sent - this call's body had not been drawn since the cursor reached it when "
+    "approve was asked for; ask again"
+)
 NOT_WHOLE = (
     "not sent - this call's body was not all on screen when approve was asked for; "
     "ask again once it is"
@@ -913,6 +916,7 @@ def withheld(
     *,
     unread: bool = False,
     now: float | None = None,
+    frame: int | None = None,
 ) -> str | None:
     """
     Why this call may not be approved yet, or ``None`` when it may. Every approve
@@ -934,6 +938,16 @@ def withheld(
     rest, and the typesetting library can stop inside a draw, when the pane
     shows a sentence where the text would be. So a call is approved only once
     every pane showing it had all of its body on screen the last time it drew it.
+
+    **A reading from an earlier visit is not one of this visit**, when the keys ask
+    (``frame``, the ImGui frame ``handle_keys`` reads them in). A pane draws a parked
+    call's body only on the row under the cursor -- the inbox's expanded row, DETAIL's
+    ``focus.obligation`` -- and the keys are read before any pane draws, so a reading
+    of the frame before was taken with the cursor on the row. An older one is of a
+    visit the cursor has since left, and the row the cursor reached on this frame has
+    been drawn under it by no pane yet: either way the key is answered ``NOT_DRAWN``.
+    A row's own button is pressed in the frame that drew the body above it, so it
+    gives no ``frame``.
 
     ``unread`` is the batch forms' question. They approve calls nobody opened, by
     design and behind a count, so for them a body never drawn is not a reason; a
@@ -962,6 +976,10 @@ def withheld(
     unset = unset_lines(state, pending.id)
     if unset is None:
         return None if unread else NOT_DRAWN
+    if frame is not None and not unread:
+        newest = max(at for at, _ in state.bodies[pending.id].values())
+        if newest < frame - 1:
+            return NOT_DRAWN
     if unset > 0:
         return NOT_WHOLE
     if is_session_request(pending) and not unread:
@@ -1135,6 +1153,7 @@ def resolve(
     unread: bool = False,
     wall: Callable[[], float] = time.time,
     clock: Callable[[], float] = time.monotonic,
+    frame: int | None = None,
 ) -> bool:
     """
     Send the decision, and answer whether it was sent. The store is not touched
@@ -1151,14 +1170,15 @@ def resolve(
     only decision that carries it -- a batch asks with ``unread`` True, a refusal
     is not an approve -- and a connector call resolved with it is what leaves a
     seen record (``boardlog.Seen``). It says the body was on screen, not that it
-    was read. ``clock`` is the monotonic clock ``withheld``'s dwell is read on.
+    was read. ``clock`` is the monotonic clock ``withheld``'s dwell is read on, and
+    ``frame`` the ImGui frame a key asks in (``withheld``).
     """
     if approved:
         # The approve is what follows an edited ``repo`` with a reading, when the
         # row has not already asked for it; ``withheld`` then holds it until the
         # row shows the reading.
         ask_reread(state, pending)
-        reason = withheld(state, pending, unread=unread, now=clock())
+        reason = withheld(state, pending, unread=unread, now=clock(), frame=frame)
         if reason is not None:
             state.refusal = Refusal(frozenset({pending.id}), reason)
             return False
@@ -1227,9 +1247,16 @@ def handle_keys(
     direction and should not depend on which modifiers happen to be down.
 
     This runs before any pane draws, so ``a`` is answered from what the panes showed
-    up to the frame before (``withheld``): a body that was not on screen, or one
-    never drawn -- the row the cursor reached on this very frame -- is not approved.
-    ``r`` and ``e`` ask nothing of the body.
+    in the frame before (``withheld``, given this frame): a body that was not on
+    screen, one never drawn, or one last drawn on an earlier visit -- the row the
+    cursor reached on this very frame -- is not approved. ``r`` and ``e`` ask nothing
+    of the body.
+
+    **``a`` is read without ImGui's key repeat**, alone of the letters. Held, it would
+    approve again a quarter second in and every 50 ms after: the row the cursor
+    follows to once the one approved leaves, as soon as that row's dwell is spent,
+    with nothing to say the operator read it, and the batch form whatever arrived in
+    the agent's queue meanwhile. One press is one approve.
 
     ``r`` asks for a reason, in the field on the inbox row, and the row's button
     sends it. Where the inbox failed to draw there is no field and no button, and
@@ -1246,9 +1273,10 @@ def handle_keys(
     if not free or io.want_capture_keyboard:
         return
     chord = io.key_ctrl or io.key_alt or io.key_super
+    frame = int(imgui.get_frame_count())
 
-    def letter(key: imgui.Key) -> bool:
-        return not chord and imgui.is_key_pressed(key)
+    def letter(key: imgui.Key, repeat: bool = True) -> bool:
+        return not chord and imgui.is_key_pressed(key, repeat)
 
     escape = not escape_spent and bool(imgui.is_key_pressed(imgui.Key.escape))
 
@@ -1287,14 +1315,14 @@ def handle_keys(
         state.hold.begin()
         return
 
-    if letter(imgui.Key.a):
+    if letter(imgui.Key.a, repeat=False):
         # Shift+A is the batch form, scoped to the focused agent. Tested as one
         # branch rather than two ifs: an unguarded pair fires both, so Shift+A
         # would approve the focused call *and* everything beside it.
         if io.key_shift:
             approve_all_for_node(bridge, snap, state, pending.node)
         else:
-            resolve(bridge, state, pending, approved=True)
+            resolve(bridge, state, pending, approved=True, frame=frame)
     if escape:
         state.edits.pop(pending.id, None)
 

@@ -433,12 +433,12 @@ def test_the_row_says_repository_base_path_and_policy_on_one_line(
     assert isinstance(plan, NewWorktree)
     said = _row(_requested(plan, Policy.AUTONOMOUS, True))
 
-    (line,) = [text for _, text in said if text.startswith("will make ")]
+    (line,) = [text for _, text in said if "; will make " in text]
     assert said[0][1] == line
     assert not any(text.startswith("worktree: ") for _, text in said)
     assert line == (
-        f"will make {placed / BRANCH}, a worktree of {project}, on new branch {BRANCH} "
-        f"from {stacked[:12]} ({STACKED}); policy autonomous, sandboxed (autonomous needs it)"
+        f"policy autonomous, sandboxed (autonomous needs it); will make {placed / BRANCH}, a "
+        f"worktree of {project}, on new branch {BRANCH} from {stacked[:12]} ({STACKED})"
     )
     texts = [text for _, text in said]
     assert not any("uncommitted changes in the checkout" in text for text in texts)
@@ -452,8 +452,9 @@ def test_the_row_of_a_default_base_says_it_is_the_checkouts_head(
     assert isinstance(plan, NewWorktree)
     said = _row(_requested(plan, Policy.STRICT, False))
 
-    (line,) = [text for _, text in said if text.startswith("will make ")]
-    assert f"from {plan.base[:12]} (HEAD of the checkout); policy strict, not sandboxed" in line
+    (line,) = [text for _, text in said if "; will make " in text]
+    assert line.startswith("policy strict, not sandboxed; will make ")
+    assert line.endswith(f"from {plan.base[:12]} (HEAD of the checkout)")
     texts = [text for _, text in said]
     assert any("a commit made since refuses the launch" in text for text in texts)
     assert any("asked again after approve" in text for text in texts)
@@ -463,6 +464,6 @@ def test_the_line_says_so_when_the_rung_was_not_measured(steward: Path, project:
     plan = park(_state(), steward, named(project))
     assert isinstance(plan, NewWorktree)
 
-    (line,) = [text for _, text in _row(plan) if text.startswith("will make ")]
+    (line,) = [text for _, text in _row(plan) if "; will make " in text]
 
-    assert line.endswith("; policy not measured when it parked")
+    assert line.startswith("policy not measured when it parked; ")
