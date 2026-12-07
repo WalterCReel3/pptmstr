@@ -36,7 +36,7 @@ blanket holds came to look redundant when only one channel had been closed.
 | Channel | What runs, as whom | Closed by |
 |---|---|---|
 | **A. Approve-time git** | `read_checkout`, `plan_worktree`'s reads, `make_worktree`: git as the operator, unsandboxed, in a directory an agent named | `worktree.untrusted`, `detect`'s backlink check, `_below_requester`, the project-settings, include and filter holds (S11) |
-| **B. The new session's reach** | what the session itself can write once it runs: its cwd, and for a linked worktree the shared git directory | the sandbox (`containment_settings`), the rung, and nothing pptmstr-side beyond `_own_repository_refusal` |
+| **B. The new session's reach** | what the session itself can write once it runs: its cwd, and for a linked worktree the shared git directory | the sandbox (`containment_settings`), the rung, and pptmstr-side only `_own_repository_refusal` and the directory-trust decision (`region.waits_for_trust`, D3 of [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md)) |
 | **C. Later operator git** | the operator's or the steward's own `git` in a tree a session wrote | nothing in pptmstr; the operator's judgement, and for a contained session the sandbox's read-only `config` and `hooks/` |
 
 H1 is a channel-A hold. H2 is a channel-B hold. H3 is neither: it is the row failing to offer
@@ -246,9 +246,12 @@ worktree named as `repo` is judged by `app._worktree_as_repo_hold`.
 (`_launch_from_request`). It holds only when `requires_containment(policy)` (today only
 `AUTONOMOUS`) and `main_root` lies inside `launcher.OWN_CHECKOUT` or its main repository, or
 those cannot be resolved (`_own_repository`, read once per process under `untrusted`).
-`launcher.refusal_for` and `AgentSession._own_checkout_refusal` are the *other* own-checkout
-refusals: they guard cwd inside the checkout (the gate's files), and a worktree under
-`~/.pptmstr/worktrees` passes both. Tests: `test_launch_requests_repo_fixes.py`
+`launcher.refusal_for` and `AgentSession._untrusted_refusal` are the *other* own-checkout
+refusals: they guard cwd inside the checkout (the gate's files) until the operator trusts the
+directory, the second as the whole trust decision (`region.untrusted_reach`: also a directory
+that holds the checkout, reaches a repository below, or is, holds or lies in another sensitive
+place), and neither holds a worktree under `~/.pptmstr/worktrees` for being made from
+pptmstr's repository. Tests: `test_launch_requests_repo_fixes.py`
 (held for main checkout, a linked worktree of it, a requester sitting in it; planned at the
 two reviewed rungs; the release launches the same request at `permissive`).
 
@@ -300,7 +303,8 @@ re-reads the call, `review.request_reading`), which is why `test_the_release_lau
 passes: the way forward exists and is undiscoverable.
 
 **As built: a hold is a value with a kind, a one-line reason and at most one remedy** (two
-for the own-repository hold: the rung and the clone). `RequestHeld(reason, kind, remedy,
+for the own-repository hold: the rung and the clone; two for the trust hold: trusting the
+directory and the rung). `RequestHeld(reason, kind, remedy,
 line, plan)` with `alternative` for the clone (`model`); `remedy` is a pure edit of the call (a different `policy`,
 a different `branch`, a `base`) or, for the one hold that is about the operator's own state,
 an acceptance. The row draws the reason on the button's line and the remedy as its own
@@ -318,10 +322,12 @@ action. Cases, each with a test in `tests/test_spinoff_holds.py` unless marked:
 
 `launcher.WorktreeHeld` (which also takes a `kind` at each of its 11 sites) and
 `app._make_requested`'s words stay the single place each reason is worded. `HoldKind` is
-`REFUSED`, `NO_CHECKOUT`, `BELOW_REQUESTER`, `WORKTREE_AS_REPO`, `OWN_REPO`, `IN_USE`,
-`UNCOMMITTED`, `BASE`, `PROJECT`, `UNREAD`, `UNAVAILABLE`; the remedies are `Edit(label, set,
-approves)`, `ReadAgain` and `ByHand`; `kind` has no default, so every call site (about 35 in
-`app.py`, plus `driver.py` and `review.py`) was reviewed. The row draws "held: <line>" with the
+`REFUSED`, `NO_CHECKOUT`, `BELOW_REQUESTER`, `WORKTREE_AS_REPO`, `OWN_REPO`, `UNTRUSTED`,
+`IN_USE`, `UNCOMMITTED`, `BASE`, `PROJECT`, `UNREAD`, `UNAVAILABLE`; the remedies are
+`Edit(label, set, approves)`, `ReadAgain`, `ByHand` and `TrustDirectory(label, directory,
+shown)`, which records the trust with the words the hold showed and approves; `kind` has no
+default, so every call site (about 35 in `app.py`, plus `driver.py` and `review.py`) was
+reviewed. The row draws "held: <line>" with the
 remedy button under the controls (`review.approve_line`, `apply_remedy`, `read_again`), and a
 disabled Approve always has that line beside it. The branch-exists and uncommitted checks are
 made at park (findings 5 and 6): `worktree.preflight` is five read-only git children already run on the request path by the
@@ -536,7 +542,7 @@ may be in no repository.
 | uncommitted changes, HEAD moved, base pin | no | nothing is copied; the row shows HEAD, as a fact, not a pin |
 | project settings (`launchrequest.project_hold`) | **yes, on the working tree** | the CLI loads `.claude/**` and `.mcp.json` from the directory as it is, committed or not. `project_hold` is pure over `(path, mode, size)` entries and a reader, so it takes them from `lstat` (no link followed) instead of `ls-tree`. Read again at the release, since there is no snapshot: that closes the window to the launch itself. A requester that can write the directory is the residue: a contained one cannot write `.claude/**` (the sandbox's protected paths, `launcher.refusal_for`), an uncontained one has each write reviewed |
 | `_below_requester` | **yes** | a directory below the requester's cwd can be rewritten between park and launch |
-| own repository | **yes, three**: `launcher.refusal_for(directory)` (cwd inside the checkout, the gate's files) and `_holds_own_repository(main_root)` for the repository the directory belongs to, both in `app._own_in_place_refusal`; and a directory that *holds* one of pptmstr's own trees (its checkout, its repository's main checkout, the worktrees root), which `region.sensitive_here` names `SensitiveKind.OWN_TREES` and the trust hold in the git reach row holds | same reasons, same remedy. For the third, D3 of [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md) applies: trusting the directory lifts it |
+| own repository | **yes, three**: a directory in a linked worktree of pptmstr's own repository, the checkout pptmstr runs from among them when it is one (`_holds_own_repository(main_root)`, in `app._own_in_place_refusal`, `HoldKind.OWN_REPO`, judged first); a directory that lies inside one of pptmstr's own trees (its checkout, where the gate's files are; its repository's main checkout), which `region.sensitive_here` names `SensitiveKind.IN_OWN_TREES`; and one that is or *holds* one of them, or holds the worktrees root, `SensitiveKind.OWN_TREES`. The second and third are the trust hold in the git reach row | for the first, same reasons, same remedy, and trust does not lift it: the session writes that repository's git directory, which lies outside the directory and which the words a trust is given on (`region.reach_text`) never name. For the second and third, D3 of [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md) applies, as it does at New Task: trusting the directory lifts them, with the lower rung beside it. Holding a request inside pptmstr's own trees for trust, as New Task holds the same directory, is the fix lead's call for consistency, reversible |
 | git reach | **yes, wider** | in a *main* checkout a contained session writes the whole working tree and the `.git` (not `hooks/`, `config`); in a linked worktree the shared git directory as today; in every layout, each repository below the directory, `.git` and all, which no sandbox setting pptmstr can pass protects (`region`'s module docstring). The row's `inbox.in_place_reach_said` says each: the directory's own repository by layout, then what `region.repositories_below` found at park (the repositories, none, or that the walk stopped), then each sensitive place `region.sensitive_here` names. At a rung that writes unattended, a directory the operator has not trusted whose region reaches a repository below, a walk that stopped, or a sensitive place is held (`HoldKind.UNTRUSTED`, `app._untrusted_reach`), with "trust this directory and approve" as one press and the lower rung beside it; the release reads the trust and walks again (`app._untrusted_refusal`). That hold is D3 of [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md) |
 | a live session already in the directory | **new** | two sessions in one directory "get no protection" (`store._auto_depends`, quoted in D1). Warn, with the remedy "a worktree instead"; whether it holds is the operator's call (open below) |
 | the cap, depth 1, links, the rung and its sandbox, the dwell, S4 | yes | unchanged |
@@ -672,13 +678,14 @@ reproduced with a failing test before it was fixed (`tests/test_spinoff_review.p
 - **F1, a directory above pptmstr's checkout.** A session in place is held at a rung that
   writes unattended when its directory is pptmstr's own trees *or holds one*, or holds the
   worktrees root (`region.sensitive_here` names it `SensitiveKind.OWN_TREES`, and
-  `app._untrusted_reach` holds it; a directory inside pptmstr's repository is
+  `app._untrusted_reach` holds it; a directory inside one is `SensitiveKind.IN_OWN_TREES`,
+  held the same way, and one in a linked worktree of pptmstr's repository is
   `app._own_in_place_refusal`'s): `tree.lies_inside_checkout` answers only "inside",
   and a session's region is its directory and everything below it. The same remedy
   (the lower rung) is offered. A directory *below* the root, one worktree among
   others, is not held for that. D3 of
   [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md)
-  makes the hold on a directory that holds one a hold that trusting the directory lifts.
+  makes each `app._untrusted_reach` hold here a hold that trusting the directory lifts.
 - **F3, the layout read at park.** The release asks `worktree.detect` again, under
   `untrusted`, and refuses a directory git no longer places as the row showed
   (`_in_place_release_hold`), so a `.git` pointer planted after the park is caught. This is
