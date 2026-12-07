@@ -424,12 +424,29 @@ def _lines(dl: D.DisplayList) -> list[bytes]:
             lambda: D.encode(_wire_list()).replace(b'"segments",2', b'"segments",true'),
             "a field of the wrong type",
         ),
-        (lambda: b"[" * 100_000, "malformed (RecursionError)"),
         (lambda: b"\xff\xfe", "malformed (JSONDecodeError)"),
     ],
 )
 def test_a_wire_that_is_not_a_display_list_is_named_and_never_raised(wire: Any, why: str) -> None:
     assert D.decode(wire()) == why
+
+
+def test_a_wire_nested_past_the_parser_is_named_and_never_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    How deep ``json.loads`` goes depends on the interpreter: 3.11 raises
+    RecursionError, where 3.14 sizes the guard by the real stack and reports
+    unterminated text instead. Either way the wire is named, not raised; the
+    first is also forced, so it is held wherever the tests run.
+    """
+    assert D.decode(b"[" * 100_000) in ("malformed (RecursionError)", "malformed (JSONDecodeError)")
+
+    def too_deep(text: object) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", too_deep)
+    assert D.decode(b"[" * 100_000) == "malformed (RecursionError)"
 
 
 def test_json_s_nan_and_infinity_do_not_get_past_the_finite_checks() -> None:
