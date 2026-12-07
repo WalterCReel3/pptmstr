@@ -323,7 +323,11 @@ peers. Nothing imports `__init__` except the outside world.
 `peer-posted` is a kind in `boardlog`, `boardfacts`, `intents` and `model`. **P is not scheduled
 anywhere.** The only mentions are 2026-10-17:219 and M2 (e) of [the peer-message-shape evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-peer-message-shape-research-m1-m3) ("H+ to P: a store
 refactor only"). So the collision to plan for is the shape, not a concurrent branch. P (P2)
-touches the store at these points (M2 (e) in that evidence):
+touches the store at these points. M2 (e) in that evidence lists P2's roughly 45 existing sites
+(a type, two intents with arms in `_apply`/`outcomes`/`fleetsync`, record kinds, a `Board` field,
+the `_restored` placement and its `_timeless` twin, a digest slot, `_newest` and the approval/tool
+surfaces). The first three bullets below are in that list or follow from its "a map of their own"
+(M2's definition of P2). The last two are this record's own reading of HEAD, not M2 (e)'s:
 
 - two new intents, each with an arm in `_apply`;
 - a `Snapshot.peers` map;

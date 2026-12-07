@@ -542,10 +542,12 @@ for face in (Face.PROSE, Face.PROSE_BOLD, Face.PROSE_ITALIC, Face.CODE, Face.MAT
 
 ## 12. Evidence: the patch (removed from the tree; in git history at `af8598e`)
 
-`planning/patches/advtext-hinting.patch` (2,033 lines) was deleted once its design, its
-measurements and its tests were all recorded in §§1-11. What remains of it here is a
-description, so that nothing the file alone carried is lost. To read or apply it:
-`git show af8598e:planning/patches/advtext-hinting.patch`. It was never applied: it
+`planning/patches/advtext-hinting.patch` (2,033 lines) was deleted once its design and its
+measurements were recorded in §§1-11. What remains of it here is a description, so that
+nothing the file alone carried is lost: §4 counts its 36 tests, and the tests, the two
+scripts and the docs hunks are described only in this section. To read or apply it:
+`git show af8598e:planning/patches/advtext-hinting.patch`. It was never applied upstream (§8's
+table applied it to fresh copies of advtext to run its suite, and only there): it
 targets advtext's core as it stood at `a3c589a1ea150182cc7d7deefa0eccff680a5b7b`, and
 `HANDOFF-advtext.md` records that core as since deleted (replaced by imtypeset;
 `2026-10-11-the-seam-is-re-adopted-not-ported.md`), so it applies to nothing now.
@@ -629,6 +631,7 @@ each on the CPU from the vertex buffer and the atlas with bilinear filtering, an
 
 **Cannot be re-derived from the tree now.** Everything in the patch's tables needs advtext's
 pre-deletion core (`advtext.ui.fonts`, `draw`, `Theme.at_pixel_height` as they were) and
-imgui-bundle 1.92.900 with FreeType 2.13.3; the surveys in §1 and §2 need the throwaway
-probe kept in §11, which is the one instrument that survives as text. The 36 tests and both
-scripts exist only inside the patch.
+imgui-bundle 1.92.900 with FreeType 2.13.3; the survey in §1 needs the throwaway
+probe kept in §11, which is the one instrument that survives as text. The table in §2 comes
+from `scripts/pen_rules.py --hinting --pixel-height 16`, which the patch added, so it exists
+only inside the patch, as do the 36 tests and `scripts/ink_by_path.py`.

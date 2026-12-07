@@ -201,8 +201,8 @@ with or without the channel.
      coordinator by convention.
    - Relaxing the two-member rule later is a policy change, not a format change.
    - The topology research ([the channel-topology evidence below](#evidence-from-the-channel-topology-research-r1-r5)) found no
-     evidence that separates the options. The three-team run in its r5 §3 is what should come
-     before any relaxation.
+     evidence that separates the options. The three-team run (R5 §3 item 2, item H, in the
+     channel-topology evidence) is what should come before any relaxation.
 8. **H+: a peer message is a `Concern` in the store, sent and read with its own tools, and filed in
    the log under its own record kind, `peer-posted`** (operator, 2026-10-18: "Let's go with H+").
    The reasoning and every count are in
@@ -329,7 +329,7 @@ with or without the channel.
      `boardsync.migrate`'s legacy root, and it would carry a channel off as if it were a session (run,
      Q1). The log is read once at startup, in the single-threaded slot where board logs are
      migrated, before any session can start. That costs about 2–10 ms for 1–10 logs with a warm
-     cache (run, 8 samples; cold cache not measured). Then the writer takes it over.
+     cache (run, Q5 E, five probe runs; cold cache not measured). Then the writer takes it over.
    - **Why not H4.** In ordinary use, a copy in each member's log makes a member's log permanently
      unappendable. An unlink logged by a member that was closed at link time is a stray (run, Q5 A).
      A link landing on a session mid-resume goes unrecorded, or is silently missing
@@ -560,7 +560,9 @@ written.
 ## Evidence (removed from the tree; in git history at `1513a23`)
 
 The three research bundles this record decided from were deleted from the tree, after the
-summaries below were written. `1513a23` is the last commit that held them:
+summaries below were written. `1513a23` is the last commit that touched them; their bytes are
+unchanged through `6d89070` (run, `git diff --stat 1513a23 6d89070` over the three directories
+is empty):
 `planning/2026-10-17-channel-topology/` (R1-R5, `r3_count.py`, `r4_explore.py`,
 `r5_probe_a.py`, `r5_probe_b.py`), `planning/2026-10-17-sqlite-inspection/` (Q1-Q5,
 `q2_probe.py`, `q5_probe.py`) and `planning/2026-10-18-peer-message-shape/` (M1-M3,
@@ -577,14 +579,14 @@ reports (S1-S5), command records and task chat were not in it, they are not here
 findings survive only through the "revised" notes. Line numbers and module names in the
 summaries are those of the tree measured (`e57b027`), several since renamed.
 
-Other records cite these sections by label: "R4", "R3", "R5 finding 13", "Q1 (axioms
-P1-P14)", "Q5", "M2 (b)", "M2 (e)" and "H+: the pin for `_filed`".
+Other records cite these sections by label: "R4", "R4 §4 item 3", "R3", "R5 finding 13",
+"R5 §3 item 8", "Q1 (axioms P1-P14)", "Q5", "M2 (b)", "M2 (e)" and "H+: the pin for `_filed`".
 
 ### Evidence from the channel-topology research (R1-R5)
 
 Source: `planning/2026-10-17-channel-topology/` at commit `1513a23`, in git history. Dated
 2026-10-17. The code tree read for R1, R4 and R5 is `e57b027` (merge of PR #19, 2026-10-17
-16:32 -0400). Tags follow the sources: **run** means the author executed it, **read** means
+16:32:49 -0400; `git log -1 e57b027`, run when this summary was corrected). Tags follow the sources: **run** means the author executed it, **read** means
 read in the tree or a file, **fetched** means a WebFetch extraction, **relayed** means taken
 from another file unchecked, and **inferred** or **model** means the author's reasoning or
 arithmetic under a stated model. Nothing below was re-derived when this summary was written.
@@ -597,9 +599,11 @@ separate choices.
 
 #### R1: what each topology costs in this code (read only; no code written or run)
 
-- **Question and method.** What does each option cost in the tree? Method was grep and Read
-  at `e57b027`. Sizes S/M/L are R1's own judgement (inferred). R1 did not read `intents.py`
-  bodies, `ui/*`, `app._settle_restore`, `boardlog.restore`, or any test body.
+- **Question and method.** What does each option cost in the tree? Method was grep, plus Read
+  of the cited ranges, at `e57b027`. Sizes S/M/L are R1's own judgement (inferred). R1 did not
+  read beyond grep and the cited ranges in `intents.py` bodies, `effects.py` (apart from
+  wakes), `ui/inbox.py`, `ui/detail.py`, `ui/fleet_view.py`, `ui/session_menu.py`,
+  `app._settle_restore`, `boardlog.restore`, or any test body.
 - **Six facts every option meets (read):**
   1. A fact goes to one session's log. A restore refuses a foreign concern
      (`Unplaced.NOT_THIS_SESSIONS`) and an id held by another session
@@ -626,12 +630,14 @@ separate choices.
 
   | Piece | Size |
   |---|---|
-  | Channel record, message record, store stamping, "answered" (derive, do not store), wake on delivery | S-M each |
+  | Channel record, message record | M each |
+  | Store stamping, "answered" (derive, do not store), wake on delivery, channel name as a path component | S each |
   | Gate (`send_to_peer` in `_REVIEW`, `read_peer_messages` in `_BUS_AUTO`), task provenance, channel decisions | S |
   | Held delivery on resume, NEEDS YOU age kind (sixth `ObligationKind` plus timer), UI | M |
   | Persistence (channel-keyed log root and restore) | L, revised to link-record-only |
 
-  Tool lists are pinned in three tests (`tests/test_bus.py`, `tests/test_templates.py`). A new
+  Bus tool names are pinned in three lists (`tests/test_bus.py` twice, `tests/test_templates.py`
+  once). A new
   `Task` field must ride a record or be listed as left out, or `tests/test_boardlog.py` fails.
 - **Per-option delta (inferred sizes).**
   - **O1:** M with fixed membership, L once members can join or leave. Join and leave touch
@@ -651,8 +657,8 @@ separate choices.
     added later is ignored by an older build, so it is format-safe but not behaviour-safe.
     Only a new record kind is noticed (`Unrecognised`, board short).
   - **O4:** S-M. It needs a gang record and a `send_id`, and K copies mean the body is logged
-    K times (bounds: `MAX_RECORD_BYTES` 1 MiB, `bus.MAX_TEXT_CHARS` 24,000). One park covers
-    all K. What a gang means when a channel is unlinked was left unsettled.
+    K times (bounds: `MAX_RECORD_BYTES` 1 MiB, `bus.MAX_TEXT_CHARS` 24,000), which costs disk,
+    not correctness. One park covers all K, and an edit in flight applies to every copy. What a gang means when a channel is unlinked was left unsettled.
   - **O5:** noted, not costed. Relayed costs are fleet-wide task ids, a cross-session
     dependency that "reads as missing", and `Task.dependency` resolving only on its own board.
 - **Invariant matrix.** The core breaks the one-session-log rule (revised to the link record
@@ -669,13 +675,14 @@ separate choices.
 #### R2: prior art (fetched; later checked against PDFs)
 
 - **Question and method.** What does prior art say about multi-party and hierarchical
-  coordination? 21 sources were fetched with WebFetch (a small model's extraction, quotes
-  capped at about 125 characters). **R6** then ran `pdftotext` on MAST (2503.13657v3), the
+  coordination? R2 numbers its sources S1-S21, plus Brooks, span of control, Conway and Team
+  Topologies; its pages were fetched with WebFetch (a small model's extraction, quotes capped at
+  about 125 characters), except S12 and S13, whose quotes come from the author's own `pdftotext`. **R6** then ran `pdftotext` on MAST (2503.13657v3), the
   scaling paper S2 (2512.08296) and MacNet (2406.07155v3), searched by phrase, not read cover
   to cover. The two holonic PDFs (S12, S13) were `pdftotext` (run) from the start. MARBLE (S5)
   and S6 were never downloaded and stay fetched/relayed. R2 recommends nothing.
-- **Transfer gap (inferred).** Every LLM source studies 1-10 agents inside one task, without
-  human gates. No source studies coordination between teams of agents.
+- **Transfer gap (inferred).** Every LLM source studies agents inside one task, mostly 1-10
+  agents, without human gates. No source studies coordination between teams of agents.
 - **Key figures and what each came to.**
   - **S1 MAST** (E; 1600+ traces, 7 frameworks, 14 modes):
     - Inter-agent failure rates are small: FM-2.4 withholding 0.85% (Figure 1 prints 0.80%),
@@ -707,7 +714,9 @@ separate choices.
     - Layer's wiring is not stated, so it maps to no option.
     - Every MacNet topology is a DAG with a critic per edge and artifact-only propagation
       ("prevents global broadcasting"), so "mesh" is not a shared channel. The default is
-      about 4 nodes from binary trees, so "deep" means two levels, not many.
+      "approximately four nodes" built from "binary trees". The PDF does not say Table 1 uses
+      that default; if it does, "Tree" there is two levels deep against a one-level Star, and
+      "deep" means more than one level, not many.
     - AgentVerse's "context explosion beyond thirty agents" is tied to a star-reducing system
       and moved off O1.
   - **S5 MARBLE** (fetched): star and graph give similar task scores. The multi-level tree was
@@ -720,7 +729,9 @@ separate choices.
     - S9 (blackboard, a single paper, weak).
     - S10 (Anthropic multi-agent research: orchestrator-worker, ~15x tokens, "game of
       telephone", remedy is references).
-    - S11 and S17 (Cognition: share traces; against O4).
+    - S11 (Anthropic, "Building effective agents": neutral on topology; add structure only
+      when a measurement says to).
+    - S17 (Cognition: share traces; against O4).
     - S18 (AutoGen group chat needs a turn-taking manager and a loop cap: "25 messages").
     - S19-S21 (LangChain, OpenAI handoffs, A2A: pairwise).
     - S12-S13 (holonic: staff holons advise; dynamic holarchies have uncosted "nervousness").
@@ -734,12 +745,16 @@ separate choices.
   - "Layer lowest" against O3: withdrawn.
   - Dense beats hub for O1: gone. What remains is evidence against multi-level trees, which
     hurts O3 and multi-level O2 more than a one-level star.
-  - "Deep" read as two-level.
+  - "Deep" read as "more than one level", conditional on Table 1 using the default four-node
+    binary-tree topology (the PDF does not say so).
   - Context explosion moved off O1.
 - **Not settled.**
   - No source compares O2 (convention) with O3 (enforced) directly.
   - No source measures holarchy bottleneck or latency.
-  - S3, S6, S7, S8 and S9 are abstract-only; S2, S5 and S21 were read only to char 100000.
+  - S3, S6, S7, S8 and S9 are abstract-only; S5 and S21 were read only to char 100000, and S2's
+    page was too, until R6 searched its whole PDF (`pdftotext`, by phrase). S1 was read in two
+    parts, so its middle may hold topology content no one quoted. No figures were read: MARBLE's
+    per-topology numbers are in a plot.
   - LangGraph's rationale for nested supervisors was not obtained (404/redirect).
   - The "Recalled" items (Smith 1980, Armstrong thesis, Koestler, Graicunas) carry no weight.
 
@@ -784,6 +799,11 @@ separate choices.
   - Crossings: 8 flags, 3 inside the 120 s window. Reading settled it (read): only `T1520` vs
     `T1350` (4 s) is a real crossing. `T1355` and `T1353` are not. The plan's "twice crossed"
     is wrong; a second may have looked like one only when ordered by name (not verified).
+  - The brand side's names are right only to within +-6 min, not in order (read): it named a
+    file `T1355` at 13:52:15, then `T1353` at 13:53:30, and the later file calls the earlier
+    "my 13:55 reply". This pair is what "What the file protocol did" means by "even the brand
+    side's names put two of its messages in the wrong order". pptmstr's names also run behind the clock (`T1000` was
+    written at 12:07), so "up to 2 h ahead" is half the picture.
   - Classes (read): pptmstr 4 request / 9 answer / 0 approval / 9 status / 1 other; brand
     6 / 1 / 9 / 3 / 0 (18 messages plus the handoff). Work flowed one way, brand to pptmstr.
     pptmstr's 4 "requests" asked for rulings, never work.
@@ -848,6 +868,8 @@ separate choices.
   - x7, N=9: O2-star coordinator down cuts 36 of 36 pairs; O3 tree (b=3) root down 27 of 36;
     a mid coordinator down 21 of 36; any lead down in a mesh, O1 or O4-mesh cuts 0.
   - x9: a reply-all round is N(N-1) wakes for O1 and O4-mesh (42 at N=7) and N^2 for O2-star.
+    The N^2 assumes C forwards every reply to everyone; R5 notes that a turn-taking C that
+    aggregates is about 2N, so x9 overcounts O2.
     `WAKE_WINDOW_S` is 2 s (read), so coalescing rarely merges R3-scale turns (0.4-1.9 min).
   - x10 latency (median, model): O1 / mesh / O4 0.71 min. O2-star 1.93 min. Tree N=9 4.37 and
     N=27 6.81, using the farthest pair, which is worst case for trees against a constant for
@@ -989,12 +1011,31 @@ separate choices.
   protocol extended to three folders. Arms: unaddressed, `to`-addressed, needs-answer
   forbidden on the group. It would count double declarations and how many recipients were
   mid-turn.
-- **Remaining unsettled at R5, and where they went:**
-  - Decided 3's scope on a lead with several channels (Decided 12).
-  - Where the link record lives (Decided 9).
-  - A held message whose sender is not resumed (Decided 6).
-  - Coordinator queueing and context loss (unmeasured).
-  - How often a third team needs the same decision (unmeasured).
+- **R5 §3, "What remains unsettled, and what would settle it" (eight items; "R5 §3 item N"
+  cites this list).** Each names the experiment or ruling that would settle it:
+  1. Whether a mid-turn wake interrupts, folds in or queues (item B). It decides whether
+     simultaneous checks are the common case. Settled in part by R7 (mid-generation only).
+  2. Whether leads double-act on one needs-answer, and whether they honour `to` (item H, R4 §4
+     item 1): three leads on a hand-built group, 10 "one of you do X" messages, in three arms
+     (unaddressed; `to`-addressed; needs-answer forbidden on the group), counting double
+     declarations and how many recipients were mid-turn at delivery. It needs a channel
+     prototype or the file protocol extended to three folders.
+  3. How often a third team needs the same decision (S-a's frequency, which Judgement 1 rests
+     on): the same three-team run, classified with `r3_count.py` extended to three folders.
+  4. Decided 3's scope on a lead with several channels (it flips S-a for O2-star): a rule, not
+     a measurement; went to Decided 12.
+  5. Where the link record lives: a link-keyed root with its own restore, or a copy in each
+     member's log with a reconciliation rule; settle by reading `app._settle_restore`,
+     `_open_board_log` and `BoardWriter.adopt`, then a prototype; went to Decided 9.
+  6. A held message whose sender is not resumed (probe A5): a decision, either that resuming a
+     member restores its linked peers' logs read-only, or that a held message is also written
+     to the recipient's side (which reopens fact 1, `OTHER_SESSION_HAS_ID`); went to
+     Decided 6.
+  7. `pdftotext` of MacNet, MAST and S2 (items C, D, G), to upgrade the quotes from fetched to
+     run: done as R6.
+  8. **Coordinator queueing and context loss** (finding 9): "Unmeasured in every direction".
+     It is settled by R4 §4 item 3's star experiment (a coordinator and three leaves), "with
+     `CompactionObserved` counted on C".
 
 #### What cannot be re-derived from the tree (channel-topology)
 
@@ -1117,6 +1158,13 @@ last writer wins, `settings.save` swallows `OSError` and does not `fsync`), acce
 if the link has no history; whether widening, unlinking and charter edits are history was
 left a product question. H3 cannot live in `settings.json`
 (`tests/test_settings_dialog.py:99`; settings stay out of the snapshot).
+
+**Revised (Q4, S2 finding 10): the P4 row scored H1 and H2 unevenly.** H2's cell read K
+"provided the channel fold asks the guards" and H1's read "E only if built", but both need the
+same new work: a channel fold plus the link guards (who may widen the set, which close is
+final). `boardlog.restore` folds tasks and concerns only, so P4 is not inherited by H2; the
+fair reading is **E, by a new fold, for both** H1 (with a facts table) and H2. Q1's own cells
+were left as written.
 
 **Two windows.** H1: SQLite serialises but does not judge; the later `UPDATE` of a state
 table wins unmarked. H2: `os.link` keeps both, a channel fold marks contested, an unadopted
@@ -1257,7 +1305,10 @@ not opened.
   backport (run). The trigger needs two connections that each write or checkpoint; one
   writing connection per database has no second connection to reset the WAL; two windows
   have two writers. Whether a read-only connection ever checkpoints (other than last close)
-  is not stated. python.org 3.13/3.14 macOS installers bundle SQLite 3.50.4
+  is not stated. wal.html section 11.2 (fetched) says "the occurrence rate of this problem in
+  the wild appears to be less than or equal to the expected occurrence rate of SSD
+  malfunctions and/or cosmic-ray hits", and a later "UPDATE: 2026-08-24" on the same page says
+  a reproducer now exists that does not use the special testing code hack. python.org 3.13/3.14 macOS installers bundle SQLite 3.50.4
   (`build-installer.py`, fetched): inside the range, below the 3.50.7 backport; Homebrew
   and uv builds unchecked. Tailscale "19 corruptions in six months" and the 3.52.0
   withdrawal are unverified search summaries.
@@ -1354,11 +1405,13 @@ record (ordinary after an older build ran); a member not running at link or unli
 (ordinary unless the UI forbids closed cards; P12 makes this structural); two windows (rare;
 a link exists only in one window's store); unlink racing link (does not occur in one
 process). Verdict: partly; divergence is not an extreme edge case. Reconciliation can be
-one rule with no clock: link records with shell-minted ids, unlink tombstones per id, live
-iff some restored log has the link and none has the tombstone; widening is monotone, a
-charter edit or re-adding a member is not. Three conditions as Q4 wrote them: ids minted
-once, charter immutable per id (edit = unlink + new link), delivery checks liveness at
-handover (a missing tombstone resurrects the link in that store). On Q1's flagged cost: a
+one rule with no clock: link records with ids minted by the store (Q4's wording; Q5 F7
+corrected it to shell-minted uuids, below), unlink tombstones per id, live iff some restored
+log has the link and none has the tombstone; widening is monotone, a charter edit or
+re-adding a member is not. Three conditions as Q4 wrote them: ids minted by the store,
+charter immutable per id (edit = unlink + new link), delivery checks liveness at handover (a
+missing tombstone resurrects the link in that store). Q5 then grew them to about eight (see
+Q5). On Q1's flagged cost: a
 link arm that unions copies and keeps links out of `unplaced` leaves `Restore.short` and
 `adoptable` untouched; the strict predicate need not be loosened. H4 with H6 needs no new
 root.
@@ -1382,10 +1435,14 @@ whole-read of links measurably slow; the cross-process channel un-deferred. **Wi
 ("interesting datastores"): H1 wins only with a named SQL use, data that has no other home,
 a cost list shared across several uses, and a floor on the linked SQLite version or
 acceptance of its WAL-reset rate; where data derives from boardlog the evidence points to
-**H7**. The operator never confirmed the wider scope. **Plan question C** (decision
-readable on every channel of its asker?) does not change storage: readability derives from
-`Snapshot`; the decision record should carry its channel from its first version (an older
-build reads it as an ordinary decision, narrower and fail-safe). **Unsettled at Q4:** 3.12+
+**H7**. The operator never confirmed the wider scope. **Plan question C** (a decision on
+a lead with several channels: readable on every channel the asker is on, or only the one it
+was raised on; and who is woken) does not change the judgement or storage: readability
+derives from `Snapshot`, so either answer is a rule change in `decisions_readable_by`. One
+format consequence holds only if C chooses "only the channel it was raised on": the decision
+record must then carry its channel from its first version (an older build reads it as an
+ordinary decision, narrower and so fail-safe; the field is cheap to add early and safe to add
+late). Who is woken is the wake path's concern and is the same under every candidate. **Unsettled at Q4:** 3.12+
 runtime; the rollback lost-write mechanism; Homebrew/uv SQLite; power loss; more than two
 writers.
 
@@ -1422,18 +1479,24 @@ uses this tree's real `BoardWriter`, `boardsync.find`, `Store`, `app._open_board
   unchanged (the `report == prior` path), so a tombstone-only restore would be lost unless
   links are in the comparison (F10).
 - **B:** announce and restore in separate batches in 114-150 of 500 resumes (22.8-30%; six
-  runs: 150, 128, 114, 115, 122, 124), each time with a snapshot holding the root and no
-  `restores[sid]`; every resumed session still ended adopted. The harness drains in a tight
+  runs: 150 and 128 run in Q5, 114 relayed from the task specification with its log not read,
+  and 115, 122 and 124 from the three Q5-ranges runs; a seventh may fall outside), each time
+  with a snapshot holding the root and no `restores[sid]`; every resumed session still ended adopted. The harness drains in a tight
   loop, so the rate is the harness's; what matters is that the split is reachable (no lock
   spans the two emits).
 - **C:** forced order: the member ends `recording=False` ("its board changed before its log
-  had been applied"). Raced (eight runs): fact written 386-421; **unrecorded 77-111
+  had been applied"). Raced (eight runs, 500 each): fact written 386-421; **unrecorded 77-111
   (15.4-22.2%)**; **skipped, then adopted without the fact 2-4 (0.4-0.8%)**, both reached
-  in every run. The skip happens when the act is applied before `_open_board_log` writes a
+  in every run. Only runs 1-2 and the three Q5-ranges-C runs were read here; the three
+  Q5-ranges runs' unrecorded and skipped counts are relayed from that task's result (log not
+  read), and their written counts (421, 394, 397) are derived as 500 minus the other two. The skip happens when the act is applied before `_open_board_log` writes a
   `board_logs` entry: the member is adopted and its log silently lacks the link record,
   which nothing ever reports. Rates are the harness's, given a forced overlap.
-- **E (medians of 7, ms):** 1x10 about 1.75-2; 10x10 6.3-10; 100x10 61-94; 1x200 12-18;
-  10x200 118-191; 100x200 710-1020. A link log is under 10 records and pairs-only means a
+- **E (ms; min-max seen over five probe runs):** 1x10 about 1.75-2; 10x10 6.3-10; 100x10
+  61-94; 1x200 12-18; 10x200 118-191; 100x200 710-1020. Each of the three Q5-ranges values is
+  a median of 7 repetitions; the two earlier cells are not recorded as medians of 7, and the
+  record does not say whether a cell spans the two probe runs' medians or the 7 repetitions
+  within them. A faster run (relayed, no values on record) was 15-25% below every cell. A link log is under 10 records and pairs-only means a
   handful of channels, so a synchronous read at the migrate slot costs **single-digit ms,
   warm cache**. One slow repetition per seven at 10x10 reached about 20 ms. **Cold cache
   and a slow or hung mount were not measured** (`_migrate_board_logs` already logs a line
@@ -1560,7 +1623,9 @@ Terms (as in Decided 8):
   separate axis from the store type. M2 found it only after S4's finding 6.
 - **P1 / P2:** a `PeerMessage` type with its own kind and tools. P1 puts
   `Concern | PeerMessage` in one `Snapshot.concerns`. P2 gives peers a map of their own.
-- **S4, S5:** the two skeptic passes (13 and about 8 findings). **M3:** the run that settled S5.
+- **S4, S5:** the two skeptic passes. S4 made 13 findings (M2's header); the bundle does not
+  say how many S5 made, and cites S5 findings 1, 2, 5 and 8 and items N1 and N2. **M3:** the
+  run that settled S5.
 
 #### M1: consumer census (run for sites, read for classes)
 
@@ -1662,7 +1727,9 @@ declaration.
   flip is refuted, because both post same-session mail. Only a global rule would flip `:423`.
 - Finding 12: S4's claim that `fleet_view._kept` is a silent omission is refuted (read).
   `fold` uses `_kept` only for sub-agent cards, and a peer message is root to root.
-- Finding 1 (run): see M2 (a). **K-only silent sites: 7, not M1's 2.**
+- Finding 1 (run): see M2 (a). **K-only silent sites: 7, not M1's 2** (M1's revision note
+  counts them as `read_inbox`, `role_of`, the two tool descriptions, `resolve_role` and
+  `_address_for`, plus the older-build misread of finding 6).
 
 **M1 (a)-(e): factual claims.**
 - **M1 (a), quoting (read).** Bodies are quoted behind `| ` on every agent path. Subjects
@@ -1748,8 +1815,11 @@ declaration.
     then exposed one more error, in `read_inbox`'s call to `_operators_notice`.
   - **Where mypy does not point (P1):** `_concern_wake`, `post_concern`, `resolve_role`,
     `role_status`, `role_of`, and `read_inbox`'s "another agent". That is 6 of K's 8 D sites.
-  - **A trap in P1:** the quickest fix at the widened `_filed` builds a `boardlog.Posted` from
-    the peer and type-checks, which reproduces the field-vs-kind hazard in the new build.
+  - **Two traps in P1, both at lines mypy points at (the quickest fix is silently wrong):**
+    the widened `_filed` builds a `boardlog.Posted` from the peer and type-checks, which files
+    a peer as an ordinary `concern-posted` and reproduces the field-vs-kind hazard in the new
+    build; and the widened `inbox_of` hands peers to `read_inbox`. The reviewer then has to
+    choose the right fix.
   - **Where S4 is wrong:** P1 does point at the store/log path, because `inbox_of`, the
     restore, `_filed`, `_changed` and `InboxDelivered` are all annotated `Concern`. It does
     not point at addressing, display or wake.
@@ -1758,28 +1828,51 @@ declaration.
     ("no issues found in 85 source files").
 
 **M2 (b), corrected counts.** Of 152 production sites (143 from `--m2`, 7 read, plus
-`_address_for` and `BUS_TOOL_NAMES`), only the differing ones matter. The rest are I under
-K, H and H+, and N under P. Failure kinds: **silent** (wrong output, nothing fails), **safe**
-(the feature visibly does not happen), **loud** (refusal or error), **forced** (mypy points
-at it). Silent, unforced, design-specific hazards (hazards equal under all designs cancel):
+`_address_for` and `BUS_TOOL_NAMES`), only the ones that differ between designs are listed.
+The rest are I under K, H and H+, and N under P (a peer never reaches them, and their parallel
+is new code). Classes follow M1's rubric. A D site carries how it fails when forgotten:
+**silent** (wrong output, nothing existing fails), **safe** (the feature visibly does not
+happen), **loud** (refusal or error), **forced** (mypy points at it).
+
+| Site | K | H | H+ | P2 (separate map) |
+|---|---|---|---|---|
+| `bus.read_inbox` rendering | D silent | I (once `inbox_of` excludes peers) | I | N |
+| `driver.role_of` | D silent (same path) | N | N | N |
+| `post_concern` and `read_inbox` @tool descriptions | D silent | I | I | I |
+| `driver.resolve_role` namespace, `driver._address_for` (finding 4) | D silent | N | N | N |
+| older build reads the log (not a site) | silent | silent | loud (short) | loud (short) |
+| `model.inbox_of` | I (peers wanted here) | D silent: must exclude channel mail, or `read_inbox` delivers it as "another agent" and marks it read | D silent (same) | N |
+| `boardfacts._filed` | F | F | D silent: must pick `peer-posted` by `channel`; forgotten, a restart turns the peer into a concern | N |
+| `store._restored` placement loop | I | I | I | D silent: peers in `Board` are never placed, so they vanish on resume |
+| `digest.digest` incidents | I | I | I | D silent (minor): a marked peer is missing from the sender's digest |
+| `app._newest` | I | I | I | D silent (cosmetic): "written up to" ignores peers |
+| `ui/widgets._GATE_PROBES` | I | D silent (cosmetic) | same | same |
+| `bus.post_concern` routing, `resolve_role`, `role_status` | D loud | N | N | N |
+| `store._concern_wake` | D safe | D safe | D safe | new arm, forced |
+| `board.board_concerns` | D safe | D safe | D safe | N (P keeps peers off boards) |
+| `approval._REVIEW`, `bus.BUS_TOOLS` | I | D loud (an unlisted tool parks on every rung; an unstamped one raises) | same | same |
+| `ui/inbox.DESCRIBED`, `approval.summarize` | I / F | D visible-degraded (generic card, body not editable as prose) | same | same |
+| `boardlog` `Known`, `_named`, `restore` arms | I / F | I / F | forced (new kind) | forced |
+| `_apply`, `boardfacts.outcomes`, `fleetsync.changes` arms | I | forced if a new read intent | same | forced (new intents) |
+| `WakeReason`, `wake_line`; `lead_briefing`; `_concern_audience_lines`; only-leads refusal | same under all: forced; silent; silent; silent | | | |
+
+Silent, unforced, design-specific hazards (hazards equal under all designs cancel):
 
 | | K | H | H+ | P1 | P2 |
 |---|---|---|---|---|---|
-| count | 7 | 2 | 2 | 3 (+2 pointed at, quick fix wrong) | 3 |
-| sites | `read_inbox`, `role_of`, 2 descriptions, `resolve_role`/`_address_for`, old build | `inbox_of`, old build | `inbox_of`, `_filed` | P2's three | placement loop, digest, `_newest` |
+| count | 7 | 2 | 2 | 3 (+2 pointed at, where the quickest fix is silently wrong) | 3 (1 data loss on resume, 2 minor) |
+| sites | `read_inbox`, `role_of`, 2 descriptions, `resolve_role`/`_address_for`, old build | `inbox_of`, old build | `inbox_of`, `_filed` | P2's three (P1 restores through the same placement loop) | placement loop, digest, `_newest` |
 
+The H+ and P2 cells of this count are recounted in "Revised (S5; M3)" at the end of
+`m2-judgement.md`, and M2's cells above are left as it wrote them. Notes on the table:
 - H's `inbox_of` must exclude channel mail, else `read_inbox` delivers and marks it read via
   the wrong tool. H+'s `_filed` must choose `peer-posted` by `channel`, else a restart turns
   the peer into a concern. P2's placement loop never places peers, so they vanish on resume.
   The P2 digest and `_newest` omissions are minor and cosmetic.
-- Loud or safe, so not counted: `post_concern` routing/`resolve_role`/`role_status` under K
-  (loud); `_concern_wake` and `board_concerns` (safe, all designs); `_REVIEW`/`BUS_TOOLS`
-  under H, H+ and P (loud: an unlisted tool parks on every rung, an unstamped one raises);
-  `DESCRIBED`/`summarize` under H, H+ and P (visible-degraded, generic card, body not
-  editable as prose); `ui/widgets._GATE_PROBES` (cosmetic, equal across H, H+, P1 and P2,
-  excluded).
-- Same under all, so cancelled: `WakeReason`, `wake_line` (forced); `lead_briefing`,
-  `_concern_audience_lines`, the only-leads refusal (silent).
+- P1 carries P2's omissions and adds the two traps under finding 1 (M2 (a)).
+- `_GATE_PROBES` is excluded from the count because it is equal across H, H+, P1 and P2.
+- Loud or safe sites are not counted, and neither are forced ones or ones that are the same
+  under all designs.
 - The older-build misread: silent for K and H, loud (short) for H+ and P. It cannot be
   repaired later, because it lives in builds that already exist.
 - M1's "K 8 must-remember vs P 0" is withdrawn on both sides: K's design-specific silent
@@ -1790,9 +1883,9 @@ at it). Silent, unforced, design-specific hazards (hazards equal under all desig
 after the runs and before tallying a verdict, and H+ was named after reading the log-kind
 evidence. Each rule is derived from STYLE.md.
 1. The measure is silent, unforced, design-specific hazards. Loud, safe and forced sites do
-   not count, and neither do same-under-all hazards. STYLE section 1 ("whoever remembers is
-   where this codebase's defects have come from") earns type credit only where the type check
-   actually fires.
+   not count, and neither do same-under-all hazards. STYLE section 1, "Derive; do not store":
+   "whoever remembers is where this codebase's defects have historically come from". STYLE's
+   "Sum types, not base classes" earns credit only where the type check actually fires.
 2. A silent misread by another build that routinely reads the same log counts as one hazard
    that cannot be repaired later (the boardlog "format only grows" contract; Decided 5).
 3. A design wins outright only by a gap of >= 2, because 1 is within the noise (S4 moved M1's
@@ -1829,8 +1922,10 @@ evidence. Each rule is derived from STYLE.md.
   | H+ | about 31 | 2 (partition; posted kinds) |
   | P2 | about 45 | >= 3, plus twins of envelope tests (unmeasured) |
 
-  - K's 17: the 10 F sites, 5 routing/display sites, two descriptions, the same-under-all
-    four.
+  - K's ~17 (the source's own approximation; its list names more items than that): the 10 F
+    sites, `post_concern`, `resolve_role`, `role_status`, `read_inbox`, `role_of`, the
+    `_address_for` guard, two descriptions plus `test_wake_asker.py:484`/`:148`, and the
+    same-under-all four.
   - H's 25: K's F sites, `inbox_of`, `peer_inbox_of`, two handlers, `_REVIEW`, `BUS_TOOLS`,
     `DESCRIBED`, `summarize`, `_GATE_PROBES`, and a read intent's three forced arms.
   - H+ adds the record class, `Known`, `_named`, `restore` arms, the `_filed` branch and the
@@ -1848,10 +1943,6 @@ evidence. Each rule is derived from STYLE.md.
   - K/H to P: a permanent second restore path for widened `concern-posted` with a channel.
   - P to H+/K: a restore that folds `peer-posted` into `Concern`. It is cheap, and the kind
     stays in the format.
-- **P2's store touch points** (cited by `2026-11-07-apply-dispatches-from-one-table.md`): two
-  new intents each with an `_apply` arm, a `Snapshot.peers` map, `_restored` placement and its
-  `_timeless` twin, and the peer branches of the concern arms. Under M2 (b), P's new arms in
-  `_apply`, `outcomes` and `fleetsync` are **forced** (mypy points at them).
 
 **M2 (f), `needs_answer`/`re` on team concerns.** On the record, yes (defaults `False`/`None`,
 which claim nothing). On `post_concern`, not now. Widening the tool every worker sees would

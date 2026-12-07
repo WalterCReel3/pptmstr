@@ -1,6 +1,6 @@
 # What a coordinated run measures
 
-**Dated:** 2026-11-20 · **Status:** partly built: `runmetrics.py` and `scripts/run_metrics.py` compute M1–M10 (`439c96f`);
+**Dated:** 2026-11-20 · **Status:** partly built: `pptmstr/runmetrics.py` (added in `807c4e1`) and `scripts/run_metrics.py` (`439c96f`) compute M1–M10;
 met-3, met-4 and sb-1 are not checked against the tree. Nothing here is decided by the operator; every
 R is the builder's proposal and every O is open. · **Found by:** inventory item F8 of
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md),
@@ -56,8 +56,10 @@ those the script lists the mechanical candidates and a reading table settles the
   lesson this record leans on hardest: "an 'answered' derived as 'a reply with `re == id`' … would
   let an ack discharge a needs-answer". The store derives answered exactly that way today
   (`Snapshot._answered`: any non-withdrawn message whose `re` is the question).
-- **r4 §4 item 3 and r5 §3 item 8**: coordinator queueing and context loss are "unmeasured in every
-  direction"; r5 names the settling experiment as a star "with `CompactionObserved` counted on C".
+- **R4 §4 item 3 and R5 §3 item 8** (both in [the topology evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-channel-topology-research-r1-r5):
+  R4's "section 4 unknowns" list and R5's "R5 §3" list): coordinator queueing and context loss are
+  "unmeasured in every direction"; R5 names the settling experiment as a star (a coordinator and
+  three leaves) "with `CompactionObserved` counted on C".
 - **The first three-lead run** ([`archive/2026-10-24-first-three-lead-run.md`](archive/2026-10-24-first-three-lead-run.md)):
   "Substantive operator prompts" per session, taken by a script merging transcripts; its "Not
   checked" says timing came "from transcript timestamps, not from the store".

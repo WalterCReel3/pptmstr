@@ -480,7 +480,9 @@ It holds:
 ### Move order, with each step checked against H+ → P
 
 P is not scheduled anywhere (B9 found the same, by reading). What P changes is set out in
-M2 (e) in [the peer-message-shape evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-peer-message-shape-research-m1-m3):
+M2 (e) in [the peer-message-shape evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-peer-message-shape-research-m1-m3)
+("H+ to P: a store refactor only, with no format change"). The first three items are M2's, from its
+(e) and its definitions of P1 and P2; the last two are this record's own reading of HEAD:
 - a `PeerMessage` type;
 - `peer-posted` restoring into it, not into `Concern`;
 - either a union in `Snapshot.concerns` (P1) or a `Snapshot.peers` map (P2);
