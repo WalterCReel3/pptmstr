@@ -379,6 +379,31 @@ def test_taken_items_lead_with_the_open_and_dim_the_ended(monkeypatch) -> None:
     assert [d.id for d in taken_decisions(snap, S1)] == ["d2", "d5", "d1", "d4", "d6"]
 
 
+def test_a_decision_the_leads_stop_withdrew_is_listed_as_the_stop_with_its_reason() -> None:
+    """
+    d6 withdrawn by the lead stopping its asker (``model.Withdrawn.stop_reason``)
+    instead of by the asker: the line says whose act it was and quotes the lead's
+    reason, which is an agent's words and drawn behind the bar.
+    """
+    from pptmstr.model import Withdrawn
+
+    snap = taken_round().snapshot()
+    d6 = snap.decisions["d6"]
+    assert isinstance(d6.outcome, Withdrawn)
+    stopped = dataclasses.replace(
+        d6, outcome=Withdrawn(at=d6.outcome.at, stop_reason="the base was wrong")
+    )
+    snap = dataclasses.replace(snap, decisions={**snap.decisions, "d6": stopped})
+
+    *_, line = digest_pane.taken_items(snap, S1, 10.0)
+
+    assert line.text == (
+        "builder, withdrawn by its lead's stop of it: q d6 the lead's reason: the base was wrong"
+    )
+    assert [part.quoted for part in line.parts] == [False, True, False, True]
+    assert "by its asker" not in line.text
+
+
 def test_an_askers_words_and_the_operators_are_quoted_and_the_panes_are_not() -> None:
     snap = taken_round().snapshot()
     _, opened, _, answered, *_ = digest_pane.taken_items(snap, S1, 10.0)

@@ -12,9 +12,18 @@ asks whether a session exists.
 **One directory per session, one file per directory, no index.** A write replaces
 one session's file whole and touches no other session's, so a window changing one
 card cannot undo a change to another. The directory also holds ``board/``, the
-session's board log (``board_dir``), and is where a ``lock`` naming an owning
-process goes when two windows on one fleet are guarded against. Every entry in it
-other than ``session.json`` is ignored here.
+session's board log (``board_dir``), and ``stops/``, the session's stop journal
+(``stops_dir``), and is where a ``lock`` naming an owning process goes when two
+windows on one fleet are guarded against. Every entry in it other than
+``session.json`` and ``stops/`` is ignored here.
+
+**The stop journal is a journal and not a key of this file.** Which sub-agents
+the session's lead stopped, and which agent started which, are what the gate
+refuses a resumed session's woken agents from (``driver.AgentSession``). A key
+here is rewritten whole by every window's ``update``, and one window renaming
+over another's between its read and its rename loses the other's change; a stop
+lost that way is an agent a restart lets act again. ``journal.files`` appends
+one record per file and two writers lose no record.
 
 **Versioning.** ``format`` is ``FORMAT`` and changes only when a file written by
 the new build would be misread by this one. Everything short of that is additive:
@@ -64,11 +73,11 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, assert_never, get_args
 
 from . import jsonfields, settings
 from .gate.policy import Policy
-from .journal import files
+from .journal import codec, files
 from .model import EFFORT_LEVELS, Effort
 from .ondisk import create_once, read_regular, replace
 
@@ -78,6 +87,7 @@ FORMAT = 1
 FILE_NAME = "session.json"
 _SESSIONS = "sessions"
 _BOARD = "board"
+_STOPS = "stops"
 
 # The most a session file may hold. ``update`` refuses to write a longer one and
 # ``read`` takes no more than this from a name, so what was written can always be
@@ -516,6 +526,14 @@ def board_dir(session_id: str, root: Path | None = None) -> Path | None:
     return None if directory is None else directory / _BOARD
 
 
+def stops_dir(session_id: str, root: Path | None = None) -> Path | None:
+    """
+    The session's stop journal, or None for an id that has no directory.
+    """
+    directory = session_dir(session_id, root)
+    return None if directory is None else directory / _STOPS
+
+
 # -- reading ----------------------------------------------------------------------
 
 
@@ -743,3 +761,107 @@ def _update(
             replace(path, data, durable=True)
         return Written(path=path, record=after, skipped=tuple(skipped))
     return Unwritten(f"{FILE_NAME} kept being created by another writer; not written")
+
+
+# -- the stop journal -------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AgentStopped:
+    """
+    The session's lead stopped one of its sub-agents
+    (``driver.AgentSession.stop_subagents``), and why. Nothing lifts a stop, so
+    there is no record of one ending.
+    """
+
+    KIND: ClassVar[str] = "agent-stopped"
+
+    at: float
+    agent_id: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpawnedBy:
+    """
+    A sub-agent the session attributed to the sub-agent whose Agent call started
+    it (``driver.AgentSession._spawned_by``). A stop reaches an agent's children
+    by this, so a stop of the parent after a restart reaches a child started
+    before it.
+    """
+
+    KIND: ClassVar[str] = "agent-spawned-by"
+
+    at: float
+    agent_id: str
+    parent: str
+
+
+StopFact = AgentStopped | AgentSpawnedBy
+StopRecord = StopFact | codec.RecordingStopped | codec.Unrecognised
+
+# The stop journal's table: what ``files.read`` decodes it under.
+STOP_KINDS: codec.Kinds[StopRecord] = codec.kinds(*get_args(StopFact))
+
+
+@dataclass(frozen=True, slots=True)
+class StopTable:
+    """
+    What a session's stop journal says, folded: each stopped agent and the reason
+    it was first stopped for, and each attributed child and its parent.
+
+    ``damage`` is why the journal could not be read to its end, or None. The
+    records before it are here; what came after is not, and a reader that cannot
+    tell which agents those were has to say so rather than act as if it knew.
+    """
+
+    stopped: dict[str, str]
+    spawned_by: dict[str, str]
+    damage: str | None = None
+
+
+def record_stop(
+    session_id: str, record: StopFact, root: Path | None = None
+) -> files.Written | files.Unwritten:
+    """
+    Append one fact to the session's stop journal. Never raises.
+
+    Blocks on the listing and the flush ``files.append`` does, milliseconds, on
+    the thread that calls it.
+    """
+    directory = stops_dir(session_id, root)
+    if directory is None:
+        return files.Unwritten(_not_an_id(session_id))
+    return files.append(directory, record)
+
+
+def read_stops(session_id: str, root: Path | None = None) -> StopTable:
+    """
+    The session's stop journal, folded (``StopTable``). Never raises.
+
+    A journal that does not exist is an empty table: a session whose lead
+    stopped nobody. A kind this build does not know is skipped, since it is a
+    later build's statement this one cannot act on; that is not damage.
+    """
+    directory = stops_dir(session_id, root)
+    if directory is None:
+        return StopTable({}, {}, _not_an_id(session_id))
+    log = files.read(directory, STOP_KINDS)
+    stopped: dict[str, str] = {}
+    spawned_by: dict[str, str] = {}
+    for record in log.records:
+        match record:
+            case AgentStopped():
+                stopped.setdefault(record.agent_id, record.reason)
+            case AgentSpawnedBy():
+                spawned_by.setdefault(record.agent_id, record.parent)
+            case codec.RecordingStopped() | codec.Unrecognised():
+                pass
+            case _:
+                assert_never(record)
+    damage = None
+    if log.damage is not None:
+        damage = f"record {log.damage.ordinal}: {log.damage.reason}" + (
+            f", and {log.damage.unread} after it unread" if log.damage.unread else ""
+        )
+    return StopTable(stopped, spawned_by, damage)

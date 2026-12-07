@@ -64,6 +64,7 @@ from pptmstr.model import (
     TaskState,
     withdrawal_label,
 )
+from tests import test_stop_completeness
 
 # -- generated records ------------------------------------------------------------
 
@@ -2359,13 +2360,7 @@ _DECISION_FACTS: dict[str, tuple[str, object]] = {
 # that is here and also restored is an error, since one of the two statements is
 # then false.
 _NOT_PERSISTED: dict[type, dict[str, str]] = {
-    Task: {
-        "stopped": (
-            "the claims the lead ended by stopping their holders, kept in the run only: "
-            "it exists to refuse a stopped agent's call still in flight, and a restart "
-            "leaves its holders agents of an earlier run with no call left to refuse"
-        ),
-    },
+    Task: {},
     Concern: {
         "withdrawn_reason": (
             "the withdrawer's words to a lead that read the message, kept in the "
@@ -2404,6 +2399,10 @@ _RESTORED_APART: dict[type, dict[str, Callable[..., None]]] = {
         "withdrawn": test_a_withdrawal_finishes_a_task_for_nobody_with_the_declarers_reason,
         "withdrawn_by_lead": test_the_root_withdraws_for_its_declarer_and_restores_as_the_lead,
         "withdrawal_edited": test_an_edited_withdrawal_restores_as_the_operators_words,
+        # Set only by a stop's release, which leaves no holder beside it.
+        "stopped": (
+            test_stop_completeness.test_the_stores_stop_mark_survives_the_log_and_still_refuses_the_stopped_agent
+        ),
     },
     Concern: {
         name: test_a_peer_message_restores_with_every_field_it_was_posted_with

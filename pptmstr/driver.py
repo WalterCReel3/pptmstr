@@ -58,7 +58,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import SystemPromptCustom, SystemPromptPreset
 
-from . import commandbus, ids, plugins
+from . import commandbus, ids, plugins, sessionfile
 from .bridge import Bridge
 from .bus import (
     CALLED_AT_KEY,
@@ -106,6 +106,7 @@ from .intents import (
     TopicChanged,
     UsageAccrued,
 )
+from .journal import files
 from .launchrequest import (
     ASKED_KEY,
     REQUEST_KEY,
@@ -951,16 +952,45 @@ def _split_address(address: str) -> tuple[str, int]:
     return address, 1
 
 
+# The role the CLI gives an Agent call that names no ``subagent_type``: its
+# built-in general-purpose agent, reported as ``agent_type`` in SubagentStart and
+# in the child's own PreToolUse (CLI 2.1.300, read from its embedded JS:
+# ``E??az.agentType`` with ``az={agentType:"general-purpose",...}``).
+UNTYPED_AGENT = "general-purpose"
+
+
 def _spawn_key(subagent_type: str) -> str:
     """
     The name both halves of the spawn join agree to call a role.
 
     The Agent call writes ``subagent_type`` and ``SubagentStart`` reports
     ``agent_type``; case and surrounding space are the only ways those two can name
-    one role differently. A call that named no role at all keys on the same fallback
-    ``_subagent_start`` gives an unnamed agent_type, so the pair still meets.
+    one role differently. A call that named no role is keyed as the role the CLI
+    starts it in, ``UNTYPED_AGENT``, so its child's start meets it: the root's
+    call gets its transcript join and leaves no entry counting against the cap,
+    and a sub-agent's call files its child under it for a stop to reach.
     """
-    return subagent_type.strip().lower() or "agent"
+    return subagent_type.strip().lower() or UNTYPED_AGENT
+
+
+@dataclass(slots=True)
+class _NestedSpawn:
+    """
+    A sub-agent's Agent call the gate allowed and no SubagentStart has claimed.
+
+    ``ambiguous_until`` bounds the one guess ``_take_nested_parent`` makes for it.
+    It is None until a start in its role arrives while the root also has a call
+    admitted there; that start is then attributed to ``parent``, and the bound is
+    set to the root's count of starts in the role once every root call pending at
+    that moment has started. Until the count reaches it, a start in the role may
+    be this call's child and is attributed to ``parent``; after it, every root
+    call still pending was admitted after the guess, and a start is one of
+    those. Mutable because the guess is the entry's own state and the queue holds
+    the entry, not a copy.
+    """
+
+    parent: str
+    ambiguous_until: int | None = None
 
 
 def _hook_output(decision: str, reason: str | None = None) -> HookJSONOutput:
@@ -1004,6 +1034,7 @@ DENIED_BY_OPERATOR = "the human operator reviewing this session"
 DENIED_BY_POLICY = "this session's tool policy, with no human asked"
 DENIED_BY_HOST = "this session's approval gate, on behalf of a host that has stopped"
 DENIED_BY_LEAD = "the lead of this session, which has stopped you"
+DENIED_BY_STOP = "the stop the lead of this session put on the agent it is addressed to"
 
 
 def _deny(tool_name: str, reason: str, *, source: str = DENIED_BY_POLICY) -> HookJSONOutput:
@@ -1939,10 +1970,16 @@ class StopReport:
     What ``AgentSession.stop_subagents`` did: who is now stopped, and what each
     selector part it refused was refused for. Both may be empty at once, which
     is a selector that matched nothing and says so in ``refused``.
+
+    ``already`` is each agent the selector named that an earlier stop had
+    stopped, with what its calls were allowed to write: refused as a duplicate,
+    and listed so the caller can give back a claim of its that landed after the
+    earlier stop swept (``bus.stop_agent``), with the true account of it.
     """
 
     stopped: tuple[StoppedAgent, ...]
     refused: tuple[str, ...]
+    already: tuple[StoppedAgent, ...] = ()
 
 
 class AgentSession:
@@ -2269,8 +2306,10 @@ class AgentSession:
         # agent_id -> the reason the lead stopped it (``stop_subagents``). A stopped
         # agent's every tool call is refused at the head of ``_gate_tool_use``, ahead
         # of ``classify``, so no rung -- and no wake, which restarts an agent under
-        # the id it had -- can widen what it may do. Nothing here removes an entry:
-        # a stop ends with the session's run, and a resumed session is a new object.
+        # the id it had -- can widen what it may do. Nothing removes an entry, and
+        # a session built to resume this one starts with every entry this one
+        # recorded (``sessionfile.read_stops``): the CLI wakes a resumed session's
+        # sub-agent under its original id when anything sends it a message.
         #
         # Holds only the agents a stop *selected*. Whether an agent is stopped is
         # ``_is_stopped``, which also walks ``_spawned_by``, so an agent a stopped
@@ -2283,13 +2322,22 @@ class AgentSession:
         # session could attribute (``_take_nested_parent``). Unattributed starts have
         # no entry and are children of nobody here, so a stop does not reach them by
         # descent; ``subagent_cap`` and the lead's own list are what bound those.
+        # Recorded beside the stops and restored with them, so a stop after a
+        # restart reaches a child started before it.
         self._spawned_by: dict[str, str] = {}
         # subagent_type -> the sub-agents whose own Agent call the gate has allowed in
         # that role and no SubagentStart has claimed, oldest first. The root's
         # ``_pending_spawns`` has no room for these, for the reason
         # ``_gate_tool_use`` gives the ``spawn`` flag, and the start hook carries no
         # parent, so this is the only evidence of who a nested agent belongs to.
-        self._nested_spawns: dict[str, list[str]] = {}
+        self._nested_spawns: dict[str, list[_NestedSpawn]] = {}
+        # subagent_type -> how many of the root's admitted Agent calls in that role
+        # a SubagentStart has claimed this turn (``_take_spawn_tool_use``): the
+        # count ``_NestedSpawn.ambiguous_until`` is measured on.
+        self._root_starts: dict[str, int] = {}
+        # The CLI stops this session has asked for and not heard back from
+        # (``_end_in_cli``), held so they are not collected mid-flight.
+        self._cli_stops: set[asyncio.Task[None]] = set()
         # agent_id -> the paths its allowed write-tool calls named, first-written
         # order, one entry per path (a dict as an ordered set). Kept past the agent's
         # stop so a report can be made after it.
@@ -2352,6 +2400,34 @@ class AgentSession:
             address.strip().lower(): agent_id
             for address, agent_id in (restored_addresses or {}).items()
         }
+        # What an earlier run of this session recorded of its stops: read here,
+        # before any hook can be called, and only for a resume -- a new session
+        # has no journal. ``_stops_unread`` is why the journal could not be read
+        # to its end, or None; while it is set, an agent of an earlier run is
+        # treated as stopped (``_stop_of``), since which of them were cannot be
+        # told. Bounded by the journal's size, which is one record per stop and
+        # per attributed nested start.
+        self._stops_unread: str | None = None
+        if resume is not None:
+            table = sessionfile.read_stops(resume)
+            self._stopped.update(table.stopped)
+            self._spawned_by.update(table.spawned_by)
+            self._stops_unread = table.damage
+            if table.damage is not None:
+                LOG.error(
+                    "agent",
+                    f"session {resume}: its stop journal could not be read whole "
+                    f"({table.damage}); every agent of its earlier runs is treated as stopped",
+                )
+        # The agent ids this session knew before it was built: an earlier run's
+        # addresses and stop journal. One of them starting is the CLI waking it,
+        # not a spawn of this run (``_subagent_start``).
+        self._earlier_ids: frozenset[str] = frozenset(
+            {agent_id for agent_id in self._restored.values() if agent_id is not None}
+            | set(self._stopped)
+            | set(self._spawned_by)
+            | set(self._spawned_by.values())
+        )
         self._client: ClaudeSDKClient | None = None
         # Whether the cancellation this session is about to receive was asked for.
         # Set by SessionPool.close and SessionPool.shutdown before they cancel; read
@@ -2721,11 +2797,12 @@ class AgentSession:
         address in ``_restored`` is stepped over for every other id, and an
         agent that starts under the id the address belonged to is given it back.
 
-        Whether the CLI reports a sub-agent woken after a restart under its
-        original agent id is not measured. Neither answer is relied on: under the
-        original id the agent gets its old address and its claims are its own
-        again; under a new id it is a new agent with a new address, and the old
-        one stays the earlier agent's.
+        The CLI wakes a resumed session's sub-agent under its original agent id
+        when anything sends it a message (CLI 2.1.300, read from its embedded JS
+        and not run). That agent gets its old address back and its claims are
+        its own again, and a stop of it is restored with the session
+        (``sessionfile.read_stops``). An agent under a new id is a new agent with
+        a new address, and the old one stays the earlier agent's.
         """
         return address_for(agent_id, agent_type, self.addresses(), self.template.role_names())
 
@@ -2774,7 +2851,7 @@ class AgentSession:
     ) -> HookJSONOutput:
         data = cast(SubagentStartHookInput, hook_input)
         agent_id = str(data.get("agent_id", ""))
-        agent_type = str(data.get("agent_type", "") or "agent")
+        agent_type = str(data.get("agent_type", "") or UNTYPED_AGENT)
         if not agent_id:
             return {}
 
@@ -2788,15 +2865,26 @@ class AgentSession:
         # that outlives a stop can recognise it.
         resumed = agent_id in self._seen_subagents
         self._seen_subagents.add(agent_id)
-        if not resumed:
+        # An agent an earlier run of this session knew, starting for the first
+        # time in this one: the CLI woke it under the id it had, which it does
+        # for a resumed session's sub-agent that is sent a message. No Agent call
+        # of this run was admitted for it, so it takes no ledger entry and is
+        # given no parent here; its parent, if it had one, is restored. It is
+        # new to this process's store, though, so it gets its record below.
+        woken = not resumed and agent_id in self._earlier_ids
+        if not resumed and not woken:
             parent = self._take_nested_parent(agent_type)
             if parent is not None:
                 self._spawned_by[agent_id] = parent
+                self._record_stop_fact(sessionfile.AgentSpawnedBy(time.time(), agent_id, parent))
         # A stopped agent is never counted live, so no run waits on it and the
         # silence clock cannot settle it FAILED over the CANCELLED a stop emitted.
         # The exception is a child that is *new*: it has no record yet, and
-        # AgentSpawned below makes one for the stop to end.
+        # AgentSpawned below makes one for the stop to end. Either way the CLI is
+        # asked to end it again: it is running, which the stop did not intend.
         stopped = self._is_stopped(agent_id)
+        if stopped:
+            self._end_in_cli((agent_id,))
         if not stopped or not resumed:
             self._live_subagents.add(agent_id)
             self._given_up.pop(agent_id, None)
@@ -2812,13 +2900,15 @@ class AgentSession:
                 )
             return {}
 
-        # Below the resume return: a wake is not a spawn and no Agent call was
-        # admitted for it, so consuming a ledger entry here would overwrite a live
-        # sub-agent's join with an id belonging to some other call -- and take the
-        # entry from the pending spawn it really belongs to.
-        admitted = self._take_spawn_tool_use(agent_type)
-        if admitted:
-            self._spawn_tool_use[agent_id] = admitted
+        # Below the resume return and not for an earlier run's agent: a wake is
+        # not a spawn and no Agent call was admitted for it, so consuming a
+        # ledger entry here would overwrite a live sub-agent's join with an id
+        # belonging to some other call -- and take the entry from the pending
+        # spawn it really belongs to.
+        if not woken:
+            admitted = self._take_spawn_tool_use(agent_type)
+            if admitted:
+                self._spawn_tool_use[agent_id] = admitted
 
         transcript = self._subagent_transcripts.setdefault(agent_id, Transcript())
         self.bridge.emit(
@@ -3292,6 +3382,14 @@ class AgentSession:
         # could still start another would be undoing the stop.
         if isinstance(agent_id, str) and self._is_stopped(agent_id):
             return _deny(tool_name, self._stopped_reason(agent_id), source=DENIED_BY_LEAD)
+        # A message is what wakes a finished sub-agent, under the id it had --
+        # after a resume too -- so one to a stopped agent would run it again. Next
+        # to the stop for the same reason, and so ahead of a park, whose approve
+        # would be the wake.
+        if tool_name == "SendMessage":
+            recipient = self._stopped_recipient(tool_input)
+            if recipient is not None:
+                return _deny(tool_name, recipient, source=DENIED_BY_STOP)
 
         # Ahead of classify, because a spawn that cannot be admitted must not reach
         # the operator: parking it would ask a human to approve a call this session
@@ -3617,6 +3715,7 @@ class AgentSession:
         tool_use_id = queue.pop(0)
         if not queue:
             del self._pending_spawns[role]
+        self._root_starts[role] = self._root_starts.get(role, 0) + 1
         return tool_use_id
 
     def _note_allowed(
@@ -3638,7 +3737,7 @@ class AgentSession:
             args = edited
         if tool_name in ("Agent", "Task"):
             role = _spawn_key(str(args.get("subagent_type") or ""))
-            self._nested_spawns.setdefault(role, []).append(agent_id)
+            self._nested_spawns.setdefault(role, []).append(_NestedSpawn(agent_id))
             return
         path = written_path(tool_name, args)
         if path is not None:
@@ -3649,51 +3748,108 @@ class AgentSession:
         The sub-agent whose own Agent call a starting agent most likely belongs to.
 
         The start hook names no parent, so this is inference from the order calls
-        were allowed in, per role, like ``_take_spawn_tool_use``. Where the root has
-        an admitted call in the same role the start may be the root's instead, and
-        then the entry is read without being consumed and the start is attributed
-        to the nested parent anyway: the cost of a wrong guess is a root-started
-        agent stopped along with a stopped agent's, and the cost of the other
-        guess is an agent that keeps working after the lead stopped its parent.
-        A stop only narrows, so the first is the error to prefer.
+        were allowed in, per role, like ``_take_spawn_tool_use``. Called before
+        that one, so the root's call this start may take is still pending here.
+
+        Where the root has nothing pending in the role, the start is the oldest
+        nested call's child, and that entry is consumed.
+
+        **Where the root has a call pending too, the start may be either's.** It
+        is attributed to the nested parent and the entry is kept, since the
+        nested call's own child may still be coming: the cost of a wrong guess
+        is a root-started agent stopped along with a stopped agent's, and the
+        cost of the other guess is an agent that keeps working after the lead
+        stopped its parent. A stop only narrows, so the first is the error to
+        prefer. The guess is bounded (``_NestedSpawn.ambiguous_until``): it
+        covers the root's calls that were pending when it was first made, which
+        could have started before the nested one; a root call admitted after
+        that is not confused with it, so an entry whose Agent call never starts
+        does not file every later root spawn in its role under its parent.
+
+        What the bound gives up: a nested call whose child starts after a root
+        call admitted after the guess has started, while another root call is
+        pending, is not attributed. The CLI's own stop of the parent
+        (``_end_in_cli``) still reaches such a child, as one of its agents.
         """
         role = _spawn_key(agent_type)
         queue = self._nested_spawns.get(role)
         if not queue:
             return None
-        if self._pending_spawns.get(role):
-            return queue[0]
-        parent = queue.pop(0)
-        if not queue:
-            del self._nested_spawns[role]
-        return parent
+        pending = len(self._pending_spawns.get(role, ()))
+        if not pending:
+            entry = queue.pop(0)
+            if not queue:
+                del self._nested_spawns[role]
+            return entry.parent
+        taken = self._root_starts.get(role, 0)
+        for entry in queue:
+            if entry.ambiguous_until is None:
+                entry.ambiguous_until = taken + pending
+                return entry.parent
+            if taken < entry.ambiguous_until:
+                return entry.parent
+        return None
 
     def _stop_of(self, agent_id: str) -> tuple[str, str] | None:
         """
         The stopped agent this one is stopped under and why, or None. The agent's own
         entry first, then its ancestors' by ``_spawned_by``; the walk is bounded by
-        the table's size so a loop in it cannot hold the gate.
+        the table's size so a loop in it cannot hold the gate. An agent of an
+        earlier run is stopped by itself when the stop journal could not be read
+        whole (``_stops_unread``): which of them were stopped is unknown, and an
+        agent that was must not act.
         """
         node: str | None = agent_id
         for _ in range(len(self._spawned_by) + 1):
             if node is None:
-                return None
+                break
             if node in self._stopped:
                 return node, self._stopped[node]
             node = self._spawned_by.get(node)
+        if self._stops_unread is not None and agent_id in self._earlier_ids:
+            return agent_id, (
+                f"this session's record of the agents its lead stopped could not be read "
+                f"whole ({self._stops_unread}), so no agent from before it was resumed may "
+                f"act again"
+            )
         return None
 
     def _is_stopped(self, agent_id: str) -> bool:
         return self._stop_of(agent_id) is not None
+
+    def _stopped_recipient(self, tool_input: Mapping[str, Any]) -> str | None:
+        """
+        Why a ``SendMessage`` may not go, when its ``to`` names a stopped agent:
+        by agent id, or by an address this run gave it or an earlier run of the
+        session did. None for anything else, which is the rung's to decide.
+
+        A name the CLI's own Agent call gave a sub-agent is not an address here
+        and is not matched. The CLI refuses to wake an agent it was asked to stop
+        (``_end_in_cli``), whatever names it.
+        """
+        to = str(tool_input.get("to") or "").strip()
+        if not to:
+            return None
+        key = to.lower()
+        named = self._roles.get(key) or self._restored.get(key)
+        for agent_id in dict.fromkeys(each for each in (to, named) if each):
+            stop = self._stop_of(agent_id)
+            if stop is not None:
+                return (
+                    f"{to!r} is a sub-agent the lead of this session stopped: {stop[1]}. "
+                    f"A message would wake it, and a stopped agent is not started again. "
+                    f"Start another agent for the work."
+                )
+        return None
 
     def _stopped_reason(self, agent_id: str) -> str:
         stop = self._stop_of(agent_id)
         why = stop[1] if stop is not None else "no reason was recorded"
         return (
             f"The lead has stopped you: {why}. Make no more tool calls -- every one is "
-            f"refused, including claiming or releasing tasks and starting agents. Reply "
-            f"now with a short report of what you did and what you had changed, so the "
-            f"lead can see where things stand."
+            f"refused, including claiming or releasing tasks and starting agents -- and "
+            f"end your turn now. What you left running is being ended, and the lead "
+            f"already holds what your calls were allowed to write."
         )
 
     def stop_subagents(self, selector: str, reason: str) -> StopReport:
@@ -3709,16 +3865,25 @@ class AgentSession:
         the agents it started -- and an agent already stopped is refused as a
         duplicate rather than stopped again under another reason.
 
-        What a stop reaches, in order: the agent's next tool call, which is denied
-        in words telling it to stop and report (an agent mid-call finishes that
-        call; this does not cancel the CLI's task); a call of its that was parked
-        for the operator and is answered later, which is denied on the answer; and
-        any agent it started, found by ``_spawned_by``. ``SendMessage`` waking a
-        stopped agent does not lift it. Nothing lifts it.
+        What a stop reaches: the agent's next tool call, which is denied in words
+        telling it to end its turn, with no wrap-up of its own; what it has
+        running, foreground and background, which the CLI is asked to end
+        (``_end_in_cli``); a call of its that was parked for the operator and is
+        answered later, which is denied on the answer; a ``SendMessage`` to it,
+        refused at the gate; and any agent it started, found by ``_spawned_by``.
+        Each stop is appended to the session's stop journal
+        (``sessionfile.record_stop``) and a session built to resume this one
+        starts with it, so a restart does not lift it. Nothing lifts it.
+
+        An agent the selector names that is already stopped is refused as a
+        duplicate and listed in ``StopReport.already``, with what its calls were
+        allowed to write.
 
         Runs on the asyncio thread and awaits nothing, so no call of an agent
-        interleaves with it. The agents' claimed tasks are not touched here: they
-        are the board's, and the caller releases them with the report in hand.
+        interleaves with it: the journal append blocks for its milliseconds on
+        that thread, and the CLI's stop is a task this schedules. The agents'
+        claimed tasks, commands and decisions are not touched here: they are the
+        store's, and the caller ends them with the report in hand.
         """
         why = reason.strip() or "the lead decided this work must stop"
         key = selector.strip().lower()
@@ -3734,15 +3899,19 @@ class AgentSession:
             return StopReport((), (self.role_status(key.removeprefix("role:").strip()),))
 
         refused: list[str] = []
+        already: list[StoppedAgent] = []
         selected: list[tuple[str, str]] = []
         for address in addresses:
             agent_id = self._roles[address]
             if agent_id in self._stopped:
                 refused.append(f"{address} is already stopped: {self._stopped[agent_id]}")
+                wrote = tuple(self._writes.get(agent_id, ()))
+                already.append(StoppedAgent(address, agent_id, "already stopped", wrote))
             else:
                 selected.append((address, agent_id))
         for _address, agent_id in selected:
             self._stopped[agent_id] = why
+            self._record_stop_fact(sessionfile.AgentStopped(time.time(), agent_id, why))
         chosen = {agent_id for _address, agent_id in selected}
         found = [
             (self.role_of((self.session_id, agent_id)) or agent_id, agent_id, "selected")
@@ -3757,13 +3926,76 @@ class AgentSession:
                 LOG.warn("agent", f"sub-agent {agent_id} stopped by the lead: {why}")
                 self._cancel_subagent(agent_id)
                 self._given_up.pop(agent_id, None)
+        self._end_in_cli([agent_id for _address, agent_id, _via in found])
         return StopReport(
             tuple(
                 StoppedAgent(address, agent_id, via, tuple(self._writes.get(agent_id, ())))
                 for address, agent_id, via in found
             ),
             tuple(refused),
+            tuple(already),
         )
+
+    def _record_stop_fact(self, fact: sessionfile.StopFact) -> None:
+        """
+        Append ``fact`` to the session's stop journal, which a resume of this
+        session is built from. A write that fails is logged as an error and the
+        stop stands in this run: the gate reads the table in memory. What is lost
+        is the stop in a run resumed after this one, and the log says so.
+        """
+        written = sessionfile.record_stop(self.session_id, fact)
+        if isinstance(written, files.Unwritten):
+            LOG.error(
+                "agent",
+                f"{fact.KIND} for {fact.agent_id} was not recorded ({written.reason}): a resume "
+                f"of session {self.session_id} will not know it",
+            )
+        elif written.gap is not None:
+            LOG.error(
+                "agent",
+                f"{fact.KIND} for {fact.agent_id} was recorded behind a missing record "
+                f"{written.gap}: a resume of session {self.session_id} will not read it",
+            )
+
+    def _end_in_cli(self, agent_ids: Sequence[str]) -> None:
+        """
+        Ask the CLI to stop each of ``agent_ids`` (``ClaudeSDKClient.stop_task``),
+        as a task on this loop, when this run has a client.
+
+        **This is what ends what a stopped agent left running.** The gate refuses
+        its next call; only the CLI knows which processes are an agent's (its shell
+        tasks carry the agent's id, and it keeps a registry of each agent's
+        process groups). Read from CLI 2.1.300's embedded JS, not run here: a
+        sub-agent is a task under its own agent id, in the foreground as in the
+        background; stopping it aborts it, which sends its running command
+        SIGTERM to the process group and every descendant and SIGKILL 1.5 s later
+        to whatever is still there (its fixed grace, not configurable); its
+        background shell tasks get the same at its teardown; its own sub-agents
+        are stopped with it; and its process groups are sent SIGKILL if it has
+        not settled 10 s after. The CLI also marks it stopped by the user, which
+        it keeps on disk and which refuses a later wake of it. An id the CLI no
+        longer holds gets that mark alone.
+
+        What none of that reaches: a process that left its process group and
+        was reparented away from the shell's tree before the kill -- a
+        double-forked daemon -- is in neither the group nor the descendants.
+
+        A stop the CLI refuses or never answers is logged and changes nothing
+        here: the gate refuses the agent whatever the CLI did.
+        """
+        client = self._client
+        if client is None or not agent_ids:
+            return
+        task = asyncio.get_running_loop().create_task(self._stop_in_cli(client, tuple(agent_ids)))
+        self._cli_stops.add(task)
+        task.add_done_callback(self._cli_stops.discard)
+
+    async def _stop_in_cli(self, client: ClaudeSDKClient, agent_ids: tuple[str, ...]) -> None:
+        for agent_id in agent_ids:
+            try:
+                await client.stop_task(agent_id)
+            except Exception as exc:  # noqa: BLE001 - the SDK raises a bare Exception
+                LOG.warn("agent", f"the CLI did not stop sub-agent {agent_id}: {exc}")
 
     def _descendants_of(self, roots: set[str]) -> list[tuple[str, str]]:
         """
@@ -3890,9 +4122,12 @@ class AgentSession:
         stamped[CALLED_AT_KEY] = time.monotonic() if called_at is None else called_at
         if tool_name == SESSION_REQUEST:
             # False, not None, when nothing was seen: a value the handler refuses
-            # (it rejects a bool) that survives a CLI which drops null-valued keys
-            # from updatedInput before merging it over the model's own arguments,
-            # where a None would let a model-written seen instant through.
+            # (it rejects a bool), and refuses as it refuses no stamp at all, so
+            # an unseen release is refused whether or not the CLI keeps a
+            # null-valued key. The CLI replaces the call's arguments with
+            # updatedInput whole rather than merging it over them (CLI 2.1.300
+            # and 2.1.251, read from the embedded JS), so a seen instant the
+            # model wrote under this key does not reach the handler either way.
             stamped[SEEN_AT_KEY] = False if seen_at is None else seen_at
             stamped[REQUEST_KEY] = request_id
             source = tool_input if asked is None else asked
@@ -5801,6 +6036,7 @@ class AgentSession:
         """
         self._pending_spawns.clear()
         self._nested_spawns.clear()
+        self._root_starts.clear()
 
     async def _poll_context(self) -> None:
         """

@@ -170,6 +170,7 @@ from .channels.text import (
     peer_history_text,
 )
 from .checkin import CheckInRefusal, check_in_instant, check_in_said
+from .command import CommandState
 from .concerntext import _operators_notice, _withdrawal_notice_lines
 from .decisiontext import (
     _BLOCKS_ARE,
@@ -182,6 +183,8 @@ from .decisiontext import (
 from .effects import (
     BoardDelivered,
     ClaimSettled,
+    CommandsDelivered,
+    CommandSettled,
     DecisionsDelivered,
     DecisionSettled,
     DigestDelivered,
@@ -200,6 +203,8 @@ from .grant import Grant
 from .intents import (
     MAX_PAUSE_TEXT_CHARS,
     BoardRead,
+    CommandsRead,
+    CommandWithdrawn,
     ConcernPosted,
     ConcernWithdrawn,
     ContractsRead,
@@ -236,10 +241,12 @@ from .model import (
     MAX_ID_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_PROPERTY_CHARS,
+    MAX_STOP_REASON_CHARS,
     MAX_WITHDRAWAL_REASON_CHARS,
     MIN_DECISION_OPTIONS,
     Basis,
     ClaimRefusal,
+    CommandRefusal,
     Concern,
     ConcernId,
     ConnectorHealth,
@@ -1246,6 +1253,9 @@ class StopReport(Protocol):
 
     @property
     def refused(self) -> tuple[str, ...]: ...
+
+    @property
+    def already(self) -> tuple[StoppedAgent, ...]: ...
 
 
 class Team(Protocol):
@@ -3486,9 +3496,8 @@ WITHDRAW_TASK = Tool(
 )
 
 
-# The longest reason a stop is given, and the most files one stopped agent's
-# note names: both land on a board row and in a stopped agent's refusals.
-MAX_STOP_REASON_CHARS = 600
+# The most files one stopped agent's note names: it lands on a board row and in a
+# stopped agent's refusals, beside the reason (``model.MAX_STOP_REASON_CHARS``).
 _MAX_STOP_FILES_LISTED = 20
 
 
@@ -3569,15 +3578,24 @@ async def stop_agent(session: Team, bridge: Bridge, me: NodeId, args: dict[str, 
     reader this exists for.
 
     The stop itself is the session's (``Team.stop_subagents``): the agent's next
-    tool call is refused at the gate and what it already started finishes. Then
-    each stopped agent's claimed tasks are released as a stop's
-    (``intents.TaskReleased.stop_note``), so what it had written is on the row
-    and its later ``complete_task`` is refused as the stopped agent's. A task it
-    completed before the stop landed is complete, and is not held, so this
-    gives back what is held now and says so. **A second call naming one agent
-    that is already stopped gives back what it holds again**, for a claim that
-    was in flight when the first one swept; it does not restop it. The other two
-    selectors do not: they have no list of the agents they stopped.
+    tool call is refused at the gate, and the CLI is asked to end what it has
+    running. Then, for each stopped agent:
+
+    - its claimed tasks are released as a stop's
+      (``intents.TaskReleased.stop_note``), so what it had written is on the row
+      and its later ``claim_task`` and ``complete_task`` of them are refused as
+      the stopped agent's. A task it completed before the stop landed is
+      complete, and is not held, so this gives back what is held now and says so;
+    - its commands still waiting on the operator and its open decisions are
+      withdrawn as the lead's stop, with the reason (``_stop_withdrawals``): it
+      can no longer act on a result, and the lead asks for a command itself if
+      it still wants it run.
+
+    **A second stop naming an agent that is already stopped does both again**,
+    for a claim or a request of its that was in flight when the first one swept;
+    it does not restop it. Whatever the selector, the session lists the agents
+    it named that were already stopped (``StopReport.already``), with what their
+    calls were allowed to write.
     """
     refused = "Nobody was stopped."
     if me[1] is not None:
@@ -3609,15 +3627,9 @@ async def stop_agent(session: Team, bridge: Bridge, me: NodeId, args: dict[str, 
     report = session.stop_subagents(selector, reason.strip())
 
     lines: list[str] = []
-    again: list[tuple[str, NodeId]] = []
-    if not report.stopped and agent and agent.lower() != "all":
-        # A second stop of one agent: its claims are given back again. Only when
-        # the session says the name is an agent of its own that is already stopped.
-        who = session.resolve_role(agent)
-        if who is not None and who != me and any("already stopped" in r for r in report.refused):
-            again.append((agent, who))
-    if not report.stopped and not again:
+    if not report.stopped and not report.already:
         return " ".join([refused, *(_one_line(r) for r in report.refused)])
+    why = reason.strip()
     for stopped in report.stopped:
         wrote = (
             ", ".join(_named(path) for path in stopped.wrote[:_MAX_STOP_FILES_LISTED])
@@ -3627,27 +3639,119 @@ async def stop_agent(session: Team, bridge: Bridge, me: NodeId, args: dict[str, 
             f"- {_one_line(stopped.address)} ({_one_line(stopped.via)}) is stopped; "
             f"files its calls were allowed to write: {wrote}."
         )
-        released, turned_away = await _stop_release(
-            bridge,
-            me,
-            (me[0], stopped.agent_id),
-            _stop_note(reason.strip(), stopped.address, stopped.wrote),
+        lines += await _stop_sweep(bridge, me, stopped, why)
+    for stopped in report.already:
+        lines.append(
+            f"- {_one_line(stopped.address)} was already stopped; what it held or asked "
+            f"for since, given back and withdrawn again:"
         )
-        lines += _stop_release_lines(released, turned_away)
-    for address, who in again:
-        lines.append(f"- {_one_line(address)} was already stopped; its claims, given back again:")
-        released, turned_away = await _stop_release(
-            bridge, me, who, _stop_note(reason.strip(), address, ())
-        )
-        lines += _stop_release_lines(released, turned_away)
+        lines += await _stop_sweep(bridge, me, stopped, why)
     said = [
         "Stopped. Each agent's next tool call, of any kind, is refused at the gate on "
-        "every rung; a call it is in the middle of finishes, and nothing lifts the stop "
-        "for this session. Their claims are released and marked as stopped by you.",
+        "every rung, and the CLI is asked to end what it has running: SIGTERM, then "
+        "SIGKILL 1.5 s later. Nothing lifts the stop, a resume of this session "
+        "included. Their claims are released and marked as stopped by you, and their "
+        "commands waiting on the operator and open decisions are withdrawn with your "
+        "reason.",
         *lines,
     ]
     said += [f"Not stopped: {_one_line(r)}" for r in report.refused]
     return "\n".join(said)
+
+
+async def _stop_sweep(bridge: Bridge, me: NodeId, stopped: StoppedAgent, why: str) -> list[str]:
+    """
+    Give back what ``stopped`` holds and withdraw what it asked for, as the lead's
+    stop of it, and say what was done in the stop's reply lines.
+    """
+    who = (me[0], stopped.agent_id)
+    released, turned_away = await _stop_release(
+        bridge, me, who, _stop_note(why, stopped.address, stopped.wrote)
+    )
+    return [
+        *_stop_release_lines(released, turned_away),
+        *await _stop_withdrawals(bridge, me, who, why),
+    ]
+
+
+async def _stop_withdrawals(bridge: Bridge, me: NodeId, who: NodeId, why: str) -> list[str]:
+    """
+    Withdraw every request ``who`` has in front of the operator, as the lead's stop
+    of it: its commands still only asked (``intents.CommandWithdrawn.stop_reason``)
+    and its open decisions (``intents.DecisionWithdrawn.stop_reason``). The reply
+    lines say which were withdrawn and which the store kept, with why.
+
+    The operator's rule: a stopped agent can no longer act on a result, so what it
+    asked for is ended, not left pending, and each row shows the stop's reason.
+    A read of each list and then one withdrawal per open request, each on its own
+    answer, as ``_stop_release`` does: one the operator approved or answered
+    between the two is no longer open, and is turned away as any withdrawal of
+    it would be.
+    """
+    lines: list[str] = []
+    read_id = ids.request()
+    commands_read = bridge.ask(read_id, CommandsDelivered(request_id=read_id, commands=None))
+    bridge.emit(CommandsRead(node_id=me, request_id=read_id, at=time.time()))
+    commands = await commands_read
+    if not isinstance(commands, CommandsDelivered) or commands.commands is None:
+        lines.append("  its commands were NOT read, and none was withdrawn")
+    else:
+        withdrawn: list[str] = []
+        for command in commands.commands:
+            if command.asker != who or command.state is not CommandState.ASKED:
+                continue
+            settle_id = ids.request()
+            settled_future = bridge.ask(
+                settle_id,
+                CommandSettled(
+                    request_id=settle_id,
+                    command_id=command.id,
+                    refusal=CommandRefusal.NOT_APPLIED,
+                ),
+            )
+            bridge.emit(CommandWithdrawn(me, command.id, settle_id, time.time(), stop_reason=why))
+            settled = await settled_future
+            kept = settled.refusal if isinstance(settled, CommandSettled) else None
+            if kept is None:
+                withdrawn.append(_named(command.id))
+            else:
+                lines.append(f"  NOT withdrawn: {_named(command.id)} ({kept.value})")
+        if withdrawn:
+            lines.append(f"  commands withdrawn: {', '.join(withdrawn)}")
+
+    read_id = ids.request()
+    decisions_read = bridge.ask(read_id, DecisionsDelivered(request_id=read_id, decisions=None))
+    bridge.emit(DecisionsRead(node_id=me, request_id=read_id, at=time.monotonic()))
+    decisions = await decisions_read
+    if not isinstance(decisions, DecisionsDelivered) or decisions.decisions is None:
+        lines.append("  its decisions were NOT read, and none was withdrawn")
+        return lines
+    taken_back: list[str] = []
+    for decision in decisions.decisions:
+        if decision.asker != who or not decision.is_open:
+            continue
+        settle_id = ids.request()
+        settled_future = bridge.ask(
+            settle_id, DecisionSettled(request_id=settle_id, refusal=DecisionRefusal.NOT_APPLIED)
+        )
+        bridge.emit(
+            DecisionWithdrawn(
+                node_id=me,
+                decision_id=decision.id,
+                request_id=settle_id,
+                at=time.monotonic(),
+                stop_reason=why,
+            )
+        )
+        settled = await settled_future
+        refusal = settled.refusal if isinstance(settled, DecisionSettled) else None
+        if refusal is None:
+            taken_back.append(_named(decision.id))
+        else:
+            lines.append(f"  NOT withdrawn: {_named(decision.id)} ({refusal.value})")
+    if taken_back:
+        lines.append(f"  decisions withdrawn: {', '.join(taken_back)}")
+    return lines
 
 
 def _stop_release_lines(
@@ -3667,14 +3771,17 @@ STOP_AGENT = Tool(
     "Lead only. Stop one sub-agent, every sub-agent in a role, or all of them, "
     "because the work they are doing must not go on -- a design found wrong, a "
     "task replaced, an agent doing harm. From the moment you call it their next "
-    "tool call of any kind is refused, on every policy rung and unattended too; a "
-    "call already under way finishes. Agents they started are stopped with them. "
-    "Every task they hold is given back to the board and marked as stopped by you, "
-    "with the files their calls were allowed to write; their later complete_task or "
-    "release_task is refused and nothing it sends is kept. You are told what each "
-    "had written, which does not list what a Bash command wrote. Nothing lifts a "
-    "stop in this session: a stopped agent is not started again, so spawn another "
-    "for the work. It cannot stop you.",
+    "tool call of any kind is refused, on every policy rung and unattended too, and "
+    "what they have running is ended: SIGTERM, then SIGKILL 1.5 s later. Agents they "
+    "started are stopped with them. Every task they hold is given back to the board "
+    "and marked as stopped by you, with the files their calls were allowed to write; "
+    "their later claim_task, complete_task or release_task of it is refused and "
+    "nothing it sends is kept. Their commands waiting on the operator and their open "
+    "decisions are withdrawn, showing your reason: ask for a command yourself if you "
+    "still want it run. You are told what each had written, which does not list what "
+    "a Bash command wrote. Nothing lifts a stop, a resume of this session included: a "
+    "stopped agent is not started again and a message to it is refused, so spawn "
+    "another for the work. It cannot stop you.",
     _schema(
         {
             "agent": {

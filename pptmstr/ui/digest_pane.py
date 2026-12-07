@@ -68,7 +68,7 @@ from ..board.digest import (
 from ..board.rows import board_concerns, board_tasks, has_board
 from ..command import Command
 from ..fleetsearch import Kind
-from ..model import Answered, Decision, DecisionOwed, Dismissed, Snapshot
+from ..model import Answered, Decision, DecisionOwed, Dismissed, Snapshot, Withdrawn
 from ..theme import P
 from . import command_view, decision_view, fleet_find, inbox, typeset, widgets
 from .author_views import AuthorViews
@@ -543,6 +543,14 @@ def _ended(d: Decision, role: str) -> tuple[Part, ...]:
             return (Part(f"{role}, answered:"), _quoted(d.question), Part("you:"), said)
         case Dismissed():
             return (Part(f"{role}, dismissed unanswered:"), _quoted(d.question))
+        case Withdrawn(stop_reason=stop_reason) if stop_reason is not None:
+            # The lead's act, not the asker's (``model.Withdrawn.stop_reason``).
+            return (
+                Part(f"{role}, withdrawn by its lead's stop of it:"),
+                _quoted(d.question),
+                Part("the lead's reason:"),
+                _quoted(stop_reason),
+            )
         case _:
             return (Part(f"{role}, withdrawn by its asker:"), _quoted(d.question))
 

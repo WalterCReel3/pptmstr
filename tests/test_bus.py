@@ -8125,8 +8125,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "4cfb7f7b2f6a9741ba60363aa6fdcdd8daa97b71e9540e56f616a0750808c802",
-    True: "2ff97e6e868c573479110e59f6db022b79741a0213263363f4962c547999662b",
+    False: "8f9602bca216853aacabbdf3ee76a4814749277ad40794c1e19f374661cf9fbc",
+    True: "13bf7c433fbf4fd854c2a8c031a8163013a2a3262ca81e867e00b5a3be2dbf3a",
 }
 
 
@@ -10765,6 +10765,8 @@ class _StoppingSession(_Session):
         self.stopped = stopped
         self.asked: list[tuple[str, str]] = []
         self.refused: tuple[str, ...] = ()
+        # Addresses the scripted session reports as already stopped, with writes.
+        self.already: dict[str, tuple[str, ...]] = {}
 
     def stop_subagents(self, selector: str, reason: str) -> Any:
         from pptmstr.driver import StoppedAgent, StopReport
@@ -10777,6 +10779,10 @@ class _StoppingSession(_Session):
                 for address, wrote in self.stopped.items()
             ),
             self.refused,
+            tuple(
+                StoppedAgent(address, ids_[address], "already stopped", wrote)
+                for address, wrote in self.already.items()
+            ),
         )
 
 
@@ -10920,24 +10926,33 @@ def test_a_second_stop_of_one_agent_gives_back_a_claim_that_was_in_flight_at_the
     """
     The session refuses to stop an agent twice, and a claim that was past the gate
     when the first stop swept lands after it. Naming that agent again sweeps its
-    claims again, and only for one agent named by address.
+    claims again, by address or by role: the session lists who was already
+    stopped (``StopReport.already``), and a refusal alone sweeps nothing. The
+    late claim is of another task than the one swept: the store refuses a
+    stopped agent the task its stop released.
     """
     from pptmstr.intents import TaskClaimRequested
 
     store = Store()
     _claimed(store, "t1")
+    store.apply(TaskDeclared(Task(id="t2", title="do t2"), node_id=LEAD))
     with _stopping({}) as (live, session):
         session.refused = ("builder is already stopped: the base was wrong",)
         said = live.call(store, "stop_agent", {"agent": "builder", "reason": "again"}, sender=LEAD)
-        assert "was already stopped; its claims, given back again" in said
+        assert said.startswith("Nobody was stopped.")
+        assert store.snapshot().tasks["t1"].claimed_by == DEV
+
+        session.already = {"builder": ()}
+        said = live.call(store, "stop_agent", {"agent": "builder", "reason": "again"}, sender=LEAD)
+        assert "was already stopped; what it held or asked for since" in said
         assert "released: t1" in said
         assert store.snapshot().tasks["t1"].state is TaskState.PENDING
 
-        # By role the session's refusal stands alone: no list of who was stopped.
-        store.apply(TaskClaimRequested(DEV, request_id="late", task_id="t1"))
+        store.apply(TaskClaimRequested(DEV, request_id="late", task_id="t2"))
+        assert store.snapshot().tasks["t2"].claimed_by == DEV
         said = live.call(store, "stop_agent", {"role": "builder", "reason": "again"}, sender=LEAD)
-        assert said.startswith("Nobody was stopped.")
-        assert store.snapshot().tasks["t1"].claimed_by == DEV
+        assert "released: t2" in said
+        assert store.snapshot().tasks["t2"].claimed_by is None
 
 
 @pytest.mark.parametrize("policy", list(Policy))

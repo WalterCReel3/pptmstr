@@ -79,6 +79,13 @@ _MAX_RESULT_CHARS = 2000
 _MAX_CONCERN_CHARS = 1200
 
 
+# The lead's account of one stop on a row, in a board read: its reason, at most
+# ``model.MAX_STOP_REASON_CHARS``, and the files the stopped holder's calls were
+# allowed to write, at most twenty names. A note's size; whether a row carries a
+# stop at all, and whose, is never cut -- see ``_board_line``.
+_MAX_STOP_CHARS = 1200
+
+
 # What a claimer listed as not run, in a board read. A note's size, because it is
 # the same kind of text: a short list of findings about the work, not an account
 # of it. Whether such a list exists at all is never cut -- see ``_board_line``.
@@ -150,6 +157,13 @@ def _board_line(
     result's heading or in a heading of its own, and that survives a cut that
     takes every word under it. An unstated row reading as a verified one is the
     default this refuses.
+
+    **A claim the lead ended by stopping its holder is on the row**
+    (``model.Task.stopped``), under a heading naming the holder that is never
+    cut, and the lead's account -- its reason and the files the holder's calls
+    were allowed to write -- served first of the prose: the row is what the next
+    claimer reads before taking the work up, and the lead's stop is why the
+    work is back on the board.
 
     **A row the operator closed says that on its headline and has no claimer's
     standing at all** (``board.rows.closed_label``): it is finished and nothing was
@@ -233,6 +247,19 @@ def _board_line(
         # everything below it against.
         line += f"{_DETAIL_INDENT}{property_label(row.property)}"
     spare = None if budget is None else max(0, budget)
+
+    # Measured and laid out first of the prose, and the headings are structure:
+    # a crowded board still says whose claim the lead's stop ended.
+    for stopped_holder, stopped_note in row.stopped:
+        said, said_dropped = _quoted(stopped_note, _MAX_STOP_CHARS, _DETAIL_LEAD, spare)
+        line += (
+            f"\n    -- stopped by the lead, and its claim given back: {_one_line(stopped_holder)}"
+        )
+        line += _laid(said)
+        if said_dropped:
+            line += f"\n    {_rest(said_dropped, row.id)}"
+        if spare is not None:
+            spare -= _cost(said)
 
     # Measured ahead of the result and the specification and emitted after both:
     # what a claimer wrote and did not run is the part of a finished row a reader
@@ -1536,6 +1563,8 @@ def _claim_refusal_text(
             )
         case ClaimRefusal.AMENDED_BY_YOU:
             return f"{lost} {_refusal_text(TaskRefusal.CLAIMER_AMENDED_IT)}"
+        case ClaimRefusal.STOPPED_BY_LEAD:
+            return f"{lost} {_refusal_text(TaskRefusal.STOPPED_BY_LEAD)}"
         case _:  # pragma: no cover - mypy's exhaustiveness check, not a runtime path
             assert_never(refusal)
 

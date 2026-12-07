@@ -1121,18 +1121,27 @@ class DecisionDismissed:
 @dataclass(frozen=True, slots=True)
 class DecisionWithdrawn:
     """
-    The agent that raised a decision took it back.
+    A decision was taken back: by the agent that raised it, or by its session's
+    lead stopping that agent.
 
-    Applied only for the asker and only while the decision is open: an agent
-    cannot close another agent's decision, and cannot retract one the operator
-    has answered. It records no answer. The reply is a ``DecisionSettled``
-    effect.
+    Applied only while the decision is open, and cannot retract one the
+    operator has answered. It records no answer. The reply is a
+    ``DecisionSettled`` effect.
+
+    ``stop_reason`` None is the asker's own withdrawal, and ``node_id`` is the
+    asker: an agent cannot close another agent's decision. Text is the lead's
+    stop (``bus.stop_agent``), and ``node_id`` is that lead: taken only from the
+    root of the asker's own session, for a sub-agent's decision, so no agent
+    takes back another's question by calling it a stop. The outcome carries the
+    reason (``model.Withdrawn.stop_reason``), so the record never says the asker
+    withdrew what its lead did.
     """
 
-    node_id: NodeId  # the asker
+    node_id: NodeId  # the asker, or for a stop the lead
     decision_id: DecisionId
     request_id: str | None = None
     at: float | None = None
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1249,18 +1258,26 @@ class CommandRefused:
 @dataclass(frozen=True, slots=True)
 class CommandWithdrawn:
     """
-    The agent that asked for a command took it back.
+    A command was taken back: by the agent that asked for it, or by its
+    session's lead stopping that agent.
 
-    Applied only for the asker and only while the command is still only asked:
-    an agent cannot close another agent's request, and cannot retract one the
+    Applied only while the command is still only asked: nobody retracts one the
     operator has approved -- that one is running. The reply is a
     ``CommandSettled`` effect.
+
+    ``stop_reason`` None is the asker's own withdrawal, and ``node_id`` is the
+    asker: an agent cannot close another agent's request. Text is the lead's
+    stop (``bus.stop_agent``), and ``node_id`` is that lead, as for
+    ``DecisionWithdrawn``: the root of the asker's own session, for a
+    sub-agent's command. The outcome carries the reason
+    (``command.Withdrawn.stop_reason``).
     """
 
-    node_id: NodeId  # the asker
+    node_id: NodeId  # the asker, or for a stop the lead
     command_id: CommandId
     request_id: str | None
     at: float
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

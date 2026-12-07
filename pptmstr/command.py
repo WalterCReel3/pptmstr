@@ -967,7 +967,16 @@ class Refused:
 
 @dataclass(frozen=True, slots=True)
 class Withdrawn:
-    """Its asker took it back before the operator acted."""
+    """
+    It was taken back before the operator acted, and nothing ran.
+
+    ``stop_reason`` None is its asker taking it back. Text is the session's lead
+    stopping the asker (``bus.stop_agent``), with the reason the lead gave: the
+    asker could not act on a result, and if the lead wants the command run it
+    asks for it itself.
+    """
+
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -1092,8 +1092,11 @@ def test_every_public_function_that_touches_a_path_takes_a_root() -> None:
         "file_path",
         "listing",
         "read",
+        "read_stops",
+        "record_stop",
         "root",
         "session_dir",
+        "stops_dir",
         "update",
     ]
     for name in _PUBLIC:

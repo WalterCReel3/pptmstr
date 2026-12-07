@@ -25,6 +25,7 @@ from ..model import (
     DecisionOutcome,
     DecisionRefusal,
     Snapshot,
+    may_withdraw,
 )
 from .owing import _allowance, _woken, blocked_tasks
 
@@ -154,7 +155,7 @@ def _withdrawal_refusal(
     decision = decisions.get(intent.decision_id)
     if decision is None:
         return DecisionRefusal.NO_SUCH_DECISION
-    if decision.asker != intent.node_id:
+    if not may_withdraw(intent.node_id, decision.asker, intent.stop_reason):
         return DecisionRefusal.NOT_THE_ASKER
     if not decision.is_open:
         return DecisionRefusal.ALREADY_ENDED

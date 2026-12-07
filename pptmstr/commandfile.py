@@ -442,8 +442,10 @@ def _outcome_obj(outcome: Outcome) -> dict[str, Any]:
             return {"kind": "not_started", "reason": reason}
         case Refused(reason=reason):
             return {"kind": "refused", "reason": reason}
-        case Withdrawn():
+        case Withdrawn(stop_reason=None):
             return {"kind": "withdrawn"}
+        case Withdrawn(stop_reason=stop_reason):
+            return {"kind": "withdrawn", "stop_reason": stop_reason}
         case Lapsed():
             return {"kind": "lapsed"}
         case EndUnknown():
@@ -478,7 +480,9 @@ def _outcome(value: object) -> Outcome:
     if kind == "refused":
         return Refused(reason=_need(value, "reason", jsonfields.text))
     if kind == "withdrawn":
-        return Withdrawn()
+        # No key is the asker's own withdrawal, which is also what a file written
+        # before the key reads as.
+        return Withdrawn(stop_reason=_optional(value, "stop_reason", jsonfields.text))
     if kind == "lapsed":
         return Lapsed()
     if kind == "end_unknown":

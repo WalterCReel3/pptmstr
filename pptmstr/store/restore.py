@@ -35,6 +35,7 @@ from ..model import (
     Restore,
     Snapshot,
     Standing,
+    StoppedClaim,
     Task,
     TaskId,
     TaskState,
@@ -391,6 +392,8 @@ def _restored_task(
     - held or finished with no holder, or by a holder that never claimed it;
     - held, given back or amended by an agent of another session, which no
       claim reaches (``_pick_claim``);
+    - marked as stopped by the lead for a holder that never held it, or for the
+      session's root, which no stop selects (``_may_stop_claim``);
     - finished at no time;
     - handed a version it has not had;
     - amended by an agent that did not declare it, or that has held it
@@ -418,6 +421,10 @@ def _restored_task(
     held_by = tuple(dict.fromkeys(node_of(party) for party in logged.held_by))
     released_by = tuple(dict.fromkeys(node_of(party) for party in logged.released_by))
     if any(node[0] != session_id for node in (*held_by, *released_by)):
+        return Unplaced.INCOHERENT
+    stopped = tuple(StoppedClaim(node_of(party), note) for party, note in logged.stopped)
+    # A stop ends a claim a sub-agent of the session held (``_may_stop_claim``).
+    if any(mark.holder[1] is None or mark.holder not in held_by for mark in stopped):
         return Unplaced.INCOHERENT
     finished = (logged.completed_at, logged.result_basis, logged.not_run) != (None, None, None)
     if logged.state is not TaskState.COMPLETED and (finished or logged.result):
@@ -479,6 +486,7 @@ def _restored_task(
         provenance=provenance,
         after_all_writers=logged.after_all_writers,
         writers_under=normalised_touches(logged.writers_under),
+        stopped=stopped,
     )
     if (logged.withdrawn_by_lead or logged.withdrawal_edited) and not logged.withdrawn:
         # Facts about a withdrawal, on a task nobody withdrew.
@@ -650,7 +658,10 @@ def _restored_decision(
         case Dismissed():
             outcome = Dismissed(at=at_of(logged.outcome.at))
         case Withdrawn():
-            outcome = Withdrawn(at=at_of(logged.outcome.at))
+            # A stop withdraws only a sub-agent's decision (``model.may_withdraw``).
+            if logged.outcome.stop_reason is not None and asker[1] is None:
+                return Unplaced.INCOHERENT
+            outcome = Withdrawn(at=at_of(logged.outcome.at), stop_reason=logged.outcome.stop_reason)
         case _:
             assert_never(logged.outcome)
     delivered = logged.first_delivered_at

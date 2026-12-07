@@ -977,6 +977,7 @@ def as_restored(task: Task) -> RestoredTask:
         withdrawal_edited=task.withdrawal_edited,
         after_all_writers=task.after_all_writers,
         writers_under=task.writers_under,
+        stopped=tuple((mark.holder, mark.note) for mark in task.stopped),
     )
 
 

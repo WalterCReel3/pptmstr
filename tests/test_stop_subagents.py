@@ -113,7 +113,12 @@ def test_a_stopped_agent_is_refused_every_tool_on_every_rung(
         assert bystander == "allow"
 
 
-def test_the_refusal_tells_the_agent_to_stop_and_report(tmp_path: Path) -> None:
+def test_the_refusal_tells_the_agent_to_stop_with_no_wrap_up_of_its_own(tmp_path: Path) -> None:
+    """
+    The operator's rule (decision 5): the stopped agent's next action is refused at
+    once and it gets no wrap-up window; "please wrap up" is for the processes it
+    left running, which the CLI is asked to end.
+    """
     session = _session(tmp_path, Policy.AUTONOMOUS)
 
     async def scenario() -> Any:
@@ -126,7 +131,8 @@ def test_the_refusal_tells_the_agent_to_stop_and_report(tmp_path: Path) -> None:
     reason = asyncio.run(scenario())["hookSpecificOutput"]["permissionDecisionReason"]
 
     assert "the design was wrong" in reason
-    assert "Reply now with a short report" in reason
+    assert "end your turn now" in reason
+    assert "report" not in reason
 
 
 def test_the_lead_is_never_stopped_by_a_stop(tmp_path: Path) -> None:

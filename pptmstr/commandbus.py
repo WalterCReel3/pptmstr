@@ -129,7 +129,13 @@ from .intents import (
     CommandWithdrawn,
 )
 from .log import LOG
-from .model import MAX_COMMAND_REFUSAL_CHARS, MAX_ID_CHARS, CommandRefusal, NodeId
+from .model import (
+    MAX_COMMAND_REFUSAL_CHARS,
+    MAX_ID_CHARS,
+    MAX_STOP_REASON_CHARS,
+    CommandRefusal,
+    NodeId,
+)
 from .replies import (
     _ANSWER,
     _LIST_NOTICE_ROOM,
@@ -475,8 +481,10 @@ def _state_said(command: Command) -> str:
             return "granted and not started" if _granted(command) else "approved and not started"
         case Refused():
             return "refused by the operator, NOT run"
-        case Withdrawn():
-            return "withdrawn, NOT run"
+        case Withdrawn(stop_reason=stop_reason):
+            if stop_reason is None:
+                return "withdrawn, NOT run"
+            return "withdrawn by the lead's stop of its asker, NOT run"
         case Lapsed():
             return "lapsed, NOT run"
         case EndUnknown(released=Released()):
@@ -886,9 +894,18 @@ def _command_whole(command: Command, now: float, asker: str | None, where: str |
                 MAX_COMMAND_REFUSAL_CHARS,
                 _ANSWER,
             )
-        case Withdrawn():
-            who = "You" if mine else by
-            lines.append(f"{who} withdrew it before the operator acted. Nothing ran.")
+        case Withdrawn(stop_reason=stop_reason):
+            if stop_reason is None:
+                who = "You" if mine else by
+                lines.append(f"{who} withdrew it before the operator acted. Nothing ran.")
+            else:
+                lines += _block(
+                    "It was WITHDRAWN when the lead stopped its asker, before the operator "
+                    "acted, and nothing ran. Ask for it yourself if it still matters. The "
+                    "lead's reason",
+                    stop_reason,
+                    MAX_STOP_REASON_CHARS,
+                )
         case Lapsed():
             lines.append(
                 "It LAPSED: it was still only asked when pptmstr stopped, and a request "

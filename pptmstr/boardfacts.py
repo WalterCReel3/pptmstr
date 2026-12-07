@@ -261,7 +261,9 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                 case Dismissed():
                     ending = boardlog.Dismissed(ended.outcome.at, ended.id)
                 case Withdrawn():
-                    ending = boardlog.Retracted(ended.outcome.at, ended.id)
+                    ending = boardlog.Retracted(
+                        ended.outcome.at, ended.id, ended.outcome.stop_reason
+                    )
                 case None:
                     return ()
                 case _:
@@ -497,7 +499,10 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                     ),
                 )
             # Given up by somebody other than its holder. Naming the holder as the
-            # one who released would be a record of something it did not do.
+            # one who released would be a record of something it did not do. A
+            # stop's release is the one that marked the holder (``Task.stopped``),
+            # and the mark it added is what the record carries.
+            marked = was is not None and len(back.stopped) > len(was.stopped)
             return _about(
                 back,
                 boardlog.Reclaimed(
@@ -507,6 +512,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                     holder=_address(after, holder),
                     by_id=_node(intent.node_id),
                     holder_id=_node(holder),
+                    stop_note=back.stopped[-1].note if marked else None,
                 ),
             )
 

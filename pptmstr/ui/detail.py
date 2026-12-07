@@ -916,8 +916,11 @@ def thread_decision_line(decision: Decision, now: float) -> str:
             state = "answered by you"
         case Dismissed():
             state = "dismissed by you"
-        case Withdrawn():
+        case Withdrawn(stop_reason=None):
             state = "withdrawn by its asker"
+        case Withdrawn():
+            # The lead's reason is quoted under this line (``_thread_decision``).
+            state = "withdrawn by its lead's stop of its asker"
         case _:
             assert_never(decision.outcome)
     return " · ".join(
@@ -932,6 +935,9 @@ def thread_decision_line(decision: Decision, now: float) -> str:
 
 def _thread_decision(quote: _ThreadQuote, decision: Decision, now: float) -> None:
     imgui.text_colored(P.text.vec4, thread_decision_line(decision, now))
+    if isinstance(decision.outcome, Withdrawn) and decision.outcome.stop_reason is not None:
+        imgui.text_colored(P.text_dim.vec4, "the lead's reason for stopping its asker:")
+        quote.text((decision.id, "stop"), decision.outcome.stop_reason, "(none given)")
     quote.text((decision.id, "question"), decision.question, "(no question)")
     if decision.answer is not None:
         imgui.text_colored(P.text_dim.vec4, "your answer:")

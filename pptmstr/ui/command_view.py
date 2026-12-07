@@ -1019,6 +1019,9 @@ def timeout_label(seconds: float) -> str:
 ASKED_STATE = "asked: nothing has run. it waits for you to read it and run it or refuse it"
 NO_REASON_GIVEN = "refused by you, with no reason given"
 WITHDRAWN = "withdrawn by its asker before you acted: nothing ran"
+WITHDRAWN_BY_STOP = (
+    "withdrawn when the lead stopped its asker, before you acted: nothing ran. The lead's reason"
+)
 LAPSED = "lapsed - asked before pptmstr last closed and never run"
 END_UNKNOWN = "end unknown - was running when pptmstr last closed; whether it finished is not known"
 # planning/2026-11-20-commands-are-granted-and-say-what-they-write.md, R4: said
@@ -1164,8 +1167,10 @@ def _how_ended(command: Command, end: End) -> Line:
             if not reason.strip():
                 return Line(NO_REASON_GIVEN)
             return Line(f"refused by you: {one_line(reason)}")
-        case Withdrawn():
-            return Line(WITHDRAWN, Tone.DIM)
+        case Withdrawn(stop_reason=stop_reason):
+            if stop_reason is None:
+                return Line(WITHDRAWN, Tone.DIM)
+            return Line(f"{WITHDRAWN_BY_STOP}: {one_line(stop_reason)}", Tone.DIM)
         case Lapsed():
             return Line(LAPSED, Tone.DIM)
         case EndUnknown(released=Released(alive=alive)):

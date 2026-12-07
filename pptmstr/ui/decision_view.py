@@ -357,7 +357,9 @@ def fate_line(fate: AskerFate, asker: NodeId) -> Line | None:
         case AskerFate.STOPPED:
             return Line(
                 "its asker has stopped: pptmstr sends its lead a wake asking it to pass"
-                " an answer on, which the asker reads only if it is woken",
+                " an answer on. An asker that finished reads it if its lead wakes it; one"
+                " its lead stopped never does, since every call of a stopped agent is"
+                " refused",
                 warn=True,
             )
         case AskerFate.UNANNOUNCED:
@@ -707,7 +709,11 @@ def sections(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
 
 
 def outcome_label(decision: Decision, now: float) -> str:
-    """How a decision ended and how long ago, or that it has not."""
+    """
+    How a decision ended and how long ago, or that it has not. A withdrawal by
+    the lead's stop of its asker says so and gives the lead's reason, so it is
+    never read as the asker's own (``model.Withdrawn.stop_reason``).
+    """
     outcome = decision.outcome
     if outcome is None:
         return "open"
@@ -716,6 +722,11 @@ def outcome_label(decision: Decision, now: float) -> str:
         return f"answered by you {age} ago"
     if isinstance(outcome, Dismissed):
         return f"dismissed by you {age} ago, with no answer"
+    if outcome.stop_reason is not None:
+        return (
+            f"withdrawn {age} ago by its lead's stop of its asker, with no answer -- the "
+            f"lead's reason: {board_pane.one_line(outcome.stop_reason)}"
+        )
     return f"withdrawn by its asker {age} ago, with no answer"
 
 

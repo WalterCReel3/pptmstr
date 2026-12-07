@@ -227,7 +227,15 @@ class Reclaimed:
     ``by`` joins ``released_by`` and ``holder`` does not. ``released_by`` is the
     set a bare claim skips, and the agent that just handed a task back to the
     pool is the one a bare claim would otherwise hand it straight to; the holder
-    declined nothing, and if it runs again it can take the work back.
+    declined nothing, and if it runs again it can take the work back -- unless
+    ``stop_note`` is set.
+
+    ``stop_note`` is the lead's account when the release was its stop of the
+    holder (``intents.TaskReleased.stop_note``), restored as the holder's mark on
+    the task (``model.Task.stopped``), so the store goes on refusing that
+    holder's claim and completion of it after a restart. None is a reclaim that
+    was not a stop, which is also what a record written before the field reads
+    as.
     """
 
     KIND: ClassVar[str] = "task-reclaimed"
@@ -238,6 +246,7 @@ class Reclaimed:
     holder: str
     by_id: tuple[str, ...] = ()
     holder_id: tuple[str, ...] = ()
+    stop_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,16 +599,22 @@ class Dismissed:
 @dataclass(frozen=True, slots=True)
 class Retracted:
     """
-    The asker withdrew its decision.
+    The decision was withdrawn: by its asker, or by its session's lead stopping
+    the asker (``model.Withdrawn.stop_reason``).
 
-    Names no party. Only the asker may withdraw, and the asker is on ``Raised``,
-    so a withdrawer field could only repeat it or contradict it.
+    Names no party. Only the asker may withdraw, and the asker is on ``Raised``;
+    a stop's withdrawal is only ever the root of the asker's own session's
+    (``model.may_withdraw``), which ``Raised`` names too. So a withdrawer field
+    could only repeat one of them or contradict it. ``stop_reason`` None is the
+    asker's own withdrawal, which is also what a record written before the field
+    reads as.
     """
 
     KIND: ClassVar[str] = "decision-withdrawn"
 
     at: float
     decision_id: str
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -838,6 +853,10 @@ class RestoredTask:
     # The prefixes those writers are under, empty for every writer.
     # ``model.Task.writers_under``.
     writers_under: tuple[str, ...] = ()
+    # The claims the lead ended by stopping their holders, oldest first, as the
+    # holder and the lead's account (``Reclaimed.stop_note``).
+    # ``model.Task.stopped``.
+    stopped: tuple[tuple[Party, str], ...] = ()
     # The log holds a record about this task that one reducer could not have
     # appended after the ones before it. The task is as the records before that
     # one left it; that record and every later one about it are in
@@ -1425,7 +1444,9 @@ def _decision_after(decision: RestoredDecision, record: _DecisionRecord) -> Rest
         case Dismissed():
             return dataclasses.replace(decision, outcome=model.Dismissed(at=record.at))
         case Retracted():
-            return dataclasses.replace(decision, outcome=model.Withdrawn(at=record.at))
+            return dataclasses.replace(
+                decision, outcome=model.Withdrawn(at=record.at, stop_reason=record.stop_reason)
+            )
         case AnswerDelivered():
             return dataclasses.replace(decision, first_delivered_at=record.at)
         case _:
@@ -1484,6 +1505,9 @@ def _task_after(task: RestoredTask, record: _TaskRecord) -> RestoredTask:
                 held_by=_once_more(task.held_by, claimer),
             )
         case Released() | Reclaimed():
+            stopped = task.stopped
+            if isinstance(record, Reclaimed) and record.stop_note is not None:
+                stopped += ((_party(record.holder, record.holder_id), record.stop_note),)
             return dataclasses.replace(
                 task,
                 state=TaskState.PENDING,
@@ -1491,6 +1515,7 @@ def _task_after(task: RestoredTask, record: _TaskRecord) -> RestoredTask:
                 claimed_version=None,
                 released_by=_once_more(task.released_by, _party(record.by, record.by_id)),
                 released_at=record.at,
+                stopped=stopped,
             )
         case Handed():
             return dataclasses.replace(task, claimed_version=record.version)

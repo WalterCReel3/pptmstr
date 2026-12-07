@@ -39,7 +39,7 @@ from ..intents import (
     CommandWithdrawn,
     GrantsArmed,
 )
-from ..model import AgentRecord, CommandRefusal, Snapshot
+from ..model import AgentRecord, CommandRefusal, Snapshot, may_withdraw
 from .owing import _allowance
 
 # ``command.py`` refuses, with ``ValueError``, a record that would say something
@@ -228,7 +228,7 @@ def _command_withdrawal_refusal(
     held = commands.get(intent.command_id)
     if held is None:
         return CommandRefusal.NO_SUCH_COMMAND
-    if held.asker != intent.node_id:
+    if not may_withdraw(intent.node_id, held.asker, intent.stop_reason):
         return CommandRefusal.NOT_THE_ASKER
     if held.state is not CommandState.ASKED:
         return CommandRefusal.NOT_ASKED

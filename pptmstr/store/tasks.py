@@ -392,6 +392,15 @@ def _claim_refusal(task: Task, claimer: NodeId) -> TaskRefusal | None:
     return TaskRefusal.CLAIMER_AMENDED_IT if task.was_amended_by(claimer) else None
 
 
+def _stopped_from(task: Task, node: NodeId) -> bool:
+    """
+    Whether the lead's stop of ``node`` ended a claim of its on ``task``
+    (``Task.stopped``): the one task the store can tell a stopped agent from.
+    Every other call of a stopped agent is refused at the gate, ahead of this.
+    """
+    return any(mark.holder == node for mark in task.stopped)
+
+
 def _ownership_refusal(
     tasks: dict[TaskId, Task], task_id: TaskId, node_id: NodeId
 ) -> TaskRefusal | None:
@@ -419,10 +428,11 @@ def _ownership_refusal(
         if t.withdrawn:
             return TaskRefusal.WITHDRAWN
         return TaskRefusal.ALREADY_COMPLETE
-    if t.claimed_by != node_id and any(mark.holder == node_id for mark in t.stopped):
+    if _stopped_from(t, node_id):
         # Ahead of NOT_CLAIMED and NOT_YOURS, which this agent would read as
         # "claim it" or "ask the holder": it was stopped, and what it sends is
-        # not kept whoever holds the task now.
+        # not kept whoever holds the task now -- itself included, where a claim
+        # of its landed before ``_pick_claim`` could refuse it.
         return TaskRefusal.STOPPED_BY_LEAD
     if t.state is not TaskState.CLAIMED:
         return TaskRefusal.NOT_CLAIMED
@@ -502,6 +512,8 @@ def _pick_claim(
         if t.state is TaskState.CLAIMED:
             mine = t.claimed_by == node
             return None, ClaimRefusal.ALREADY_YOURS if mine else ClaimRefusal.HELD
+        if _stopped_from(t, node):
+            return None, ClaimRefusal.STOPPED_BY_LEAD
         if not t.is_claimable(tasks):
             return None, ClaimRefusal.WAITING
         if _claim_refusal(t, node) is not None:
@@ -513,6 +525,7 @@ def _pick_claim(
         if t.belongs_to(session_id)
         and t.is_claimable(tasks)
         and node not in t.released_by
+        and not _stopped_from(t, node)
         and _claim_refusal(t, node) is None
     ]
     # Oldest first, so a self-claiming pool drains the board in declaration order

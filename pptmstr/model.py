@@ -701,9 +701,33 @@ class Dismissed:
 
 @dataclass(frozen=True, slots=True)
 class Withdrawn:
-    """Its asker took it back. No answer exists."""
+    """
+    It was taken back before the operator answered. No answer exists.
+
+    ``stop_reason`` None is its asker taking it back. Text is the session's lead
+    stopping the asker (``bus.stop_agent``), with the reason the lead gave: the
+    asker did nothing, and could not read an answer if one came, since every
+    call of a stopped agent is refused.
+    """
 
     at: float
+    stop_reason: str | None = None
+
+
+def may_withdraw(withdrawer: NodeId, asker: NodeId, stop_reason: str | None) -> bool:
+    """
+    Whether ``withdrawer`` may take back a request ``asker`` put to the operator:
+    a decision (``intents.DecisionWithdrawn``) or a command
+    (``intents.CommandWithdrawn``).
+
+    Its asker always, as its own act. With a ``stop_reason``, the lead's stop of
+    the asker: only the root of the asker's own session, and only for a
+    sub-agent's request, since a lead is stopped by nobody. Nobody else, whatever
+    reason it gives.
+    """
+    if stop_reason is None:
+        return withdrawer == asker
+    return asker[1] is not None and withdrawer == (asker[0], None)
 
 
 # How a decision ended. A union and not an ``answer`` field beside a state: an
@@ -1810,6 +1834,12 @@ Obligation = (
 # a reply the bus bounds. A surface that takes the reason reads this to refuse a
 # longer draft first, as with ``MAX_ANSWER_CHARS``.
 MAX_COMMAND_REFUSAL_CHARS = 1_000
+
+# The longest reason the lead may give a stop (``bus.stop_agent``). It lands on
+# the rows the stop ends -- each task the agent held, each command and decision
+# it had open -- and in the stopped agent's refusals, so a surface quoting it
+# back reads this bound.
+MAX_STOP_REASON_CHARS = 600
 
 
 class CommandRefusal(enum.Enum):
@@ -3690,6 +3720,12 @@ class ClaimRefusal(enum.Enum):
     task the operator closed (``Task.closed_by_operator``) or that was withdrawn
     (``Task.withdrawn``) reports no work, and "it is already complete" would
     have the claimer conclude that somebody did it.
+
+    ``STOPPED_BY_LEAD`` is a claim of a task the claimer's own claim on was ended
+    by the lead's stop of it (``Task.stopped``). A claim of that agent's that
+    was in flight when the stop swept lands after the sweep; taken, it would put
+    the work back in the hands the lead took it out of. A bare claim skips such a
+    task rather than naming it.
     """
 
     NOTHING_CLAIMABLE = "nothing_claimable"
@@ -3701,6 +3737,7 @@ class ClaimRefusal(enum.Enum):
     WITHDRAWN = "withdrawn"
     WAITING = "waiting"
     AMENDED_BY_YOU = "amended_by_you"
+    STOPPED_BY_LEAD = "stopped_by_lead"
 
 
 def normalised_touches(paths: Iterable[str]) -> tuple[str, ...]:
@@ -4872,11 +4909,15 @@ class Task:
     # nobody's eye -- ``claimed_by`` is cleared and ``released_by`` names the
     # lead -- and a stopped agent's call that was already in flight when the
     # claim ended has to be refused as a stopped agent's and not as one that
-    # never held the task (``TaskRefusal.STOPPED_BY_LEAD``). Appended once per
-    # holder, never cleared: nothing lifts a stop.
+    # never held the task (``TaskRefusal.STOPPED_BY_LEAD``,
+    # ``ClaimRefusal.STOPPED_BY_LEAD``). Appended once per holder, never
+    # cleared: nothing lifts a stop.
     #
-    # Not written to the board log, so a restart forgets it; the holders are
-    # then agents of an earlier run, with no call left in flight to refuse.
+    # Written to the board log on the release that ended the claim
+    # (``boardlog.Reclaimed.stop_note``) and restored with it. After a restart
+    # the CLI can wake a stopped holder under the id it had, and the gate's
+    # restored stop table (``sessionfile.read_stops``) refuses its every call;
+    # this is the store's own refusal behind that one.
     stopped: tuple[StoppedClaim, ...] = ()
     # Of an after-all-writers task declared with the scoped word only
     # (``ALL_WRITERS_UNDER``): the normalised path prefixes its writers are
