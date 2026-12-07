@@ -547,8 +547,9 @@ exactly as 08-11 did.** It is the one thing from §6 that survives the ruling in
   removed** (in git history at `f82af9e`: `git show f82af9e:scripts/measure_bash_burst.py`),
   so the table is again not re-runnable from the tree. It read every
   `~/.claude/projects/**/*.jsonl` transcript on the machine, so a re-run would not have
-  reproduced these figures anyway (the corpus moved between runs minutes apart, below);
-  the figures of the 09-22 run, its commit (`c47bd0e`) and its counts are the record.
+  reproduced the absolute counts or the all-calls rate (the corpus moved between runs minutes
+  apart, below: 41.1% -> 41.5%); the session figure, 586/1538 = 38.1%, was the same in both. The figures
+  of the 09-22 run, its commit (`c47bd0e`) and its counts are the record.
   Claude Code version: not recorded.
 - `ACT_SHAPED`, `_NOT_ACT_SHAPED` and their five members, and that `Read`/`Grep`/`Glob` sit
   in `_AUTO` — `pptmstr/approval.py`.

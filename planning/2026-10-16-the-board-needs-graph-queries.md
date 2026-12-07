@@ -51,7 +51,8 @@ lessons are condensed under "What the lead got wrong that the operator corrected
 
 ## What the lead got wrong that the operator corrected
 
-From the lead's handoff note (2026-10-16, deleted once these were kept here). These are
+From the lead's handoff note (`notes/2026-10-16-lead-handoff.md`, 2026-10-16, last at `32fb3d3`;
+deleted once these were kept here). These are
 conduct, not board mechanics, and nothing else records them as a list.
 
 - **Read `read_decisions` and `read_inbox` at the start of every turn.** Nothing notified the
@@ -68,10 +69,13 @@ conduct, not board mechanics, and nothing else records them as a list.
   may still be an open request (the fleet dock).
 - **Measure before fixing, with a positive control for every "no".** Several reviewer blockers
   were refuted by a run and several confirmed.
-- **No live CLI or adversarial probes from a lead session**; they are listed in
-  `notes/2026-10-16-adversarial-probes-deferred.md` for a session with more safeguards.
-- **A lead's tool policy can refuse TaskStop, SendMessage and ListAgents**; a running agent is
-  then reachable only through a board concern addressed to its exact name.
+- **No live CLI or adversarial probes are run from that session** (the ui-rework lead's). The
+  operator: "Don't do that again. Make notes of adversarial testing you wish to do
+  and that will be done in a different session with more safeguards put up." The list is in
+  `notes/2026-10-16-adversarial-probes-deferred.md`. Never board or forward a `request_command`
+  that starts a live CLI.
+- **That session's tool policy refused TaskStop, SendMessage and ListAgents**; a running agent was
+  reachable only through a board concern addressed to its exact name (builder-N).
 
 ## What would have prevented each (proposals; none built, none decided)
 
