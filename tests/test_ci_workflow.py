@@ -2,8 +2,8 @@
 The CI workflow runs the repository's own make targets, and publishes nothing.
 
 `.github/workflows/ci.yml` was written in a session that could not reach
-GitHub, so it has never run. These tests hold it to everything that can be
-checked from inside a checkout:
+GitHub, and has run on a runner once (GitHub Actions run 47596743044). These
+tests hold it to everything that can be checked from inside a checkout:
 
 1.  It reads as YAML, in a subset (below), because `./.venv` has no YAML
     parser and a dev dependency added for one test file is not worth it.
@@ -34,7 +34,8 @@ readings; when it is not, that test passes having compared nothing.
 **What this cannot see**, which is most of what could be wrong with a workflow:
 whether an action exists at the commit named, whether a package name is right
 for the runner's Ubuntu, whether a window opens there, whether the suite passes
-there. The header of `ci.yml` lists what was not run.
+there. The header of `ci.yml` says what a runner has confirmed and, under
+"NOT confirmed", what it has not.
 """
 
 from __future__ import annotations
@@ -828,7 +829,33 @@ def test_nothing_in_the_workflow_publishes_deploys_or_reads_a_secret() -> None:
     assert ".venv/bin/python -m pip" not in live and "pip install" not in live
 
 
-def test_the_header_says_the_file_has_never_run() -> None:
+def _header_paragraph(heading: str) -> str:
+    """
+    The header's comment paragraph that starts `# <heading>`, as one line of text.
+
+    A paragraph runs to the next comment line with nothing after the `#`; the
+    header is the comment lines before the first line that is not one.
+    """
+    header: list[str] = []
+    for line in _CI.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        header.append(line[1:].strip())
+    for at, line in enumerate(header):
+        if line.startswith(heading):
+            end = next((i for i in range(at, len(header)) if header[i] == ""), len(header))
+            return " ".join(header[at:end])
+    return ""
+
+
+def test_the_header_says_what_has_not_run_on_a_runner() -> None:
+    """
+    The header keeps an account of what a runner has not confirmed, under the
+    heading `NOT confirmed:`, and the account is about a runner. Deleting it, or
+    emptying it, is the edit this fails on; its wording is free.
+    """
+    unconfirmed = _header_paragraph("NOT confirmed:")
+    assert len(unconfirmed.split()) > 20, "the header has no account of what has not run"
+    assert "runner" in unconfirmed
     text = _CI.read_text(encoding="utf-8")
-    assert "WRITTEN WITHOUT BEING RUN" in text
     assert "release.yml" in text, "the header says where the commits were copied from"
