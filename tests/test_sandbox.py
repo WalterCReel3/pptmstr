@@ -304,6 +304,8 @@ def test_no_sandboxed_command_writes_any_records_root(monkeypatch: Any, tmp_path
             str(sessions.overlay_path()),
             # What ``template_files.load_user_templates`` reads the next team from.
             str(template_files.templates_dir()),
+            # What ``trust.grant`` writes and ``trust.load`` reads.
+            str(settings.config_dir() / "trust.json"),
         ]
 
 

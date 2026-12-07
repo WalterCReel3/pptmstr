@@ -19,11 +19,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, assert_never
 
+from .. import trust
 from ..model import written_path
 from ..plugins import SKILLS as _SHIPPED_SKILLS
 from ..shellscan import is_read_only
 from .policy import Disposition, Policy
 from .reach import (
+    _place,
+    _spellings,
     channels_read,
     channels_written,
     grants_written,
@@ -253,6 +256,112 @@ def protected_path_written(
     return None
 
 
+def _existing(place: Path) -> tuple[Path, tuple[str, ...]]:
+    """
+    The nearest of ``place`` and its parents that exists, and the components of
+    ``place`` below it.
+    """
+    rest: list[str] = []
+    while not os.path.exists(place) and place.parent != place:
+        rest.append(place.name)
+        place = place.parent
+    return place, tuple(reversed(rest))
+
+
+def _same_directory(a: Path, b: Path) -> bool:
+    """
+    Whether two absolute directory paths name one place, on a filesystem that
+    folds case or one that does not.
+
+    The nearest existing ancestor of each is compared by what it is
+    (``os.path.samefile``), which a spelling in another case on a filesystem that
+    folds it and a bind mount both pass. The components below that, which name
+    nothing yet, are compared case-folded, because creating them on such a
+    filesystem lands on the one place either spelling names.
+    """
+    if a == b:
+        return True
+    a_base, a_rest = _existing(a)
+    b_base, b_rest = _existing(b)
+    if [part.casefold() for part in a_rest] != [part.casefold() for part in b_rest]:
+        return False
+    try:
+        return os.path.samefile(a_base, b_base)
+    except (OSError, ValueError):
+        return False
+
+
+def _names_file(place: Path, file: Path) -> bool:
+    """
+    Whether a write to ``place`` would land on ``file``: the same directory
+    (``_same_directory``) and a name equal to its name case-folded, or the same
+    file already (a hard link or a bind mount of it).
+
+    The name is compared case-folded on every filesystem, so on one that does not
+    fold case a name differing from the file's only by case is taken for it. That
+    refuses a write nobody needs and never admits one, and it does not depend on
+    whether the file exists yet.
+    """
+    if place.name.casefold() == file.name.casefold() and _same_directory(place.parent, file.parent):
+        return True
+    try:
+        return os.path.samefile(place, file)
+    except (OSError, ValueError):
+        return False
+
+
+def trust_written(
+    tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
+) -> str | None:
+    """
+    Why this call would write the operator's directory trust store
+    (``trust.store_path``), or None when it would not.
+
+    The store says which directories an unattended session may work in, so a
+    session that wrote it would be trusting a directory for itself. ``classify``
+    refuses the write on every rung rather than parking it: an operator approving
+    a write into pptmstr's configuration is not reading it as a trust decision.
+    pptmstr's own ``trust.grant`` is not a tool call and never comes here.
+
+    The four write tools only. The target is placed from ``cwd``, ``~`` expanded,
+    both spellings of a padded one, twice: where it leads with symlinks followed,
+    and where it reads with ``..`` folded and nothing followed, since a ``..``
+    after a linked component leads one place and reads as another. Each is
+    measured against the store by ``_names_file``, which compares directories by
+    what they are, so the store reached through a linked configuration directory,
+    or spelled in another case that a case-folding filesystem would open as it,
+    is refused too. The store need not exist yet. Reads are not refused: nothing
+    in it is secret. ``Bash`` is bounded by the sandbox
+    (``gate.sandbox.denied_trust``) and by no rung admitting a write on what a
+    command says.
+    """
+    raw = written_path(tool_name, tool_input)
+    if raw is None:
+        return None
+    try:
+        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+        store = Path(os.path.abspath(trust.store_path()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for spelling in _spellings(raw):
+        try:
+            folded: Path | None = Path(os.path.abspath(base / Path(spelling).expanduser()))
+        except (OSError, RuntimeError, ValueError):
+            folded = None
+        for place in (_place(spelling, base), folded):
+            if place is not None and _names_file(place, store):
+                return (
+                    f"{tool_name} writes {place}, pptmstr's directory trust store "
+                    f"({store}), which says which directories an unattended session "
+                    f"may work in: no session writes it, so none trusts a directory for "
+                    f"itself, and no approval of this call would make it one. Only the "
+                    f"operator trusts a directory, when pptmstr asks them. If this work "
+                    f"needs a directory trusted, say which and why to whoever started "
+                    f"you, and carry on with the rest of the work."
+                )
+    return None
+
+
 def _shipped_skill(tool_name: str, tool_input: Mapping[str, Any]) -> bool:
     """
     Whether this is a ``Skill`` call loading a skill pptmstr ships
@@ -367,9 +476,10 @@ def classify(
     and a read or write of a link's conversation by path (the ``channels_read``
     and ``channels_written`` arms below), a write to the operator's settings,
     session list or team templates (``settings_written``), a write to a
-    session's grants file (``grants_written``) and a write to a path the CLI
-    protects (``protected_path_written``) are the only ways to reach
-    ``DENY``; every other call auto-approves.
+    session's grants file (``grants_written``), a write to the directory trust
+    store (``trust_written``) and a write to a path the CLI protects
+    (``protected_path_written``) are the only ways to reach ``DENY``; every
+    other call auto-approves.
 
     **No rung admits a read of another session's records.** ``records_read`` is
     asked of the reading tools ahead of the allowlist, and of a ``Bash`` command
@@ -398,16 +508,18 @@ def classify(
     target is any session's grants file (``grants_written``) is ``DENY`` beside
     those, because that file says what a session may run without asking, and a
     session that wrote it would be granting itself. A write tool whose target is
-    a path the CLI protects, below ``cwd`` or the home directory
-    (``protected_path_written``), is ``DENY`` after those, because the CLI
-    refuses it in ``dontAsk`` whatever this answers.
-    These are the five arms that answer ``DENY``, and the four write arms come
+    the directory trust store (``trust_written``) is ``DENY`` beside those, for
+    the same reason: a session that wrote it would be trusting a directory for
+    itself. A write tool whose target is a path the CLI protects, below ``cwd``
+    or the home directory (``protected_path_written``), is ``DENY`` after those,
+    because the CLI refuses it in ``dontAsk`` whatever this answers.
+    These are the six arms that answer ``DENY``, and the five write arms come
     before ``records_written``'s park, which would otherwise take the grants file
     as one more record.
 
     **No rung admits a write into any session's records, the caller's own
     included.** ``records_written`` is asked of the four write tools ahead of
-    everything but the three ``DENY`` write arms, and ``cwd`` is
+    everything but the ``DENY`` write arms, and ``cwd`` is
     what a relative target is measured from. The driver's write bound cannot stand
     in for it: a session whose directory contains the configuration directory has
     the records inside its region.
@@ -417,6 +529,8 @@ def classify(
     if settings_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
     if grants_written(tool_name, tool_input, cwd=cwd) is not None:
+        return Disposition.DENY
+    if trust_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY
     if protected_path_written(tool_name, tool_input, cwd=cwd) is not None:
         return Disposition.DENY

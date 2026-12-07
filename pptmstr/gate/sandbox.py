@@ -42,6 +42,7 @@ __all__ = [
     "denied_record_writes",
     "denied_records",
     "denied_settings",
+    "denied_trust",
     "is_contained",
 ]
 
@@ -141,14 +142,26 @@ def denied_settings() -> tuple[str, str, str]:
     )
 
 
+def denied_trust() -> str:
+    """
+    The operator's directory trust store (``trust.store_path``), as a sandbox path
+    beside ``denied_records`` and by its rule. It says which directories an
+    unattended session may work in, so a contained command that wrote it would be
+    granting itself trust. Denied to writes and not to reads, as
+    ``denied_settings`` is: nothing in it is secret. It may be absent when a
+    session starts, and is held then as ``denied_settings`` describes.
+    """
+    return posixpath.join(posixpath.dirname(denied_records()), "trust.json")
+
+
 def denied_record_writes() -> tuple[str, ...]:
     """
     What only pptmstr or the operator writes, as sandbox paths: the sessions root,
     the legacy ``boards`` directory ``boardsync.migrate`` moves logs out of at
     startup, ``briefs`` (``brief.default_root``), the links' conversations
     (``denied_channels``), which pptmstr reads back as what was said on a link,
-    and the operator's settings, session list and team templates
-    (``denied_settings``).
+    the operator's settings, session list and team templates
+    (``denied_settings``), and the directory trust store (``denied_trust``).
 
     For ``filesystem.denyWrite``, because ``credentials.files`` is a read
     restriction -- upstream documents a ``deny`` entry there as "the same
@@ -159,9 +172,10 @@ def denied_record_writes() -> tuple[str, ...]:
     a session reads and must not rewrite -- so briefs are denied here and not in
     ``denied_records``. The fourth is denied to reads as well, and is here because
     that read denial says nothing about writes: a contained command could otherwise
-    put words into a link's log that pptmstr would read back as said. The rest
-    would let a command admit a connector for itself, or write the team the next
-    launch is told to be.
+    put words into a link's log that pptmstr would read back as said. The
+    operator's files would let a command admit a connector for itself, or write
+    the team the next launch is told to be, and the trust store would let it trust
+    a directory for itself.
     """
     sessions = denied_records()
     config = posixpath.dirname(sessions)
@@ -171,6 +185,7 @@ def denied_record_writes() -> tuple[str, ...]:
         posixpath.join(config, "briefs"),
         denied_channels(),
         *denied_settings(),
+        denied_trust(),
     )
 
 
