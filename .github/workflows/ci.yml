@@ -32,37 +32,52 @@
 # setup-python, the workflow can read the repository and nothing else, and no
 # secret is named. tests/test_ci_workflow.py holds the file to that.
 #
-# WRITTEN WITHOUT BEING RUN. No session that wrote this file could reach GitHub,
-# so it has never started there and no action in it was resolved. A first run
-# that goes red is the expected way to find out which assumption below was wrong.
-# What was run instead, in an offline virtualenv on CPython 3.11 and not on a
-# runner: `make lint`, `make typecheck`, `make test` and `make test
-# IMSCRIBE_NO_TYPESET=1` (see the pull request for how each ended),
-# `python -P -m imscribe.typesetter` with the switch set (exit 3, imscribe 0.2.0)
-# and without (exit 0), and tests/test_ci_workflow.py, which reads this file.
-# What was NOT run, and what a red first run would then show:
+# WRITTEN WITHOUT BEING RUN, THEN RUN ONCE. No session that wrote this file could
+# reach GitHub; its one run so far is GitHub Actions run 47596743044, on pull
+# request #29 (the merge of 2c6ef44 into e58f6b3), on all four legs, CPython 3.11
+# to 3.14. Offline, in a virtualenv on CPython 3.11, `make lint`, `make typecheck`,
+# `make test` and `make test IMSCRIBE_NO_TYPESET=1` (see the pull request for how
+# each ended), `python -P -m imscribe.typesetter` with the switch set (exit 3,
+# imscribe 0.2.0) and without (exit 0), and tests/test_ci_workflow.py, which reads
+# this file, were run.
 #
-#   * Each action's commit. Newer ones could not be looked up offline: the two
-#     below were copied from imscribe's .github/workflows/release.yml, where each
-#     is named by the commit it was read as (checkout v7.0.1, setup-python v7.0.0),
-#     and the version is on the line above each `uses`. Nothing newer is claimed.
-#   * That imtypeset's wheels install on every CPython 3.11 to 3.14 here. pyproject.toml
-#     says they exist (cp311 to cp314, Linux x86-64, glibc 2.28 or later), and
-#     imscribe's own CI runs this stack on all four; this repository has not. A
-#     leg red at bootstrap is an interpreter the pin has no wheel for.
-#   * That the package list below is enough for bootstrap's window probe (the last
-#     stage of bootstrap.sh) to open a window on llvmpipe. The probe is the
-#     one place a missing library shows up as "no window" and not an ImportError.
-#   * That the suite passes on a runner. The tests were run offline on one
-#     CPython; a test that needs the Claude CLI, a login or a real display is
-#     named in the pull request that adds this file, with the reason it is
-#     skipped, and PYTEST_ADDOPTS=-rfEs below puts every failure, error and
-#     skip (with its reason) in the log's short summary. -r replaces pytest's
-#     default `fE`, so f and E are named again here.
-#   * That merman's wheel installs on a runner. merman 0.9.1's manylinux_2_35
-#     wheel was judged to fit ubuntu-24.04's glibc 2.39 by reading its tag, and
-#     was not fetched. A leg red at the merman step, with bootstrap.sh's install
-#     warning above it, is that assumption wrong.
+# Confirmed by run 47596743044, in its logs, on every leg:
+#
+#   * Both actions resolved and ran at the commits named below, copied from
+#     imscribe's .github/workflows/release.yml, where each is named by the commit
+#     it was read as (checkout v7.0.1, setup-python v7.0.0; the version is on the
+#     line above each `uses`). Newer ones could not be looked up offline, and
+#     nothing newer is claimed.
+#   * The package list below is enough: apt installed it, bootstrap.sh's
+#     pre-install probe found all ten GLFW/GLX libraries, and its window probe (the
+#     last stage of bootstrap.sh) rendered 3 frames under xvfb-run and exited clean.
+#   * imtypeset's wheel installs on CPython 3.11 to 3.14 here, and the library
+#     loads with nothing set (the typeset guard) and is off with the switch set
+#     (the switch guard).
+#   * merman 0.9.1's manylinux_2_35 wheel installs on ubuntu-24.04 (glibc 2.39)
+#     and passes the merman step.
+#   * The venv check, `make lint`, `make typecheck` and `make lock-gate` pass.
+#     There is no requirements-dev.lock yet: bootstrap.sh installed unlocked, and
+#     lock-gate said so and passed.
+#   * Both `make test` runs end with their serial pass green: 48 passed.
+#
+# NOT confirmed: that the suite passes on a runner. On run 47596743044 only the
+# two `make test` steps were red (exit 2), each from failures in the parallel
+# pass, on every leg. Most were tests that assumed the machine they were written
+# on (the SDK's argv form, XDG_CONFIG_HOME, git 2.56's wording and hook phases,
+# Ubuntu bash's default PATH, 3.14's recursion limit, two races in the tests
+# themselves). Two were pptmstr's own code on newer Pythons: on 3.13 and later
+# the permission gate allowed a path through a symlink loop that it refuses on
+# 3.11 (resolve() stopped raising on a loop), and on 3.14 pairing reported a
+# .deps it could not search as absent (is_dir() stopped raising). The commits
+# after that run fix both and change those tests, and none of them has run on
+# a runner. A test
+# that needs the Claude CLI, a login or a real display is named in the pull
+# request that adds this file, with the reason it is skipped. The run's summary
+# was PYTEST_ADDOPTS=-rs, which names skips and not failures; the value below,
+# -rfEs, names every failure, error and skip (with its reason) in the log's short
+# summary, and it has not run either. -r replaces pytest's default `fE`, so f and
+# E are named again.
 #
 # LEGS. A step that follows a red step is skipped unless it says otherwise, so
 # every step after the venv check carries `if: !cancelled() && steps.venv.outcome
