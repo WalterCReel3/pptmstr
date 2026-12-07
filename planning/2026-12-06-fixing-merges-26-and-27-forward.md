@@ -2,10 +2,10 @@
 
 **Dated:** 2026-12-06, from rulings given on 2026-12-05 · **Status:** decisions recorded. The
 fix work they direct is on branch `fix/merges-26-27`, from `main` at `e58f6b3`: the operator
-ruled one PR, and the branch holds the work as 25 commits, not pushed; landing it is the
+ruled one PR, and the branch holds the work as commits by area, not pushed; landing it is the
 operator's. This record holds the rulings and their reasons,
-and the fix lead's own reversible calls (the last section), not what each fix built: each
-area's commit says that. · **Found by:** the audit of the two
+and the fix lead's own reversible calls (the last section), not what each fix built: the
+commits say that. · **Found by:** the audit of the two
 merges, `research/MERGE-AUDIT-26-27.md` on branch `review/merges-26-27` · **Builds on:**
 [`2026-12-03-spinning-off-a-session-is-one-approval.md`](2026-12-03-spinning-off-a-session-is-one-approval.md)
 (#26),
