@@ -246,13 +246,15 @@ def test_a_picked_one_in_a_refused_directory_holds_only_the_top_rung(rung: Polic
     _unreadable("bad-json", INSIDE_THE_CHECKOUT)
     state = _picked(INSIDE_THE_CHECKOUT, rung, _answered())
     refusal = state.containment_refusal()
-    assert refusal is not None and launcher.REFUSAL_HOLDS in refusal
     if rung is Policy.AUTONOMOUS:
-        held = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+        assert refusal is not None and "the resume is held until you trust it" in refusal
+        held = launcher.RESUME_HOLD_UNTRUSTED.format(rung="autonomous")
         assert state.launch_hold() == held
         assert state.resumed() == launcher.ResumeHeld(held)
         assert state.press() is None
     else:
+        # A rung whose writes are each reviewed asks no trust and reads nothing.
+        assert refusal is None and not state.trust_pending
         assert state.launch_hold() is None
         pressed = state.press()
         assert pressed is not None and pressed.containment is None and pressed.from_request

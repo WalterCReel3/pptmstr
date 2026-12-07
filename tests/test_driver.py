@@ -4546,8 +4546,9 @@ def test_an_autonomous_session_does_not_start_inside_pptmstrs_own_checkout(
 ) -> None:
     """
     Every spelling that leads in, the symlink being the one a string comparison
-    answers no to. Refused as a failure the operator can read, and not started
-    under some other rung.
+    answers no to. Refused as a failure the operator can read, naming the directory
+    as the session was given it and pptmstr's own tree, and not started under some
+    other rung. The operator has not trusted it (``region.untrusted_reach``).
     """
     checkout = _stand_in_checkout(tmp_path, monkeypatch)
     link = tmp_path / "proj"
@@ -4567,8 +4568,8 @@ def test_an_autonomous_session_does_not_start_inside_pptmstrs_own_checkout(
 
     assert spawned == []
     assert state is AgentState.FAILED
-    assert "own checkout" in error and str(cwd) in error
-    assert "own checkout" in session.transcript.text()
+    assert "one of pptmstr's own trees" in error and str(cwd) in error
+    assert "one of pptmstr's own trees" in session.transcript.text()
     assert session.policy is Policy.AUTONOMOUS
 
 
@@ -4653,12 +4654,12 @@ def test_the_directory_is_resolved_afresh_each_time_it_is_asked_about(
     session = AgentSession(
         Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(sub)
     )
-    assert session._own_checkout_refusal() is None
+    assert session._untrusted_refusal() is None
 
     sub.rmdir()
     sub.symlink_to(checkout, target_is_directory=True)
 
-    assert session._own_checkout_refusal() is not None
+    assert session._untrusted_refusal() is not None
 
 
 def test_a_padded_path_cannot_smuggle_an_absolute_target_into_the_region(

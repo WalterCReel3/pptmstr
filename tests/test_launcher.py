@@ -805,22 +805,23 @@ def test_a_refused_rung_holds_a_picked_session_and_is_never_downgraded(
     tmp_path: Path,
 ) -> None:
     """
-    A new session in pptmstr's own checkout is started under the ordinary gate and
-    told so. A resume there is held: its directory is not a field to correct, so
-    the lower rung is the operator's to choose. Either way nothing is contained
-    in that directory.
+    A new session in pptmstr's own checkout, which the operator has not trusted, is
+    started under the ordinary gate and told so. A resume there is held: its
+    directory is not a field to correct, so the lower rung is the operator's to
+    choose, as is trusting the directory. Either way nothing is contained in that
+    directory.
     """
     row = _row("a", cwd=INSIDE_THE_CHECKOUT)
     held = _picked(tmp_path, row, task=A_PREMISE, policy=Policy.AUTONOMOUS)
-    refused = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+    refused = launcher.RESUME_HOLD_UNTRUSTED.format(rung="autonomous")
 
     assert held.granted_policy is Policy.AUTONOMOUS, "asked for, and not seated lower"
     assert held.launch_hold() == refused
     assert held.resumed() == launcher.ResumeHeld(refused)
     assert held.press() is None
     shown = held.containment_refusal()
-    assert shown is not None and launcher.REFUSAL_HOLDS in shown
-    assert launcher.REFUSAL_DOWNGRADES not in shown
+    assert shown is not None and "the resume is held until you trust it" in shown
+    assert "runs one rung down" not in shown
 
     # The same directory under a rung that needs no containment is resumed.
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
@@ -837,7 +838,7 @@ def test_a_refused_rung_holds_a_picked_session_and_is_never_downgraded(
     assert downgraded is not None
     assert downgraded.policy is Policy.STRICT and downgraded.containment is None
     told = fresh.containment_refusal()
-    assert told is not None and launcher.REFUSAL_DOWNGRADES in told
+    assert told is not None and "runs one rung down, under the ordinary gate" in told
 
 
 def test_a_picked_session_under_the_top_rung_is_contained_and_waits_for_the_cli(
@@ -852,6 +853,7 @@ def test_a_picked_session_under_the_top_rung_is_contained_and_waits_for_the_cli(
     state = LauncherState(task="carry on", cwd=main, policy=Policy.AUTONOMOUS)
     state.picker = _loaded(row)
     state.picker.pick(row, state.cwd)
+    trust_landed(state)
 
     assert not state.premise_is_thin
     assert state.launch_hold() == launcher.RESUME_HOLD_CHECKING
@@ -867,6 +869,7 @@ def test_a_picked_session_under_the_top_rung_is_contained_and_waits_for_the_cli(
     below = LauncherState(task="carry on", cwd=main, policy=Policy.AUTONOMOUS)
     below.picker = _loaded(row)
     below.picker.pick(row, below.cwd)
+    trust_landed(below)
     worker = below.version_gate.request(prober=_below)
     assert worker is not None
     worker.join(timeout=5.0)
@@ -879,9 +882,10 @@ def test_a_contained_resume_pressed_under_another_reading_starts_nothing(
     tmp_path: Path,
 ) -> None:
     """
-    The section above the button was drawn from a remembered answer about the
-    directory. A press that finds a different one was made under a description of
-    some other resume -- and a press nothing was drawn for agrees with nothing.
+    The section above the button was drawn from the trust reading of the directory.
+    A press that finds the directory resolving to another place than the one read was
+    made under a description of some other resume -- and a press nothing was read
+    for agrees with nothing.
     """
     main, worktree = _two_trees(tmp_path)
     row = _row("a", cwd=worktree)
@@ -889,15 +893,21 @@ def test_a_contained_resume_pressed_under_another_reading_starts_nothing(
     unread = LauncherState(task="carry on", cwd=main, policy=Policy.AUTONOMOUS)
     unread.picker = _loaded(row)
     unread.picker.pick(row, unread.cwd)
-    _settled(unread)
-    assert unread.press() is None, "nothing was remembered, so nothing was shown"
-    assert unread.press() is not None, "and that press left its reading to agree with"
+    worker = unread.version_gate.request(prober=_meets)
+    assert worker is not None
+    worker.join(timeout=5.0)
+    unread.version_gate.poll()
+    assert unread.press() is None, "nothing was read, so nothing was shown"
+    trust_landed(unread)
+    assert unread.press() is not None, "and once it is read, the press agrees with it"
 
     moved = _picked(Path(main), row, policy=Policy.AUTONOMOUS)
     assert moved.launch_hold() is None
-    moved._refusal = "what the screen said, and no longer what is found"
+    read = moved.trust_reading.read
+    assert read is not None
+    moved.trust_reading.read = replace(read, started="/what/the/screen/read")
     assert moved.press() is None
-    assert moved.containment_refusal() is None, "the next frame draws what the press found"
+    assert moved.trust_pending, "the next frame reads the directory again"
 
     # An uncontained resume asks the directory nothing it could have misread.
     plain = LauncherState(task="carry on", cwd=main)
@@ -1465,7 +1475,9 @@ def _run_draw(
     spawns ``claude --version`` or depends on which CLI this machine has. ``settle``
     lets the read land before the frame, because a machine whose CLI clears the floor
     is what every test written before the version gate existed was describing; pass
-    ``settle=False`` to draw against a gate that has not answered yet.
+    ``settle=False`` to draw against a gate that has not answered yet. It lands the
+    launch directory's trust reading too (``trust_landed``), which a frame before it
+    holds the launch on.
 
     ``submit`` is Ctrl+Enter in the task box, which reaches the launch branch without
     going through the button at all.
@@ -1480,6 +1492,18 @@ def _run_draw(
         if worker is not None:
             worker.join(timeout=5.0)
         state.version_gate.poll()
+        trust_landed(state)
+        if state._open_requested:
+            # The draw opens the modal first, and an open drops the trust reading so
+            # that each open reads the directory again: land that one too.
+            opening = state.begin_open
+
+            def opened(**kwargs: object) -> threading.Thread | None:
+                worker = opening(**kwargs)  # type: ignore[arg-type]
+                trust_landed(state)
+                return worker
+
+            monkeypatch.setattr(state, "begin_open", opened)
 
     fake = MagicMock()
     fake.begin_popup_modal.side_effect = lambda *a, **k: (True, True)
@@ -1530,6 +1554,7 @@ def _run_draw(
     fake_widgets.Notice = widgets.Notice
     fake_widgets.Tone = widgets.Tone
     fake_widgets.path_tail.side_effect = widgets.path_tail
+    fake_widgets.author_text.side_effect = widgets.author_text
     fake_widgets.help_showing.return_value = False
     fake.widgets = fake_widgets
 
@@ -1682,7 +1707,9 @@ def test_the_mode_puts_the_containment_and_the_policy_on_the_spec(tmp_path: Path
     containment is the only thing bounding what a released ``Bash`` reaches, so a spec
     carrying one of them is a worse state than a spec carrying neither.
     """
-    spec = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS).spec()
+    state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
+    spec = state.spec()
     assert spec.containment == sandbox.containment_settings()
     assert spec.policy is Policy.AUTONOMOUS
 
@@ -1696,13 +1723,16 @@ def test_nothing_about_the_rest_of_the_draft_moves_when_the_mode_is_on(
     """
     picked = FALLBACK_MODELS[1]
     off = LauncherState(task=A_PREMISE, cwd=str(tmp_path), model=picked, brief=" b ").spec()
-    on = LauncherState(
+    state = LauncherState(
         task=A_PREMISE,
         cwd=str(tmp_path),
         model=picked,
         brief=" b ",
         policy=Policy.AUTONOMOUS,
-    ).spec()
+    )
+    trust_landed(state)
+    on = state.spec()
+    assert on.policy is Policy.AUTONOMOUS, "the mode is engaged, so the comparison means something"
     assert replace(on, containment=None, policy=Policy.STRICT) == off
 
 
@@ -1744,6 +1774,8 @@ def test_a_refused_directory_launches_under_the_ordinary_gate() -> None:
     refused for produces the defaults, which is today's launch.
     """
     state = LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS)
+    trust_landed(state)
+    assert state.untrusted() is not None, "read, and waiting for the operator's trust"
     assert state.policy is Policy.AUTONOMOUS
     assert state.dangerous_engaged is False
     spec = state.spec()
@@ -1792,18 +1824,23 @@ def test_the_question_is_asked_about_the_cwd_and_not_about_the_checkout(
 
 def test_the_memoised_refusal_follows_the_directory_field(tmp_path: Path) -> None:
     """
-    The answer is cached because the draw asks every frame and each answer resolves two
-    paths through the filesystem. Cached against the field's raw value, so editing the
-    field is what re-asks -- a cache keyed on "have I ever answered" would pin the
-    first directory's verdict onto every later one.
+    The trust reading is kept because it walks the directory, on a worker, and the draw
+    asks every frame. Kept against the field's raw value, so editing the field is what
+    re-asks -- a reading kept on "have I ever answered" would pin the first
+    directory's verdict onto every later one.
     """
-    state = LauncherState(task="t", cwd=str(tmp_path))
+    state = LauncherState(task="t", cwd=str(tmp_path), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
     assert state.containment_refusal() is None
 
     state.cwd = INSIDE_THE_CHECKOUT
+    assert state.trust_pending, "the last directory's reading is not this one's"
+    trust_landed(state)
     assert state.containment_refusal() is not None
 
     state.cwd = str(tmp_path)
+    assert state.trust_pending
+    trust_landed(state)
     assert state.containment_refusal() is None
 
 
@@ -2211,17 +2248,18 @@ def test_a_refused_directory_shows_no_grant_it_is_not_going_to_make(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    A refused directory downgrades the launch to the ordinary gate, so every line
-    describing what the mode grants -- the released kinds, the containment, the
-    uncontained edge, the cap -- is describing a session that is not about to start.
-    Printing them beside the refusal would be the screen arguing with itself.
+    A directory that waits for the operator's trust downgrades the launch to the
+    ordinary gate, so every line describing what the mode grants -- the released
+    kinds, the containment, the uncontained edge, the cap -- is describing a session
+    that is not about to start. Printing them beside the trust prompt would be the
+    screen arguing with itself.
     """
     lines, _ = _drawn(
         monkeypatch,
         LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS),
         subagent_cap=8,
     )
-    assert any("refused" in line for line in lines)
+    assert any("waits for you to trust this directory" in line for line in lines)
     assert not any("not contained" in line for line in lines)
     assert not any("sub-agents are capped" in line for line in lines)
     assert not any("without asking" in line for line in lines)
@@ -2232,16 +2270,24 @@ def test_a_refused_directory_says_so_where_the_dial_is(
 ) -> None:
     """
     A refusal the operator cannot see is a control that looks broken, and they will
-    fight it -- ticking the box again, or concluding the feature does not work. The
-    refusal is the line under the dial, and why is behind its question mark.
+    fight it -- ticking the box again, or concluding the feature does not work. That
+    the rung waits for trust is the line under the dial, and why is behind its
+    question mark; what the session would reach is drawn whole under it, since it is
+    what the trust is given on.
     """
-    lines, behind = _explained(
-        monkeypatch,
-        LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS),
+    state = LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS)
+    fake, _ = _run_draw(monkeypatch, state)
+    gate = launcher.UNTRUSTED_RUNS_LOWER.format(asked="autonomous", granted="strict")
+    assert gate in [said.line for said in _notices(fake)]
+    assert not any("checkout" in said.line for said in _notices(fake))
+    assert any(
+        "not a directory you have trusted" in p and "pptmstr's own trees" in p
+        for p in _behind(fake)
     )
-    assert launcher.REFUSED_RUNS_LOWER.format(asked="autonomous", granted="strict") in lines
-    assert any("refused" in p and "checkout" in p for p in behind)
-    assert not any("checkout" in line for line in lines)
+    reach = state.untrusted()
+    assert reach is not None
+    lines = _lines(fake)
+    assert all(sentence in lines for sentence in launcher.trust_lines(reach))
 
 
 def test_the_modal_launches_the_mode_it_was_showing(
@@ -2346,6 +2392,9 @@ def test_a_directory_already_refused_is_not_also_measured_against_the_cli(
     """
     prober, calls = _counted(_below)
     state = LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS)
+    # The directory is refused once its trust reading has landed, and only then.
+    trust_landed(state)
+    assert state.untrusted() is not None
 
     _, launched = _drawn(monkeypatch, state, click_launch=True, prober=prober, settle=False)
 
@@ -2435,6 +2484,8 @@ def test_the_launch_is_held_until_the_version_has_been_read(
         return _meets()
 
     state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS)
+    # The directory's reading landed and grants the mode; only the machine is unread.
+    trust_landed(state)
     try:
         fake, launched = _run_draw(monkeypatch, state, click_launch=True, prober=slow, settle=False)
 
@@ -4053,9 +4104,11 @@ def test_a_directory_that_is_not_a_worktree_reads_exactly_as_it_did(
     in: a directory under no git at all, and a checkout launched at its root with
     its git directory inside it.
     """
+    plain = tmp_path / "plain"
+    plain.mkdir()
     checkout = tmp_path / "checkout"
     _git_dir(checkout / ".git")
-    for directory in (str(tmp_path), str(checkout)):
+    for directory in (str(plain), str(checkout)):
         lines, _ = _told(
             monkeypatch, LauncherState(task=A_PREMISE, cwd=directory, policy=Policy.AUTONOMOUS)
         )
@@ -4232,17 +4285,19 @@ def test_the_refusal_memo_does_not_serve_the_last_directorys_answer_after_a_rais
     check never finished looking at.
     """
     state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
     assert state.containment_refusal() is None
 
-    def raising(cwd: str, **kwargs: object) -> str | None:
+    def raising(policy: Policy, directory: str, fresh: bool) -> None:
         raise RuntimeError("a resolve nobody anticipated")
 
-    monkeypatch.setattr(launcher, "refusal_for", raising)
     state.cwd = str(tmp_path / "elsewhere")
-    with pytest.raises(RuntimeError):
-        state.containment_refusal()
-    with pytest.raises(RuntimeError):
-        state.containment_refusal()
+    assert state.trust_pending, "not the last directory's answer"
+    assert not state.dangerous_engaged
+    trust_landed(state, reader=raising)
+    refused = state.containment_refusal()
+    assert refused is not None and "RuntimeError: a resolve nobody anticipated" in refused
+    assert not state.dangerous_engaged
 
 
 def test_a_directory_with_no_location_is_refused_and_not_raised_about(tmp_path: Path) -> None:
@@ -4253,9 +4308,11 @@ def test_a_directory_with_no_location_is_refused_and_not_raised_about(tmp_path: 
     assert launcher.refusal_for("a\x00b", checkout=str(tmp_path)) is not None
 
     state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
     assert state.dangerous_engaged
     for unlocatable in ("a\x00b", "~a\x00b"):
         state.cwd = unlocatable
+        trust_landed(state)
         assert state.containment_refusal() is not None
         assert not state.dangerous_engaged
 
@@ -4332,9 +4389,12 @@ def test_the_worktree_read_happens_once_a_directory_and_not_once_a_frame(
         _told(monkeypatch, state)
     assert asked == [worktree]
 
-    state.cwd = str(tmp_path)
+    # A directory with nothing below it to trust, so the mode is granted there too.
+    other = tmp_path / "other"
+    other.mkdir()
+    state.cwd = str(other)
     lines, _ = _told(monkeypatch, state)
-    assert asked == [worktree, str(tmp_path)]
+    assert asked == [worktree, str(other)]
     # And the answer followed the directory rather than staying the first one's.
     assert not any("linked git worktree" in line for line in lines)
 
@@ -4364,16 +4424,19 @@ def test_a_refusal_names_the_directory_it_is_about_in_the_modals_word_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    New Task's refusal is about its field and says so. One about a session's
-    recorded directory names that directory: "this directory" there would point at
-    the one directory that is not the problem.
+    New Task's refusal is about the directory the launch starts in and names it, as
+    it resolves. One about a session's recorded directory (the resume form's,
+    ``refusal_for``) names that directory: "this directory" there would point at the
+    one directory that is not the problem.
     """
     lines, _ = _told(
         monkeypatch,
         LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS),
     )
-    refusal = next(line for line in lines if line.startswith("refused for"))
-    assert refusal.startswith("refused for the working directory above --")
+    assert any(
+        line.startswith(f"{INSIDE_THE_CHECKOUT} is not a directory you have trusted")
+        for line in lines
+    )
 
     named = launcher._region_phrase(launcher.RecordedDirectory(INSIDE_THE_CHECKOUT))
     about_a_session = launcher.refusal_for(INSIDE_THE_CHECKOUT, named=named)
@@ -5192,6 +5255,7 @@ def _judged_outside(tmp_path: Path) -> tuple[LauncherState, Path]:
     typed = tmp_path / "x"
     typed.mkdir()
     state = LauncherState(task=A_PREMISE, cwd=str(typed), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
     assert state.dangerous_engaged
     return state, typed
 
@@ -5209,6 +5273,8 @@ def test_a_path_that_became_a_link_into_the_checkout_is_refused_on_the_next_open
     worker = state.begin_open(scanner=lambda cwd: ((), {}))
     assert worker is not None
     worker.join(timeout=5.0)
+    assert state.trust_pending, "the open dropped the reading kept against the spelling"
+    trust_landed(state)
 
     assert state.containment_refusal() is not None
     assert not state.dangerous_engaged
@@ -5248,11 +5314,12 @@ def test_a_press_that_finds_another_rung_than_the_screen_showed_starts_nothing(
     assert launched == []
     assert state.task == A_PREMISE and state.policy is Policy.AUTONOMOUS
     assert state.is_open
+    untrusted = f"{INSIDE_THE_CHECKOUT} is not a directory you have trusted"
     assert launcher.LOUD_LINE in _lines(fake)
-    assert not any(p.startswith("refused for") for p in _behind(fake))
+    assert not any(p.startswith(untrusted) for p in _behind(fake))
     fake, launched = _run_draw(monkeypatch, state)
     assert launcher.LOUD_LINE not in _lines(fake)
-    assert any(p.startswith("refused for") for p in _behind(fake))
+    assert any(p.startswith(untrusted) for p in _behind(fake))
 
     # And the press after that is the one the screen now describes.
     _, launched = _drawn(monkeypatch, state, click_launch=True)
@@ -5270,12 +5337,15 @@ def test_a_press_the_other_way_is_not_granted_the_mode_behind_a_refusal_on_scree
     typed = tmp_path / "x"
     typed.symlink_to(INSIDE_THE_CHECKOUT)
     state = LauncherState(task=A_PREMISE, cwd=str(typed), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
     assert state.containment_refusal() is not None
     outside = tmp_path / "outside"
     outside.mkdir()
     _relinked(typed, str(outside))
 
     assert state.press() is None
+    assert state.trust_pending, "the reading of the other place is dropped, not served"
+    trust_landed(state)
     assert state.dangerous_engaged
 
     spec = state.press()
@@ -5289,9 +5359,10 @@ def test_the_spec_takes_its_rung_and_its_containment_from_one_look_at_the_direct
 ) -> None:
     """
     "Both or neither" is only true if both come from one answer. Here every look at
-    the directory and every asking of the refusal is counted, and the refusal is
-    made to change its mind each time it is asked -- so a spec assembled from two
-    askings carries a rung from one and a containment from the other.
+    the directory and every resolve of it is counted: the spec is built from one of
+    each, its rung and its containment from one comparison of that resolve with the
+    place the screen's trust reading was of -- so a link re-pointed between two
+    resolves cannot start a session in one place under a reading of another.
     """
     looks: list[str] = []
     real_look = launcher.launch_directory
@@ -5300,28 +5371,32 @@ def test_the_spec_takes_its_rung_and_its_containment_from_one_look_at_the_direct
         looks.append(field)
         return real_look(row, field)
 
-    asked: list[str] = []
+    resolves: list[str] = []
+    real_resolve = launcher.resolved_directory
 
-    def fickle(cwd: str, **kwargs: object) -> str | None:
-        asked.append(cwd)
-        return None if len(asked) % 2 else "refused"
+    def resolve(directory: launcher.LaunchDirectory) -> str:
+        resolves.append(directory.path)
+        return real_resolve(directory)
 
-    monkeypatch.setattr(launcher, "launch_directory", look)
-    monkeypatch.setattr(launcher, "refusal_for", fickle)
     # A link, so the field as typed and the directory it names are two strings.
     real = tmp_path / "real"
     real.mkdir()
     (tmp_path / "typed").symlink_to(real)
     state = LauncherState(task=A_PREMISE, cwd=str(tmp_path / "typed"), policy=Policy.AUTONOMOUS)
+    trust_landed(state)
+    monkeypatch.setattr(launcher, "launch_directory", look)
+    monkeypatch.setattr(launcher, "resolved_directory", resolve)
 
     for _ in range(4):
         looks.clear()
-        before = len(asked)
+        resolves.clear()
         spec = state.spec()
-        assert len(looks) == 1 and len(asked) == before + 1
-        # Asked of the string the session is started with.
-        assert asked[-1] == spec.cwd == str(real.resolve())
-        assert (spec.policy is Policy.AUTONOMOUS) == (spec.containment is not None)
+        assert len(looks) == 1 and len(resolves) == 1
+        assert spec.cwd == str(real.resolve())
+        assert (spec.policy, spec.containment) == (
+            Policy.AUTONOMOUS,
+            sandbox.containment_settings(),
+        )
 
 
 def test_a_launch_below_the_top_rung_does_not_ask_the_refusal_at_all(
@@ -5524,10 +5599,27 @@ def _modal_rect(real: _RealFrames) -> tuple[float, float, float, float, float]:
 
 
 def _settled(state: LauncherState) -> None:
+    """
+    The two reads a drawn frame starts, landed: the installed CLI's version, and the
+    launch directory's trust reading.
+    """
     worker = state.version_gate.request(prober=_meets)
     if worker is not None:
         worker.join(timeout=5.0)
     state.version_gate.poll()
+    trust_landed(state)
+
+
+def trust_landed(state: LauncherState, reader: launcher.TrustReader = launcher.read_trust) -> None:
+    """
+    Let the launch directory's trust reading land, as a frame that drew the dial
+    would have asked for it (``LauncherState.ask_trust``) and a later one taken it.
+    Nothing is read under a rung that does not require containment.
+    """
+    worker = state.ask_trust(reader=reader)
+    if worker is not None:
+        worker.join(timeout=30.0)
+    state.trust_reading.poll()
 
 
 def test_the_modal_stays_on_the_display_when_it_grows_after_opening(
@@ -5828,18 +5920,18 @@ def test_a_refused_directory_is_not_described_as_granted_under_the_dial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    The screen as drawn: the dial reads autonomous, the refusal below says the
-    launch uses the ordinary gate, and the lines between them have to be on the
-    refusal's side.
+    The screen as drawn: the dial reads autonomous, the line below says the
+    directory waits for trust and the launch uses the ordinary gate, and the lines
+    between them have to be on that side.
     """
     state = LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS)
     fake, launched = _run_draw(monkeypatch, state, click_launch=True)
     lines, behind = _lines(fake), _behind(fake)
 
-    assert "autonomous is refused for this directory — this launch runs strict" in lines
+    assert "autonomous waits for you to trust this directory — this launch runs strict" in lines
     assert launcher.LOUD_LINE not in lines
     assert not any(line.startswith("adds ") for line in [*lines, *behind])
-    assert any("refused" in p and "ordinary gate" in p for p in behind)
+    assert any("not a directory you have trusted" in p and "ordinary gate" in p for p in behind)
     assert "nothing runs unattended" in behind
     assert any(p.startswith("still parks ") and "writes" in p for p in behind)
     # And the launch is the one those lines describe.
@@ -5988,9 +6080,9 @@ def test_a_click_on_a_row_in_the_drawn_list_fills_the_combos_from_its_record(
 # ---------------------------------------------------------------------------
 
 # Per rung and per directory -- allowed, or refused for being pptmstr's own
-# checkout: the rung granted, whether the mode is engaged, the hold on a
-# two-line premise and on a one-line one, and the spec's rung and whether it
-# carries containment. Spelled out rather than derived from
+# checkout, which the operator has not trusted: the rung granted, whether the mode
+# is engaged, the hold on a two-line premise and on a one-line one, and the spec's
+# rung and whether it carries containment. Spelled out rather than derived from
 # ``gate.policy.requires_containment``, so a change to that rule or to how the
 # launcher reads it shows up here as a row that moved.
 _PER_RUNG = {
@@ -6025,11 +6117,15 @@ _PER_RUNG = {
 
 
 def _draft_in(tmp_path: Path, where: str, policy: Policy, task: str) -> LauncherState:
+    """A draft in a directory the rung is allowed in, or refused, with its trust read."""
     if where == "allowed":
         cwd = tmp_path / "outside"
         cwd.mkdir(exist_ok=True)
-        return LauncherState(task=task, cwd=str(cwd), policy=policy)
-    return LauncherState(task=task, cwd=INSIDE_THE_CHECKOUT, policy=policy)
+        state = LauncherState(task=task, cwd=str(cwd), policy=policy)
+    else:
+        state = LauncherState(task=task, cwd=INSIDE_THE_CHECKOUT, policy=policy)
+    trust_landed(state)
+    return state
 
 
 def test_every_rung_is_in_the_per_rung_table() -> None:
@@ -6061,15 +6157,19 @@ def test_a_rung_the_rule_says_needs_containment_is_contained_by_a_new_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    The launcher asks ``requires_containment`` rather than naming the top rung, so a
-    rung the rule pairs with containment is engaged where the directory allows it
-    and seated at ``STRICT`` where it is refused, as ``AUTONOMOUS`` is. Without the
-    pairing, a spec carrying such a rung and no containment is one the driver
-    refuses at start.
+    The launcher, and the trust decision it reads (``region.untrusted_reach``), ask
+    ``requires_containment`` rather than naming the top rung, so a rung the rule
+    pairs with containment is engaged where the directory allows it and seated at
+    ``STRICT`` where it waits for trust, as ``AUTONOMOUS`` is. Without the pairing, a
+    spec carrying such a rung and no containment is one the driver refuses at start.
     """
-    monkeypatch.setattr(
-        launcher, "requires_containment", lambda policy: policy is not Policy.STRICT
-    )
+    from pptmstr import region
+
+    def rule(policy: Policy) -> bool:
+        return policy is not Policy.STRICT
+
+    monkeypatch.setattr(launcher, "requires_containment", rule)
+    monkeypatch.setattr(region, "requires_containment", rule)
 
     allowed = _draft_in(tmp_path, "allowed", Policy.PERMISSIVE, A_PREMISE)
     spec = allowed.spec()
@@ -6922,13 +7022,16 @@ def test_grants_typed_for_a_launch_that_is_not_contained_are_said_to_arm_nothing
 
 
 def _grants_state(tmp_path: Path, **kw: object) -> LauncherState:
-    return LauncherState(
+    """A contained draft with one grant typed, its directory's trust read."""
+    state = LauncherState(
         task=A_PREMISE,
         cwd=str(tmp_path),
         policy=Policy.AUTONOMOUS,
         grants="/usr/bin/echo hello {name}\n",
         **kw,  # type: ignore[arg-type]
     )
+    trust_landed(state)
+    return state
 
 
 def test_a_contained_launch_carries_the_grants_it_drew(tmp_path: Path) -> None:
@@ -7049,7 +7152,10 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _presets_state(tmp_path: Path, **kw: object) -> LauncherState:
-    return LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS, **kw)  # type: ignore[arg-type]
+    """A contained draft with no grant typed, its directory's trust read."""
+    state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS, **kw)  # type: ignore[arg-type]
+    trust_landed(state)
+    return state
 
 
 def test_no_preset_is_armed_that_was_not_ticked(tmp_path: Path, stand_in: None) -> None:

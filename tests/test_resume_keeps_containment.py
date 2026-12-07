@@ -26,6 +26,7 @@ from pptmstr.sessions import SessionRow
 from pptmstr.ui import launcher, resume_form
 from pptmstr.ui.launcher import LauncherState, SessionPicker
 from tests.test_launch_requests_untrusted import PLAN
+from tests.test_new_task_trust import trust_landed
 
 REQUESTED = "cccccccc-1111-2222-3333-444444444444"
 OPERATORS = "dddddddd-1111-2222-3333-444444444444"
@@ -148,6 +149,8 @@ def _pick(session_id: str, work: Path, policy: Policy) -> LaunchSpec | launcher.
     state.picker = picker
     state.picker.pick(row, state.cwd)
     state.version_gate = _can_contain()
+    # What a drawn frame leaves: the directory's trust reading, at a rung that asks it.
+    trust_landed(state)
     return state.resumed()
 
 

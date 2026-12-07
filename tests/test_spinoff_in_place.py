@@ -369,8 +369,11 @@ def own(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_autonomous_in_pptmstrs_own_checkout_is_held(own: Path, steward: Path) -> None:
-    said = held(park(_state(), steward, here(own, policy="autonomous")))
-    assert "is in pptmstr's own repository" in said and "autonomous policy" in said
+    """Held for the operator's trust, as New Task asks it of the same directory."""
+    answer = park(_state(), steward, here(own, policy="autonomous"))
+    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.UNTRUSTED
+    assert f"{own} is {own}, one of pptmstr's own trees" in answer.reason
+    assert "autonomous policy" in answer.reason
 
 
 def test_autonomous_in_a_subdirectory_of_pptmstrs_own_checkout_is_held(
@@ -378,7 +381,8 @@ def test_autonomous_in_a_subdirectory_of_pptmstrs_own_checkout_is_held(
 ) -> None:
     below = own / "sub"
     below.mkdir()
-    assert "own repository" in held(park(_state(), steward, here(below, policy="autonomous")))
+    said = held(park(_state(), steward, here(below, policy="autonomous")))
+    assert f"lies in {own}, one of pptmstr's own trees" in said
 
 
 def test_autonomous_in_a_worktree_of_pptmstrs_own_repository_is_held(
@@ -488,7 +492,8 @@ def test_the_rung_an_edit_raised_is_asked_again_at_the_release(
     outcome, launched = launch(state, monkeypatch, steward, here(own, policy="autonomous"))
 
     assert isinstance(outcome, launchrequest.Refused), outcome
-    assert "is in pptmstr's own repository" in outcome.reason
+    assert "not one the operator has trusted" in outcome.reason
+    assert "one of pptmstr's own trees" in outcome.reason
     assert launched == []
 
 
@@ -1006,8 +1011,9 @@ def test_the_row_says_directory_kind_head_and_policy_on_one_line(
     said = _row(_in_rung(plan, Policy.AUTONOMOUS, True))
 
     assert said[0][1] == (
+        "policy autonomous, sandboxed (autonomous needs it); "
         f"will start a session in {project}, the main checkout of its repository, "
-        f"HEAD {commit_of(project)[:12]}; policy autonomous, sandboxed (autonomous needs it)"
+        f"HEAD {commit_of(project)[:12]}"
     )
     texts = [text for _, text in said]
     assert any("can write this whole checkout, its git directory included" in t for t in texts)
@@ -1018,7 +1024,7 @@ def test_the_row_says_directory_kind_head_and_policy_on_one_line(
 @pytest.mark.parametrize(
     ("kind", "expected"),
     [
-        ("plain", "not in a git repository; policy strict, not sandboxed"),
+        ("plain", "not in a git repository"),
         ("sub", "inside the main checkout at "),
     ],
 )
@@ -1032,7 +1038,8 @@ def test_the_row_names_what_the_directory_is(
 
     line = _row(_in_rung(plan, Policy.STRICT, False))[0][1]
 
-    assert expected in line and line.startswith(f"will start a session in {directory}, ")
+    assert expected in line
+    assert line.startswith(f"policy strict, not sandboxed; will start a session in {directory}, ")
 
 
 def test_the_row_of_a_linked_worktree_says_its_repository_is_a_claim_and_its_reach(
@@ -1064,7 +1071,7 @@ def test_a_row_whose_rung_was_not_measured_says_so(plain: Path, steward: Path) -
 
     said = _row(plan)
 
-    assert said[0][1].endswith("; policy not measured when it parked")
+    assert said[0][1].startswith("policy not measured when it parked; ")
     assert any("project settings will deny was not read" in t for _, t in said)
 
 
@@ -1076,8 +1083,8 @@ def test_the_row_of_an_edited_rung_follows_the_edit(steward: Path, plain: Path) 
     unedited = _row(_in_rung(plan, Policy.STRICT, False))
     edited_row = _row(_in_rung(plan, Policy.STRICT, False), edited)
 
-    assert unedited[0][1].endswith("; policy strict, not sandboxed")
-    assert edited_row[0][1].endswith("; policy autonomous, sandboxed (autonomous needs it)")
+    assert unedited[0][1].startswith("policy strict, not sandboxed; ")
+    assert edited_row[0][1].startswith("policy autonomous, sandboxed (autonomous needs it); ")
     assert edited_row[1][1].startswith("as edited, runs: autonomous")
 
 

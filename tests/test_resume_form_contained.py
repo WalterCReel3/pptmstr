@@ -28,6 +28,7 @@ from pptmstr.ui.launcher import LauncherState
 from pptmstr.ui.resume_form import Hold, Launch, ResumeForm, ResumeForms, press
 from pptmstr.ui.widgets import Notice
 from tests.test_launcher import INSIDE_THE_CHECKOUT, _loaded
+from tests.test_new_task_trust import trust_landed
 from tests.test_resume_form import ECHO, SESSION, _Frames, _kept
 from tests.test_session_details import _FULL, _closed, _row, _see
 
@@ -305,6 +306,8 @@ def _picked(
     state.picker.pick(row, state.cwd)
     if gate is not None:
         state.version_gate = gate
+    # What a drawn frame leaves: the directory's trust reading, at a rung that asks it.
+    trust_landed(state)
     return state
 
 
@@ -388,13 +391,15 @@ def test_a_picked_marked_resume_in_a_refused_directory_holds_only_the_top_rung(
     _ran_marked(Path(INSIDE_THE_CHECKOUT))
     state = _picked(INSIDE_THE_CHECKOUT, rung, _answered())
     refusal = state.containment_refusal()
-    assert refusal is not None and launcher.REFUSAL_HOLDS in refusal
     if rung is Policy.AUTONOMOUS:
-        held = launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+        assert refusal is not None and "the resume is held until you trust it" in refusal
+        held = launcher.RESUME_HOLD_UNTRUSTED.format(rung="autonomous")
         assert state.launch_hold() == held
         assert state.resumed() == launcher.ResumeHeld(held)
         assert state.press() is None
     else:
+        # A rung whose writes are each reviewed asks no trust and reads nothing.
+        assert refusal is None and not state.trust_pending
         assert state.launch_hold() is None
         pressed = state.press()
         assert pressed is not None and pressed.containment is None
@@ -419,8 +424,8 @@ def test_a_picked_never_contained_session_in_the_checkout_still_resumes_lower() 
     _ran(Policy.STRICT, contained=False, cwd=Path(INSIDE_THE_CHECKOUT))
     state = _picked(INSIDE_THE_CHECKOUT, Policy.AUTONOMOUS, _answered())
     refusal = state.containment_refusal()
-    assert refusal is not None and launcher.REFUSAL_HOLDS in refusal
-    assert state.launch_hold() == launcher.RESUME_HOLD_REFUSED.format(rung="autonomous")
+    assert refusal is not None and "the resume is held until you trust it" in refusal
+    assert state.launch_hold() == launcher.RESUME_HOLD_UNTRUSTED.format(rung="autonomous")
     state.policy = Policy.STRICT
     pressed = state.press()
     assert pressed is not None and pressed.containment is None

@@ -1467,7 +1467,7 @@ def test_a_queued_session_whose_directory_moved_into_the_checkout_spawns_nothing
     end = _end_of(bridge, queued)
     assert spawned == []
     assert end.state is AgentState.FAILED
-    assert end.error is not None and "own checkout" in end.error
+    assert end.error is not None and "one of pptmstr's own trees" in end.error
 
 
 def test_a_queued_session_whose_directory_stayed_put_is_started(
@@ -1520,7 +1520,7 @@ def test_a_session_held_behind_an_ending_run_is_asked_about_its_directory_when_i
     end = _end_of(bridge, successor)
     assert spawned == []
     assert end.state is AgentState.FAILED
-    assert end.error is not None and "own checkout" in end.error
+    assert end.error is not None and "one of pptmstr's own trees" in end.error
 
 
 async def _submit(pool: SessionPool, session) -> None:

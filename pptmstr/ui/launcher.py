@@ -40,10 +40,12 @@ from .. import (
     drawable,
     grant,
     grantpresets,
+    region,
     sessionfile,
     template_files,
     templates,
     tree,
+    trust,
 )
 from .. import sessions as sessions_mod
 from .. import worktree as worktree_mod
@@ -60,6 +62,7 @@ from ..model import (
     LinkAsked,
     NewClone,
     NewWorktree,
+    RepositoriesNotKnown,
     Restart,
     Snapshot,
     stated_effort,
@@ -242,7 +245,7 @@ def launch_directory(row: SessionRow | None, field: str) -> LaunchDirectory:
     Where a launch with ``row`` picked runs, given what the cwd field holds.
 
     **The one resolution.** The spec's ``cwd`` and ``session_base``, the brief
-    directory a pick recovers, the own-checkout refusal and the text describing the
+    directory a pick recovers, the trust reading and the text describing the
     sandbox's region all read this, because they are one fact: a resumed conversation
     continues in the tree it was having the conversation about. Nothing downstream
     enforces it. ``scan_sessions`` lists a worktree's sessions from the main checkout,
@@ -296,7 +299,7 @@ def field_directory(field: str) -> str:
 
     **Every reader of the field goes through here**, because they are asked about one
     directory. ``tree.lies_inside_checkout`` expands ``~`` and ``realpath`` does not,
-    so a field read two ways has the own-checkout refusal judge the home while the
+    so a field read two ways has the trust decision judge the home while the
     session runs in a directory named ``~`` under this process's directory.
 
     A ``~user`` with no such user is left as typed, which is what the shell does
@@ -318,7 +321,7 @@ def resolved_directory(directory: LaunchDirectory) -> str:
 
     A picked session's directory was resolved when ``launch_directory`` read it, and
     is returned as read: resolving it again here would be a second look at a disk
-    that can have moved since the first, and the own-checkout refusal and the spawn
+    that can have moved since the first, and the trust reading and the spawn
     have to be about one look. The field is resolved here, because nothing has
     looked at it yet.
 
@@ -976,10 +979,12 @@ OWN_CHECKOUT = tree.source_tree_of(str(Path(__file__).resolve().parents[1]))
 # either: a new session is started under the ordinary gate, and a resume is held.
 _REFUSAL = (
     "refused for {named} -- {consequence}.\n"
-    "it is inside pptmstr's own checkout, or it is a path that cannot be resolved at "
-    "all; the check answers yes to both and cannot tell them apart.\n"
+    "it is inside pptmstr's own checkout and you have not trusted it, or it is a path "
+    "that cannot be resolved at all; the check answers yes to both and cannot tell them "
+    "apart.\n"
     "under this mode that directory is where an agent writes without being asked, and "
-    "pptmstr's own gate is in this checkout."
+    "pptmstr's own gate is in this checkout. If that is what you mean to allow, pick the "
+    "session in New Task, which says what the directory reaches and can trust it."
 )
 
 
@@ -995,7 +1000,19 @@ def refusal_for(
     consequence: str = REFUSAL_DOWNGRADES,
 ) -> str | None:
     """
-    Why the mode cannot be used for ``cwd``, or None when it can.
+    Why the mode cannot be used for ``cwd`` as far as pptmstr's own checkout goes, or
+    None: ``cwd`` lies inside ``checkout`` and the operator has not trusted it
+    (``trust.is_trusted``), or it cannot be resolved.
+
+    **A cheap part of the one trust decision, not the decision.** That is
+    ``region.untrusted_reach``, which also asks what lies below the directory and
+    walks it, so it runs on a worker: New Task's screen (``TrustReading``), the press
+    (``app._start_launch``) and the spawn (``driver.AgentSession.run``) ask it. This
+    is what is left for the two places that must answer on the draw thread: the
+    resume form's screen hold and a restart's widening (``app._restart_locked``).
+    Whatever it refuses the decision refuses too, so neither offers a launch the
+    press would turn down for this; what it lets through, the press asks again in
+    full. The store is read only for a directory inside the checkout.
 
     ``named`` is how the message refers to ``cwd`` and ``consequence`` what it says
     becomes of the launch. The decision reads neither.
@@ -1031,11 +1048,168 @@ def refusal_for(
     refused with the rest. The callers are a draw call and a press of launch, and
     the other answer would be the mode granted for a directory nobody could name.
     """
+    directory = field_directory(cwd)
     try:
-        refused = tree.lies_inside_checkout(field_directory(cwd), checkout)
+        refused = tree.lies_inside_checkout(directory, checkout)
     except ValueError:
         refused = True
-    return _REFUSAL.format(named=named, consequence=consequence) if refused else None
+    if refused and not trust.is_trusted(directory):
+        return _REFUSAL.format(named=named, consequence=consequence)
+    return None
+
+
+# -- directory trust ---------------------------------------------------------------
+# The operator's decision 3 (research/MERGE-AUDIT-26-27-DECISIONS.md, §3): an
+# unattended session in a directory the operator has not trusted, whose region
+# reaches a repository, pptmstr's own trees or another sensitive place, starts there
+# only once the operator has seen what it reaches and trusted the directory. Until
+# then a new launch runs one rung down, under the ordinary gate, and a resume is held.
+
+# Reads whether a launch directory waits for the operator's trust: the rung asked for,
+# the directory as the launch is started in it, and whether the launch makes it.
+TrustReader = Callable[[Policy, str, bool], region.Reach | None]
+
+
+def read_trust(policy: Policy, directory: str, fresh: bool) -> region.Reach | None:
+    """
+    ``region.untrusted_reach`` for a launch from this window. pptmstr's own tree is
+    ``OWN_CHECKOUT``, as the press (``app._start_launch``) and the spawn
+    (``driver.AgentSession.run``) locate it, so the screen asks the question they ask.
+    **Blocking**, so for a worker.
+    """
+    return region.untrusted_reach(policy, directory, own_trees=(OWN_CHECKOUT,), fresh=fresh)
+
+
+def _unexpanded(directory: LaunchDirectory) -> bool:
+    """Whether ``directory`` is a field whose ``~`` named no user, left as typed."""
+    return isinstance(
+        directory, (FieldDirectory, UnrecordedDirectory)
+    ) and directory.path.startswith("~")
+
+
+def trust_asked_of(directory: LaunchDirectory, resolved: str) -> str:
+    """
+    The string the trust decision is asked of for a launch in ``directory`` started in
+    ``resolved``: that string, except for a field whose ``~`` named no user, which is
+    asked about as typed -- resolved, it is a path under this process's directory the
+    operator never meant, and as typed it has no location, which the decision answers
+    by waiting. Pure, so the press compares with what the screen read without a second
+    look at the disk.
+    """
+    return directory.path if _unexpanded(directory) else resolved
+
+
+def started_in(directory: LaunchDirectory, fresh: bool) -> str:
+    """
+    The string a launch in ``directory`` is started in, as the trust decision is asked
+    of it (``trust_asked_of``). A directory the launch makes (``fresh``, a planned
+    worktree's path) was resolved with the read that planned it, and is taken as it
+    is. One ``realpath`` cannot take is asked about as typed, which has no location.
+    **Blocking** (``resolved_directory``).
+    """
+    if fresh:
+        return directory.path
+    try:
+        return trust_asked_of(directory, resolved_directory(directory))
+    except ValueError:
+        return directory.path
+
+
+@dataclass(frozen=True, slots=True)
+class TrustRead:
+    """
+    What ``read_trust`` answered for a launch directory: ``asked``, the directory as
+    the draft names it, and ``fresh``, whether the launch makes it; ``started``, the
+    string that was resolved to and asked about (``started_in``); and ``reach``, what
+    the operator is to be shown and asked to trust, or None when the launch may run at
+    the rung asked for.
+    """
+
+    asked: LaunchDirectory
+    fresh: bool
+    started: str
+    reach: region.Reach | None
+
+
+@dataclass
+class TrustReading:
+    """
+    The last ``TrustRead`` of the launch directory, and the one in flight.
+
+    ``CheckoutReading``'s arrangement, for its reason: the decision walks the
+    directory, which takes seconds over a large tree, so it may not run on the draw.
+    A worker touches only the queue, and ``poll`` from the draw is the only writer of
+    the fields. At most one read is in flight; a directory changed while one is out
+    is read once it lands.
+
+    ``forget`` drops the answer and whatever is in flight: ``begin_open`` does, since
+    a repository put below the directory since the last open changes the answer and
+    not the spelling, and so does a trust granted from the screen, and a press that
+    finds the directory resolving to another place than the one read. A read that
+    lands after it was forgotten is discarded by its generation.
+    """
+
+    read: TrustRead | None = None
+    asked: tuple[LaunchDirectory, bool] | None = None
+    _generation: int = 0
+    _inbox: queue.SimpleQueue[tuple[int, TrustRead]] = field(
+        default_factory=queue.SimpleQueue, repr=False
+    )
+
+    def want(
+        self, policy: Policy, directory: LaunchDirectory, fresh: bool, *, reader: TrustReader
+    ) -> threading.Thread | None:
+        """
+        Ask for ``directory`` to be read, unless it is already answered or a read is in
+        flight. Returns the worker so a test can join it; the draw must not.
+        """
+        if self.asked is not None or self.answer_for(directory, fresh) is not None:
+            return None
+        self.asked = (directory, fresh)
+        generation, inbox = self._generation, self._inbox
+
+        def work() -> None:
+            spelled = directory.path
+            try:
+                spelled = started_in(directory, fresh)
+                reach = reader(policy, spelled, fresh)
+            except Exception as exc:  # noqa: BLE001 - surfaced as an answer, not swallowed
+                # ``untrusted_reach`` does not raise. Caught at the thread boundary
+                # anyway, as a reach nobody could read, which waits: an exception
+                # escaping here would leave ``asked`` set for good, a launch held on
+                # "reading" with nothing ever arriving.
+                reach = region.Reach(
+                    spelled, RepositoriesNotKnown(0, f"{type(exc).__name__}: {exc}"), ()
+                )
+            inbox.put((generation, TrustRead(directory, fresh, spelled, reach)))
+
+        worker = threading.Thread(target=work, name="pptmstr-trust-read", daemon=True)
+        worker.start()
+        return worker
+
+    def poll(self) -> None:
+        """Take a read that has landed. A failed queue read otherwise."""
+        while True:
+            try:
+                generation, answer = self._inbox.get_nowait()
+            except queue.Empty:
+                return
+            if generation != self._generation:
+                continue
+            self.asked = None
+            self.read = answer
+
+    def forget(self) -> None:
+        self._generation += 1
+        self.read = None
+        self.asked = None
+
+    def answer_for(self, directory: LaunchDirectory, fresh: bool) -> TrustRead | None:
+        """The read of ``directory``, or None when the last one was of another."""
+        read = self.read
+        if read is None or (read.asked, read.fresh) != (directory, fresh):
+            return None
+        return read
 
 
 # Reading the installed CLI's version, as the gate below calls it. A parameter so the
@@ -1186,9 +1360,17 @@ _HOLD_LINE = (
 # ``{rung}`` is the rung on the dial. The two situations are named together because
 # ``refusal_for`` cannot tell them apart; see its docstring.
 RESUME_HOLD_REFUSED = (
-    "{rung} is refused here: the directory is inside pptmstr's own checkout, or cannot "
-    "be resolved at all -- choose another gate to resume"
+    "{rung} is refused here: the directory is inside pptmstr's own checkout and not "
+    "trusted, or cannot be resolved at all -- choose another gate to resume"
 )
+# New Task's, for a picked session in a directory that waits for the operator's trust
+# (``LauncherState.untrusted``): the trust is offered on the same screen.
+RESUME_HOLD_UNTRUSTED = (
+    "{rung} waits for you to trust this directory -- trust it above, or choose another "
+    "gate to resume"
+)
+# While the directory's trust reading is out (``LauncherState.trust_pending``).
+_HOLD_TRUST_READING = "reading what this directory reaches, for the trust it may need"
 RESUME_HOLD_CHECKING = _HOLD_CHECKING
 RESUME_HOLD_CLI = "this CLI cannot contain the session -- choose another gate to resume"
 # New Task's own, for a picked session. The form's sentence for the same directory
@@ -1217,8 +1399,13 @@ HOLD_LINES: dict[str, str] = {
     _HOLD_GONE: "held: its directory is gone",
     _HOLD_READING: "held: reading the checkout",
     _HOLD_NOT_A_REPO: "held: not a git repository",
+    _HOLD_TRUST_READING: "held: reading what the directory reaches",
     **{
         RESUME_HOLD_REFUSED.format(rung=rung.value): f"held: {rung.value} is refused here"
+        for rung in Policy
+    },
+    **{
+        RESUME_HOLD_UNTRUSTED.format(rung=rung.value): "held: the directory is not trusted"
         for rung in Policy
     },
 }
@@ -2181,10 +2368,12 @@ def make_worktree(
     question: its base is an object, and ``preflight`` has just found it still a
     commit.
 
-    **Uncommitted changes are asked here, after the press**, and nowhere before it.
-    ``git status`` runs programs the checkout's ``config`` names, and before the press
-    that config may be a session's (``worktree.uncommitted``); here the press has
-    already trusted it with ``create``'s hooks and filters. A checkout with changes,
+    **For New Task, uncommitted changes are asked here, after the press.** ``git
+    status`` runs programs the checkout's ``config`` names, and before the press that
+    config may be a session's (``worktree.uncommitted``); here the press has already
+    trusted it with ``create``'s hooks and filters. The one place ``status`` runs
+    before a press is a request's park (``app._park_holds``), and only inside
+    ``worktree.untrusted``, whose git can start no program. A checkout with changes,
     or one ``status`` could not read, is held once as ``UncommittedFound``, and the
     draft comes back accepting it (``plan.uncommitted_accepted``).
 
@@ -2509,21 +2698,20 @@ class LauncherState:
     checkout: CheckoutReading = field(default_factory=CheckoutReading)
     _open_requested: bool = False
     _focus_task: bool = False
-    # The refusal computed for a launch directory, and the directory it was computed
-    # for. The draw asks every frame and the answer resolves two paths through the
-    # filesystem -- a stat per component on each -- so it is memoised against
-    # ``launch_directory()``, which carries the raw field and is the thing that
-    # changes. One resolve per directory rather than one per frame. ``None`` as the
-    # key means nothing has been computed yet.
+    # Whether the launch directory waits for the operator's trust (``read_trust``),
+    # read on a worker and kept against ``launch_directory()``, which carries the raw
+    # field and is the thing that changes. Read only at a rung that requires
+    # containment.
     #
-    # **What the screen says, and never what a launch is granted.** The key is a
-    # spelling and the answer is about the disk under it, so the answer can be stale
-    # for as long as the key is unchanged. ``begin_open`` drops it, and ``spec`` does
-    # not read it: a press asks again and writes what it found here. With the
-    # directory, whether a session is picked, which changes what the refusal says
-    # becomes of the launch.
-    _refusal_for: tuple[LaunchDirectory, bool] | None = None
-    _refusal: str | None = None
+    # **What the screen says, and what a press is held to.** The key is a spelling and
+    # the answer is about the disk under it, so the answer can be stale for as long
+    # as the key is unchanged. ``begin_open`` drops it; a press resolves the directory
+    # again and launches at the rung asked for only where it resolves to the place
+    # read (``spec``); and ``app._start_launch`` and the spawn ask the whole question
+    # again, walk included.
+    trust_reading: TrustReading = field(default_factory=TrustReading)
+    # Why the last press of "trust this directory" recorded nothing, or None.
+    trust_failed: str | None = None
     # ``git_layout`` of a launch directory, and the directory it was read for.
     # Memoised for the reason the refusal is: the read is a walk up the path and two
     # small files, and the draw asks every frame the top rung is engaged. Keyed on the
@@ -2847,9 +3035,10 @@ class LauncherState:
         there, and the picker is read by someone deciding which session to trust. The
         git layout of the launch directory is read again on the same ground: it words
         the write boundary, and a worktree made at that path since the last open is
-        a wider one. So is the own-checkout refusal: it is an answer about where the
-        path leads, and a path that has become a link into pptmstr's checkout since
-        the last open is spelled exactly as it was.
+        a wider one. So is the trust reading: it is an answer about where the path
+        leads and what lies below it, and a path that has become a link into
+        pptmstr's checkout, or a directory a repository has been put in, since the
+        last open is spelled exactly as it was.
 
         Returns the worker so a caller that genuinely has to wait -- a test -- can
         join it. The draw ignores it and must.
@@ -2859,7 +3048,8 @@ class LauncherState:
         self._focus_task = True
         self._placement.begin()
         self._git_layout_for = None
-        self._refusal_for = None
+        self.trust_reading.forget()
+        self.trust_failed = None
         self._grants_for = None
         self.checkout.forget()
         return self.picker.request_scan(field_directory(self.cwd), scanner=scanner)
@@ -2943,7 +3133,7 @@ class LauncherState:
         spec cannot name different places. With nothing picked and no branch it is
         the field's variant and no disk is touched. With a branch whose worktree is
         planned it is the worktree's path, which need not exist yet: the session
-        runs there, and the own-checkout refusal and the gate's wording are about
+        runs there, and the trust reading and the gate's wording are about
         it and not about the checkout it was made from.
         """
         return self._launch_directory(self.worktree_plan())
@@ -2978,59 +3168,124 @@ class LauncherState:
             self._git_layout_for = raw
         return self._git_layout
 
+    def _trust_asked(self) -> tuple[LaunchDirectory, bool]:
+        """
+        The directory the trust decision is asked of for this draft, as spelled, and
+        whether the launch makes it (a planned worktree). Reads the disk only as
+        ``launch_directory`` does.
+        """
+        plan = self.worktree_plan()
+        return self._launch_directory(plan), isinstance(plan, NewWorktree)
+
+    def ask_trust(self, *, reader: TrustReader = read_trust) -> threading.Thread | None:
+        """
+        Take a trust reading that has landed and, at a rung that requires
+        containment, ask for one of the launch directory as it now stands when there
+        is none. The draw calls this every frame (``_gate_notice``); a rung that does
+        not require containment asks nothing and walks nothing.
+
+        Returns the worker so a test can join it; the draw must not.
+        """
+        self.trust_reading.poll()
+        if not requires_containment(self.policy):
+            return None
+        directory, fresh = self._trust_asked()
+        return self.trust_reading.want(self.policy, directory, fresh, reader=reader)
+
+    @property
+    def trust_pending(self) -> bool:
+        """
+        Whether the rung asked for requires containment and no trust reading of the
+        launch directory has landed: the launch is held on it (``launch_hold``), and
+        nothing is granted until it lands.
+        """
+        if not requires_containment(self.policy):
+            return False
+        return self.trust_reading.answer_for(*self._trust_asked()) is None
+
+    def untrusted(self) -> region.Reach | None:
+        """
+        What the launch directory reaches that the operator is to see and trust before
+        a session runs there at the rung asked for, or None: the rung does not
+        require containment, the directory is trusted or reaches nothing, or no
+        reading has landed (``trust_pending``). Reads no disk.
+        """
+        if not requires_containment(self.policy):
+            return None
+        read = self.trust_reading.answer_for(*self._trust_asked())
+        return None if read is None else read.reach
+
     def containment_refusal(self) -> str | None:
         """
-        Why the mode cannot be used for the directory this draft launches in, or None.
+        Why the mode cannot be used for the directory this draft launches in, or None:
+        the directory waits for the operator's trust (``untrusted``), in the words
+        behind the gate line's question mark.
 
-        **Asked of the spelling the launch is started with**, ``resolved_directory``'s,
-        which is what ``spec`` asks it of, so the screen and the press are answering
-        about one place -- except a field whose ``~`` named no user, which both ask
-        about as typed (``_read_refusal``).
-
-        **For the screen.** Memoised against the directory as spelled, so between one
-        open of the modal and the next it can describe a disk that has since moved.
-        ``spec`` does not read it.
+        **For the screen.** From the reading kept against the directory as spelled,
+        so between one open of the modal and the next it can describe a disk that has
+        since moved. A press resolves the directory again (``spec``), and the press
+        and the spawn ask the whole question again.
         """
-        directory = self.launch_directory()
-        if (directory, self.picker.picked is not None) != self._refusal_for:
-            try:
-                started_in = resolved_directory(directory)
-            except ValueError:
-                # No location at all, which ``refusal_for`` refuses; it is handed the
-                # spelling that has none.
-                started_in = directory.path
-            self._read_refusal(directory, started_in)
-        return self._refusal
-
-    def _read_refusal(self, directory: LaunchDirectory, started_in: str) -> str | None:
-        """
-        Ask the own-checkout question of ``started_in`` now, and leave the answer as
-        what the screen says for ``directory``. A field whose ``~`` named no user is
-        asked about as typed instead, which has no location and is refused.
-
-        The answer says what a refusal does to the launch, and that follows from
-        whether a session is picked (``resume_gate_hold``): a new launch is
-        downgraded and a resume is held. Whether one is picked is the key's second
-        half, so the memo tells the two apart.
-        """
-        picked = self.picker.picked is not None
-        consequence = REFUSAL_HOLDS if picked else REFUSAL_DOWNGRADES
-        # A field whose ``~`` named no user is asked about as typed, which has no
-        # location and is refused: resolved, it is a relative path under this
-        # process's directory that the operator may never have meant.
-        unexpanded = isinstance(
-            directory, (FieldDirectory, UnrecordedDirectory)
-        ) and directory.path.startswith("~")
-        # The key is written after the answer it is the key for. Written first, a
-        # read that raised would leave the next frame holding this directory's key
-        # over the last directory's answer.
-        self._refusal = refusal_for(
-            directory.path if unexpanded else started_in,
-            named=_region_phrase(directory),
-            consequence=consequence,
+        reach = self.untrusted()
+        if reach is None:
+            return None
+        instead = (
+            "the resume is held until you trust it or choose another gate"
+            if self.picker.picked is not None
+            else (
+                "until you trust it, this launch runs one rung down, under the ordinary "
+                "gate, where each write and command is put to you"
+            )
         )
-        self._refusal_for = (directory, picked)
-        return self._refusal
+        return (
+            f"{reach.directory} is not a directory you have trusted, and a session under "
+            f"the {self.policy.value} policy writes there without asking: {reach.text}. "
+            f"Trusting it is remembered, for New Task and agents' requests alike; "
+            f"{instead}"
+        )
+
+    def trust_directory(self, *, granter: Callable[[str, str], None] = trust.grant) -> bool:
+        """
+        The press of "trust this directory": record the operator's trust of the
+        directory the screen says waits for it, with the words it showed
+        (``region.Reach.text``) as what was shown (``trust.grant``), and read the
+        directory again, which a trusted one answers without a walk. True when the
+        trust was recorded.
+
+        On the draw thread, which is the one thread that answers the operator, as
+        ``trust.grant`` asks. A grant that raises records nothing, and why is kept in
+        ``trust_failed`` for the screen; the launch stays as it was.
+        """
+        reach = self.untrusted()
+        if reach is None:
+            return False
+        try:
+            granter(reach.directory, reach.text)
+        except OSError as exc:
+            self.trust_failed = f"{reach.directory} was not trusted: {exc}"
+            return False
+        self.trust_failed = None
+        self.trust_reading.forget()
+        return True
+
+    def _press_read(
+        self, directory: LaunchDirectory, fresh: bool, resolved: str
+    ) -> TrustRead | None:
+        """
+        The trust reading the screen showed for ``directory``, if it was of the place
+        ``resolved`` names -- the press's one look at the disk -- or None. Pure.
+
+        A directory that now resolves elsewhere -- a link put in along its path since
+        it was read -- makes the reading one of another place: it is forgotten, so the
+        next frame reads it again, and the press finds no reading.
+        """
+        read = self.trust_reading.answer_for(directory, fresh)
+        if read is None:
+            return None
+        if read.started != trust_asked_of(directory, resolved):
+            self.trust_reading.forget()
+            return None
+        return read
 
     @property
     def resume_contained(self) -> bool:
@@ -3044,7 +3299,8 @@ class LauncherState:
     @property
     def dangerous_engaged(self) -> bool:
         """
-        Whether this launch actually carries the mode: asked for, and not refused.
+        Whether this launch actually carries the mode: asked for, the directory's
+        trust reading landed, and the directory not waiting for the operator's trust.
 
         Only a rung that ``requires_containment`` asks, which today is the top one.
         ``PERMISSIVE`` is not a contained mode and never consults the directory, so it
@@ -3052,7 +3308,11 @@ class LauncherState:
         for it is what keeps the containment machinery off a rung that does not want
         it.
         """
-        return requires_containment(self.policy) and self.containment_refusal() is None
+        return (
+            requires_containment(self.policy)
+            and not self.trust_pending
+            and self.containment_refusal() is None
+        )
 
     @property
     def granted_policy(self) -> Policy:
@@ -3060,11 +3320,13 @@ class LauncherState:
         The rung this launch actually runs under, as opposed to the one asked for.
 
         They differ in exactly one case: a rung that ``requires_containment`` -- today
-        ``AUTONOMOUS`` -- asked for where containment is refused. That falls back to
-        ``STRICT`` rather than to ``PERMISSIVE``, and the distance is deliberate -- an
-        operator who reached the top rung was not asking for the middle one, and quietly
-        seating them one rung down would be a gate nobody chose. The refusal is on screen;
-        the launch is the one it describes.
+        ``AUTONOMOUS`` -- asked for in a directory that waits for the operator's trust,
+        or whose trust reading has not landed (the launch is held then, by
+        ``launch_hold``). That falls back to ``STRICT`` rather than to ``PERMISSIVE``,
+        and the distance is deliberate -- an operator who reached the top rung was not
+        asking for the middle one, and quietly seating them one rung down would be a
+        gate nobody chose. The screen says what the directory reaches and offers the
+        trust beside it; the launch is the one it describes.
 
         Never for a picked session: a resume the rung is refused for is held, not
         seated lower (``resume_gate_hold``), so the rung asked for is the only one
@@ -3145,19 +3407,32 @@ class LauncherState:
         read, no worker and no disabled button: the ordinary launch pays nothing for
         the cases that can hold one.
 
+        **The directory's trust reading holds too, until it lands** (``trust_pending``):
+        whether the rung asked for is granted, or the launch runs one rung down, is not
+        known before it, and neither is offered on a guess.
+
         **A picked session is held by a resume's rules and not by these.** Its
         recorded directory being gone holds it under every rung, since the field
-        is not where that conversation was; and whether its rung may run contained
-        is ``resume_gate_hold``'s answer, which holds where a new session would be
-        downgraded and is the answer the resume form gives.
+        is not where that conversation was; a directory that waits for the operator's
+        trust holds it where a new session would run one rung down; and whether its
+        rung may run contained is otherwise ``resume_gate_hold``'s answer, which the
+        resume form gives too.
         """
         if self.picker.picked is not None:
             if isinstance(self.launch_directory(), GoneDirectory):
                 return _HOLD_GONE
-            return resume_gate_hold(self.policy, self.containment_refusal(), self.version_gate)
+            if self.trust_pending:
+                return _HOLD_TRUST_READING
+            if self.untrusted() is not None:
+                return RESUME_HOLD_UNTRUSTED.format(rung=self.policy.value)
+            return resume_gate_hold(self.policy, None, self.version_gate)
         plan = self.worktree_plan()
         if isinstance(plan, WorktreeHeld):
             return plan.reason
+        if self.trust_pending:
+            # The premise first, for the reason it is asked ahead of the CLI: the
+            # operator can act on it while the worker reads.
+            return _HOLD_THIN if self.premise_is_thin else _HOLD_TRUST_READING
         if not self.dangerous_engaged:
             return None
         if self.premise_is_thin:
@@ -3261,13 +3536,15 @@ class LauncherState:
         ``press`` is what chooses between the two.
 
         **One look at the directory, taken here, decides all of it.** The directory
-        is read once and resolved once, and the own-checkout refusal is asked of that
-        resolved string and of nothing remembered: the memo behind
-        ``containment_refusal`` is keyed on a spelling, and a path that became a link
-        into pptmstr's checkout after it was first judged is spelled the same. The
-        rung and the containment are both taken from that one answer, so they cannot
-        be halves of two different readings. What was found is left in the memo, so
-        the next frame draws the answer this press was given.
+        is read once and resolved once, and the rung asked for is granted only where
+        the trust reading the screen showed was of that resolved string and found
+        nothing to trust (``_press_read``): the reading is kept against a spelling,
+        and a path that became a link into pptmstr's checkout after it was read is
+        spelled the same. A reading of another place is forgotten, so the next frame
+        reads again and draws what it finds. The rung and the containment are both
+        taken from that one answer, so they cannot be halves of two different
+        readings. What lies below the directory now is the press's and the spawn's to
+        read again (``app._start_launch``, ``driver.AgentSession.run``).
         """
         if self.picker.picked is not None:
             raise ValueError("a session is picked: this draft's spec is resumed()'s")
@@ -3291,10 +3568,10 @@ class LauncherState:
         # containment. What the sandbox bounds is writes and network, which that rung
         # already refuses syntactically, so pairing them would cost the operator
         # working invocations to buy the gate nothing. See ``gate.policy.Policy``.
-        engaged = (
-            requires_containment(self.policy)
-            and self._read_refusal(directory, resolved_cwd) is None
-        )
+        engaged = False
+        if requires_containment(self.policy):
+            reading = self._press_read(directory, isinstance(plan, NewWorktree), resolved_cwd)
+            engaged = reading is not None and reading.reach is None
         # Read afresh, as the directory is, and only for a contained launch: a
         # session that is not contained is offered no granted run.
         grants: tuple[grant.Grant, ...] = ()
@@ -3357,8 +3634,9 @@ class LauncherState:
 
         **The directory is the row's**, by ``launch_directory``, and the field
         answers only for a row that recorded none. One look at it, taken here,
-        decides the rest as it does in ``spec``: the own-checkout refusal is asked
-        of that resolved string and left in the memo for the next frame to draw.
+        decides the rest as it does in ``spec``: a rung that requires containment is
+        held unless the trust reading the screen showed was of that resolved string
+        and found nothing to trust (``_press_read``).
 
         **The model, the team and the brief are this modal's fields.** A click on
         the row set the first two, and the cap, from the session's record where it
@@ -3375,11 +3653,17 @@ class LauncherState:
         if isinstance(directory, GoneDirectory):
             return ResumeHeld(_HOLD_GONE)
         resolved_cwd = resolved_directory(directory)
+        if requires_containment(self.policy):
+            read = self._press_read(directory, False, resolved_cwd)
+            if read is None:
+                return ResumeHeld(_HOLD_TRUST_READING)
+            if read.reach is not None:
+                return ResumeHeld(RESUME_HOLD_UNTRUSTED.format(rung=self.policy.value))
         resumed = resume_spec(
             session_id=row.session_id,
             cwd=resolved_cwd,
             policy=self.policy,
-            refusal=self._read_refusal(directory, resolved_cwd),
+            refusal=None,
             gate=self.version_gate,
             task=row.label,
             task_is_label=True,
@@ -3403,38 +3687,37 @@ class LauncherState:
         The spec a press of launch starts, or None when the press found a different
         launch from the one on screen.
 
-        ``spec`` asks the own-checkout question afresh and the line under the dial
-        was drawn from a remembered answer. When they disagree the operator
-        pressed under a description of some other launch -- the alarm over a directory
-        that is now refused, or a refusal over one that is now allowed -- so nothing
-        is started: the fields are left as they are, the modal stays up, and the
-        next frame draws what this reading found.
+        ``spec`` resolves the directory afresh and the line under the dial was drawn
+        from the trust reading kept against its spelling. When they disagree the
+        operator pressed under a description of some other launch -- the alarm over
+        a directory that now resolves elsewhere -- so nothing is started: the fields
+        are left as they are, the modal stays up, and the next frame reads the
+        directory again and draws what it finds. Nothing is started while the reading
+        is out either (``trust_pending``), whatever pressed: the rung it grants is not
+        known.
 
         With a session picked the spec is ``resumed``'s and the rule is the same
-        one. A resume that reading holds starts nothing, and neither does one
-        under a rung that needs containment when the directory or the refusal
-        that was remembered for it is not what was found. What is remembered is
-        what ``launch_hold`` last read for the button, so a press nothing was drawn
-        for has nothing to agree with and starts nothing either.
+        one: a resume whose rung needs containment starts only where the reading was
+        of the directory as it resolves now and found nothing to trust.
         """
+        if self.trust_pending:
+            return None
         if self.picker.picked is None:
             if isinstance(self.worktree_plan(), WorktreeHeld):
                 return None
             shown = self.granted_policy
             spec = self.spec()
-            if spec.policy is not shown:
+            # ``spec`` dropped a reading of another place than the directory now
+            # resolves to: the screen described some other launch, at either rung.
+            if self.trust_pending or spec.policy is not shown:
                 return None
             # The grants as this press read them, against what was drawn: a grant
             # resolved differently since, or never drawn, is not one the operator saw.
             if spec.grants and spec.grants != self._grants_drawn:
                 return None
             return spec
-        remembered = (self._refusal_for, self._refusal)
         outcome = self.resumed()
-        if isinstance(outcome, ResumeHeld):
-            return None
-        found = (self._refusal_for, self._refusal)
-        return outcome if found == remembered or outcome.containment is None else None
+        return None if isinstance(outcome, ResumeHeld) else outcome
 
 
 def handle_shortcut(state: LauncherState) -> None:
@@ -3985,6 +4268,18 @@ class ModalPlacement:
 # on screen without being asked for; why is behind its question mark.
 REFUSED_RUNS_LOWER = "{asked} is refused for this directory — this launch runs {granted}"
 REFUSED_HOLDS_RESUME = "{rung} is refused for this directory — the resume is held"
+# The two above for a directory that waits for the operator's trust, which New Task
+# offers under the line (``LauncherState.untrusted``), and the line while it is read.
+UNTRUSTED_RUNS_LOWER = "{asked} waits for you to trust this directory — this launch runs {granted}"
+UNTRUSTED_HOLDS_RESUME = "{rung} waits for you to trust this directory — the resume is held"
+TRUST_READING_LINE = "{rung}: reading what this directory reaches — launch is held until then"
+_TRUST_READING_PARAGRAPH = (
+    "a session under this rung writes without asking, and everything below its directory "
+    "is its to write: the git repositories there, .git and all, and pptmstr's own trees "
+    "if they are there. What lies below is being read, on a worker, so that it can be "
+    "said before anything is granted; in a directory you have not trusted that reaches "
+    "any of it, the launch runs under the ordinary gate unless you trust the directory."
+)
 CLI_HOLDS = "this machine's CLI cannot contain {rung} — {what} is held"
 NO_BOUNDARY = "no boundary: the session's directory is gone — nothing starts"
 # The alarm: the one sentence under a dial that is on the top rung and granted.
@@ -4028,11 +4323,19 @@ def gate_notice(
     unreadable: bool,
     launches: bool = True,
     also: tuple[str, ...] = (),
+    trust_pending: bool = False,
+    untrusted: bool = False,
 ) -> Notice:
     """
     The one line under the gate dial, and everything else there is to say about
     the rung behind its question mark. New Task's dial and the resume form's are
     both this.
+
+    **New Task asks the directory's trust** (``LauncherState.untrusted``):
+    ``trust_pending`` while its reading is out, which holds the launch and says so;
+    ``untrusted`` when ``refusal`` is that the directory waits for the operator's
+    trust, which the line says, and which New Task offers beside it. The resume form
+    passes neither: its ``refusal`` is ``refusal_for``'s.
 
     **``unreadable`` is a resume whose session file is there and cannot be
     read** (``recorded_unreadable``), False for a new launch; no default, so no
@@ -4087,19 +4390,31 @@ def gate_notice(
             Help(_GATE_MARK, f"why {name} states no boundary", (unstated, *also)),
         )
     what = "the resume" if resuming else "launch"
+    if trust_pending:
+        return Notice(
+            TRUST_READING_LINE.format(rung=name),
+            Tone.WARN,
+            Help(_GATE_MARK, f"why {name} waits", (_TRUST_READING_PARAGRAPH, *also)),
+        )
     if refusal is not None:
+        why = f"why {name} waits for your trust" if untrusted else f"why {name} is refused"
         if resuming:
             return Notice(
-                REFUSED_HOLDS_RESUME.format(rung=name),
+                (UNTRUSTED_HOLDS_RESUME if untrusted else REFUSED_HOLDS_RESUME).format(rung=name),
                 Tone.WARN,
-                Help(_GATE_MARK, f"why {name} is refused", (refusal, *also)),
+                Help(_GATE_MARK, why, (refusal, *also)),
             )
         lower = dial_text(asked, Policy.STRICT)
         assert lower.downgrade is not None
+        line = (
+            UNTRUSTED_RUNS_LOWER.format(asked=name, granted=Policy.STRICT.value)
+            if untrusted
+            else lower.downgrade
+        )
         return Notice(
-            lower.downgrade,
+            line,
             Tone.WARN,
-            Help(_GATE_MARK, f"why {name} is refused", (refusal, lower.adds, lower.parks, *also)),
+            Help(_GATE_MARK, why, (refusal, lower.adds, lower.parks, *also)),
         )
     if gate.refusal is not None:
         return Notice(
@@ -4134,10 +4449,16 @@ def gate_notice(
     )
 
 
-def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | None) -> Notice:
+def _gate_notice(
+    state: LauncherState,
+    *,
+    prober: Prober,
+    subagent_cap: int | None,
+    truster: TrustReader = read_trust,
+) -> Notice:
     """
     ``gate_notice`` for this draft, and the one place the draw starts the read of
-    the installed CLI's version.
+    the installed CLI's version and of the directory's trust (``ask_trust``).
 
     **Started from the draw and only for a contained launch the directory
     allows** -- the top rung, which ``resume_gate_hold`` would otherwise hold at
@@ -4145,10 +4466,12 @@ def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | No
     uncontained launch never spawns the subprocess, and neither does one the
     directory already refused: that is not a contained launch, and reading the
     CLI's version for it would answer a question nothing asks. Both calls are
-    no-ops once the read has landed.
+    no-ops once the read has landed. The trust reading is asked only at a rung
+    that requires containment, so a launch under any other walks nothing.
     """
     needs = requires_containment(state.policy)
     directory = state.launch_directory()
+    state.ask_trust(reader=truster)
     refusal = state.containment_refusal() if needs else None
     gate = state.version_gate
     if needs and refusal is None and boundary_unstated(directory) is None:
@@ -4163,7 +4486,44 @@ def _gate_notice(state: LauncherState, *, prober: Prober, subagent_cap: int | No
         layout=state.git_layout,
         subagent_cap=subagent_cap,
         unreadable=state.picker.picked is not None and state.picker.recorded_unreadable,
+        trust_pending=state.trust_pending,
+        untrusted=refusal is not None,
     )
+
+
+# The button under a directory that waits for the operator's trust.
+TRUST_BUTTON = "trust this directory"
+
+
+def trust_lines(reach: region.Reach) -> list[str]:
+    """
+    What a session in ``reach.directory`` would reach, one sentence to a line, in the
+    words an agent's request row says it (``region.reach_sentences``): what the
+    operator reads before the trust button, and joined, what the trust records.
+    """
+    return region.reach_sentences(reach.directory, reach.below, reach.sensitive)
+
+
+def _trust_control(state: LauncherState) -> None:
+    """
+    Under the gate line, for a directory that waits for the operator's trust: what a
+    session there would reach, whole and wrapped, not behind a question mark, since
+    it is what the trust is given on; then the button that trusts the directory
+    (``LauncherState.trust_directory``), and why the last press of it recorded
+    nothing, if it did not.
+    """
+    reach = state.untrusted()
+    if reach is None:
+        return
+    for line in trust_lines(reach):
+        widgets.dialog_caption()
+        imgui.text_colored(P.warn.vec4, widgets.author_text(line))
+    widgets.dialog_field()
+    if widgets.small_button(TRUST_BUTTON):
+        state.trust_directory()
+    if state.trust_failed is not None:
+        widgets.dialog_caption()
+        imgui.text_colored(P.danger.vec4, widgets.author_text(state.trust_failed))
 
 
 # Under the headline of a failure a launch has been pressed past. It has to stay true
@@ -4297,6 +4657,7 @@ def draw(
     snap: Snapshot | None = None,
     charter_cap: int | None = None,
     links_unlisted: str | None = None,
+    truster: TrustReader = read_trust,
 ) -> None:
     """
     Draw the modal if it has been asked for.
@@ -4331,6 +4692,8 @@ def draw(
 
     ``reader`` is what reads the cwd field's checkout for a typed worktree branch,
     on a worker (``CheckoutReading``); a parameter for the reason ``scanner`` is.
+    ``truster`` is what reads whether the launch directory waits for the operator's
+    trust, on a worker (``TrustReading``), for the same reason.
 
     ``snap`` is the frame's snapshot, which the link rows offer their peers from
     and are checked against before a press; ``charter_cap`` and
@@ -4381,6 +4744,7 @@ def draw(
             snap=snap,
             charter_cap=charter_cap,
             links_unlisted=links_unlisted,
+            truster=truster,
         )
 
 
@@ -4459,6 +4823,7 @@ def _modal(
     snap: Snapshot | None,
     charter_cap: int | None,
     links_unlisted: str | None,
+    truster: TrustReader = read_trust,
 ) -> None:
     """
     The open modal, begun and ended here. ``draw`` documents the arguments.
@@ -4646,7 +5011,8 @@ def _modal(
     # "the gate is off" and it is not -- so what it adds is on screen at the
     # moment of choosing, derived from the classifier rather than described.
     widgets.dialog_caption()
-    widgets.notice(_gate_notice(state, prober=prober, subagent_cap=effective_cap))
+    widgets.notice(_gate_notice(state, prober=prober, subagent_cap=effective_cap, truster=truster))
+    _trust_control(state)
 
     # Here, with the ordinary launch fields, and not under the top rung only: the
     # cap bounds fan-out under every policy and the operator asked for an override

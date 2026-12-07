@@ -2284,8 +2284,12 @@ class SensitiveKind(enum.Enum):
     - ``DOT_DIRECTORY``: it is or lies in another dot-directory of the home, where
       programs keep the settings and startup files that run as the operator.
     - ``ON_PATH``: it is or holds a directory on ``$PATH``.
-    - ``OWN_TREES``: it holds one of pptmstr's own trees, or the root the worktrees
-      pptmstr makes are placed under.
+    - ``OWN_TREES``: it is or holds one of pptmstr's own trees, or the root the
+      worktrees pptmstr makes are placed under.
+    - ``IN_OWN_TREES``: it lies inside one of pptmstr's own trees (the checkout
+      pptmstr runs from, or the main checkout of its repository), so pptmstr's own
+      files are below it. Never for the worktrees root: a directory below that is
+      one worktree, and the root's other residents are not below it.
     - ``UNRESOLVED``: it cannot be resolved, so nothing about it is known.
     """
 
@@ -2294,6 +2298,7 @@ class SensitiveKind(enum.Enum):
     DOT_DIRECTORY = "dot_directory"
     ON_PATH = "on_path"
     OWN_TREES = "own_trees"
+    IN_OWN_TREES = "in_own_trees"
     UNRESOLVED = "unresolved"
 
 

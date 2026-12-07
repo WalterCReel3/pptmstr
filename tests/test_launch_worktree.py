@@ -1276,6 +1276,10 @@ def test_with_a_branch_typed_the_buttons_stay_under_the_body_and_on_the_display(
         while state.checkout.read is None and time.monotonic() < deadline:
             time.sleep(0.01)
             real.frame()
+        # And the directory's trust reading, which the open dropped and the draw asked again.
+        while state.trust_pending and time.monotonic() < deadline:
+            time.sleep(0.01)
+            real.frame()
         real.frame(6)
         _, top, _, tall, modal_scroll = _modal_rect(real)
         body = real.body()

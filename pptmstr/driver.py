@@ -78,11 +78,18 @@ from .bus import (
 )
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
 from .figures import fences
-from .gate.classify import classify, protected_path_written
+from .gate.classify import classify, protected_path_written, trust_written
 from .gate.diff import render_texts
 from .gate.park import contract_sizes, diff_texts, summarize
 from .gate.policy import Disposition, Policy, inherits_to_subagents, requires_containment
-from .gate.reach import channels_read, channels_written, records_read, records_written
+from .gate.reach import (
+    channels_read,
+    channels_written,
+    grants_written,
+    records_read,
+    records_written,
+    settings_written,
+)
 from .gate.rows import is_edit
 from .gate.sandbox import is_contained
 from .grant import Grant
@@ -144,6 +151,7 @@ from .model import (
 )
 from .model_catalog import DEFAULT_MODEL
 from .naming import ROOT_NAMES, address_for
+from .region import untrusted_reach, untrusted_said
 from .replies import Tool, _one_line
 from .sessionfile import SessionFile
 from .settings import McpConnector
@@ -359,8 +367,9 @@ SESSION_TAG = "pptmstr"
 # tuple, because ``naming.address_for`` is what steps over them.
 ROOT_ADDRESSES = ROOT_NAMES
 
-# pptmstr's own source tree, which a session that writes unattended is never started
-# in. The same derivation as ``ui.launcher.OWN_CHECKOUT`` and deliberately not an
+# pptmstr's own source tree, which a session that writes unattended is started in, or
+# over, only once the operator has trusted the directory (``region.untrusted_reach``).
+# The same derivation as ``ui.launcher.OWN_CHECKOUT`` and deliberately not an
 # import of it: the launcher depends on the driver's side of the tree and not the
 # other way round. A test holds the two equal.
 OWN_CHECKOUT = source_tree_of(str(Path(__file__).resolve().parent))
@@ -886,29 +895,33 @@ class WidenedWhileRunning(RuntimeError):
     """
 
 
-class OwnCheckoutRefused(RuntimeError):
+class UntrustedRegion(RuntimeError):
     """
-    A session at a rung that requires containment was about to start in pptmstr's
-    own checkout, or in a directory that cannot be located at all.
+    A session at a rung that writes unattended was about to start in a directory the
+    operator has not trusted whose region reaches something: a repository below it,
+    a look that could not finish, or a sensitive place, pptmstr's own trees and
+    anything inside them among them (``region.untrusted_reach``).
 
-    The launcher and ``app._start_launch`` both ask this before a launch is handed
-    to the pool, and neither is the last point pptmstr controls: the pool can queue a
-    session at its cap, or hold it behind a run that is still ending, for as long
-    as other sessions live, and a directory judged then is a string that may lead
-    somewhere else by the time the slot frees. ``AgentSession.run`` is what every
-    start goes through -- immediate, queued, held, relaunched -- so it asks there,
-    of the string as it resolves at that moment.
+    New Task's screen, ``app._start_launch`` and a request's release all ask this
+    before a launch is handed to the pool, and none is the last point pptmstr
+    controls: the pool can queue a session at its cap, or hold it behind a run that
+    is still ending, for as long as other sessions live, and a directory judged then
+    is a string that may lead somewhere else, hold something else, or have lost its
+    trust by the time the slot frees. ``AgentSession.run`` is what every start goes
+    through -- immediate, queued, held, relaunched -- so it asks there, of the
+    string as it resolves at that moment.
 
     Raised rather than started under ``STRICT``. The operator asked for a session
     that runs unattended; one that quietly runs attended instead sits parked on its
     first tool call with nobody expecting to be asked.
 
-    **What this does not close.** The answer is a ``realpath`` taken in this
-    process a few lines before the SDK spawns the CLI. The CLI is handed the same
+    **What this does not close.** The answer is a ``realpath`` and a walk taken in
+    this process just before the SDK spawns the CLI. The CLI is handed the same
     string and resolves it again in its own process, and nothing holds the
-    directory still between the two. Closing that needs the spawn to be given
-    something that cannot be re-pointed -- an open directory, or enforcement inside
-    the sandbox -- and neither is something this side of the process boundary has.
+    directory still between the two, or stops a repository being put below it
+    after. Closing that needs the spawn to be given something that cannot be
+    re-pointed -- an open directory, or enforcement inside the sandbox -- and
+    neither is something this side of the process boundary has.
     """
 
 
@@ -3458,15 +3471,20 @@ class AgentSession:
             # it is, and a handler that reached its body unstamped would raise.
             return _allow_with(self._stamp_bus_call(tool_name, tool_input, node))
         if disposition is Disposition.DENY:
-            # classify's DENY carries no reason, so the two arms that answer it are
-            # asked again for their words: an agent refused a link's log by path is
-            # told which peer tools reach it, rather than to try another spelling.
-            # A write to a CLI-protected path is told who can make it, and an unattended
-            # one into a sub-agent's memory keeps the memory refusal's words.
+            # classify's DENY carries no reason, so the arms that answer it are asked
+            # again for their words: an agent refused a link's log by path is told
+            # which peer tools reach it, rather than to try another spelling. A write
+            # to the operator's settings, a session's grants or the directory trust
+            # store is told what that file decides and who writes it, in classify's
+            # order. A write to a CLI-protected path is told who can make it, and an
+            # unattended one into a sub-agent's memory keeps the memory refusal's words.
             region = self._write_region()
             closed = (
                 channels_read(tool_name, tool_input, cwd=region)
                 or channels_written(tool_name, tool_input, cwd=region)
+                or settings_written(tool_name, tool_input, cwd=region)
+                or grants_written(tool_name, tool_input, cwd=region)
+                or trust_written(tool_name, tool_input, cwd=region)
                 or (
                     _writes_memory(tool_name, tool_input, region)
                     if self._unattended(agent_id)
@@ -4863,38 +4881,36 @@ class AgentSession:
             )
         return None
 
-    def _own_checkout_refusal(self) -> str | None:
+    def _untrusted_refusal(self) -> str | None:
         """
-        Why this session may not start where it is, or None when it may. See
-        ``OwnCheckoutRefused``.
+        Why this session may not start where it is, or None when it may: the one
+        trust decision (``region.untrusted_reach``) in the operator's words. See
+        ``UntrustedRegion``. **Blocking** (the trust store and the walk), so ``run``
+        asks it on a worker and not on the loop that hosts every session.
 
         Asked of ``_write_region()``, the directory the CLI will be given, and of
         the live policy rather than of whether a containment string is set: the
         rung is what releases writes from review, and a session whose rung was
         withdrawn while it waited parks like any other and has nothing to be
-        refused for.
+        refused for. pptmstr's own tree is ``OWN_CHECKOUT``, as New Task's screen
+        and the press locate it.
 
         Nothing is remembered between calls. The whole point is the answer at the
-        moment of asking; the cost is two ``realpath`` walks, once per start.
-
-        A path the resolver cannot take at all -- a NUL in it raises ``ValueError``
-        -- is refused with the unlocatable ones, as ``launcher.refusal_for`` does.
+        moment of asking; the cost is a read of the trust store and, for a
+        directory not trusted, a walk of it, once per start. The policy is read
+        once, since the UI thread may narrow it while this walks.
         """
-        if not requires_containment(self.policy):
+        policy, spelled = self.policy, self._write_region()
+        reach = untrusted_reach(policy, spelled, own_trees=(OWN_CHECKOUT,))
+        if reach is None:
             return None
-        region = self._write_region()
-        try:
-            inside = lies_inside_checkout(region, OWN_CHECKOUT)
-        except ValueError:
-            inside = True
-        if not inside:
-            return None
+        said = untrusted_said(policy, reach)
+        # The words name the real path, which trust is keyed on; a session given
+        # another spelling is told which.
         return (
-            f"{region!r} is inside pptmstr's own checkout, or cannot be resolved at "
-            f"all, and this session is under the {self.policy.value} policy, which "
-            "writes there without asking. It was not that when the launch was "
-            "accepted, or it would not have been; the directory is asked about "
-            "again at the moment a session starts, and this one was not started."
+            said
+            if spelled == reach.directory
+            else f"{spelled!r} leads to {reach.directory}. {said}"
         )
 
     async def run(self) -> None:
@@ -4937,18 +4953,24 @@ class AgentSession:
             uncontained = self._uncontained_autonomy()
             if uncontained is not None:
                 raise UncontainedAutonomy(uncontained)
-            # The last thing before the client, which is the spawn: nothing
-            # between this line and the transport starting awaits or resolves the
-            # directory again.
-            moved = self._own_checkout_refusal()
-            if moved is not None:
-                raise OwnCheckoutRefused(moved)
-            self._loop = asyncio.get_running_loop()
-            # The rung the prompt ``_options`` builds describes; a move after this
-            # is told (``_tell_policy``), and from here only a narrowing is one
-            # (``set_policy``), so what ``_options`` reads is at most this rung.
+            # From here only a narrowing moves the rung (``set_policy``). Fixed
+            # ahead of the trust check, which awaits a walk: a widening landing
+            # while it walked would start a rung the check never asked about.
             with self._rung_fixing:
                 self._rung_fixed = True
+            # The last check before the client, which is the spawn: nothing
+            # between this line and the transport starting awaits or resolves the
+            # directory again. On a worker, because it walks the directory. A
+            # narrowing that landed meanwhile below the rung that writes
+            # unattended leaves nothing waiting for trust.
+            untrusted = await asyncio.to_thread(self._untrusted_refusal)
+            if untrusted is not None and requires_containment(self.policy):
+                raise UntrustedRegion(untrusted)
+            self._loop = asyncio.get_running_loop()
+            # The rung the prompt ``_options`` builds describes; a move after this
+            # is told (``_tell_policy``), so what ``_options`` reads is at most
+            # this rung.
+            with self._rung_fixing:
                 self._policy_told = self.policy
             async with (
                 ClaudeSDKClient(options=self._options()) as client,

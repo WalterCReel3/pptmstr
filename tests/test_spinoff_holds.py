@@ -39,6 +39,7 @@ from pptmstr.model import (
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
+    TrustDirectory,
 )
 from pptmstr.ui import inbox, launcher, review
 from tests.test_launch_requests_hooks import ignored, program, ran
@@ -294,15 +295,24 @@ def test_a_rung_that_is_not_held_is_not_offered_another(own: Path, steward: Path
 def test_autonomous_in_pptmstrs_own_directory_is_held_with_the_same_remedy_and_plan(
     own: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """
+    pptmstr's own checkout, in place, is held for the operator's trust as New Task
+    asks it: trusting the directory and approving in one press, or the lower rung,
+    each keeping the plan read at park.
+    """
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(own))
     args = {"directory": str(own), "task": "t\nu", "reason": "r", "policy": "autonomous"}
     state = _state()
     held = hold(parked(state, steward, args))
 
-    assert held.kind is HoldKind.OWN_REPO
-    assert held.remedy == Edit("approve at permissive", (("policy", "permissive"),), approves=True)
+    assert held.kind is HoldKind.UNTRUSTED
+    assert isinstance(held.remedy, TrustDirectory)
+    assert (held.remedy.label, held.remedy.directory) == (app.TRUST_REMEDY, str(own))
+    assert held.alternative == Edit(
+        "approve at permissive", (("policy", "permissive"),), approves=True
+    )
     assert isinstance(held.plan, RequestedInPlace) and held.plan.directory == str(own)
-    assert "in pptmstr's own repository" in held.line  # type: ignore[operator]
+    assert "pptmstr's own trees" in held.line  # type: ignore[operator]
     assert state.request_reads["ask"].in_place
     says_why(held, args)
 

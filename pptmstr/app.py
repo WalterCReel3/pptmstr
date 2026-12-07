@@ -3826,14 +3826,6 @@ def _containment_refusal(check: cli_version.FloorCheck) -> str | None:
             assert_never(check)
 
 
-# After the directory, in the log and in the launcher's notice. It names both things
-# ``launcher.refusal_for`` answers yes to, as that function's own message does.
-_MOVED_INSIDE = (
-    "is inside pptmstr's own checkout, or cannot be resolved at all, so a session that "
-    "writes there without asking was not started"
-)
-
-
 def _live_sessions(snap: Snapshot | None) -> frozenset[str]:
     """
     The ids of the sessions on screen that have not ended: every root whose state is
@@ -4317,25 +4309,34 @@ async def _start_launch(
         if refusal is not None:
             LOG.error("app", f"refused a contained launch in {spec.cwd}: {refusal}")
             return LaunchRefused(refusal)
-        # Asked again here, of the string the session is about to be started
-        # with, and after the await above rather than before it. The launcher
-        # asked when the button was pressed, and the version read can take
-        # seconds. A path that leads into pptmstr's own checkout by now starts
-        # nothing: the launcher
-        # downgrades such a draft to the ordinary gate because the operator is
-        # looking at it, and nobody is looking at this.
+        # The one trust decision (``region.untrusted_reach``), asked again here of
+        # the string the session is about to be started with, on a worker since it
+        # walks the directory, and after the await above rather than before it. New
+        # Task read it when the screen was drawn, and the version read can take
+        # seconds: a directory whose trust was removed, that now leads elsewhere,
+        # or that now holds a repository starts nothing. New Task runs such a draft
+        # one rung down because the operator is looking at it, and nobody is
+        # looking at this. A worktree or clone the launch makes below is not made
+        # yet, so it is not walked (``fresh``).
+        #
+        # Every launch passes here, a resume, a restart and an agent's request
+        # among them, so each is held to the decision New Task's screen shows.
         #
         # Not the last word, and not the guarantee. The pool may queue this
         # session at its cap or hold it behind a run that is still ending, for
         # as long as other sessions live, so ``AgentSession.run`` asks again
         # immediately before it spawns and that is the check a start cannot get
-        # past (``driver.OwnCheckoutRefused``, which also says what remains
-        # across the process boundary). This one is kept for what it alone can
-        # do: refuse before a session exists, so the operator gets the draft
-        # back in the launcher and not a failed row with a brief seeded for it.
-        if launcher.refusal_for(spec.cwd) is not None:
-            LOG.error("app", f"refused a contained launch in {spec.cwd}: {_MOVED_INSIDE}")
-            return LaunchRefused(f"{spec.cwd} {_MOVED_INSIDE}")
+        # past (``driver.UntrustedRegion``, which also says what remains across
+        # the process boundary). This one is kept for what it alone can do:
+        # refuse before a session exists, so the operator gets the draft back in
+        # the launcher and not a failed row with a brief seeded for it.
+        reach = await asyncio.to_thread(
+            launcher.read_trust, spec.policy, spec.cwd, spec.worktree is not None
+        )
+        if reach is not None:
+            said = region.untrusted_said(spec.policy, reach)
+            LOG.error("app", f"refused a contained launch in {spec.cwd}: {said}")
+            return LaunchRefused(said)
     # The worktree ``spec.cwd`` names, made before the session exists: the
     # session, its brief and its announce all read the cwd before any process
     # does. After the containment checks, so a launch they refuse makes nothing.
@@ -5290,8 +5291,10 @@ async def _measure_in_place(
       ``worktree.untrusted`` as every request's git is. A directory git does not
       place is held: whatever it is, the shared git directory a sandbox admits
       for a linked worktree would be the one a ``.git`` there names;
-    - **pptmstr's own repository**, for a rung that writes unattended
-      (``_own_in_place_refusal``), asked again at release;
+    - **a linked worktree of pptmstr's own repository**, for a rung that writes
+      unattended (``_own_in_place_refusal``), asked again at release. Trust does not
+      lift it: the session would write that repository's git directory, outside the
+      directory trusted;
     - **the project settings** the directory holds now (``_in_place_project_reading``),
       read from the disk with no link followed and again at the launch, since there
       is no snapshot to hold them still. A contained requester cannot write
@@ -5300,13 +5303,14 @@ async def _measure_in_place(
       refuses other ones;
     - **what the region reaches**, walked on the worker at every rung and carried on
       ``RequestedInPlace`` for the row: the git repositories below the directory
-      (``region.repositories_below``) and the sensitive places it is or holds
-      (``region.sensitive_here``). The session's region is its directory and
-      everything below, and no sandbox setting pptmstr can pass protects a ``.git``
-      down there (report §3 A29). At a rung that writes unattended, a directory the
-      operator has not trusted that reaches any of them is held
-      (``_untrusted_reach``, ``_trust_hold``), with "trust this directory and
-      approve" as one press; asked again at release;
+      (``region.repositories_below``) and the sensitive places it is, holds or lies
+      in (``region.sensitive_here``), pptmstr's own checkout among them. The
+      session's region is its directory and everything below, and no sandbox
+      setting pptmstr can pass protects a ``.git`` down there (report §3 A29). At a
+      rung that writes unattended, a directory the operator has not trusted that
+      reaches any of them is held (``_untrusted_reach``, ``_trust_hold``), with
+      "trust this directory and approve" as one press, as New Task asks the same
+      trust; asked again at release;
     - and a warning, not a hold: the live sessions already running in the
       directory (``RequestedInPlace.live_here``).
 
@@ -5477,45 +5481,55 @@ def _own_in_place_refusal(policy: Policy, plan: InPlace) -> str | None:
     ``_own_repository_refusal`` for a session in place. **Blocking**, so for a
     worker.
 
-    Held when a rung that writes unattended would have the session write inside
-    pptmstr's own repository: the directory lies in the checkout pptmstr runs from
-    (``launcher.refusal_for``, which also answers yes to a path it cannot resolve),
-    or its repository's main checkout is one of them (``_holds_own_repository``). In
-    place the session writes the working tree itself, and in a main checkout the
-    ``.git`` too, so this is wider than a worktree's. A lower rung is not held,
-    because each of its writes is reviewed. Trust does not lift it: the request is
-    for the repository pptmstr runs from, not for a directory that holds it.
+    Held when a rung that writes unattended would have the session start in a
+    linked worktree of pptmstr's own repository (``_holds_own_repository`` of the
+    main checkout it shares a git directory with). A contained ``Bash`` there writes
+    that git directory -- refs, ``HEAD``, objects, every other worktree's admin
+    directory, the one pptmstr runs from among them -- and it lies outside the
+    directory, so **trust does not lift it**: a trust is of a directory and what lies
+    below it, and the words a trust is given on (``region.reach_text``) never name
+    that git directory. A worktree a request would make from that repository is held
+    for the same writes (``_own_repository_refusal``). A lower rung is not held,
+    because each of its writes is reviewed.
 
-    A directory that **holds** one of pptmstr's trees (its checkout, its repository,
-    the worktrees root) is a region that contains them, and is held as an untrusted
-    directory is (``_untrusted_reach``, a ``SensitiveKind.OWN_TREES`` case), so the
-    operator can trust it once it has been said.
+    A directory **inside** one of pptmstr's trees (its checkout, the main checkout of
+    its repository), or one that **is or holds** one, writes only what lies below it,
+    and is held as an untrusted directory is (``_untrusted_reach``: the
+    ``SensitiveKind.IN_OWN_TREES`` and ``OWN_TREES`` cases), so the operator can trust
+    it once it has been said, as New Task asks the same.
     """
     if not requires_containment(policy):
         return None
-    main = _main_root_of(plan.layout)
-    if launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT) is None and not (
-        main is not None and _holds_own_repository(policy, main)
-    ):
+    if not isinstance(plan.layout, worktree.LinkedWorktree):
+        return None
+    if not _holds_own_repository(policy, plan.layout.main_root):
         return None
     return (
-        f"the directory {plan.directory} is in pptmstr's own repository, or cannot be "
-        f"resolved at all, and a session under the {policy.value} policy writes there "
-        "without asking, so it was not started; ask for a lower rung, whose writes are "
-        "each reviewed"
+        f"the directory {plan.directory} is a worktree of pptmstr's own repository, "
+        f"whose git directory a session under the {policy.value} policy writes without "
+        "asking, outside the directory, so it was not started; trusting the directory "
+        "does not cover that. Ask for a lower rung, whose writes are each reviewed"
     )
+
+
+def _own_trees() -> tuple[str, ...]:
+    """
+    pptmstr's own trees as a request's park and release locate them: ``_own_repository``,
+    or just ``launcher.OWN_CHECKOUT`` when those cannot be read. **Blocking** (git once
+    a process), so for a worker.
+    """
+    return _own_repository() or (launcher.OWN_CHECKOUT,)
 
 
 def _sensitive(directory: str) -> tuple[SensitiveCase, ...]:
     """
-    The sensitive places a session's region at ``directory`` is or holds
-    (``region.sensitive_here``), pptmstr's own trees among them: ``_own_repository``,
-    or just ``launcher.OWN_CHECKOUT`` when those cannot be read, and the worktrees
-    root. **Blocking** (git once a process, and ``realpath``), so for a worker.
+    The sensitive places a session's region at ``directory`` is, holds or lies in
+    (``region.sensitive_here``), pptmstr's own trees (``_own_trees``) and the
+    worktrees root among them. **Blocking** (git once a process, and ``realpath``),
+    so for a worker.
     """
     root = _worktrees_root()
-    trees = _own_repository() or (launcher.OWN_CHECKOUT,)
-    return region.sensitive_here(directory, own_trees=(*trees, root), worktrees_root=root)
+    return region.sensitive_here(directory, own_trees=(*_own_trees(), root), worktrees_root=root)
 
 
 def _untrusted_reach(
@@ -5526,19 +5540,19 @@ def _untrusted_reach(
 ) -> bool:
     """
     Whether a session at ``policy`` in ``directory`` is held until the operator
-    trusts the directory: a rung that writes unattended (``requires_containment``),
-    a directory not trusted (``trust.is_trusted``, read from the store now), and a
-    region that reaches something worth saying (``region.needs_trust``: a repository
-    below, a walk that could not finish, a sensitive place). **Blocking** (the
+    trusts the directory: the one trust decision (``region.waits_for_trust``) on the
+    reach the park walked, with the trust read from the store now. **Blocking** (the
     store), so for a worker.
 
     A lower rung is not held, because each of its writes is reviewed. Whether
     ``PERMISSIVE`` in place needs the same is the operator's open question
     (research/MERGE-AUDIT-26-27-DECISIONS.md, "Open"), so it is not held here.
     """
-    if not requires_containment(policy) or not region.needs_trust(below, sensitive):
+    if not requires_containment(policy):
         return False
-    return not trust.is_trusted(directory)
+    return region.waits_for_trust(
+        policy, trusted=trust.is_trusted(directory), below=below, sensitive=sensitive
+    )
 
 
 # The label of the button that trusts a held directory and approves the request.
@@ -5586,22 +5600,20 @@ def _trust_hold(
 
 def _untrusted_refusal(policy: Policy, directory: str) -> str | None:
     """
-    ``_untrusted_reach`` asked again at release, with the region walked again, as the
-    requester is told it: the directory may hold a repository it did not at park.
-    **Blocking** (the walk, the store), so for a worker; the walk only for a rung that
-    writes unattended in a directory that is not trusted.
+    The one trust decision asked again at release (``region.untrusted_reach``), with
+    the region walked again, as the requester is told it: the directory may hold a
+    repository it did not at park, or have lost its trust. **Blocking** (the walk, the
+    store), so for a worker; the walk only for a rung that writes unattended in a
+    directory that is not trusted.
     """
-    if not requires_containment(policy) or trust.is_trusted(directory):
-        return None
-    below = region.repositories_below(directory)
-    sensitive = _sensitive(directory)
-    if not region.needs_trust(below, sensitive):
+    reach = region.untrusted_reach(policy, directory, own_trees=_own_trees())
+    if reach is None:
         return None
     return (
         f"the directory {directory} is not one the operator has trusted, and a session "
-        f"under the {policy.value} policy writes there without asking: "
-        f"{region.reach_text(directory, below, sensitive)}; so it was not started. Ask "
-        "for a lower rung, whose writes are each reviewed, or for a worktree"
+        f"under the {policy.value} policy writes there without asking: {reach.text}; so "
+        "it was not started. Ask for a lower rung, whose writes are each reviewed, or "
+        "for a worktree"
     )
 
 
@@ -5733,7 +5745,7 @@ def _no_worktree(held: launcher.WorktreeHeld) -> str:
 
 def _worktrees_root() -> str:
     """Where ``worktree.placed_under`` puts every worktree pptmstr makes, resolved."""
-    return os.path.realpath(os.path.join(os.path.expanduser("~"), ".pptmstr", "worktrees"))
+    return region.worktrees_root()
 
 
 def _inside_worktrees(path: str) -> bool:
@@ -5960,13 +5972,12 @@ def _holds_own_repository(policy: Policy, main_root: str) -> bool:
 def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
     """
     Why a request at ``policy`` may not make its worktree from the repository
-    whose main checkout is ``main_root``, or None: the request path's form of
-    ``driver.OwnCheckoutRefused``. **Blocking** (``_own_repository``, and
-    ``tree.lies_inside_checkout`` resolves on the disk), so for a worker.
+    whose main checkout is ``main_root``, or None. **Blocking** (``_own_repository``,
+    and ``tree.lies_inside_checkout`` resolves on the disk), so for a worker.
 
-    The worktree a request makes is placed under ``~/.pptmstr/worktrees``, so
-    ``launcher.refusal_for`` and ``AgentSession._own_checkout_refusal`` pass it
-    wherever it was made from. But a contained ``Bash`` in a linked worktree
+    The worktree a request makes is placed under ``~/.pptmstr/worktrees``, so the
+    trust decision (``region.untrusted_reach``) at the press and the spawn finds it
+    reaching nothing, wherever it was made from. But a contained ``Bash`` in a linked worktree
     writes its main repository's git directory (D2 of
     planning/2026-10-07-a-session-can-run-in-its-own-worktree.md): refs,
     ``HEAD``, index, objects, and every other worktree's admin directory, the
@@ -6897,9 +6908,12 @@ def _restart_as(state: AppState, node: NodeId, level: Policy) -> None:
     (``AgentSession._tell_policy``), and the operator is told the restart did
     not happen.
 
-    **A widening moves nothing live.** ``refusal_for`` is asked first for a
-    level that needs the sandbox, as every sandboxed start asks it; a refusal
-    there, or one by ``_go``, leaves the running process at its level.
+    **A widening moves nothing live.** ``launcher.refusal_for`` is asked first
+    for a level that needs the sandbox: the part of the trust decision that can
+    be answered on this thread, a directory inside pptmstr's own checkout that
+    the operator has not trusted. A refusal there, or one by ``_go`` -- whose
+    ``_start_launch`` asks the whole decision, the walk included, before the
+    pool ends anything -- leaves the running process at its level.
 
     The restart is ``restart_spec`` through ``_launch``, so it passes every
     check a launch passes, and ``SessionPool.submit`` holds the successor

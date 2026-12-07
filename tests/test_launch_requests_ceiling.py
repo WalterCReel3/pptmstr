@@ -8,6 +8,7 @@ argument -- an underscore key included -- is silently ignored (#6).
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -167,7 +168,9 @@ def test_a_requested_autonomous_launch_into_pptmstrs_checkout_is_refused(
 
     spec = _requested_autonomous(f"{launcher.OWN_CHECKOUT}/inside")
     outcome, _, made = _go(spec, monkeypatch, _meets())
-    assert isinstance(outcome, app.LaunchRefused) and app._MOVED_INSIDE in outcome.reason
+    assert isinstance(outcome, app.LaunchRefused)
+    assert "is not a directory you have trusted" in outcome.reason
+    assert "one of pptmstr's own trees" in outcome.reason
     assert made == []
 
 
@@ -197,9 +200,11 @@ def test_a_requested_autonomous_session_is_held_to_the_own_checkout_rule_at_spaw
     session = state.ran[outcome.session_id]
     assert session.policy is Policy.AUTONOMOUS and session.contained
     assert session._uncontained_autonomy() is None
-    assert session._own_checkout_refusal() is None
+    # The worktree's git is stood in for, so make the directory it would have made.
+    Path(path).mkdir()
+    assert session._untrusted_refusal() is None
     monkeypatch.setattr(driver, "OWN_CHECKOUT", str(tmp_path))
-    assert session._own_checkout_refusal() is not None
+    assert session._untrusted_refusal() is not None
     assert [p.path for p in made] == [path]
 
 

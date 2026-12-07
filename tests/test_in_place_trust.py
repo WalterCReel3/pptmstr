@@ -194,21 +194,23 @@ def test_autonomous_in_a_subdirectory_of_an_installed_pptmstr_is_held(
     plain: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    P1 (kills M4d: ``launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT)
-    is None`` made ``True``). When pptmstr is installed outside any repository, that
-    clause is the only thing holding an autonomous session in a directory below
-    pptmstr's own files. It is not lifted by trust.
+    P1 (kills M4d: the inside-an-own-tree case dropped from ``region.sensitive_here``).
+    When pptmstr is installed outside any repository, lying inside its tree is the only
+    thing holding an autonomous session in a directory below pptmstr's own files:
+    nothing is below the directory and it is no other sensitive place. It is held for
+    the operator's trust, as New Task asks it, and a trust of the directory lifts it.
     """
     monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(plain))
     below = plain / "gate"
     below.mkdir()
-    trust.grant(below, "a trust the own-repository hold does not read")
 
     answer = park(_state(), steward, here(below, **AUTONOMOUS))
 
-    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.OWN_REPO
-    assert "own repository" in answer.reason
+    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.UNTRUSTED
+    assert f"lies in {plain}, one of pptmstr's own trees" in answer.reason
+    trust.grant(below, "seen")
+    assert isinstance(park(_state(), steward, here(below, **AUTONOMOUS)), InPlace)
 
 
 def test_a_directory_inside_a_requester_whose_directory_is_spelled_through_a_link_is_held(
