@@ -2363,6 +2363,38 @@ def _bash_runs_tool(directory: Path, env: dict[str, str]) -> subprocess.Complete
     )
 
 
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"PATH": ""},
+        {},
+        {"PATH": "."},
+        {"PATH": ":"},
+        {"PATH": "/usr/bin::/bin"},
+        {"PATH": "/usr/bin:/bin:"},
+        {"PATH": ":/usr/bin:/bin"},
+        {"PATH": "/usr/bin:.:/bin"},
+        {"PATH": "bin:./bin"},
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("cwd", [None, "/nowhere/the/session/is"], ids=["no-cwd", "cwd"])
+def test_the_path_a_command_is_given_never_reaches_the_current_directory(
+    given: dict[str, str], cwd: str | None
+) -> None:
+    """
+    pptmstr's own guarantee, asserted on what ``environment`` returns and with no
+    bash in it: ``PATH`` is there, is not empty, and has no element that is empty
+    or ``.``. The bash-run tests below hold on a bash whose default ``PATH``
+    reaches the current directory; this one holds on any machine.
+    """
+    path = commandrun.environment(given, cwd)["PATH"]
+    assert path
+    elements = path.split(os.pathsep)
+    assert "" not in elements and "." not in elements, (given, path)
+    assert all(os.path.isabs(element) for element in elements), (given, path)
+
+
 def test_a_real_bash_reads_an_empty_path_as_the_current_directory(
     h: Harness,
 ) -> None:
