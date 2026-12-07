@@ -65,6 +65,14 @@ But don't ask about things with an obvious default, or things you can check
 yourself. "Which JSON library?" was worth asking. "Should I put the tests in
 `tests/`?" is not.
 
+### A dominated option isn't a decision
+
+This sharpens the rule above. Before offering choices, check that each one
+trades something real. Drop an option that loses on what matters and wins only
+on what doesn't. `prlimit` against a Python `setrlimit` wrapper, for the process
+limit on untrusted git, is not a choice to put to anyone: `prlimit` buys speed
+nobody needs, at the cost of a platform.
+
 ### Don't claim more than you verified
 
 State plainly what was run and what wasn't. "Builds and 3/3 tests pass on
@@ -87,6 +95,37 @@ Read these before proposing a direction. If you think a recorded decision is
 wrong, say so and say why — but engage with the recorded reasoning rather than
 starting from scratch. When a new decision gets made, write it down in the same
 places.
+
+### Prefer the simpler action
+
+Prefer the simpler action over cleverer machinery. A worktree whose checkout
+fails after git has registered it is left where it is, and the refusal names its
+path so the operator can remove it by hand. Removing it automatically would need
+an exception to the rule that removal is the operator's action only.
+
+### Follow established conventions instead of inventing mechanisms
+
+Use standard Unix process behaviour, and the conventions the operator already
+knows from their tools. Ending work an agent left running is SIGTERM, a short
+grace period, then SIGKILL. Trusting a directory works the way Claude Code's
+directory trust does.
+
+### The operator is the authority on their own machine
+
+**Don't block in the name of safety without saying why.** A hold states what it
+protects and offers a way through. A trust decision is asked once and
+remembered. The first time an unattended session would write in an untrusted
+directory, one screen says what it can reach (the repositories below and their
+`.git`, pptmstr's own checkout if present) and asks to trust the directory. The
+answer persists. An agent's request into that directory shows the same
+explanation on its row, with "trust this directory and approve" as the way
+through.
+
+### Work that can no longer be used is ended, not left pending
+
+A stopped agent's queued commands and decisions are withdrawn, each showing the
+stop's reason. The agent can no longer act on their results. If its lead still
+wants a command run, the lead asks for it itself.
 
 ### Comments describe the code as it is, not as it was
 
