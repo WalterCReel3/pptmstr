@@ -748,7 +748,9 @@ def test_no_line_a_dialog_draws_by_itself_wraps_or_runs_past_one_row(
         resume_form._MESSAGE_CAPTION,
         *[launcher.REFUSED_RUNS_LOWER.format(asked=r.value, granted="strict") for r in Policy],
         *[launcher.REFUSED_HOLDS_RESUME.format(rung=r.value) for r in Policy],
+        *[launcher.UNTRUSTED_RUNS_LOWER.format(asked=r.value, granted="strict") for r in Policy],
         *[launcher.UNTRUSTED_HOLDS_RESUME.format(rung=r.value) for r in Policy],
+        *[launcher.TRUST_READING_LINE.format(rung=r.value) for r in Policy],
         *[
             launcher.CLI_HOLDS.format(rung=r.value, what=what)
             for r in Policy

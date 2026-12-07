@@ -2259,7 +2259,7 @@ def test_a_refused_directory_shows_no_grant_it_is_not_going_to_make(
         LauncherState(task=A_PREMISE, cwd=INSIDE_THE_CHECKOUT, policy=Policy.AUTONOMOUS),
         subagent_cap=8,
     )
-    assert any("waits for you to trust this directory" in line for line in lines)
+    assert any("waits for your trust here" in line for line in lines)
     assert not any("not contained" in line for line in lines)
     assert not any("sub-agents are capped" in line for line in lines)
     assert not any("without asking" in line for line in lines)
@@ -5928,7 +5928,7 @@ def test_a_refused_directory_is_not_described_as_granted_under_the_dial(
     fake, launched = _run_draw(monkeypatch, state, click_launch=True)
     lines, behind = _lines(fake), _behind(fake)
 
-    assert "autonomous waits for you to trust this directory — this launch runs strict" in lines
+    assert "autonomous waits for your trust here — this launch runs strict" in lines
     assert launcher.LOUD_LINE not in lines
     assert not any(line.startswith("adds ") for line in [*lines, *behind])
     assert any("not a directory you have trusted" in p and "ordinary gate" in p for p in behind)

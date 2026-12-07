@@ -4279,9 +4279,9 @@ REFUSED_RUNS_LOWER = "{asked} is refused for this directory — this launch runs
 REFUSED_HOLDS_RESUME = "{rung} is refused for this directory — the resume is held"
 # The two above for a directory that waits for the operator's trust, which New Task
 # offers under the line (``LauncherState.untrusted``), and the line while it is read.
-UNTRUSTED_RUNS_LOWER = "{asked} waits for you to trust this directory — this launch runs {granted}"
+UNTRUSTED_RUNS_LOWER = "{asked} waits for your trust here — this launch runs {granted}"
 UNTRUSTED_HOLDS_RESUME = "{rung} waits for you to trust this directory — the resume is held"
-TRUST_READING_LINE = "{rung}: reading what this directory reaches — launch is held until then"
+TRUST_READING_LINE = "{rung}: reading what this directory reaches — launch is held"
 _TRUST_READING_PARAGRAPH = (
     "a session under this rung writes without asking, and everything below its directory "
     "is its to write: the git repositories there, .git and all, and pptmstr's own trees "
