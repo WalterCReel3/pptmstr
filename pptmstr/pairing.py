@@ -78,10 +78,12 @@ other.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 import sys
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -193,6 +195,34 @@ def built_from(pair: Path) -> dict[str, str]:
     return record
 
 
+def _is(path: Path, kind: Callable[[int], bool]) -> bool:
+    """
+    Whether ``path`` exists and is of ``kind``, saying so when it cannot be told.
+
+    Absent is ``False``; a path that exists but cannot be searched raises its
+    ``OSError``. ``Path.is_dir`` and ``Path.is_file`` do that before Python
+    3.14 and return ``False`` for every ``OSError`` from then on, which would
+    report a directory nobody may search as one that is not there.
+    """
+    try:
+        mode = path.stat().st_mode
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return False
+        raise
+    except ValueError:  # an embedded null byte: not a path that exists
+        return False
+    return kind(mode)
+
+
+def _is_dir(path: Path) -> bool:
+    return _is(path, stat.S_ISDIR)
+
+
+def _is_file(path: Path) -> bool:
+    return _is(path, stat.S_ISREG)
+
+
 def pair_refusal(pair: Path, ref: str, prefix: Path | None = None) -> str | None:
     """
     Why the pair in ``pair`` is not to be handed to a process; ``None`` when it is.
@@ -203,7 +233,7 @@ def pair_refusal(pair: Path, ref: str, prefix: Path | None = None) -> str | None
     (``_another_environment``).
     """
     parts = (Path(LIBRARY_NAME), Path(PACKAGE_DIR) / "imtypeset" / "__init__.py", Path(BUILT_FROM))
-    missing = [str(part) for part in parts if not (pair / part).is_file()]
+    missing = [str(part) for part in parts if not _is_file(pair / part)]
     if missing:
         return f"{pair} is not a whole pair (no {', no '.join(missing)}); `make deps` builds one"
     commits = [
@@ -544,7 +574,7 @@ def _pair(root: Path | None, prefix: Path | None) -> tuple[Path | None, str]:
         return None, "pptmstr is installed with no source checkout to look in for a built pair"
     pair = root / DEPS_DIR / PAIR_DIR
     try:
-        if not pair.is_dir():
+        if not _is_dir(pair):
             return pair, f"there is no {pair}; `make deps` builds a pair from source"
         refusal = pair_refusal(pair, read_ref(root / IMTYPESET_REF), prefix or Path(sys.prefix))
     except Exception as error:  # whatever it is, it is the reason

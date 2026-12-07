@@ -458,6 +458,54 @@ def test_a_deps_directory_that_cannot_be_searched_is_a_reason_and_not_a_tracebac
     assert "could not be checked (PermissionError" in found.why
 
 
+def _as_python_3_14_has_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Python 3.14's ``Path.is_dir`` and ``Path.is_file`` answer ``False`` for any ``OSError``.
+    """
+    for name in ("is_dir", "is_file"):
+        original = getattr(Path, name)
+
+        def answer(self: Path, *, _original: Any = original, **kwargs: Any) -> bool:
+            try:
+                return bool(_original(self, **kwargs))
+            except OSError:
+                return False
+
+        monkeypatch.setattr(Path, name, answer)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+def test_an_unsearchable_directory_is_not_called_absent_where_pathlib_swallows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _checkout(tmp_path)
+    _as_python_3_14_has_them(monkeypatch)
+    deps = tmp_path / pairing.DEPS_DIR
+    deps.chmod(0o000)
+    try:
+        assert not (deps / pairing.PAIR_DIR).is_dir()  # what the patch stands for
+        found = pairing.decide({}, tmp_path)
+    finally:
+        deps.chmod(0o755)
+    assert "could not be checked (PermissionError" in found.why
+    assert "there is no" not in found.why
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+def test_a_pair_whose_parts_cannot_be_reached_is_not_called_incomplete_where_pathlib_swallows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pair = _checkout(tmp_path)
+    _as_python_3_14_has_them(monkeypatch)
+    pair.chmod(0o600)  # listed, but its entries cannot be reached
+    try:
+        found = pairing.decide({}, tmp_path)
+    finally:
+        pair.chmod(0o755)
+    assert "could not be checked (PermissionError" in found.why
+    assert "not a whole pair" not in found.why
+
+
 def test_the_process_decides_once_and_does_not_mistake_its_own_answer_for_the_callers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
