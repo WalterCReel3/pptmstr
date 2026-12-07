@@ -698,3 +698,56 @@ def _no_probe_with_the_real_credential(
     yield
     for worker in workers:
         worker.join(timeout=10)
+
+
+# -- the CLI's argv, as the SDK lays it out ----------------------------------------------
+#
+# claude-agent-sdk decides how an option reaches the CLI, and has changed its mind: up to
+# 0.2.189 ``--effort`` and ``--plugin-dir`` are two argv elements (``--effort``,
+# ``high``), from 0.2.190 one (``--effort=high``). A test that reads the SDK's argv for
+# what pptmstr asked of the CLI reads it with these, so it holds under either; indexing
+# for the bare flag raises on the new form, and ``"--flag" not in argv`` passes on it
+# with the flag set.
+
+
+def flag_values(argv: list[str], flag: str) -> list[str]:
+    """
+    Every value ``flag`` is given in ``argv``, in order, in either form: the
+    element after a bare ``flag``, or the text after ``flag=``. A bare ``flag``
+    with nothing after it has no value and adds none.
+
+    The match is on the whole flag name, so ``--effort-level=x`` is not ``--effort``.
+    """
+    found: list[str] = []
+    elements = iter(argv)
+    for element in elements:
+        if element == flag:
+            following = next(elements, None)
+            if following is not None:
+                found.append(following)
+        elif element.startswith(flag + "="):
+            found.append(element[len(flag) + 1 :])
+    return found
+
+
+def flag_value(argv: list[str], flag: str) -> str | None:
+    """The first value ``flag`` is given in ``argv`` in either form, or None."""
+    values = flag_values(argv, flag)
+    return values[0] if values else None
+
+
+def has_flag(argv: list[str], flag: str) -> bool:
+    """Whether ``flag`` is on ``argv`` at all, bare or as ``flag=value``."""
+    return any(element == flag or element.startswith(flag + "=") for element in argv)
+
+
+def without_flag(argv: list[str], flag: str) -> list[str]:
+    """``argv`` with ``flag`` and the value it carries taken out, in either form."""
+    kept: list[str] = []
+    elements = iter(argv)
+    for element in elements:
+        if element == flag:
+            next(elements, None)
+        elif not element.startswith(flag + "="):
+            kept.append(element)
+    return kept
