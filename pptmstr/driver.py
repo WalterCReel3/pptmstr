@@ -113,7 +113,7 @@ from .intents import (
     TopicChanged,
     UsageAccrued,
 )
-from .journal import files
+from .journal import codec, files
 from .launchrequest import (
     ASKED_KEY,
     REQUEST_KEY,
@@ -632,6 +632,38 @@ def restart_line(restart: Restart, policy: Policy) -> str:
     else:
         how = ""
     return f"\n--- restarted under {policy.value}{how} ---\n"
+
+
+def stop_unconfirmed_notice(unconfirmed: Sequence[tuple[str, str]]) -> str:
+    """
+    What a lead is told when the CLI did not confirm its stop of one or more of
+    its sub-agents (``AgentSession._stop_in_cli``): which, each with the CLI's
+    answer, and that what they had running may still be running. ``unconfirmed``
+    is one ``(who, why)`` per agent: how it is named, and the error the stop
+    raised.
+
+    The stop's own reply (``bus.stop_agent``) says the CLI is asked to end what
+    the agents left running and is returned before the CLI answers, so this is
+    the only place a failed ask is said. Opens with ``PPTMSTR_SAYS`` for
+    ``mode_change_notice``'s reason.
+    """
+    one = len(unconfirmed) == 1
+    return "\n".join(
+        [
+            PPTMSTR_SAYS,
+            *(
+                f"- The CLI did not confirm that it stopped {who}: {why}"
+                for who, why in unconfirmed
+            ),
+            f"- What {'it' if one else 'each of them'} had running -- a command in the "
+            "foreground, a shell in the background -- may still be running: only the CLI's "
+            "stop ends those, and pptmstr has no other hold on them. "
+            f"{'Its' if one else 'Their'} tool calls are still refused at the gate, and "
+            "nothing lifts the stop.",
+            f"- If what {'it' if one else 'they'} left running matters, tell the operator, "
+            "who can end it.",
+        ]
+    )
 
 
 def _one_notice(*notices: str | None) -> str | None:
@@ -2339,6 +2371,12 @@ class AgentSession:
         # Recorded beside the stops and restored with them, so a stop after a
         # restart reaches a child started before it.
         self._spawned_by: dict[str, str] = {}
+        # The sub-agents this run started from an Agent call its gate admitted: a
+        # start the root's ledger joined to its call (``_take_spawn_tool_use``), or
+        # one attributed to a sub-agent's admitted call (``_take_nested_parent``).
+        # While the stop journal is unread (``_stops_unread``) these are the only
+        # agents known not to be an earlier run's, so every other one is refused.
+        self._started_here: set[str] = set()
         # subagent_type -> the sub-agents whose own Agent call the gate has allowed in
         # that role and no SubagentStart has claimed, oldest first. The root's
         # ``_pending_spawns`` has no room for these, for the reason
@@ -2421,12 +2459,22 @@ class AgentSession:
         # launcher reads the journal on a worker (``app._start_launch``).
         #
         # ``_stops_unread`` is why the journal could not be read to its end, or
-        # None; while it is set, an agent of an earlier run is treated as stopped
-        # (``_stop_of``), since which of them were cannot be told. A resume built
-        # with no table is that case and not an empty journal: an empty table
-        # would give a stopped agent its tools back. Bounded by the journal's
-        # size, which is one record per stop and per attributed nested start.
+        # None. While it is set, every sub-agent this run did not start itself
+        # (``_started_here``) is treated as stopped (``_stop_of``): which earlier
+        # agents were stopped cannot be told, and neither can which agents are
+        # earlier ones, since one that never touched the board has no address
+        # and its id may be in the part of the journal that was lost. A resume
+        # built with no table is that case and not an empty journal: an empty
+        # table would give a stopped agent its tools back. Bounded by the
+        # journal's size, which is one record per stop and per attributed nested
+        # start.
         self._stops_unread: str | None = None
+        # Why the stop journal on disk may be missing a stop -- it was read short
+        # for this resume, or an append of this run's failed -- until this run
+        # has said so in it (``_record_stop_fact``). An append after a lost tail
+        # or a lost directory takes the lost records' places, and the journal
+        # then reads whole to the next resume with the lost stops gone from it.
+        self._journal_short: str | None = None
         if resume is not None:
             table = (
                 stops
@@ -2436,11 +2484,15 @@ class AgentSession:
             self._stopped.update(table.stopped)
             self._spawned_by.update(table.spawned_by)
             self._stops_unread = table.damage
+            self._journal_short = None if stops is None else stops.damage
             if table.damage is not None:
                 LOG.error(
                     "agent",
                     f"session {resume}: its stop journal could not be read whole "
-                    f"({table.damage}); every agent of its earlier runs is treated as stopped",
+                    f"({table.damage}), so which of its earlier sub-agents were stopped is "
+                    f"unknown. For this run, every sub-agent it did not start from an Agent "
+                    f"call it admitted is refused every tool call, and a SendMessage to "
+                    f"anything but the lead or such an agent is refused.",
                 )
         # The agent ids this session knew before it was built: an earlier run's
         # addresses and stop journal. One of them starting is the CLI waking it,
@@ -2900,6 +2952,17 @@ class AgentSession:
             if parent is not None:
                 self._spawned_by[agent_id] = parent
                 self._record_stop_fact(sessionfile.AgentSpawnedBy(time.time(), agent_id, parent))
+            # Not for a second start or an earlier run's agent: a wake is not a
+            # spawn and no Agent call was admitted for it, so consuming a ledger
+            # entry there would overwrite a live sub-agent's join with an id
+            # belonging to some other call -- and take the entry from the pending
+            # spawn it really belongs to. Ahead of the stop's check below, which
+            # reads ``_started_here`` while the stop journal is unread.
+            admitted = self._take_spawn_tool_use(agent_type)
+            if admitted:
+                self._spawn_tool_use[agent_id] = admitted
+            if parent is not None or admitted:
+                self._started_here.add(agent_id)
         # A stopped agent is never counted live, so no run waits on it and the
         # silence clock cannot settle it FAILED over the CANCELLED a stop emitted.
         # The exception is a child that is *new*: it has no record yet, and
@@ -2922,16 +2985,6 @@ class AgentSession:
                     AgentResumed(node_id=(self.session_id, agent_id), at=time.monotonic())
                 )
             return {}
-
-        # Below the resume return and not for an earlier run's agent: a wake is
-        # not a spawn and no Agent call was admitted for it, so consuming a
-        # ledger entry here would overwrite a live sub-agent's join with an id
-        # belonging to some other call -- and take the entry from the pending
-        # spawn it really belongs to.
-        if not woken:
-            admitted = self._take_spawn_tool_use(agent_type)
-            if admitted:
-                self._spawn_tool_use[agent_id] = admitted
 
         transcript = self._subagent_transcripts.setdefault(agent_id, Transcript())
         self.bridge.emit(
@@ -3820,12 +3873,33 @@ class AgentSession:
 
     def _stop_of(self, agent_id: str) -> tuple[str, str] | None:
         """
-        The stopped agent this one is stopped under and why, or None. The agent's own
-        entry first, then its ancestors' by ``_spawned_by``; the walk is bounded by
-        the table's size so a loop in it cannot hold the gate. An agent of an
-        earlier run is stopped by itself when the stop journal could not be read
-        whole (``_stops_unread``): which of them were stopped is unknown, and an
-        agent that was must not act.
+        The stopped agent this one is stopped under and why, or None: a stop on
+        record (``_recorded_stop``), or the unread journal's.
+
+        While the stop journal is unread (``_stops_unread``), every agent this run
+        did not start from an Agent call it admitted (``_started_here``) is stopped
+        by itself. Which earlier agents were stopped is unknown, and so is which
+        ids are earlier agents': one that never touched the board has no address,
+        and its id may be in the records that were lost. That includes a child of
+        this run's own agents that ``_take_nested_parent`` could not attribute,
+        which is refused with the rest: a stop only narrows.
+        """
+        recorded = self._recorded_stop(agent_id)
+        if recorded is not None:
+            return recorded
+        if self._stops_unread is not None and agent_id not in self._started_here:
+            return agent_id, (
+                f"this session's record of the agents its lead stopped could not be read "
+                f"whole ({self._stops_unread}), so no agent this run did not start itself "
+                f"may act"
+            )
+        return None
+
+    def _recorded_stop(self, agent_id: str) -> tuple[str, str] | None:
+        """
+        The stop on record this agent is stopped under and why, or None. The
+        agent's own entry first, then its ancestors' by ``_spawned_by``; the walk
+        is bounded by the table's size so a loop in it cannot hold the gate.
         """
         node: str | None = agent_id
         for _ in range(len(self._spawned_by) + 1):
@@ -3834,12 +3908,6 @@ class AgentSession:
             if node in self._stopped:
                 return node, self._stopped[node]
             node = self._spawned_by.get(node)
-        if self._stops_unread is not None and agent_id in self._earlier_ids:
-            return agent_id, (
-                f"this session's record of the agents its lead stopped could not be read "
-                f"whole ({self._stops_unread}), so no agent from before it was resumed may "
-                f"act again"
-            )
         return None
 
     def _is_stopped(self, agent_id: str) -> bool:
@@ -3854,20 +3922,39 @@ class AgentSession:
         A name the CLI's own Agent call gave a sub-agent is not an address here
         and is not matched. The CLI refuses to wake an agent it was asked to stop
         (``_end_in_cli``), whatever names it.
+
+        While the stop journal is unread (``_stops_unread``), a message to
+        anything but the lead or an agent this run started (``_started_here``),
+        by its id or its address, is refused: an id or a name this session cannot
+        place may be an earlier agent whose stop was in the records that were
+        lost.
         """
         to = str(tool_input.get("to") or "").strip()
         if not to:
             return None
         key = to.lower()
         named = self._roles.get(key) or self._restored.get(key)
-        for agent_id in dict.fromkeys(each for each in (to, named) if each):
-            stop = self._stop_of(agent_id)
+        reached = tuple(dict.fromkeys(each for each in (to, named) if each))
+        for agent_id in reached:
+            stop = self._recorded_stop(agent_id)
             if stop is not None:
                 return (
                     f"{to!r} is a sub-agent the lead of this session stopped: {stop[1]}. "
                     f"A message would wake it, and a stopped agent is not started again. "
                     f"Start another agent for the work."
                 )
+        if (
+            self._stops_unread is not None
+            and key not in ROOT_ADDRESSES
+            and not any(agent_id in self._started_here for agent_id in reached)
+        ):
+            return (
+                f"{to!r} is not an agent this run of the session started, and this "
+                f"session's record of the agents its lead stopped could not be read whole "
+                f"({self._stops_unread}): a message would wake an earlier agent whether or "
+                f"not it was stopped, so one goes only to the lead or to an agent this run "
+                f"started, by its id or its address. Start another agent for the work."
+            )
         return None
 
     def _stopped_reason(self, agent_id: str) -> str:
@@ -3968,21 +4055,78 @@ class AgentSession:
         """
         Append ``fact`` to the session's stop journal, which a resume of this
         session is built from. A write that fails is logged as an error and the
-        stop stands in this run: the gate reads the table in memory. What is lost
-        is the stop in a run resumed after this one, and the log says so.
+        stop stands in this run: the gate reads the table in memory.
+
+        **A journal that may be missing a stop says so in itself before anything
+        is appended behind it**, with a ``codec.RecordingStopped`` that
+        ``sessionfile.read_stops`` reads as damage for good. It may be missing
+        one when this run was resumed from a journal read short
+        (``_journal_short``), and when an append of this run's failed. An append
+        after a lost tail or a lost directory takes the lost records' places, so
+        without the marker the journal would read whole to the next resume with
+        those stops gone from it.
         """
+        unsaid = self._say_short()
         written = sessionfile.record_stop(self.session_id, fact)
+        if isinstance(written, files.Unwritten):
+            self._journal_short = f"{fact.KIND} for {fact.agent_id} was not recorded"
+            unsaid = unsaid or self._say_short()
+            LOG.error(
+                "agent",
+                f"{fact.KIND} for {fact.agent_id} was not recorded ({written.reason}): "
+                + (
+                    f"a resume of session {self.session_id} will not know it ({unsaid})"
+                    if unsaid is not None
+                    else f"the journal records that it is short, so a resume of session "
+                    f"{self.session_id} refuses every agent it did not start itself"
+                ),
+            )
+            return
+        self._log_written(fact.KIND, fact.agent_id, written)
+
+    def _say_short(self) -> str | None:
+        """
+        Record in the stop journal that it may be missing a stop
+        (``_journal_short``), if it may and has not said so yet. None when it
+        has nothing to say or said it; otherwise why it could not.
+        """
+        reason = self._journal_short
+        if reason is None:
+            return None
+        marker = codec.RecordingStopped(at=time.time(), reason=reason[: codec.MARKER_REASON_CHARS])
+        written = sessionfile.record_stop(self.session_id, marker)
         if isinstance(written, files.Unwritten):
             LOG.error(
                 "agent",
-                f"{fact.KIND} for {fact.agent_id} was not recorded ({written.reason}): a resume "
-                f"of session {self.session_id} will not know it",
+                f"session {self.session_id}'s stop journal may be missing a stop ({reason}), "
+                f"and that could not be recorded in it ({written.reason})",
             )
-        elif written.gap is not None:
+            return written.reason
+        self._journal_short = None
+        self._log_written(marker.KIND, None, written)
+        return None
+
+    def _log_written(
+        self, kind: str, agent_id: str | None, written: sessionfile.StopWritten
+    ) -> None:
+        """
+        Log what a stop journal append that landed leaves a resume unable to see:
+        a record behind a missing one, or a count beside the journal that does
+        not include it (``sessionfile.StopWritten``).
+        """
+        what = kind if agent_id is None else f"{kind} for {agent_id}"
+        if written.gap is not None:
             LOG.error(
                 "agent",
-                f"{fact.KIND} for {fact.agent_id} was recorded behind a missing record "
-                f"{written.gap}: a resume of session {self.session_id} will not read it",
+                f"{what} was recorded behind a missing record {written.gap}: a resume of "
+                f"session {self.session_id} will not read it",
+            )
+        if written.uncounted is not None:
+            LOG.error(
+                "agent",
+                f"{what} was recorded, but the count of the stop journal's records was not "
+                f"raised to include it ({written.uncounted}): a resume of session "
+                f"{self.session_id} may not notice it going missing",
             )
 
     def _end_in_cli(self, agent_ids: Sequence[str]) -> None:
@@ -4008,8 +4152,8 @@ class AgentSession:
         was reparented away from the shell's tree before the kill -- a
         double-forked daemon -- is in neither the group nor the descendants.
 
-        A stop the CLI refuses or never answers is logged and changes nothing
-        here: the gate refuses the agent whatever the CLI did.
+        A stop the CLI refuses or never answers changes nothing here -- the gate
+        refuses the agent whatever the CLI did -- and is told (``_stop_in_cli``).
         """
         client = self._client
         if client is None or not agent_ids:
@@ -4019,11 +4163,35 @@ class AgentSession:
         task.add_done_callback(self._cli_stops.discard)
 
     async def _stop_in_cli(self, client: ClaudeSDKClient, agent_ids: tuple[str, ...]) -> None:
+        """
+        Ask the CLI to stop each of ``agent_ids`` in turn, and tell the lead and the
+        operator about every stop it did not confirm, in one notice
+        (``stop_unconfirmed_notice``) and one error in the log.
+
+        ``stop_task`` raises when the CLI answers with an error and when it does
+        not answer within the SDK's control timeout (60 s), and either way the
+        agent's processes may still be running. A cancel is this run ending, not
+        an answer, and tells nothing.
+        """
+        unconfirmed: list[tuple[str, str]] = []
         for agent_id in agent_ids:
             try:
                 await client.stop_task(agent_id)
             except Exception as exc:  # noqa: BLE001 - the SDK raises a bare Exception
-                LOG.warn("agent", f"the CLI did not stop sub-agent {agent_id}: {exc}")
+                address = self.role_of((self.session_id, agent_id))
+                who = agent_id if address is None else f"{address} ({agent_id})"
+                unconfirmed.append((who, _one_line(f"{type(exc).__name__}: {exc}")))
+        if not unconfirmed:
+            return
+        notice = stop_unconfirmed_notice(unconfirmed)
+        LOG.error("agent", notice)
+        try:
+            told = await self.notify(notice)
+        except Exception as exc:  # noqa: BLE001 - the log above already holds the notice
+            LOG.error("agent", f"the lead was not told of the unconfirmed stop: {exc}")
+            return
+        if not told:
+            LOG.error("agent", "the lead was not told of the unconfirmed stop: no client took it")
 
     def _descendants_of(self, roots: set[str]) -> list[tuple[str, str]]:
         """

@@ -34,7 +34,8 @@ mail waiting                a ``Concern`` in ``POSTED`` addressed to it, which i
 an answer it has not read   a ``Decision`` it raised that the operator answered or
                             dismissed, with no ``first_delivered_at``
 a result it has not read    a ``Command`` it asked that has ended some way other
-                            than by its own withdrawal and whose records show it
+                            than by a withdrawal -- its own, or its lead's stop of
+                            it -- and whose records show it
                             was never read (``Command.unread is True``). One an
                             older build recorded keeps no read-state
                             (``unread is None``) and keeps no card: a card held
@@ -66,11 +67,13 @@ rest on a hidden sub-agent -- the operator was on its card when it ended, or ans
 the last thing it owed -- and it stays there: ``rail`` lights the lead's card for it,
 which is the surface a sub-agent with no card has.
 
-**A withdrawn decision is not an unread answer.** The asker withdrew it itself and
-nothing stamps ``first_delivered_at`` on one, so counting it would keep every sub-agent
-that ever took a question back on the card for good. This is the reading ``decisiontext._unread``
-and ``decision_view.unread`` already give. A withdrawn command is the same, and is the
-reading ``command_view.delivery_line`` gives.
+**A withdrawn decision is not an unread answer.** The asker withdrew it itself, or the
+session's lead withdrew it by stopping the asker (``Withdrawn.stop_reason`` is set);
+either way no answer exists and nothing stamps ``first_delivered_at`` on one, so
+counting it would keep every sub-agent that ever took a question back, and every one a
+stop ended, on the card for good. This is the reading ``decisiontext._unread`` and
+``decision_view.unread`` already give. A withdrawn command is the same, whoever
+withdrew it, and is the reading ``command_view.delivery_line`` gives.
 
 Imports no imgui, so the rule is testable without a GL context.
 

@@ -12,10 +12,11 @@ asks whether a session exists.
 **One directory per session, one file per directory, no index.** A write replaces
 one session's file whole and touches no other session's, so a window changing one
 card cannot undo a change to another. The directory also holds ``board/``, the
-session's board log (``board_dir``), and ``stops/``, the session's stop journal
-(``stops_dir``), and is where a ``lock`` naming an owning process goes when two
-windows on one fleet are guarded against. Every entry in it other than
-``session.json`` and ``stops/`` is ignored here.
+session's board log (``board_dir``), ``stops/``, the session's stop journal
+(``stops_dir``), and ``stops.count`` beside it, and is where a ``lock`` naming
+an owning process goes when two windows on one fleet are guarded against. Every
+entry in it other than ``session.json``, ``stops/`` and ``stops.count`` is
+ignored here.
 
 **The stop journal is a journal and not a key of this file.** Which sub-agents
 the session's lead stopped, and which agent started which, are what the gate
@@ -24,6 +25,19 @@ here is rewritten whole by every window's ``update``, and one window renaming
 over another's between its read and its rename loses the other's change; a stop
 lost that way is an agent a restart lets act again. ``journal.files`` appends
 one record per file and two writers lose no record.
+
+**A stop journal that lost records reads short, not empty.** ``journal.files``
+reads a missing directory as an empty log and a lost tail as a shorter one,
+and for a stop journal both are stops lifted. So each append also writes how
+many records the journal has reached to ``stops.count``, outside the journal,
+and ``read_stops`` calls a journal holding fewer damage. The count is written
+after the record lands and is replaced whole, so two writers racing can only
+leave it lower than the journal, which hides a loss and never invents one.
+Removing ``stops.count`` with the journal, or the session's whole directory, is
+not noticed. An append after a lost tail or a lost directory takes the lost
+records' places, so a run resumed from a journal read short says so in it
+first (``codec.RecordingStopped``), and ``read_stops`` reads that as damage for
+good.
 
 **Versioning.** ``format`` is ``FORMAT`` and changes only when a file written by
 the new build would be misread by this one. Everything short of that is additive:
@@ -88,6 +102,9 @@ FILE_NAME = "session.json"
 _SESSIONS = "sessions"
 _BOARD = "board"
 _STOPS = "stops"
+_STOPS_COUNT = "stops.count"
+# The most ``stops.count`` may hold: a decimal count and a newline.
+_COUNT_BYTES = 32
 
 # The most a session file may hold. ``update`` refuses to write a longer one and
 # ``read`` takes no more than this from a name, so what was written can always be
@@ -820,28 +837,87 @@ class StopTable:
     damage: str | None = None
 
 
-def record_stop(
-    session_id: str, record: StopFact, root: Path | None = None
-) -> files.Written | files.Unwritten:
+@dataclass(frozen=True, slots=True)
+class StopWritten(files.Written):
     """
-    Append one fact to the session's stop journal. Never raises.
+    A record is in the stop journal (``files.Written``), and ``uncounted`` is why
+    ``stops.count`` could not be raised to include it, or None. Not counted, the
+    record going missing later is not noticed by ``read_stops``.
+    """
 
-    Blocks on the listing and the flush ``files.append`` does, milliseconds, on
-    the thread that calls it.
+    uncounted: str | None = None
+
+
+def _count_path(session_id: str, root: Path | None) -> Path | None:
+    directory = session_dir(session_id, root)
+    return None if directory is None else directory / _STOPS_COUNT
+
+
+def record_stop(
+    session_id: str,
+    record: StopFact | codec.RecordingStopped,
+    root: Path | None = None,
+) -> StopWritten | files.Unwritten:
+    """
+    Append one record to the session's stop journal, then raise ``stops.count``
+    to include it. Never raises.
+
+    ``codec.RecordingStopped`` is the session saying the journal may be missing
+    a stop (``driver.AgentSession._record_stop_fact``), which ``read_stops``
+    reads as damage from then on.
+
+    Blocks on the listing and the flushes ``files.append`` and the count's
+    replace do, milliseconds, on the thread that calls it.
     """
     directory = stops_dir(session_id, root)
-    if directory is None:
+    counted = _count_path(session_id, root)
+    if directory is None or counted is None:
         return files.Unwritten(_not_an_id(session_id))
-    return files.append(directory, record)
+    written = files.append(directory, record)
+    if isinstance(written, files.Unwritten):
+        return written
+    uncounted = None
+    try:
+        replace(counted, f"{written.ordinal + 1}\n".encode("ascii"), durable=True)
+    except (OSError, ValueError) as exc:
+        uncounted = f"{type(exc).__name__}: {exc}"
+    return StopWritten(written.ordinal, written.path, written.gap, uncounted)
+
+
+def _counted(session_id: str, root: Path | None) -> int | str | None:
+    """
+    How many records ``stops.count`` says the journal reached; None when there
+    is no count, which claims nothing; the reason as text when it is there and
+    cannot be read.
+    """
+    path = _count_path(session_id, root)
+    if path is None:
+        return None
+    try:
+        text = read_regular(path, _COUNT_BYTES).decode("ascii").strip()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError) as exc:
+        return f"{_STOPS_COUNT} could not be read ({type(exc).__name__}: {exc})"
+    if not (text.isascii() and text.isdigit()):
+        return f"{_STOPS_COUNT} does not hold a count ({jsonfields.shown(text)})"
+    return int(text)
 
 
 def read_stops(session_id: str, root: Path | None = None) -> StopTable:
     """
     The session's stop journal, folded (``StopTable``). Never raises.
 
-    A journal that does not exist is an empty table: a session whose lead
-    stopped nobody. A kind this build does not know is skipped, since it is a
-    later build's statement this one cannot act on; that is not damage.
+    A journal that does not exist, with no ``stops.count``, is an empty table: a
+    session whose lead stopped nobody. A kind this build does not know is
+    skipped, since it is a later build's statement this one cannot act on; that
+    is not damage.
+
+    Damage is, besides a record that is missing or does not decode
+    (``files.read``): a ``codec.RecordingStopped``, which a run that found the
+    journal short, or failed to append to it, wrote before carrying on; fewer
+    records than ``stops.count`` says the journal reached, a missing directory
+    included; and a ``stops.count`` that cannot be read.
     """
     directory = stops_dir(session_id, root)
     if directory is None:
@@ -849,13 +925,19 @@ def read_stops(session_id: str, root: Path | None = None) -> StopTable:
     log = files.read(directory, STOP_KINDS)
     stopped: dict[str, str] = {}
     spawned_by: dict[str, str] = {}
-    for record in log.records:
+    short: str | None = None
+    for ordinal, record in enumerate(log.records):
         match record:
             case AgentStopped():
                 stopped.setdefault(record.agent_id, record.reason)
             case AgentSpawnedBy():
                 spawned_by.setdefault(record.agent_id, record.parent)
-            case codec.RecordingStopped() | codec.Unrecognised():
+            case codec.RecordingStopped():
+                if short is None:
+                    short = (
+                        f"record {ordinal} says a stop may be missing before it: {record.reason}"
+                    )
+            case codec.Unrecognised():
                 pass
             case _:
                 assert_never(record)
@@ -864,4 +946,15 @@ def read_stops(session_id: str, root: Path | None = None) -> StopTable:
         damage = f"record {log.damage.ordinal}: {log.damage.reason}" + (
             f", and {log.damage.unread} after it unread" if log.damage.unread else ""
         )
+    elif short is not None:
+        damage = short
+    else:
+        counted = _counted(session_id, root)
+        if isinstance(counted, str):
+            damage = counted
+        elif counted is not None and counted > len(log.records):
+            damage = (
+                f"{_STOPS_COUNT} says {counted} records were written and "
+                f"{len(log.records)} are there"
+            )
     return StopTable(stopped, spawned_by, damage)

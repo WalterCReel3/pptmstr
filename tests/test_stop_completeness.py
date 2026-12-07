@@ -286,7 +286,7 @@ def test_a_resume_built_without_its_stop_table_treats_every_earlier_agent_as_sto
     The session is built on the asyncio loop and reads no journal there; the
     launcher hands it the table. One handed none cannot tell which earlier agent
     was stopped, so each is refused, the one nobody stopped included. An agent
-    new to this run is not one of them.
+    this run started from an Agent call it admitted is not one of them.
     """
     first = _session(tmp_path, Policy.AUTONOMOUS)
 
@@ -312,6 +312,7 @@ def test_a_resume_built_without_its_stop_table_treats_every_earlier_agent_as_sto
     )
 
     async def gated() -> list[str]:
+        await _admit(second, {"subagent_type": "helper", "prompt": "p"}, None, "tu-r1")
         for agent_id, role in (("a-1", "builder"), ("a-2", "reviewer"), ("r-1", "helper")):
             await _start(second, agent_id, role)
         return [await _gate(second, "Read", READ, agent_id) for agent_id in ("a-1", "a-2", "r-1")]
