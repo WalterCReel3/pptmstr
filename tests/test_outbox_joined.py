@@ -47,7 +47,7 @@ from pptmstr.driver import AgentSession, Author, Outbox, Sent, _Held
 from pptmstr.gate.policy import Policy
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.waketext import PPTMSTR_SAYS
-from tests.test_driver import _quiet, _Turns, _working, result
+from tests.test_driver import _caught_up, _quiet, _Turns, _working, result
 
 INJECTED = {"kind": "task-notification"}
 
@@ -339,7 +339,7 @@ def _run(
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         try:
             await scenario(session, client)
         finally:
@@ -379,16 +379,16 @@ def test_the_last_reply_sequence_runs_the_prompt_as_its_own_turn(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_init())
         await client.feed.put(_delta("the reply begins "))
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         assert _status(session, "second") is tx.Receipt.MID_TURN
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         for _ in range(503):
             await client.feed.put(_delta())
         await client.feed.put(_working("the same reply, whole"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert session._outbox.owed == 1
         assert _notices(client) == 0, "sb-4: the operator's own turn is still to run"
         assert _status(session, "first") is tx.Receipt.ANSWERED
@@ -396,13 +396,13 @@ def test_the_last_reply_sequence_runs_the_prompt_as_its_own_turn(
         assert not session.transcript.turn_open()
 
         await client.feed.put(_init())
-        await _quiet()
+        await _caught_up(client)
         opened = session.transcript.published_length
         assert session.transcript.turn() == (opened, True), "its turn opens at its own init"
         assert session.transcript.turn_opened_by() is SegmentKind.SYSTEM
         await client.feed.put(_working("answering the second"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.ANSWERED
         assert _notices(client) == 1, "the notice goes at the second result"
 
@@ -418,17 +418,17 @@ def test_the_tool_call_sequence_joins_the_prompt_and_its_result_covers_it(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_init())
         await client.feed.put(_tool_use())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         assert _status(session, "second") is tx.Receipt.MID_TURN
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(_tool_result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.JOINED
         await client.feed.put(_working("went on"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _notices(client) == 1, "the turn's one result ends what was owed"
         assert _status(session, "second") is tx.Receipt.JOINED
 
@@ -443,18 +443,18 @@ def test_a_joined_prompt_with_no_model_message_after_its_tool_result_is_not_cove
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_init())
         await client.feed.put(_tool_use())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         await client.feed.put(_tool_result())
         await client.feed.put(result(terminal_reason="aborted_tools"))
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.JOINED
         # A later turn's words are not about it: its turn is over.
         assert await session.send("third") is Sent.HANDED
         await client.feed.put(_init())
         await client.feed.put(_working("answering third"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
 
     session, _, given = _run(monkeypatch, scenario)
     assert _status(session, "second") is tx.Receipt.UNCONFIRMED
@@ -473,15 +473,15 @@ def test_a_notice_due_behind_a_joined_prompt_goes_at_the_turns_one_result(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_tool_use())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert client.asked == ["first", "second"], "sb-4: the notice waits for the turn"
         await client.feed.put(_tool_result())
         await client.feed.put(_working("answering both"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert len(client.asked) == 3 and client.asked[2].startswith(PPTMSTR_SAYS)
 
     _run(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -502,19 +502,19 @@ def test_a_prompt_handed_during_an_injected_turn_is_joined_or_handed_never_answe
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(_init())
         await client.feed.put(_tool_use() if joined else _delta())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert _notices(client) == 0
         if joined:
             await client.feed.put(_tool_result())
             await client.feed.put(_working())
         await client.feed.put(result(origin=INJECTED))
-        await _quiet()
+        await _caught_up(client)
         if joined:
             assert _status(session, "second") is tx.Receipt.JOINED
             assert _notices(client) == 1
@@ -524,7 +524,7 @@ def test_a_prompt_handed_during_an_injected_turn_is_joined_or_handed_never_answe
         await client.feed.put(_init())
         await client.feed.put(_working("answering second"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.ANSWERED
         assert _notices(client) == 1
 
@@ -543,14 +543,14 @@ def test_a_wake_that_joined_an_injected_turn_does_not_hold_the_operator_forever(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert await session.wake(f"{PPTMSTR_SAYS} mail") is True
         await client.feed.put(_init())
         await client.feed.put(_tool_use())
         await client.feed.put(_tool_result())
         await client.feed.put(_working())
         await client.feed.put(result(origin=INJECTED))
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("next") is Sent.HANDED
 
     _run(monkeypatch, scenario)
@@ -583,16 +583,16 @@ def test_a_notice_held_behind_a_prompt_whose_hand_over_raised_goes_while_the_run
     async def scenario(session: AgentSession, c: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         sending = asyncio.ensure_future(session.send("boom"))
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert _notices(client) == 0, "held behind boom"
         client.go.set()
         with pytest.raises(ConnectionError):
             await sending
-        await _quiet()
+        await _caught_up(client)
         assert _notices(client) == 1, "boom owes nothing, so the notice goes"
         assert session._outbox.author is Author.PPTMSTR
 
@@ -633,18 +633,18 @@ def test_a_result_read_as_the_drain_ends_is_not_dropped(
     async def scenario(session: AgentSession, c: _Turns) -> None:
         client.session = session
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         session._live_subagents.add("worker")
         session._subagent_seen_at["worker"] = time.monotonic() + 3600.0
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _notices(client) == 1, "the notice, before the drain"
         assert await session.send("second") is Sent.HELD
         await client.feed.put(result())
-        await _quiet()
-        await _quiet()
+        await _caught_up(client)
+        await _caught_up(client)
         assert client.asked[-1] == "second"
         assert not session._live_subagents
         assert _status(session, "second") is tx.Receipt.ANSWERED

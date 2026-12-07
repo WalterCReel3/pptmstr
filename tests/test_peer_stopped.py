@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from pptmstr.intents import (
 from pptmstr.model import AgentState, NodeId, PeerStop, Snapshot
 from pptmstr.settings import Settings
 from pptmstr.store import Store, _apply
+from tests.test_driver import _WAIT_BOUND_S
 
 S, Z = "s", "z"
 S_LEAD: NodeId = (S, None)
@@ -527,10 +529,14 @@ def test_through_the_shell_a_stop_read_before_the_window_is_not_sent(shell: Any)
 
 class _OpenClient(_EndingClient):
     """
-    A client whose stream stays open until the run is cancelled.
+    A client whose stream stays open until the run is cancelled. ``reading`` is
+    set once the session reads that stream, which is after it has connected.
     """
 
+    reading = False
+
     async def receive_messages(self) -> Any:
+        self.reading = True
         await asyncio.Event().wait()
         none: list[object] = []
         for message in none:
@@ -1203,10 +1209,19 @@ def _ends(session: AgentSession) -> list[AgentFinished]:
     ]
 
 
-def _torn_down(monkeypatch: Any, client: Any, *, asked: bool, handed_over: bool = False) -> Any:
+def _torn_down(
+    monkeypatch: Any, client: _OpenClient, *, asked: bool, handed_over: bool = False
+) -> Any:
     """
-    Run a session on ``client`` until it waits, then cancel it, having asked
-    for the teardown first when ``asked``, as ``SessionPool`` does.
+    Run a session on ``client`` until it reads its stream, then cancel it,
+    having asked for the teardown first when ``asked``, as ``SessionPool`` does.
+
+    Waited for on the read, not on a count of loop turns: ``run`` connects only
+    after its spawn check, which it asks on a worker thread
+    (``AgentSession._untrusted_refusal``), and the first check in a process
+    reads pptmstr's own trees with git (``region.own_trees``). A cancel that
+    lands before the connect never reaches the client's exit, which is what
+    these tests are about. Bounded by ``_WAIT_BOUND_S``.
     """
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
@@ -1214,8 +1229,10 @@ def _torn_down(monkeypatch: Any, client: Any, *, asked: bool, handed_over: bool 
 
     async def go() -> None:
         task = asyncio.ensure_future(session.run())
-        for _ in range(5):
-            await asyncio.sleep(0)
+        deadline = time.monotonic() + _WAIT_BOUND_S
+        while not client.reading:
+            assert time.monotonic() < deadline, "the session never got to a read of its stream"
+            await asyncio.sleep(0.001)
         session.teardown_requested = asked
         session.handed_over = handed_over
         task.cancel()

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -35,7 +37,7 @@ from pptmstr.gate.policy import Policy
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.ui.compose import ComposeState
 from tests.conftest import draw_through
-from tests.test_driver import _quiet, _Turns, _working, result
+from tests.test_driver import _WAIT_BOUND_S, _caught_up, _Turns, _working, result
 
 ROOT = ("s1", None)
 """The node ``tests.test_transcript_pane.session`` draws."""
@@ -59,7 +61,7 @@ def _run(
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         try:
             await scenario(session, client)
         finally:
@@ -99,7 +101,7 @@ def test_a_prompt_handed_and_never_answered_before_the_run_ends_is_marked_and_gi
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         assert _status(session, "second") is tx.Receipt.HANDED
 
@@ -128,6 +130,70 @@ def test_a_dropped_prompt_comes_back_to_the_box_and_is_not_only_a_log_line() -> 
         state.bridge.stop()
 
 
+def test_a_prompt_sent_while_the_spawn_check_holds_the_start_comes_back_and_goes_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The operator's path, from the box through a real pool to its session, while
+    that session's start is held in its spawn check: in the read of pptmstr's own
+    trees (``region.own_trees``), which the first start in a process makes with
+    git, held here until the test lets it go. With no client yet, the send is
+    dropped: it writes no line and hands nothing over, and the text is back in the
+    box. Sent again once the session reads its stream, it goes after the opening.
+    """
+    from pptmstr import app, region
+    from pptmstr.pool import SessionPool
+
+    entered = threading.Event()
+    released = threading.Event()
+    real = region.own_trees
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert released.wait(_WAIT_BOUND_S), "the test never let the start go"
+        return real(*args, **kwargs)
+
+    client = _Turns()
+    monkeypatch.setattr("pptmstr.driver.own_trees", held)
+    monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
+    monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
+    state = _app_state(None)
+    state.fleet_writer = MagicMock()
+    pool = SessionPool(state.bridge)
+    state.pool = pool
+    session = AgentSession(state.bridge, task="first", cwd="/w")
+    node = session.node_id
+
+    async def submit() -> bool:
+        return pool.submit(session)
+
+    try:
+        assert state.bridge.submit(submit()).result(timeout=5.0)
+        assert entered.wait(_WAIT_BOUND_S), "the start never reached its spawn check"
+        app._send(state, node, "early")
+        assert state.sends[-1][2].result(timeout=5.0) is Sent.DROPPED
+        app._read_sends(state)
+        assert state.compose.replies[node] == "early"
+        assert state.compose.returned[node] == app.NOT_CONNECTED
+        assert "> early" not in session.transcript.text()
+        assert client.asked == []
+
+        released.set()
+        deadline = time.monotonic() + _WAIT_BOUND_S
+        while not client.reading:
+            assert time.monotonic() < deadline, "the session never got to a read of its stream"
+            time.sleep(0.001)
+        app._send(state, node, "early")
+        assert state.sends[-1][2].result(timeout=5.0) is Sent.HANDED
+        assert client.asked == ["first", "early"]
+        assert state.last_sent[node[0]] == "early"
+        assert _status(session, "early") is tx.Receipt.HANDED
+    finally:
+        released.set()
+        state.bridge.submit(pool.shutdown()).result(timeout=pool.shutdown_bound_s + 5.0)
+        state.bridge.stop()
+
+
 # -- the receipts ----------------------------------------------------------------------
 
 
@@ -138,13 +204,13 @@ def test_a_prompt_that_opened_its_own_turn_reads_answered_once_that_turn_ends(
         assert _status(session, "first") is tx.Receipt.HANDED
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "first") is tx.Receipt.ANSWERED
         assert await session.send("second") is Sent.HANDED
         assert _status(session, "second") is tx.Receipt.HANDED
         await client.feed.put(_working("answering second"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.ANSWERED
 
     _, _, given = _run(monkeypatch, scenario)
@@ -170,7 +236,7 @@ def test_a_prompt_handed_during_a_running_turn_is_never_marked_answered(
                 model="m",
             )
         )
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         # Joined only once the tool result is read (rule D, sf-outbox2): until
         # then it may yet run as a turn of its own.
@@ -178,7 +244,7 @@ def test_a_prompt_handed_during_a_running_turn_is_never_marked_answered(
         await client.feed.put(UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="x")]))
         await client.feed.put(_working("went on"))
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "first") is tx.Receipt.ANSWERED
         assert _status(session, "second") is tx.Receipt.JOINED
 
@@ -191,7 +257,7 @@ def test_a_prompt_handed_during_a_turn_the_run_ends_inside_is_unconfirmed_and_gi
 ) -> None:
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
 
     session, _, given = _run(monkeypatch, scenario)
@@ -209,17 +275,17 @@ def test_a_held_prompt_is_written_at_once_as_queued_and_reads_handed_when_it_goe
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HELD
         assert "> second" in session.transcript.text()
         assert _status(session, "second") is tx.Receipt.QUEUED
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.QUEUED, "the notice's turn is under way"
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert client.asked[-1] == "second"
         assert _status(session, "second") is tx.Receipt.HANDED
 
@@ -231,9 +297,9 @@ def test_a_prompt_still_held_when_the_run_ends_is_not_sent_and_given_back(
 ) -> None:
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         session.set_policy(Policy.STRICT)
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HELD
 
     session, client, given = _run(monkeypatch, scenario, Policy.PERMISSIVE)
@@ -262,7 +328,7 @@ def test_a_prompt_whose_hand_over_raised_is_not_sent_and_given_back(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         with pytest.raises(ConnectionError):
             await session.send("second")
 
@@ -282,7 +348,7 @@ def test_the_runs_opening_is_marked_and_never_given_back(
 
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
 
     session, _, given = _run(monkeypatch, scenario)
     assert _status(session, "first") is tx.Receipt.UNANSWERED
@@ -307,14 +373,14 @@ def test_a_resume_message_not_delivered_comes_back_to_the_box_as_its_receipt_say
 
     async def main() -> None:
         running = asyncio.ensure_future(session.run())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(
             SystemMessage(
                 subtype="init", data={"type": "system", "subtype": "init", "session_id": "sess-old"}
             )
         )
         await client.feed.put(_working())
-        await _quiet()
+        await _caught_up(client)
         await client.feed.put(None)
         await running
 
@@ -332,7 +398,7 @@ def test_an_interrupted_turn_does_not_mark_its_prompt_answered(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result(terminal_reason="aborted_streaming"))
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "first") is tx.Receipt.HANDED
 
     _, _, given = _run(monkeypatch, scenario)
@@ -345,10 +411,10 @@ def test_a_failed_turn_leaves_its_prompt_to_be_given_back_when_the_run_ends(
     async def scenario(session: AgentSession, client: _Turns) -> None:
         await client.feed.put(_working())
         await client.feed.put(result())
-        await _quiet()
+        await _caught_up(client)
         assert await session.send("second") is Sent.HANDED
         await client.feed.put(result(is_error=True, subtype="error_during_execution"))
-        await _quiet()
+        await _caught_up(client)
         assert _status(session, "second") is tx.Receipt.HANDED
 
     session, _, given = _run(monkeypatch, scenario)
