@@ -451,16 +451,23 @@ def test_a_named_repos_committed_project_settings_hold_at_park(
 def test_the_named_repos_git_runs_inside_untrusted(
     steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every git child the park starts in the named checkout runs under the guard."""
+    """
+    Every git child the park starts in the named checkout runs under the guard. The
+    hook probe the park asks (``app._limit_hold``) has answered before the count, so
+    its own children, in a scratch repository of its own, are not among them; ``git
+    --version``, its key, names no repository.
+    """
     seen: list[tuple[str, bool]] = []
     real = worktree._run
 
     def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
-        seen.append(
-            (argv[argv.index("-C") + 1] if "-C" in argv else "?", "GIT_CONFIG_COUNT" in env)
-        )
+        if argv != ["git", "--version"]:
+            seen.append(
+                (argv[argv.index("-C") + 1] if "-C" in argv else "?", "GIT_CONFIG_COUNT" in env)
+            )
         return real(argv, env, timeout)
 
+    assert worktree.hooks_unconfirmed() is None, "this git runs no configured hook"
     monkeypatch.setattr(worktree, "_run", run)
     assert isinstance(park(_state(), steward, named(project)), NewWorktree)
     assert seen and all(guarded for _, guarded in seen), seen
