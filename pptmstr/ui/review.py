@@ -592,7 +592,9 @@ def request_reading(
 def _reading(
     state: ReviewState, pending: PendingApproval, now: float | None, *, note: bool
 ) -> RequestResolution | Rereading | None:
-    """``request_reading`` before the operator's trust is read into it."""
+    """
+    ``request_reading`` before the operator's trust is read into it.
+    """
     if not is_session_request(pending):
         return pending.resolved
     kept = state.rereads.get(pending.id)

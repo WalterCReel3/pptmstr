@@ -62,7 +62,9 @@ from tests.test_question_card import DROP, KEEP, Frame, raised
 
 @dataclass(frozen=True)
 class _Button:
-    """One option button as ImGui laid it out in a frame."""
+    """
+    One option button as ImGui laid it out in a frame.
+    """
 
     # The string the card handed ``imgui.button``.
     built: str
@@ -122,7 +124,9 @@ class _OptionRow:
                 im.render()
 
     def click(self, index: int) -> None:
-        """A left click at the centre of the ``index``-th button, then the mouse taken away."""
+        """
+        A left click at the centre of the ``index``-th button, then the mouse taken away.
+        """
         self.frame()
         x, y = self.drawn[index].centre
         io = self.imgui.get_io()
@@ -205,7 +209,9 @@ def test_two_options_with_one_label_are_two_buttons_and_each_answers_its_own(
 
 
 def _refused(args: dict[str, Any]) -> str:
-    """What the handler says of a call it refuses, for a call that needs no store."""
+    """
+    What the handler says of a call it refuses, for a call that needs no store.
+    """
     said = asyncio.run(raise_decision(None, Bridge(), DEV, args))  # type: ignore[arg-type]
     if not said.startswith(REFUSED):
         pytest.fail(f"the handler no longer refuses {args!r}: {said!r}")
@@ -293,7 +299,9 @@ def test_a_body_raise_without_if_unanswered_is_refused_naming_it_and_files_nothi
 
 
 def test_the_smallest_call_the_description_documents_is_raised_and_one_without_it_is_not() -> None:
-    """``tests.test_bus.DOCUMENTED_CALLS`` is held to the schema there and to the handler here."""
+    """
+    ``tests.test_bus.DOCUMENTED_CALLS`` is held to the schema there and to the handler here.
+    """
     from tests.test_bus import DOCUMENTED_CALLS
 
     documented = dict(DOCUMENTED_CALLS["raise_decision"])
@@ -372,7 +380,9 @@ def _decision(**fields: Any) -> Decision:
 
 
 def _read(decision: Decision, reader: NodeId, *, by_id: bool, role: str = "builder") -> str:
-    """``read_decisions`` for ``reader``, by id or as the list, of this one decision."""
+    """
+    ``read_decisions`` for ``reader``, by id or as the list, of this one decision.
+    """
     wanted = decision.id if by_id else None
     return _decisions_text((decision,), wanted, 100.0, reader, lambda node: role)
 
@@ -435,7 +445,9 @@ def test_the_lead_reads_a_decision_its_stop_withdrew_as_the_stops_with_its_reaso
 
 
 def test_the_stopped_asker_would_read_that_its_lead_stopped_it_and_why() -> None:
-    """Its every call is refused at the gate; the text it would be handed is still true."""
+    """
+    Its every call is refused at the gate; the text it would be handed is still true.
+    """
     stopped = _decision(outcome=Withdrawn(at=40.0, stop_reason="the base was wrong"))
 
     for by_id in (True, False):
@@ -456,7 +468,9 @@ def test_an_askers_own_withdrawal_is_still_its_own_to_either_reader() -> None:
 
 
 def _largest(outcome: Any) -> Decision:
-    """A decision in the older shape with every text and id at its largest."""
+    """
+    A decision in the older shape with every text and id at its largest.
+    """
     text = "x" + "\n" * (MAX_DECISION_TEXT_CHARS - 1)
     return Decision(
         id="dq-0000000000bb",
@@ -501,7 +515,9 @@ def test_a_stop_withdrawal_at_its_largest_costs_less_than_the_answer_it_stands_i
 
 
 def test_a_stop_reason_longer_than_a_stop_takes_is_cut_and_says_so() -> None:
-    """A record read from a log was held to the stop's bound by nothing."""
+    """
+    A record read from a log was held to the stop's bound by nothing.
+    """
     told = _read(
         _decision(outcome=Withdrawn(at=40.0, stop_reason="r" * (MAX_STOP_REASON_CHARS + 25))),
         LEAD,

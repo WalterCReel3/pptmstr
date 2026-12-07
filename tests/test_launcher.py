@@ -6117,7 +6117,9 @@ _PER_RUNG = {
 
 
 def _draft_in(tmp_path: Path, where: str, policy: Policy, task: str) -> LauncherState:
-    """A draft in a directory the rung is allowed in, or refused, with its trust read."""
+    """
+    A draft in a directory the rung is allowed in, or refused, with its trust read.
+    """
     if where == "allowed":
         cwd = tmp_path / "outside"
         cwd.mkdir(exist_ok=True)
@@ -7022,7 +7024,9 @@ def test_grants_typed_for_a_launch_that_is_not_contained_are_said_to_arm_nothing
 
 
 def _grants_state(tmp_path: Path, **kw: object) -> LauncherState:
-    """A contained draft with one grant typed, its directory's trust read."""
+    """
+    A contained draft with one grant typed, its directory's trust read.
+    """
     state = LauncherState(
         task=A_PREMISE,
         cwd=str(tmp_path),
@@ -7152,7 +7156,9 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _presets_state(tmp_path: Path, **kw: object) -> LauncherState:
-    """A contained draft with no grant typed, its directory's trust read."""
+    """
+    A contained draft with no grant typed, its directory's trust read.
+    """
     state = LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS, **kw)  # type: ignore[arg-type]
     trust_landed(state)
     return state

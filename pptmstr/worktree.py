@@ -457,7 +457,9 @@ def limit_unconfirmed() -> str | None:
 
 
 def _limit_holds() -> bool:
-    """Whether untrusted git may run here: ``limit_unconfirmed`` found nothing."""
+    """
+    Whether untrusted git may run here: ``limit_unconfirmed`` found nothing.
+    """
     return limit_unconfirmed() is None
 
 

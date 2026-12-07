@@ -369,7 +369,9 @@ def own(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_autonomous_in_pptmstrs_own_checkout_is_held(own: Path, steward: Path) -> None:
-    """Held for the operator's trust, as New Task asks it of the same directory."""
+    """
+    Held for the operator's trust, as New Task asks it of the same directory.
+    """
     answer = park(_state(), steward, here(own, policy="autonomous"))
     assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.UNTRUSTED
     assert f"{own} is {own}, one of pptmstr's own trees" in answer.reason

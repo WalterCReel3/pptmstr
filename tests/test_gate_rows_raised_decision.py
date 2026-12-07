@@ -148,7 +148,9 @@ def test_a_raise_with_a_body_is_the_body_the_question_what_happens_unanswered_an
 
 
 def test_what_a_body_raise_may_leave_out_is_not_drawn_as_missing() -> None:
-    """Options and sources are optional in this shape."""
+    """
+    Options and sources are optional in this shape.
+    """
     required = ["what is going on", "question", "if you do not answer"]
     assert _headings(BARE) == required
     empties: tuple[object, ...] = (None, [], "[]")

@@ -4690,7 +4690,9 @@ def _left_registered(plan: NewWorktree, *, ended: str = "failed", left: str = "a
 
 
 def _exit_said(code: int | None) -> str:
-    """A git child's exit as a refusal says it: None is no exit status at all."""
+    """
+    A git child's exit as a refusal says it: None is no exit status at all.
+    """
     return "no exit status" if code is None else f"exit {code}"
 
 
@@ -6545,7 +6547,9 @@ def _in_place_release_hold(plan: InPlace, shown: ProjectRules | None) -> str | N
 
 
 def _rules_said(rules: ProjectRules) -> str:
-    """``rules`` in a few words for a refusal: each rule with its kind and file, or none."""
+    """
+    ``rules`` in a few words for a refusal: each rule with its kind and file, or none.
+    """
     each = [f"ask {text} ({path})" for path, text in rules.ask] + [
         f"deny {text} ({path})" for path, text in rules.deny
     ]

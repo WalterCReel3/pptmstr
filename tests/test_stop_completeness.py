@@ -413,7 +413,9 @@ def test_an_agent_of_an_earlier_run_that_starts_again_takes_no_spawn_of_this_one
 
 
 class _CliStops:
-    """The one call the stop makes of the CLI's client, recorded."""
+    """
+    The one call the stop makes of the CLI's client, recorded.
+    """
 
     def __init__(self, fails: bool = False) -> None:
         self.asked: list[str] = []
@@ -567,7 +569,9 @@ def _driven(tmp_path: Path) -> Iterator[tuple[_Bus, AgentSession, Store]]:
 
 
 def _on_loop(bridge: Bridge, coro: Coroutine[Any, Any, str | None]) -> str | None:
-    """A driver hook run on the bridge's loop, the thread the gate and the stop share."""
+    """
+    A driver hook run on the bridge's loop, the thread the gate and the stop share.
+    """
     return asyncio.run_coroutine_threadsafe(coro, bridge.loop).result(timeout=5)
 
 
@@ -647,7 +651,9 @@ def _decision(asker: Any) -> Decision:
 
 
 def _asks(store: Store, asker: Any) -> None:
-    """``asker`` has a command queued for the operator and a decision open."""
+    """
+    ``asker`` has a command queued for the operator and a decision open.
+    """
     command = Command(id=_CMD, asker=asker, asked="make", reason="r", expects="e", asked_at=1.0)
     store.apply(CommandRequested(asker, command, None, 1.0))
     store.apply(DecisionRaised(node_id=asker, decision=_decision(asker), at=1.0))
@@ -711,7 +717,9 @@ def _team(store: Store) -> None:
 
 
 def _logged(store: Store, intents: list[Intent], session: str = "sess-1") -> list[Fact]:
-    """Apply ``intents`` and return the board facts they produced for ``session``."""
+    """
+    Apply ``intents`` and return the board facts they produced for ``session``.
+    """
     facts: list[Fact] = []
     for intent in intents:
         before = store.snapshot()
@@ -721,7 +729,9 @@ def _logged(store: Store, intents: list[Intent], session: str = "sess-1") -> lis
 
 
 def _restored(facts: list[Fact], session: str = "sess-1") -> Store:
-    """A fresh store handed the log of ``facts``: the next process's view."""
+    """
+    A fresh store handed the log of ``facts``: the next process's view.
+    """
     clock = boardlog.Clock(wall=500.0, monotonic=500.0)
     board = boardlog.restore(fact.on_the_wall(clock) for fact in facts)
     fresh = Store()

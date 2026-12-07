@@ -1084,7 +1084,9 @@ def read_trust(policy: Policy, directory: str, fresh: bool) -> region.Reach | No
 
 
 def _unexpanded(directory: LaunchDirectory) -> bool:
-    """Whether ``directory`` is a field whose ``~`` named no user, left as typed."""
+    """
+    Whether ``directory`` is a field whose ``~`` named no user, left as typed.
+    """
     return isinstance(
         directory, (FieldDirectory, UnrecordedDirectory)
     ) and directory.path.startswith("~")
@@ -1191,7 +1193,9 @@ class TrustReading:
         return worker
 
     def poll(self) -> None:
-        """Take a read that has landed. A failed queue read otherwise."""
+        """
+        Take a read that has landed. A failed queue read otherwise.
+        """
         while True:
             try:
                 generation, answer = self._inbox.get_nowait()
@@ -1208,7 +1212,9 @@ class TrustReading:
         self.asked = None
 
     def answer_for(self, directory: LaunchDirectory, fresh: bool) -> TrustRead | None:
-        """The read of ``directory``, or None when the last one was of another."""
+        """
+        The read of ``directory``, or None when the last one was of another.
+        """
         read = self.read
         if read is None or (read.asked, read.fresh) != (directory, fresh):
             return None

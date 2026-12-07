@@ -97,7 +97,9 @@ class Trust:
 
 @dataclass(frozen=True, slots=True)
 class _Unreadable:
-    """A store that is there and says nothing this module can read, and why."""
+    """
+    A store that is there and says nothing this module can read, and why.
+    """
 
     why: str
 

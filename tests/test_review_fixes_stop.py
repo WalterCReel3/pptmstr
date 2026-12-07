@@ -67,7 +67,9 @@ def _resumed(
 
 
 async def _admit(session: AgentSession, role: str, call: str) -> None:
-    """The root's Agent call in ``role``, allowed by the gate: the start it will cause."""
+    """
+    The root's Agent call in ``role``, allowed by the gate: the start it will cause.
+    """
     out: Any = await session._pre_tool_use(
         _call("Agent", {"subagent_type": role, "prompt": "p"}, None, call), None, _NO_CONTEXT
     )
@@ -75,7 +77,9 @@ async def _admit(session: AgentSession, role: str, call: str) -> None:
 
 
 async def _message_refusal(session: AgentSession, to: str, sender: str | None) -> str:
-    """Why the gate turned a ``SendMessage`` to ``to`` away; every rung here refuses one."""
+    """
+    Why the gate turned a ``SendMessage`` to ``to`` away; every rung here refuses one.
+    """
     out: Any = await session._pre_tool_use(
         _call("SendMessage", {"to": to, "message": "carry on"}, sender), None, _NO_CONTEXT
     )
@@ -380,7 +384,9 @@ def test_a_recording_stopped_record_is_damage_even_with_every_record_there(
 
 
 class _Cli:
-    """The client's two calls a stop makes: the stop itself, and the lead's notice."""
+    """
+    The client's two calls a stop makes: the stop itself, and the lead's notice.
+    """
 
     def __init__(self, fails: bool) -> None:
         self.fails = fails

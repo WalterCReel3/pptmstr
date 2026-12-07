@@ -316,7 +316,9 @@ def test_a_region_holding_the_configuration_directory_names_it_in_the_reach_text
 def test_the_trust_lifts_a_region_holding_the_configuration_directory(
     xdg_outside_home: Path,
 ) -> None:
-    """Principle 4: said, not blocked. The operator's trust lets the session start there."""
+    """
+    Principle 4: said, not blocked. The operator's trust lets the session start there.
+    """
     waits = region.untrusted_reach(Policy.AUTONOMOUS, str(xdg_outside_home), own_trees=())
     assert waits is not None
 
@@ -373,7 +375,9 @@ def test_a_directory_inside_the_configuration_directory_is_not_this_case(
 
 
 def test_no_configuration_directory_names_no_case() -> None:
-    """The pure core: a configuration directory that cannot be located is not guessed at."""
+    """
+    The pure core: a configuration directory that cannot be located is not guessed at.
+    """
     assert (
         region.sensitive_cases("/srv/work", home=None, on_path=(), worktrees_root=None, config=None)
         == ()

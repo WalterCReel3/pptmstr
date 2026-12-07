@@ -1934,7 +1934,9 @@ def _said_by_hold(
 def remedy_plans_said(
     pending: PendingApproval, state: review.ReviewState | None, held: RequestHeld
 ) -> list[tuple[str, str]]:
-    """``remedies_said``' lines, one remedy after another."""
+    """
+    ``remedies_said``' lines, one remedy after another.
+    """
     return [line for said in remedies_said(pending, state, held) for line in said.lines]
 
 
@@ -2362,7 +2364,9 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
 
 
 def _said_line(who: str, text: str) -> None:
-    """One of ``request_said``'s lines, wrapped to the pane, in its writer's colour."""
+    """
+    One of ``request_said``'s lines, wrapped to the pane, in its writer's colour.
+    """
     imgui.push_text_wrap_pos(0.0)
     imgui.text_colored((P.warn if who == WARN else P.text_dim).vec4, text)
     imgui.pop_text_wrap_pos()

@@ -2255,7 +2255,9 @@ class RepositoriesFound:
 
 @dataclass(frozen=True, slots=True)
 class NoRepositoriesFound:
-    """No ``.git`` entry lay strictly below the directory when it was walked."""
+    """
+    No ``.git`` entry lay strictly below the directory when it was walked.
+    """
 
 
 @dataclass(frozen=True, slots=True)

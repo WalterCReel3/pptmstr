@@ -85,7 +85,9 @@ def frame() -> Iterator[None]:
 
 
 def worktree_request(pid: str, *, at: float) -> PendingApproval:
-    """A parked request for a session that pptmstr resolved to a worktree at park."""
+    """
+    A parked request for a session that pptmstr resolved to a worktree at park.
+    """
     return PendingApproval(
         id=pid,
         node=ROOT,
@@ -134,7 +136,9 @@ class Window:
         self.bridge = RecordingBridge()
 
     def point_at(self, pid: str) -> None:
-        """The operator put the cursor on ``pid``'s row."""
+        """
+        The operator put the cursor on ``pid``'s row.
+        """
         row = next(
             o
             for o in self.store.snapshot().needs_you
@@ -169,7 +173,9 @@ class Window:
             self.draw(snap, now)
 
     def release(self, pid: str) -> None:
-        """The gate released ``pid``'s agent and said so: the row leaves the queue."""
+        """
+        The gate released ``pid``'s agent and said so: the row leaves the queue.
+        """
         self.store.apply(ApprovalResolved(ROOT, pid, approved=True), now=3.0)
 
     def approved(self) -> list[str]:
@@ -430,7 +436,9 @@ def label_of(remedy: object) -> str:
 
 
 def unheld_lines(plan: Any, args: dict[str, Any]) -> list[tuple[str, str]]:
-    """What the row of a request that resolved to ``plan`` says, unheld."""
+    """
+    What the row of a request that resolved to ``plan`` says, unheld.
+    """
     return inbox.request_said(parked_as(plan, args))
 
 

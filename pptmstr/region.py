@@ -162,7 +162,9 @@ def repositories_below(directory: str, *, limit: int | None = None) -> Repositor
 
 
 def _at_or_below(path: str, top: str) -> bool:
-    """Whether the absolute ``path`` is ``top`` or lies below it, by components."""
+    """
+    Whether the absolute ``path`` is ``top`` or lies below it, by components.
+    """
     try:
         return os.path.commonpath([path, top]) == top
     except ValueError:
@@ -370,7 +372,9 @@ def repositories_said(directory: str, below: RepositoriesBelow) -> str:
 
 
 def sensitive_said(directory: str, case: SensitiveCase) -> str:
-    """What ``case`` means for a session whose region is ``directory``, as one sentence."""
+    """
+    What ``case`` means for a session whose region is ``directory``, as one sentence.
+    """
     path = case.path
     match case.kind:
         case SensitiveKind.HOME:
@@ -562,12 +566,16 @@ class Reach:
 
     @property
     def text(self) -> str:
-        """``reach_text``: what the operator is shown, and what a grant records."""
+        """
+        ``reach_text``: what the operator is shown, and what a grant records.
+        """
         return reach_text(self.directory, self.below, self.sensitive)
 
     @property
     def short(self) -> str:
-        """``reach_short``, for the one line beside a held or lowered launch."""
+        """
+        ``reach_short``, for the one line beside a held or lowered launch.
+        """
         return reach_short(self.below, self.sensitive)
 
 

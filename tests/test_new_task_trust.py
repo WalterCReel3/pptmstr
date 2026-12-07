@@ -3,10 +3,10 @@ Directory trust on New Task, at the press and at the spawn (report §13 A30; ope
 decision 3).
 
 An unattended session's region is its directory and everything below it. New Task,
-the press (``app._start_launch``) and the spawn (``driver.AgentSession.run``) used to
-ask only whether that directory lies *inside* pptmstr's checkout, so a launch at a
-directory *holding* pptmstr's checkout, or other repositories, ran unattended with
-nothing said. They now ask one decision (``region.untrusted_reach``): at a rung that
+the press (``app._start_launch``) and the spawn (``driver.AgentSession.run``) ask one
+decision about it (``region.untrusted_reach``), and the question is wider than whether
+the directory lies *inside* pptmstr's checkout: a directory *holding* the checkout, or
+other repositories, would otherwise run unattended with nothing said. At a rung that
 requires containment, a directory the operator has not trusted that is inside
 pptmstr's checkout, holds its trees, holds repositories, or is another sensitive place
 waits for the operator's trust. New Task shows what the session would reach and offers
@@ -61,13 +61,17 @@ SANDBOX = containment_settings()
 
 
 def _meets_floor() -> cli_version.FloorCheck:
-    """A CLI comfortably above the floor."""
+    """
+    A CLI comfortably above the floor.
+    """
     floor = cli_version.SANDBOX_FLOOR
     return cli_version.MeetsFloor(floor, tuple(int(p) for p in floor.split(".")), floor)
 
 
 def _granted(state: LauncherState) -> Policy:
-    """The rung the draft would launch at now: read afresh, after whatever changed it."""
+    """
+    The rung the draft would launch at now: read afresh, after whatever changed it.
+    """
     return state.granted_policy
 
 
@@ -85,7 +89,9 @@ def _draft(cwd: Path, policy: Policy = Policy.AUTONOMOUS) -> LauncherState:
 
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A directory standing in for pptmstr's own checkout, at the screen, press and spawn."""
+    """
+    A directory standing in for pptmstr's own checkout, at the screen, press and spawn.
+    """
     own = (tmp_path / "src" / "pptmstr").resolve()
     (own / "pptmstr" / "gate").mkdir(parents=True)
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(own))
@@ -96,7 +102,9 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def empty(tmp_path: Path) -> Path:
-    """A directory with nothing below it to trust."""
+    """
+    A directory with nothing below it to trust.
+    """
     path = (tmp_path / "empty").resolve()
     path.mkdir()
     return path
@@ -144,7 +152,9 @@ def test_an_untrusted_directory_holding_a_repository_is_not_launched_unattended(
 def test_the_screen_says_what_the_session_would_reach_and_offers_the_trust(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reach is drawn whole, a sentence a line, with the button under it."""
+    """
+    The reach is drawn whole, a sentence a line, with the button under it.
+    """
     from tests.test_launcher import _lines, _run_draw
 
     _repo(checkout)
@@ -188,7 +198,9 @@ def test_after_the_trust_the_launch_runs_at_the_rung_asked_for(checkout: Path) -
 def test_the_trust_button_on_a_drawn_frame_records_the_trust(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The control is wired: a click on it on a drawn frame is the grant."""
+    """
+    The control is wired: a click on it on a drawn frame is the grant.
+    """
     from tests.test_launcher import _run_draw
 
     _repo(checkout)
@@ -237,7 +249,9 @@ def test_the_launch_is_held_while_the_directory_is_read(checkout: Path, empty: P
 def test_neither_the_button_nor_ctrl_enter_gets_past_the_reading(
     checkout: Path, empty: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The hold is drawn beside a dead button, and the key the task box submits on is held too."""
+    """
+    The hold is drawn beside a dead button, and the key the task box submits on is held too.
+    """
     from tests.test_launcher import _lines, _run_draw
 
     gate = threading.Event()
@@ -299,7 +313,9 @@ def test_a_trusted_directory_is_not_walked(checkout: Path, monkeypatch: pytest.M
 def test_trust_is_of_the_exact_directory_and_not_of_one_above_it(
     checkout: Path, tmp_path: Path
 ) -> None:
-    """Exact real-path keying: a trusted parent does not cover a child that reaches something."""
+    """
+    Exact real-path keying: a trusted parent does not cover a child that reaches something.
+    """
     above = (tmp_path / "work").resolve()
     _repo(above / "child" / "project")
     trust.grant(above, "seen")
@@ -342,7 +358,9 @@ def test_the_checkout_root_itself_asks_for_trust(checkout: Path) -> None:
 def test_a_worktree_pptmstr_makes_is_not_inside_its_own_trees(
     checkout: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The worktrees root is held, never lain inside: a session below it is one worktree."""
+    """
+    The worktrees root is held, never lain inside: a session below it is one worktree.
+    """
     home = (tmp_path / "home").resolve()
     one = home / ".pptmstr" / "worktrees" / "repo" / "feat"
     one.mkdir(parents=True)
@@ -422,7 +440,9 @@ def _pressed(spec: LaunchSpec, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _spawned(cwd: Path, monkeypatch: pytest.MonkeyPatch) -> str | None:
-    """What ``AgentSession.run`` refused an autonomous session in ``cwd`` with, or None."""
+    """
+    What ``AgentSession.run`` refused an autonomous session in ``cwd`` with, or None.
+    """
     spawned: list[bool] = []
 
     def client(**_: Any) -> Any:
@@ -530,7 +550,9 @@ def test_a_directory_that_moved_under_its_spelling_is_read_again_at_the_press(
 def test_a_picked_session_in_an_untrusted_directory_is_held_and_trust_lifts_it(
     checkout: Path, tmp_path: Path
 ) -> None:
-    """A resume from New Task is held, not lowered, and the same trust lets it go."""
+    """
+    A resume from New Task is held, not lowered, and the same trust lets it go.
+    """
     from tests.test_launcher import _picked
 
     _repo(checkout)
@@ -601,7 +623,9 @@ def test_a_rung_whose_writes_are_reviewed_never_waits(checkout: Path) -> None:
 
 
 def _protected(which: str) -> tuple[Path, Any]:
-    """A record the gate refuses every write to, and the arm that says why."""
+    """
+    A record the gate refuses every write to, and the arm that says why.
+    """
     if which == "trust":
         return trust.store_path(), classify.trust_written
     if which == "settings":

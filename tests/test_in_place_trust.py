@@ -77,7 +77,9 @@ AUTONOMOUS = {"policy": "autonomous"}
 
 
 def repo(path: Path) -> Path:
-    """A repository initialised at ``path``, made with its parents."""
+    """
+    A repository initialised at ``path``, made with its parents.
+    """
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q", "-b", "main")
     return path
@@ -85,7 +87,9 @@ def repo(path: Path) -> Path:
 
 @pytest.fixture
 def place(tmp_path: Path) -> Path:
-    """The directory asked for: in no repository, outside the requester's."""
+    """
+    The directory asked for: in no repository, outside the requester's.
+    """
     directory = (tmp_path / "place").resolve()
     directory.mkdir()
     return directory
@@ -165,7 +169,9 @@ def test_a_session_in_place_does_not_launch_on_project_rules_other_than_the_row_
 def test_project_rules_the_row_showed_still_launch(
     steward: Path, plain: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D4's control: the same rules at the release as at the park launch."""
+    """
+    D4's control: the same rules at the release as at the park launch.
+    """
     claude(plain, "settings.json", '{"permissions": {"deny": ["Bash(rm:*)"]}}')
     state = _state()
     assert isinstance(parked(state, steward, here(plain)), RequestedInPlace)
@@ -179,7 +185,9 @@ def test_project_rules_the_row_showed_still_launch(
 def test_a_release_whose_park_kept_no_rules_is_refused(
     steward: Path, place: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no rules the row showed to compare with, nothing is launched on a guess."""
+    """
+    With no rules the row showed to compare with, nothing is launched on a guess.
+    """
     state = _state()
     assert isinstance(parked(state, steward, here(place)), RequestedInPlace)
     state.request_rules.clear()
@@ -240,7 +248,9 @@ def test_a_directory_inside_a_requester_whose_directory_is_spelled_through_a_lin
 def test_the_walk_names_each_repository_below_shallowest_first_and_not_the_directorys_own(
     place: Path,
 ) -> None:
-    """x9-T7's walk: a main checkout's own ``.git`` is not one below it; nested ones are."""
+    """
+    x9-T7's walk: a main checkout's own ``.git`` is not one below it; nested ones are.
+    """
     from pptmstr import region
     from pptmstr.model import RepositoriesFound
 
@@ -257,7 +267,9 @@ def test_the_walk_names_each_repository_below_shallowest_first_and_not_the_direc
 
 
 def test_a_git_file_or_link_below_counts(place: Path, tmp_path: Path) -> None:
-    """x9-T5: a linked worktree's or submodule's ``.git`` is a file, and a link counts too."""
+    """
+    x9-T5: a linked worktree's or submodule's ``.git`` is a file, and a link counts too.
+    """
     from pptmstr import region
     from pptmstr.model import RepositoriesFound
 
@@ -274,7 +286,9 @@ def test_a_git_file_or_link_below_counts(place: Path, tmp_path: Path) -> None:
 
 
 def test_a_linked_directory_is_not_followed(place: Path, tmp_path: Path) -> None:
-    """x9-T6: a link to a repository outside is outside the region a sandbox writes."""
+    """
+    x9-T6: a link to a repository outside is outside the region a sandbox writes.
+    """
     from pptmstr import region
     from pptmstr.model import NoRepositoriesFound
 
@@ -304,7 +318,9 @@ def test_an_empty_directory_has_none_below(place: Path) -> None:
 
 
 def test_past_the_cap_the_walk_is_not_known(place: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """x9-T8's walk: the cap is read when the walk runs."""
+    """
+    x9-T8's walk: the cap is read when the walk runs.
+    """
     from pptmstr import region
     from pptmstr.model import RepositoriesNotKnown
 
@@ -340,7 +356,9 @@ def test_a_directory_that_cannot_be_listed_makes_the_walk_not_known(place: Path)
 def test_a_held_autonomous_request_names_the_nested_repositories(
     steward: Path, place: Path
 ) -> None:
-    """x9-T1: both, the one past the CLI's own one-level scan included."""
+    """
+    x9-T1: both, the one past the CLI's own one-level scan included.
+    """
     repo(place / "a" / "R")
     repo(place / "p" / "q" / "r" / "s" / "R2")
 
@@ -356,7 +374,9 @@ def test_a_held_autonomous_request_names_the_nested_repositories(
 def test_a_lower_rung_parks_with_a_warning_naming_the_repositories(
     steward: Path, place: Path
 ) -> None:
-    """x9-T2: not held, and the row's reach line is a warning that names them."""
+    """
+    x9-T2: not held, and the row's reach line is a warning that names them.
+    """
     repo(place / "a" / "R")
     repo(place / "p" / "q" / "r" / "s" / "R2")
 
@@ -374,7 +394,9 @@ def test_a_lower_rung_parks_with_a_warning_naming_the_repositories(
 def test_an_empty_directory_says_none_was_found_and_not_that_there_is_nothing_to_reach(
     steward: Path, place: Path
 ) -> None:
-    """x9-T3."""
+    """
+    x9-T3.
+    """
     plan = parked(_state(), steward, here(place))
 
     assert isinstance(plan, RequestedInPlace), plan
@@ -387,7 +409,9 @@ def test_an_empty_directory_says_none_was_found_and_not_that_there_is_nothing_to
 def test_a_git_file_below_holds_an_autonomous_request(
     steward: Path, place: Path, tmp_path: Path
 ) -> None:
-    """x9-T5, at park: kills a walk that counts only a ``.git`` that is a directory."""
+    """
+    x9-T5, at park: kills a walk that counts only a ``.git`` that is a directory.
+    """
     elsewhere = repo((tmp_path / "elsewhere").resolve())
     commit(elsewhere, "a.txt")
     git(elsewhere, "worktree", "add", "-q", "-b", "wt", str(place / "wt"))
@@ -400,7 +424,9 @@ def test_a_git_file_below_holds_an_autonomous_request(
 def test_a_link_to_a_repository_outside_does_not_hold(
     steward: Path, place: Path, tmp_path: Path
 ) -> None:
-    """x9-T6, at park."""
+    """
+    x9-T6, at park.
+    """
     (place / "to-outside").symlink_to(repo((tmp_path / "outside").resolve()))
 
     assert isinstance(parked(_state(), steward, here(place, **AUTONOMOUS)), RequestedInPlace)
@@ -409,7 +435,9 @@ def test_a_link_to_a_repository_outside_does_not_hold(
 def test_nested_repositories_in_a_main_checkout_hold_and_its_own_git_is_not_one(
     steward: Path, project: Path
 ) -> None:
-    """x9-T7, at park: the checkout's own ``.git`` is the line about the checkout."""
+    """
+    x9-T7, at park: the checkout's own ``.git`` is the line about the checkout.
+    """
     repo(project / "vendor" / "R")
 
     answer = hold(parked(_state(), steward, here(project, **AUTONOMOUS)))
@@ -426,7 +454,9 @@ def test_a_main_checkout_with_nothing_nested_is_not_held(steward: Path, project:
 def test_a_walk_past_its_cap_holds_autonomous_and_warns_at_a_lower_rung(
     steward: Path, place: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """x9-T8: fails closed, and says why at a rung that is not held."""
+    """
+    x9-T8: fails closed, and says why at a rung that is not held.
+    """
     from pptmstr import region
 
     for each in range(50):
@@ -443,7 +473,9 @@ def test_a_walk_past_its_cap_holds_autonomous_and_warns_at_a_lower_rung(
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    """``$HOME``, as ``_hermetic_git`` sets it, made."""
+    """
+    ``$HOME``, as ``_hermetic_git`` sets it, made.
+    """
     directory = Path(os.environ["HOME"])
     assert directory.is_relative_to(tmp_path)
     directory.mkdir(exist_ok=True)
@@ -471,7 +503,10 @@ def test_a_sensitive_directory_holds_an_autonomous_request(
     where: str,
     words: str,
 ) -> None:
-    """A5: one approve no longer puts an unattended session in these unasked."""
+    """
+    A5: an unattended request in place in one of these directories is held for the
+    operator's trust.
+    """
     tools = (tmp_path / "tools").resolve()
     (tools / "bin").mkdir(parents=True)
     monkeypatch.setenv("PATH", f"{tools / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -507,7 +542,9 @@ def test_a_sensitive_directory_holds_an_autonomous_request(
 def test_a_sensitive_directory_is_not_held_at_a_lower_rung(
     steward: Path, home: Path, rung: str
 ) -> None:
-    """PERMISSIVE in place stays an open question (decisions, Open): not held here."""
+    """
+    PERMISSIVE in place stays an open question (decisions, Open): not held here.
+    """
     (home / ".ssh").mkdir()
 
     plan = parked(_state(), steward, here(home / ".ssh", policy=rung))
@@ -519,7 +556,9 @@ def test_a_sensitive_directory_is_not_held_at_a_lower_rung(
 def test_a_worktree_pptmstr_made_is_not_held_for_lying_under_a_dot_directory(
     steward: Path, home: Path
 ) -> None:
-    """Its region is the one checkout pptmstr placed there for sessions to write."""
+    """
+    Its region is the one checkout pptmstr placed there for sessions to write.
+    """
     made = home / ".pptmstr" / "worktrees" / "plain-project" / "feat-x"
     made.mkdir(parents=True)
 
@@ -584,7 +623,9 @@ def test_the_row_of_the_hold_says_the_reach_text_the_trust_records(
 def test_a_repository_added_between_park_and_approve_is_refused_at_release(
     steward: Path, place: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """x9-T4."""
+    """
+    x9-T4.
+    """
     state = _state()
     assert isinstance(parked(state, steward, here(place, **AUTONOMOUS)), RequestedInPlace)
     repo(place / "b" / "R3")
@@ -626,7 +667,9 @@ def test_a_trusted_directory_holding_repositories_launches_unattended(
 
 
 def _armed(pending: Any) -> review.ReviewState:
-    """A row whose body and remedy plans have been whole on screen for longer than the dwell."""
+    """
+    A row whose body and remedy plans have been whole on screen for longer than the dwell.
+    """
     rs = review.ReviewState()
     plans_drawn(rs, pending, since=time.monotonic() - 10.0)
     rs.body_shown(review.INBOX, pending.id, 0, frame=1, now=time.monotonic() - 10.0)
@@ -634,7 +677,9 @@ def _armed(pending: Any) -> review.ReviewState:
 
 
 def trust_remedy(answer: RequestHeld) -> Any:
-    """The hold's "trust this directory and approve", asserted to be one."""
+    """
+    The hold's "trust this directory and approve", asserted to be one.
+    """
     from pptmstr.model import TrustDirectory
 
     assert isinstance(answer.remedy, TrustDirectory), answer.remedy
@@ -713,7 +758,9 @@ def test_a_trust_that_cannot_be_recorded_approves_nothing_and_says_why(
 def test_trust_pressed_on_one_row_lifts_another_row_for_that_directory_only(
     steward: Path, place: Path, tmp_path: Path
 ) -> None:
-    """Asked once: a second request for the directory is not asked to trust it again."""
+    """
+    Asked once: a second request for the directory is not asked to trust it again.
+    """
     repo(place / "a" / "R")
     other = (tmp_path / "other").resolve()
     repo(other / "R")

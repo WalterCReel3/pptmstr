@@ -503,7 +503,9 @@ def _named_base(repo: Path, base: str) -> NewWorktree:
 
 
 def _registered_at(plan: NewWorktree) -> bool:
-    """Whether git lists a worktree on ``plan``'s branch at ``plan``'s path."""
+    """
+    Whether git lists a worktree on ``plan``'s branch at ``plan``'s path.
+    """
     entries = worktree.list_worktrees(plan.run_in)
     assert not isinstance(entries, worktree.GitFailed), entries
     return any(

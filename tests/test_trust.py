@@ -58,7 +58,9 @@ def _directory(tmp_path: Path, name: str = "work") -> Path:
 
 
 def _store_holding(document: Any) -> Path:
-    """The store, written by hand with ``document`` as its JSON."""
+    """
+    The store, written by hand with ``document`` as its JSON.
+    """
     path = trust.store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -66,7 +68,9 @@ def _store_holding(document: Any) -> Path:
 
 
 def _valid(directory: Path) -> dict[str, Any]:
-    """A version-1 store trusting ``directory``, as a document to spoil."""
+    """
+    A version-1 store trusting ``directory``, as a document to spoil.
+    """
     return {
         "version": 1,
         "directories": {
@@ -198,7 +202,9 @@ def test_is_trusted_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 def _spoiled(directory: Path) -> dict[str, Any]:
-    """Each way the store can be there and not be a version-1 store, by name."""
+    """
+    Each way the store can be there and not be a version-1 store, by name.
+    """
     real = os.path.realpath(directory)
     good = _valid(directory)
     return {
@@ -429,7 +435,9 @@ def test_a_grant_of_what_is_not_a_directory_is_refused_and_writes_nothing(
 
 
 def test_a_grant_whose_summary_is_not_text_is_refused_and_writes_nothing(tmp_path: Path) -> None:
-    """A summary that is not a string would write a store ``load`` then refuses whole."""
+    """
+    A summary that is not a string would write a store ``load`` then refuses whole.
+    """
     with pytest.raises(TypeError):
         trust.grant(_directory(tmp_path), None)  # type: ignore[arg-type]
     assert not trust.store_path().exists()
@@ -562,7 +570,9 @@ def test_a_link_at_the_stores_name_is_refused_as_a_target_too(
 def test_a_hard_link_to_the_store_is_refused_as_a_target(
     policy: Policy, _home: Path, tmp_path: Path
 ) -> None:
-    """A tool that writes a file in place through another name writes the store."""
+    """
+    A tool that writes a file in place through another name writes the store.
+    """
     trust.grant(_directory(tmp_path), "s")
     other = tmp_path / "other-name.json"
     os.link(trust.store_path(), other)
