@@ -6971,7 +6971,9 @@ def test_a_refused_grant_holds_the_launch(tmp_path: Path) -> None:
 
 
 def _grants_off(tmp_path: Path) -> LauncherState:
-    """The default: a contained draft holding a typed grant and a ticked preset."""
+    """
+    The default: a contained draft holding a typed grant and a ticked preset.
+    """
     return LauncherState(
         task=A_PREMISE,
         cwd=str(tmp_path),

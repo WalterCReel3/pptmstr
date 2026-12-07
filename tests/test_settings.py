@@ -796,8 +796,44 @@ def test_launch_grants_are_off_unless_the_file_says_true(tmp_path: Path) -> None
     path.write_text(json.dumps({"launch_grants": True}))
     assert load(path).launch_grants is True
 
+    assert settings_mod.launch_grants_now(path) is True
+    path.write_text(json.dumps({"launch_grants": False}))
+    assert settings_mod.launch_grants_now(path) is False
+
+
+@pytest.mark.parametrize("text", [None, "{not json", "[]", '{"launch_grants": "true"}'])
+def test_launch_grants_now_says_off_for_a_file_that_is_absent_or_cannot_be_read(
+    tmp_path: Path, text: str | None
+) -> None:
+    path = tmp_path / "settings.json"
+    if text is not None:
+        path.write_text(text)
+    assert settings_mod.launch_grants_now(path) is False
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_a_save_leaves_launch_grants_as_the_file_says_it_whatever_the_copy_in_hand(
+    tmp_path: Path, on_disk: bool
+) -> None:
+    """
+    The copy in memory is as old as the last frame that fed it; the file is the
+    authority, so a save of the theme puts back neither direction of a hand edit.
+    """
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": on_disk, "theme": "light"}))
+    stale = Settings(launch_grants=not on_disk, theme="dark")
+
+    assert save(stale, path, unread=None) is None
+
+    loaded = load(path)
+    assert loaded.launch_grants is on_disk
+    assert loaded.theme == "dark"
+
+
+def test_a_save_with_no_file_writes_launch_grants_off(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
     save(Settings(launch_grants=True), path, unread=None)
-    assert load(path).launch_grants is True
+    assert load(path).launch_grants is False
 
 
 @pytest.mark.parametrize("value", ["true", "yes", 1, None, [], {}])

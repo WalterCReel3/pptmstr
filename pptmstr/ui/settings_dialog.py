@@ -387,6 +387,7 @@ class Model:
     connectors: tuple[str, ...]
     connectors_note: str
     board_log_note: str
+    launch_grants_note: str
 
     @property
     def pages(self) -> tuple[Page, ...]:
@@ -429,6 +430,7 @@ class Model:
                     *(Line(each) for each in self.connectors),
                     Line(f"{none}{self.connectors_note}", dim=True),
                     Line(self.board_log_note, dim=True),
+                    Line(self.launch_grants_note, dim=True),
                 ),
             ),
         )
@@ -696,6 +698,10 @@ def build(settings: Settings, known: Facts | None = None) -> Model:
         board_log_note=(
             f"recording {'on' if settings.board_log else 'off'} - edit board_log in"
             f" {known.path or 'settings.json'}"
+        ),
+        launch_grants_note=(
+            f"grants in New Task {'on' if settings.launch_grants else 'off'} - edit"
+            f" launch_grants in {known.path or 'settings.json'}"
         ),
     )
 

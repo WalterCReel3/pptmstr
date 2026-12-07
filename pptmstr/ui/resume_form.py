@@ -65,7 +65,8 @@ New Task's session list is offered no grants (``launcher.LauncherState.shown_gra
 offers them only to a new launch), so it resumes with none armed.
 
 **Where ``Settings.launch_grants`` is off none of this is drawn and none is armed**
-(``ResumeForm.grants_enabled``): the kept grants stay on disk and are offered
+(``ResumeForm.grants_enabled``), but for one line saying how many were kept and are
+not offered (``grants_off_notice``): the kept grants stay on disk and are offered
 again, to confirm, when it is on.
 
 ``ResumeForms``, ``ResumeForm`` and ``press`` draw nothing and are tested without a
@@ -191,6 +192,10 @@ GRANTS_NOT_CONTAINED = (
 )
 GRANTS_UNREADABLE = "no kept grant is armed: the grants file could not be read ({reason})"
 GRANTS_NONE_ARMABLE = "no kept grant can be armed: each is refused for this directory now"
+GRANTS_OFF = (
+    "{count} kept grant{s} not offered while launch_grants is off in settings.json:"
+    " this resume arms none"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -823,7 +828,9 @@ class ResumeForms:
     _placement: launcher.ModalPlacement = field(default_factory=launcher.ModalPlacement)
 
     def allow_grants(self, on: bool) -> None:
-        """Offer the kept grants in every resume form, or in none."""
+        """
+        Offer the kept grants in every resume form, or in none.
+        """
         self.grants_enabled = on
         for form in self.forms.values():
             form.grants_enabled = on
@@ -1214,6 +1221,18 @@ def kept_notice(kept: grantfile.Found, shown: Review | None) -> Notice | None:
             assert_never(kept)
 
 
+def grants_off_notice(kept: grantfile.Found) -> Notice | None:
+    """
+    The one line said of the kept grants while ``launch_grants`` is off: how many
+    there are and that this resume arms none. None where nothing readable was
+    kept, so an operator who never used grants sees nothing.
+    """
+    if not isinstance(kept, grantfile.Kept) or not kept.entries:
+        return None
+    count = len(kept.entries)
+    return Notice(GRANTS_OFF.format(count=count, s=" is" if count == 1 else "s are"), Tone.WARN)
+
+
 def _grants_section(form: ResumeForm, reading: Reading) -> None:
     """
     The kept grants, under the gate that decides whether they are offered: each
@@ -1222,6 +1241,10 @@ def _grants_section(form: ResumeForm, reading: Reading) -> None:
     """
     if not form.grants_enabled:
         form.confirm_grants(None)
+        off = grants_off_notice(form.kept)
+        if off is not None:
+            widgets.dialog_caption()
+            widgets.notice(off)
         return
     shown = form.shown_grants(reading)
     said = kept_notice(form.kept, shown)

@@ -213,7 +213,7 @@ class Settings:
     # to confirm again. Off, none of those is drawn, ``LauncherState.grants_hold``
     # never holds Launch, and no launch arms a grant: ``LauncherState.spec``
     # builds ``grants=()``, ``resume_form.press`` arms none of the kept ones, and
-    # ``app._launch`` refuses a spec that carries any.
+    # ``app._start_launch`` refuses a spec that carries any.
     #
     # **Grants kept by a session launched with this on are not armed by its resume
     # while this is off.** The choice is to fail closed: a resume is a launch, and
@@ -224,9 +224,14 @@ class Settings:
     # already running keeps the grants it was launched with; this is read at a
     # launch and by nothing in the gate.
     #
+    # **The file is the authority for this key, not the copy read at start-up.**
+    # ``launch_grants_now`` reads it again once a frame (``app._feed_grants``) and
+    # at a launch (``app._start_launch``), so a hand edit counts from the next
+    # frame, in either direction, and ``save`` takes the key from the file it is
+    # about to replace, so a save of another setting writes back what the file says.
     # Read like every key but ``board_log``: a value that is not a JSON ``true``
-    # or ``false`` is the default, and nothing is refused over it. Edited in this
-    # file, and fed to the screens once a frame, so a change reaches the next draw.
+    # or ``false`` is the default, and nothing is refused over it; a file that
+    # cannot be read says off.
     launch_grants: bool = False
 
     def merged(self, **changes: Any) -> Settings:
@@ -527,6 +532,15 @@ def encoded(settings: Settings) -> dict[str, Any]:
     return out
 
 
+def launch_grants_now(path: Path | None = None) -> bool:
+    """
+    Whether the settings file says ``launch_grants`` is on as it stands now. A file
+    that is missing, cannot be read or does not say ``true`` is off: the key is
+    the one that widens what a launch may arm, so every doubt is the narrow answer.
+    """
+    return read(path).settings.launch_grants
+
+
 def load(path: Path | None = None) -> Settings:
     """
     ``read`` without the reason, for a caller that only needs the values.
@@ -590,6 +604,11 @@ def save(
       that is not a bool, since the run started; either is somebody's text this
       would replace with a file that parses and says something else.
 
+    **``launch_grants`` is written as the file there now says it**, whatever
+    ``settings`` holds: the key is edited by hand and by nothing else, and the copy
+    in memory is as old as the last frame that fed it, so a save of the theme must
+    not put an older value over the operator's edit in either direction.
+
     A refusal for the first reason lasts the run: repairing the file does not
     make the values in memory the operator's.
 
@@ -597,12 +616,14 @@ def save(
     on a theme change, and a read-only config directory must not take down a frame.
     """
     target = path or settings_path()
-    why = unread or read(target).board_log_unread
+    now = read(target)
+    why = unread or now.board_log_unread
     if why is not None:
         return Unsaved(target, why)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = (json.dumps(encoded(settings), indent=2, sort_keys=True) + "\n").encode("utf-8")
+        kept = replace(settings, launch_grants=now.settings.launch_grants)
+        data = (json.dumps(encoded(kept), indent=2, sort_keys=True) + "\n").encode("utf-8")
         # Durable: a lost settings file is silent. The cost is a stall on a busy disk
         # while this is on the UI thread.
         ondisk.replace(target, data, durable=True)

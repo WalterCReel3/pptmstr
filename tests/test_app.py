@@ -16,7 +16,9 @@ version shortfall and a session the operator believes is contained.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
+import json
 import os
 import signal
 import threading
@@ -29,6 +31,7 @@ from typing import Any, cast
 import pytest
 
 from pptmstr import cli_version
+from pptmstr import settings as settings_mod
 from pptmstr.bridge import Bridge
 from pptmstr.cli_version import BelowFloor, FloorCheck, MeetsFloor, Unreadable
 from pptmstr.driver import AgentSession
@@ -75,6 +78,7 @@ def _run_launch(
     *,
     check: FloorCheck | None = None,
     settings: Settings | None = None,
+    in_file: bool | None = None,
     channel_writer: Any = None,
 ) -> _Outcome:
     """
@@ -112,8 +116,15 @@ def _run_launch(
     bridge.start()
     try:
         # Grants are on unless a test says otherwise: most of what is driven here
-        # is the grant path, and ``Settings.launch_grants`` is off by default.
+        # is the grant path, and ``launch_grants`` is off by default. The settings
+        # file is what a launch asks (``settings.launch_grants_now``), so it is
+        # written to say what ``held`` does; ``in_file`` says something else where
+        # a test is about the two disagreeing.
         held = settings or Settings(launch_grants=True)
+        say = held.launch_grants if in_file is None else in_file
+        target = settings_mod.settings_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"launch_grants": say}), encoding="utf-8")
         state = AppState(store=Store(), bridge=bridge, settings=held)
         state.pool = _RecordingPool()  # type: ignore[assignment]
         state.channel_writer = channel_writer
@@ -336,8 +347,6 @@ def test_a_grant_that_now_resolves_elsewhere_starts_nothing(
     No grant is armed in a form the operator did not see: the program shown is
     checked again when the session starts.
     """
-    import dataclasses
-
     shown = dataclasses.replace(_echo_grant(str(tmp_path)), program="/opt/shown/echo")
     out = _run_launch(_granted(tmp_path, shown), monkeypatch, check=_MEETS)
     assert out.sessions == []
@@ -353,24 +362,97 @@ def test_grants_on_a_launch_that_is_not_contained_start_nothing(
     assert _refusals(out) == ["grants were given to a launch that is not contained"]
 
 
+_GRANTS_OFF = "grants are switched off: launch_grants in settings.json"
+
+
 def test_a_launch_carrying_grants_starts_nothing_while_grants_are_switched_off(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``Settings.launch_grants`` is checked where every launch passes, whatever built the spec."""
+    """
+    ``launch_grants`` is checked where every launch passes, whatever built the spec,
+    and before the CLI version is read (``check=None`` raises if it is).
+    """
     spec = _granted(tmp_path, _echo_grant(str(tmp_path)))
-    out = _run_launch(spec, monkeypatch, check=_MEETS, settings=Settings())
+    out = _run_launch(spec, monkeypatch, settings=Settings())
     assert out.sessions == []
-    assert _refusals(out) == ["grants are switched off: launch_grants in settings.json"]
+    assert out.checked_paths == []
+    assert _refusals(out) == [_GRANTS_OFF]
 
 
-def test_a_launch_without_grants_is_unaffected_by_the_switch(
+def test_the_file_and_not_the_copy_read_at_start_up_decides_a_launch_with_grants(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    Edited to off while the run holds it on, no launch arms a grant; edited to on
+    while the run holds it off, the launch behaves as with it on.
+    """
+    spec = _granted(tmp_path, _echo_grant(str(tmp_path)))
+    edited_off = _run_launch(
+        spec, monkeypatch, settings=Settings(launch_grants=True), in_file=False
+    )
+    assert edited_off.sessions == [] and _refusals(edited_off) == [_GRANTS_OFF]
+
+    edited_on = _run_launch(
+        spec, monkeypatch, check=_MEETS, settings=Settings(launch_grants=False), in_file=True
+    )
+    assert len(edited_on.sessions) == 1 and _refusals(edited_on) == []
+
+
+def test_a_launch_with_grants_refused_for_the_switch_makes_no_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    Refused before the worktree is made, so a draft that cannot start leaves no
+    branch and no directory behind it.
+    """
+    from pptmstr.model import NewWorktree
+    from pptmstr.ui import launcher
+
+    def forbidden(plan: object) -> None:
+        raise AssertionError("a worktree was made for a launch the switch refuses")
+
+    monkeypatch.setattr(launcher, "make_worktree", forbidden)
+    plan = NewWorktree(
+        run_in=str(tmp_path),
+        main_root=str(tmp_path),
+        branch="b",
+        path=str(tmp_path / "wt"),
+        base="0" * 40,
+    )
+    spec = _granted(tmp_path / "wt", _echo_grant(str(tmp_path)))
+    spec = dataclasses.replace(spec, worktree=plan)
+    out = _run_launch(spec, monkeypatch, settings=Settings())
+    assert out.sessions == [] and _refusals(out) == [_GRANTS_OFF]
+
+
+def test_a_launch_without_grants_does_not_ask_the_settings_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """
+    The switch is about grants: a launch that carries none starts whatever the file
+    says or is, and does not so much as read it.
+    """
+
+    def never_read(path: object = None) -> bool:
+        raise AssertionError("the settings file was read for a launch with no grants")
+
+    monkeypatch.setattr(settings_mod, "launch_grants_now", never_read)
     out = _run_launch(_spec(), monkeypatch, settings=Settings())
     assert len(out.sessions) == 1 and _refusals(out) == []
 
 
+def _write_grants(on: object) -> None:
+    """The settings file saying ``launch_grants`` is ``on``, as a hand edit leaves it."""
+    target = settings_mod.settings_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"launch_grants": on}), encoding="utf-8")
+
+
 def test_the_grants_setting_is_fed_to_the_launcher_and_the_resume_forms_each_frame() -> None:
+    """
+    The file answers each frame, in both directions, and ``state.settings`` follows
+    it so nothing else reads the copy from start-up.
+    """
     from pptmstr import app
 
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
@@ -390,10 +472,82 @@ def test_the_grants_setting_is_fed_to_the_launcher_and_the_resume_forms_each_fra
     app._feed_grants(state)
     assert state.launcher.grants_enabled is False
     assert state.resume.grants_enabled is False and form.grants_enabled is False
-    state.settings = state.settings.merged(launch_grants=True)
+
+    _write_grants(True)
     app._feed_grants(state)
     assert state.launcher.grants_enabled is True
     assert state.resume.grants_enabled is True and form.grants_enabled is True
+    assert state.settings.launch_grants is True
+
+    # A hand edit to off while the run holds it on: the next frame takes it back.
+    _write_grants(False)
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is False
+    assert state.resume.grants_enabled is False and form.grants_enabled is False
+    assert state.settings.launch_grants is False
+
+
+def test_a_hand_edit_to_off_mid_run_leaves_no_grant_armed_and_launch_not_held(
+    tmp_path: Path,
+) -> None:
+    """
+    The draft holds a typed grant that this directory refuses. On, it is armed in
+    the spec and holds Launch; the file edited to off, the next frame's feed leaves
+    none of that, with no other change to the draft.
+    """
+    from pptmstr import app
+    from pptmstr.ui.launcher import LauncherState
+
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings(launch_grants=True))
+    state.launcher = LauncherState(
+        task="do the thing\nand here is the reason it is worth doing",
+        cwd=str(tmp_path),
+        policy=Policy.AUTONOMOUS,
+        grants="/usr/bin/echo hello {name}\nnot a grant at all",
+    )
+    _write_grants(True)
+    app._feed_grants(state)
+    assert state.launcher.grants_hold() is not None
+    assert state.launcher.shown_grants() is not None
+
+    _write_grants(False)
+    app._feed_grants(state)
+    assert state.launcher.grants_hold() is None
+    assert state.launcher.shown_grants() is None
+    assert state.launcher.spec().grants == ()
+
+
+def test_a_file_that_goes_unreadable_mid_run_takes_the_grants_back() -> None:
+    from pptmstr import app
+
+    _write_grants(True)
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings(launch_grants=True))
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is True
+    settings_mod.settings_path().write_text("{not json", encoding="utf-8")
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is False and state.settings.launch_grants is False
+
+
+def test_an_edit_to_launch_grants_and_a_later_save_of_another_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Both directions: the run's copy is stale (an edit between two frames, or a
+    save in the same frame as the edit), and a theme change ends in ``_save``.
+    The file keeps what the operator wrote.
+    """
+    from pptmstr import app
+
+    for held, written in ((True, False), (False, True)):
+        _write_grants(written)
+        state = app.AppState(
+            store=Store(), bridge=Bridge(), settings=Settings(launch_grants=held, theme="dark")
+        )
+        app._apply_settings(state, state.settings.merged(theme="light"))
+        saved = json.loads(settings_mod.settings_path().read_text(encoding="utf-8"))
+        assert saved["theme"] == "light"
+        assert saved["launch_grants"] is written
 
 
 def _resolved(cwd: Path, line: str) -> Any:

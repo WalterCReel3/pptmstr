@@ -75,6 +75,7 @@ def _open(
     *,
     session_id: str = SESSION,
     as_policy: Policy | None = None,
+    grants: bool = True,
     **over: object,
 ) -> ResumeForm:
     facts: dict[str, object] = {
@@ -89,7 +90,8 @@ def _open(
         "last_message": "carry on with the lexer",
     }
     facts.update(over)
-    forms.allow_grants(True)
+    if grants:
+        forms.allow_grants(True)
     return forms.open_for(session_id=session_id, as_policy=as_policy, **facts)  # type: ignore[arg-type]
 
 
@@ -1199,8 +1201,48 @@ def test_a_confirmed_review_arms_exactly_what_was_shown(work: Path, own: str) ->
     assert _grants_of(press(form, _answered(), checkout=own)) == tuple(each.read for each in shown)
 
 
-def test_a_new_resume_form_offers_no_kept_grants_until_the_setting_is_on() -> None:
-    assert ResumeForms().grants_enabled is False
+def test_a_new_resume_form_offers_no_kept_grants_until_the_setting_is_on(
+    work: Path, own: str
+) -> None:
+    """
+    A form opened before any frame has fed ``allow_grants`` offers and arms nothing
+    though grants were kept and the resume is contained; fed, the same form offers them.
+    """
+    _kept(ECHO, PRINTF)
+    forms = ResumeForms()
+    form = _shown(_open(forms, work, as_policy=Policy.AUTONOMOUS, grants=False), own)
+    assert form.contained and form.kept_entries
+    assert form.grants_enabled is False and form.shown is not None
+    assert form.shown_grants(form.shown) is None
+    assert _grants_of(press(form, _answered(), checkout=own)) == ()
+    forms.allow_grants(True)
+    assert [each.line for each in form.shown_grants(form.shown) or ()] == [ECHO, PRINTF]
+
+
+def test_with_grants_off_the_form_says_how_many_kept_grants_are_not_offered() -> None:
+    assert resume_form.grants_off_notice(grantfile.Absent()) is None
+    assert resume_form.grants_off_notice(grantfile.Kept(())) is None
+    assert resume_form.grants_off_notice(grantfile.Unreadable("x")) is None
+    one = resume_form.grants_off_notice(grantfile.Kept((ECHO,)))
+    two = resume_form.grants_off_notice(grantfile.Kept((ECHO, PRINTF)))
+    assert one is not None and two is not None
+    assert one.line.startswith("1 kept grant is not offered while launch_grants is off")
+    assert two.line.startswith("2 kept grants are not offered while launch_grants is off")
+
+
+def test_with_grants_off_the_section_draws_the_one_line_and_none_of_the_grants(
+    monkeypatch: pytest.MonkeyPatch, work: Path, own: str
+) -> None:
+    _kept(ECHO, PRINTF)
+    form = _shown(_open(ResumeForms(), work, as_policy=Policy.AUTONOMOUS, grants=False), own)
+    assert form.shown is not None
+    said: list[str] = []
+    monkeypatch.setattr(widgets, "notice", lambda notice, *a, **k: said.append(notice.line))
+    monkeypatch.setattr(widgets, "dialog_caption", lambda *a, **k: None)
+    monkeypatch.setattr(real_imgui, "text_disabled", lambda text: said.append(text))
+    resume_form._grants_section(form, form.shown)
+    assert len(said) == 1 and said[0].startswith("2 kept grants are not offered")
+    assert resume_form.GRANTS_KEPT_CAPTION not in said
 
 
 def test_with_grants_off_the_kept_grants_are_not_shown_and_nothing_confirmed_arms(

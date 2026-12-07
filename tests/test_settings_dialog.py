@@ -153,7 +153,8 @@ def test_the_navigation_lists_every_section_and_each_control_is_on_exactly_one_p
     # And the read-only fields are said on a page of their own.
     (read_only,) = [each for each in pages if each.key == dialog.READ_ONLY_PAGE]
     said = [row.text for row in read_only.rows if isinstance(row, dialog.Line)]
-    assert model.connectors_note in said[-2] and said[-1] == model.board_log_note
+    assert model.connectors_note in said[-3]
+    assert said[-2:] == [model.board_log_note, model.launch_grants_note]
 
 
 def test_stepping_through_the_navigation_holds_at_either_end() -> None:
@@ -525,6 +526,27 @@ def test_admitted_connectors_are_listed_and_the_dialog_says_where_they_are_edite
     assert all(
         changed(held, each).admitted_connectors == held.admitted_connectors for each in offered
     )
+
+
+def test_launch_grants_is_drawn_read_only_with_how_to_change_it() -> None:
+    """
+    ``READ_ONLY`` promises the dialog shows ``launch_grants``: it says which way it
+    is and where to edit it, and no change the dialog offers reaches it.
+    """
+    for held in (Settings(launch_grants=False), Settings(launch_grants=True)):
+        model = build(held, Facts(path="/home/op/.config/pptmstr/settings.json"))
+        said = "on" if held.launch_grants else "off"
+        (read_only,) = [each for each in model.pages if each.key == dialog.READ_ONLY_PAGE]
+        lines = [row.text for row in read_only.rows if isinstance(row, dialog.Line)]
+        assert model.launch_grants_note in lines
+        assert model.launch_grants_note.startswith(f"grants in New Task {said} - ")
+        assert "launch_grants in /home/op/.config/pptmstr/settings.json" in model.launch_grants_note
+        offered = [option.change for each in choices(model) for option in each.options]
+        offered += [each.flip for each in toggles(model)]
+        offered += [model.appearance.restore, model.text.restore]
+        offered += [model.panes.restore, model.sessions.restore]
+        assert all(changed(held, each).launch_grants == held.launch_grants for each in offered)
+        assert changed(held, FieldSet("launch_grants", not held.launch_grants)) == held
 
 
 def test_board_recording_is_shown_and_no_change_the_dialog_offers_reaches_it() -> None:
