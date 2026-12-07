@@ -4393,7 +4393,13 @@ async def _start_launch(
     # ``_open_board_log`` says why a known one is not read back. A session
     # that is not resuming reads no log at all.
     logged: _Logged | None = None
+    stops: sessionfile.StopTable | None = None
     if spec.resume is not None:
+        # The stops its earlier runs recorded, every time and whatever this
+        # process holds of the session: a resume built without them treats
+        # every earlier agent as stopped (``AgentSession``). A stop is appended
+        # before ``stop_subagents`` returns, so a restart reads its own.
+        stops = await asyncio.to_thread(sessionfile.read_stops, spec.resume)
         writer = state.board_writer
         if writer is not None and spec.resume not in state.board_logs:
             logged = await asyncio.to_thread(_read_log, writer, spec.resume)
@@ -4444,6 +4450,7 @@ async def _start_launch(
         # launch after the session had left it.
         policy=spec.policy,
         resume=spec.resume,
+        stops=stops,
         restored_addresses=addresses,
         message=spec.message,
         task_is_label=titled.task_is_label,

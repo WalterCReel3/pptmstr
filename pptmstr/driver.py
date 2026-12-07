@@ -2041,6 +2041,7 @@ class AgentSession:
         subagent_cap: int = DEFAULT_SUBAGENT_CAP,
         policy: Policy = Policy.STRICT,
         resume: str | None = None,
+        stops: sessionfile.StopTable | None = None,
         connectors: Sequence[McpConnector] = (),
         restored_addresses: Mapping[str, str | None] | None = None,
         message: str | Restart | None = None,
@@ -2413,16 +2414,25 @@ class AgentSession:
             address.strip().lower(): agent_id
             for address, agent_id in (restored_addresses or {}).items()
         }
-        # What an earlier run of this session recorded of its stops: read here,
-        # before any hook can be called, and only for a resume -- a new session
-        # has no journal. ``_stops_unread`` is why the journal could not be read
-        # to its end, or None; while it is set, an agent of an earlier run is
-        # treated as stopped (``_stop_of``), since which of them were cannot be
-        # told. Bounded by the journal's size, which is one record per stop and
-        # per attributed nested start.
+        # What an earlier run of this session recorded of its stops
+        # (``sessionfile.read_stops``), taken before any hook can be called and
+        # only for a resume -- a new session has no journal. Handed in and never
+        # read here: this runs on the asyncio loop, where no log is read, so the
+        # launcher reads the journal on a worker (``app._start_launch``).
+        #
+        # ``_stops_unread`` is why the journal could not be read to its end, or
+        # None; while it is set, an agent of an earlier run is treated as stopped
+        # (``_stop_of``), since which of them were cannot be told. A resume built
+        # with no table is that case and not an empty journal: an empty table
+        # would give a stopped agent its tools back. Bounded by the journal's
+        # size, which is one record per stop and per attributed nested start.
         self._stops_unread: str | None = None
         if resume is not None:
-            table = sessionfile.read_stops(resume)
+            table = (
+                stops
+                if stops is not None
+                else sessionfile.StopTable({}, {}, "no stop journal was read for this resume")
+            )
             self._stopped.update(table.stopped)
             self._spawned_by.update(table.spawned_by)
             self._stops_unread = table.damage

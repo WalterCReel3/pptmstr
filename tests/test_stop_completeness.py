@@ -78,16 +78,23 @@ _NO_CONTEXT: Any = None
 
 
 def _resumed(earlier: AgentSession, tmp_path: Path) -> AgentSession:
-    """``earlier``'s session started again in a new process, as the launcher builds it."""
-    return AgentSession(
+    """
+    ``earlier``'s session started again in a new process, as the launcher builds it:
+    with the stop journal it read. The table is asserted read whole, so a test
+    through here cannot pass on the stop every earlier agent gets without one.
+    """
+    resumed = AgentSession(
         Bridge(),
         task="lead",
         policy=earlier.policy,
         interactive=True,
         cwd=str(tmp_path),
         resume=earlier.session_id,
+        stops=sessionfile.read_stops(earlier.session_id),
         restored_addresses=earlier.addresses(),
     )
+    assert resumed._stops_unread is None
+    return resumed
 
 
 # -- A8 (D1): a spawn a stopped agent was allowed and never started ----------------
@@ -272,6 +279,48 @@ def test_the_stop_journal_is_read_back_as_it_was_written(tmp_path: Path) -> None
     assert table.damage is None
 
 
+def test_a_resume_built_without_its_stop_table_treats_every_earlier_agent_as_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The session is built on the asyncio loop and reads no journal there; the
+    launcher hands it the table. One handed none cannot tell which earlier agent
+    was stopped, so each is refused, the one nobody stopped included. An agent
+    new to this run is not one of them.
+    """
+    first = _session(tmp_path, Policy.AUTONOMOUS)
+
+    async def started() -> None:
+        await _start(first, "a-1", "builder")
+        await _start(first, "a-2", "reviewer")
+
+    asyncio.run(started())
+    first.stop_subagents("builder", "the base was wrong")
+
+    def unread(*args: object, **kwargs: object) -> sessionfile.StopTable:
+        raise AssertionError("the session read its stop journal while it was built")
+
+    monkeypatch.setattr(sessionfile, "read_stops", unread)
+    second = AgentSession(
+        Bridge(),
+        task="lead",
+        policy=first.policy,
+        interactive=True,
+        cwd=str(tmp_path),
+        resume=first.session_id,
+        restored_addresses=first.addresses(),
+    )
+
+    async def gated() -> list[str]:
+        for agent_id, role in (("a-1", "builder"), ("a-2", "reviewer"), ("r-1", "helper")):
+            await _start(second, agent_id, role)
+        return [await _gate(second, "Read", READ, agent_id) for agent_id in ("a-1", "a-2", "r-1")]
+
+    assert asyncio.run(gated()) == ["deny", "deny", "allow"]
+    stop = second._stop_of("a-2")
+    assert stop is not None and "no stop journal was read for this resume" in stop[1]
+
+
 def test_a_message_to_a_stopped_agent_is_refused_at_the_gate_by_its_id_and_its_name(
     tmp_path: Path,
 ) -> None:
@@ -344,6 +393,7 @@ def test_an_agent_of_an_earlier_run_that_starts_again_takes_no_spawn_of_this_one
         interactive=True,
         cwd=str(tmp_path),
         resume="sess-earlier",
+        stops=sessionfile.StopTable({}, {}),
         restored_addresses={"builder": "a-1"},
     )
 

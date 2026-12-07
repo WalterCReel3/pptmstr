@@ -54,6 +54,20 @@ _BELOW = BelowFloor("2.1.9", (2, 1, 9), cli_version.SANDBOX_FLOOR)
 _UNREADABLE = Unreadable("claude --version exited 127", cli_version.SANDBOX_FLOOR)
 
 
+def _tmp_trusted() -> None:
+    """
+    Trust ``/tmp``, the directory these launches are made in, in this test's own
+    trust store (``trust.store_path``, under the redirected config directory).
+    ``/tmp`` holds other tests' repositories, so an unattended launch there waits
+    for trust and the press refuses it (``region.untrusted_reach``) before anything
+    the test is about happens. Asked of the store at the time, so a test that moves
+    ``XDG_CONFIG_HOME`` calls this after it.
+    """
+    from pptmstr import trust
+
+    trust.grant("/tmp", "a test's launch directory")
+
+
 class _Outcome:
     """
     What one run of ``_launch`` did: what reached the pool, and what was measured.
@@ -88,9 +102,12 @@ def _run_launch(
     ``bridge.stop`` is the synchronisation: it drains outstanding loop tasks before
     it tears the loop down, so ``_go`` has run to completion by the time this returns
     and an empty ``sessions`` means refused rather than not-yet.
+
+    ``/tmp`` is trusted (``_tmp_trusted``), so a refusal here is never that one.
     """
     from pptmstr.app import AppState, _launch
 
+    _tmp_trusted()
     out = _Outcome()
 
     def fake_check(path: str | None = None, **kwargs: object) -> FloorCheck:
@@ -2013,12 +2030,14 @@ class _Launching:
     """
     An ``AppState`` on a live bridge with a pool that only records, for the length of
     a ``with``. Unlike ``_run_launch`` the bridge stays up after the launch, since what
-    is under test happens on the draw thread afterwards.
+    is under test happens on the draw thread afterwards. ``/tmp``, where ``launch``
+    starts, is trusted (``_tmp_trusted``).
     """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, check: FloorCheck = _MEETS) -> None:
         from pptmstr import app
 
+        _tmp_trusted()
         self.app = app
         self.sessions: list[AgentSession] = []
         # Set to let a version read through. Starts set; a test clears it to hold a
@@ -2579,14 +2598,16 @@ def test_a_contained_launch_into_pptmstrs_own_checkout_starts_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    The launcher asks whether the directory is pptmstr's own source when the button
-    is pressed, and the version read is awaited between that and the session. A spec
-    that arrives here contained and pointing inside the checkout -- because the path
-    moved in between -- must not become an unattended session writing ``pptmstr/gate/``.
+    New Task asks whether the directory waits for trust -- lying inside pptmstr's
+    own source is one way it does -- before the button is pressed, and the version
+    read is awaited between that and the session. A spec that arrives here contained
+    and pointing inside the checkout, which nobody trusted -- because the path moved
+    in between -- must not become an unattended session writing ``pptmstr/gate/``.
 
     Refused after the version read and not instead of it, so the question is asked
     as late as this function can ask it.
     """
+    from pptmstr import region
     from pptmstr.ui import launcher
 
     inside = str(Path(launcher.__file__).resolve().parent)
@@ -2602,26 +2623,26 @@ def test_a_contained_launch_into_pptmstrs_own_checkout_starts_nothing(
         run.release.clear()
         run.app._launch(run.state, spec, run.state.launcher.draft())
         asked: list[str] = []
-        real = launcher.refusal_for
+        real = launcher.read_trust
 
-        def noting(cwd: str, **kwargs: object) -> str | None:
-            asked.append(cwd)
-            return real(cwd, **kwargs)  # type: ignore[arg-type]
+        def noting(policy: Policy, directory: str, fresh: bool) -> region.Reach | None:
+            asked.append(directory)
+            return real(policy, directory, fresh)
 
-        monkeypatch.setattr(launcher, "refusal_for", noting)
+        monkeypatch.setattr(launcher, "read_trust", noting)
         # Nothing has asked while the version read is still out.
         assert asked == []
         run.release.set()
         run.settle()
         run.app._reap_launches(run.state)
 
+    own_trees = "one of pptmstr's own trees"
     assert asked == [inside]
     assert run.sessions == []
     [failure] = run.state.launcher.failures
-    assert inside in failure.reason and "own checkout" in failure.reason
-    assert [level for level, text in _app_log_since(mark) if "own checkout" in text] == [
-        Level.ERROR
-    ]
+    assert inside in failure.reason and "is not a directory you have trusted" in failure.reason
+    assert own_trees in failure.reason
+    assert [level for level, text in _app_log_since(mark) if own_trees in text] == [Level.ERROR]
 
 
 def test_an_ordinary_launch_into_pptmstrs_own_checkout_is_not_refused(
@@ -3463,6 +3484,31 @@ def test_no_log_io_runs_on_the_thread_that_applies_the_frame(
     assert {name for name, _ in seen} >= {"append", "read"}
     assert all(thread is not frame_thread for _, thread in seen)
     assert all(thread is not loop_thread for name, thread in seen if name == "read")
+
+
+def test_a_stop_recorded_before_a_restart_is_in_the_session_the_launcher_builds(
+    tmp_path: Path,
+) -> None:
+    """
+    ``AgentSession`` reads no stop journal, since it is built on the loop: the
+    launcher reads it on a worker and hands it over. A session handed none stops
+    every earlier agent, so this asserts the table arrived read whole, and that it
+    holds the stop the first process recorded.
+    """
+    from pptmstr import sessionfile
+    from pptmstr.journal import files as journal_files
+
+    session_id, _ = _first_run(tmp_path)
+    recorded = sessionfile.record_stop(
+        session_id, sessionfile.AgentStopped(time.time(), _BUILDER, "the base was wrong")
+    )
+    assert isinstance(recorded, journal_files.Written) and recorded.gap is None
+    with _Process(tmp_path, _one_more_task()) as second:
+        second.launch(resume=session_id)
+        resumed = second.sessions[(session_id, None)]
+
+    assert resumed._stops_unread is None
+    assert resumed._stopped == {_BUILDER: "the base was wrong"}
 
 
 def test_a_record_reaches_the_log_on_the_wall_clock_and_not_the_stores(
@@ -6747,10 +6793,12 @@ def test_an_unsandboxed_session_moved_to_autonomous_is_restarted_sandboxed(
     """
     The move the driver's guard refuses live (``UncontainedAutonomy``) is a
     restart, and the restart carries the sandbox the level requires. The
-    running process is never moved.
+    running process is never moved. ``/tmp``, where ``_Process`` launches, is
+    trusted, so the restart is not refused for being made there.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(cli_version, "check_installed_cli", lambda *a, **k: _MEETS)
+    _tmp_trusted()
     with _Process(None, None) as run:
         run.launch()
         run.frame()
@@ -6767,6 +6815,41 @@ def test_an_unsandboxed_session_moved_to_autonomous_is_restarted_sandboxed(
         assert now is not first and run.state.not_done == []
         assert now.policy is Policy.AUTONOMOUS and now.contained
         assert first.policy is Policy.STRICT
+
+
+def test_a_session_restarted_by_a_gate_move_keeps_the_stops_its_run_recorded(
+    tmp_path: Path,
+) -> None:
+    """
+    A gate move restarts the session in this process, under the id it had, where
+    its board log is already open and is not read again. The stop journal is read
+    for that resume all the same, so the restart holds the stop its run recorded,
+    read whole, and does not stop every earlier agent instead.
+    """
+    from pptmstr import sessionfile
+    from pptmstr.journal import files as journal_files
+
+    with _Process(tmp_path, None) as run:
+        # ``_Process.state`` is typed as its ``state`` parameter's default.
+        state: Any = cast(Any, run.state)
+        run.launch()
+        run.frame()
+        _goes_live(run)
+        node = (run.session_id, None)
+        first = run.sessions[node]
+        assert run.session_id in state.board_logs
+        recorded = sessionfile.record_stop(
+            run.session_id, sessionfile.AgentStopped(time.time(), _BUILDER, "the base was wrong")
+        )
+        assert isinstance(recorded, journal_files.Written) and recorded.gap is None
+
+        run.app._set_policy(state, node, Policy.PERMISSIVE)
+        _restart_settled(run)
+        now = run.sessions[node]
+        assert now is not first and state.not_done == []
+
+    assert now._stops_unread is None
+    assert now._stopped == {_BUILDER: "the base was wrong"}
 
 
 def test_a_session_in_pptmstrs_own_checkout_is_not_widened_to_a_rung_a_launch_is_refused_there(
