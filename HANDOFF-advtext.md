@@ -281,7 +281,8 @@ somebody runs it where the remote is reachable.
 **from reading**; nothing was re-run, and nothing below can be re-run:
 `scripts/compare_metrics.py` set text through advtext's `draw`, which is gone,
 and is deleted from this branch (its last state is commit `a98ba5b`;
-`scripts/measure_typeset_advances.py` is the instrument now), the
+`scripts/measure_typeset_advances.py` was the instrument then; it is removed too, in git
+history at `66af79e`), the
 `pen_rules.py --hinting` instrument exists only inside
 `planning/patches/advtext-hinting.patch` (against the deleted core; removed from the
 tree, in git history at `af8598e`, described in
@@ -464,12 +465,15 @@ list below was read off the package by grep at that commit.
   rules switched off and two of pptmstr's added on the process-wide parser,
   behind a probe that withdraws the library if text comes back short. It goes
   when pptmstr builds against a commit that has `ReaderOptions`.
-- In `scripts/measure_typeset_advances.py` only: `TypesetView.span_rects`,
+- In `scripts/measure_typeset_advances.py` (removed; `git show 66af79e:scripts/measure_typeset_advances.py`)
+  only: `TypesetView.span_rects`,
   `Theme.at_pixel_height`, `advtext.description.FACE_ROLES`.
-- In `scripts/measure_typeset_diff.py` only: `TypesetDiffView.native_documents`
+- In `scripts/measure_typeset_diff.py` (removed; `git show 70f2c9b:scripts/measure_typeset_diff.py`)
+  only: `TypesetDiffView.native_documents`
   and the native document's `hit_test`, `row_info`, `Faces.mono`,
   `advtext.description.FACE_ROLES`.
-- In `scripts/survey_fonts.py --render` only (candidate families set by the
+- In `scripts/survey_fonts.py --render` (removed; `git show 2de2328:scripts/survey_fonts.py`) only
+  (candidate families set by the
   library, outside the seam): `TypesetView(source, theme=, palette=)`,
   `view.stats` (`vertices`, `whole`), `Theme.at_pixel_height(faces=, align=)`,
   `Faces(code=, code_bold=, monospace=)`, `Faces.mono`,

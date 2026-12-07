@@ -1,7 +1,8 @@
 # Everything that persists is on one screen, and what is not on it is a constant on purpose
 
 **Dated:** 2026-10-08 ·
-**Status:** built on `adv-text-experiment`, uncommitted at the time of writing ·
+**Status:** built on `adv-text-experiment`, uncommitted at the time of writing (2026-10-08;
+committed in `e9f5c99` that day) ·
 **Origin:** the operator, 2026-10-08 — *"I think we're now at a point where a
 comprehensive settings dialog is needed. Per pane setting for the font selections is
 what's driving me that direction."* Then, on scope: *"I don't want settings to get

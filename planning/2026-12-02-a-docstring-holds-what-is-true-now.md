@@ -107,7 +107,16 @@ this tree (script in section 5), says something different:
 | `gate/policy.py` | | 11 | 0 | 2 | 0 |
 | tree-wide | 41,801 | 238 | 255 | 102 | 26 |
 
-(**run**, regexes in section 5.) `effects.py` has no marker at all, and `intents.py`
+(**run**, regexes in section 5.) **Correction:** the `date` regex also counts a citation
+such as `planning/2026-09-21-...md`, and a record path is the form this very rule
+prescribes (section 1), so the column punishes the cure. Re-run on `6d89070` with record
+paths (`planning/` and `notes/` names, `archive/` included) removed first, the tree-wide
+dates fall from 233 to 71 (my count, which is 5 under the 238 above for a reason I did not
+trace), `intents.py` from 4 to 0, `worktree.py` from 3 to 1 and `shellscan.py` from 3 to 2;
+`gate/policy.py` stays at 11. The other three columns do not move. `shellscan.py`'s dated
+history is mostly not in its docstrings at all: 13 of the 16 lines in the file that carry a
+date are `#` comments, and 3 are in docstrings. Counting by docstring leaves it out of the
+count. `effects.py` has no marker at all, and `intents.py`
 has a dozen across 1,056 lines. Large and prose-heavy is not the same as historical.
 The modules with the most markers are `driver.py` (49), `worktree.py` (45, mostly the
 exempt "Measured on git 2.39.5" kind), `ui/typeset/gate.py` (30), `model.py` (28),
@@ -150,17 +159,18 @@ throwaway and is not in the tree; this record proposes nothing be added to
 ```python
 import ast, re, sys, pathlib, collections
 pat = {
-    "date": re.compile(r"\b20\d\d-\d\d-\d\d\b"),
+    "date": re.compile(r"\b20\d\d-\d\d-\d\d\b"),  # counted after removing `record`
     "measured": re.compile(r"\bmeasured\b", re.I),
     "used to": re.compile(r"\bused to\b|\bwas removed\b|\bno longer\b", re.I),
     "version": re.compile(r"\bgit \d+\.\d+(\.\d+)?\b|\bCLI \d+\.\d+\.\d+\b|\bv\d+\.\d+\b"),
 }
+record = re.compile(r"(?:planning|notes)/(?:archive/)?20\d\d-\d\d-\d\d-[\w.-]+")
 # for every Module, ClassDef, FunctionDef and AsyncFunctionDef under pptmstr/:
-#     d = ast.get_docstring(node, clean=False)
+#     d = record.sub("", ast.get_docstring(node, clean=False))   # for the date count only
 #     count each pattern's findall(d), per file
 ```
 
-- **Baseline today (run):** 238 dates, 255 "measured", 102 "used to"-class phrases,
+- **Baseline today (run):** 238 dates (71 with record paths removed, as above), 255 "measured", 102 "used to"-class phrases,
   26 version strings in 41,801 docstring lines.
 - **Success** is a drop in dates, ids and "used to" with "measured" and versions
   roughly unchanged, because the rule keeps the second pair. A drop in "measured"
@@ -198,7 +208,7 @@ pat = {
 - It did not run the audit's classifier or re-sample its ten blocks. The 8,555 and
   2,433 figures are relayed.
 - It did not write the `shellscan.py` measurement record that section 4 calls for.
-- Line numbers in section 2 were read against this tree at commit `4ccb699`. Both
+- Line numbers in section 2 were read against this tree at commit `88371e9`. Both
   `containment_settings` 181–222 and `TaskAmended` 621–648 end inside a longer
   docstring, so the exemption is stated for the whole docstring.
 

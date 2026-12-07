@@ -121,8 +121,13 @@ caller has to do about it picks the shape:
 
 Only the first is provable by reading. Every claim in the design docs that rests on
 runtime behaviour has a script that produced it, in `scripts/` or in git history at
-the commit the doc names, and the doc cites the script and the CLI version (or says
-"not recorded"). A script is removed only after the doc holds its numbers and versions.
+the commit the doc names, and the doc cites the script and the CLI version. "Not
+recorded" is an honest version only for a run made before this rule; a new claim
+records it. A script is removed only after the doc holds its numbers and versions, and
+not while the question it answers is still open. A script in git history is no longer
+linted, type-checked or tested (`make lint` and `make test` read the tree), so the doc
+carries the result, and re-running it starts from `git show <sha>:scripts/<name>`, which
+may need repair first.
 
 Reading the SDK established that an MCP handler receives only a tool name and
 arguments. It could **not** establish that a `PreToolUse` `updatedInput` rewrite
