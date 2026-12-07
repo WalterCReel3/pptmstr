@@ -284,12 +284,13 @@ def test_the_handler_refuses_a_missing_field_by_name_too(name: str, says: str) -
     assert said.startswith("The decision was NOT raised.") and says in said, said
 
 
-def test_the_schema_requires_what_both_shapes_need_and_the_handler_requires_the_body() -> None:
+def test_the_schema_requires_what_both_shapes_need_and_the_handler_requires_the_rest() -> None:
     """
-    ``body`` is required, and the schema does not say so: the server checks
-    ``required`` before the handler, in words that name no field, and a session
-    holding the schema from before ``body`` sends ``situation`` instead and must
-    still get through (``bus.RAISE_DECISION_REQUIRED``).
+    ``body`` and ``if_unanswered`` are required, and the schema does not list them:
+    the server checks ``required`` before the handler, so it would refuse a call
+    for one alone and hold back the call's other problems, and a session holding
+    the schema from before ``body`` sends ``situation`` instead and must still get
+    through (``bus.RAISE_DECISION_REQUIRED``). The handler names each.
     """
     import jsonschema
 
@@ -300,7 +301,7 @@ def test_the_schema_requires_what_both_shapes_need_and_the_handler_requires_the_
     required = schema["required"]
     assert isinstance(required, list)
     assert set(required) < set(RAISE_DECISION_REQUIRED)
-    assert set(RAISE_DECISION_REQUIRED) - set(required) == {"body"}
+    assert set(RAISE_DECISION_REQUIRED) - set(required) == {"body", "if_unanswered"}
     documented = DOCUMENTED_CALLS["raise_decision"]
     for name in required:
         args = {k: v for k, v in documented.items() if k != name}

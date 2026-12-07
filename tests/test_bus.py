@@ -1502,12 +1502,14 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     # "Give this or role, not both" / "Required" -- one selector and the reason.
     "stop_agent": {"agent": "builder-2", "reason": "the design it builds on was wrong"},
     # "Omit it if you have none" / "Omit it if you do not know" -- what is left is
-    # the question and whose decision it is, which is never guessed.
+    # the question and whose decision it is, which is never guessed, and what
+    # happens if nobody answers ("Required").
     "raise_decision": {
         "question": "ship it?",
         "body": "The release is built and the tests pass.\n\n- **ship it**: it is live today\n"
         "- **hold it**: nothing ships\n\nI would ship it.",
         "standing": "operators",
+        "if_unanswered": "I hold it, and nothing ships",
         "options": ["ship it", "hold it"],
     },
     # "Omit it for every decision you have raised."
@@ -8125,8 +8127,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "8f9602bca216853aacabbdf3ee76a4814749277ad40794c1e19f374661cf9fbc",
-    True: "13bf7c433fbf4fd854c2a8c031a8163013a2a3262ca81e867e00b5a3be2dbf3a",
+    False: "06564ea62d8e82e1bb1e7668a2253ec9f165484c05b4f9957f625fba35f78f74",
+    True: "55f8e33fe22afd0613e265582fdd6d233910612fd7f4b79d06394deb2f88e15f",
 }
 
 

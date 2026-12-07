@@ -42,7 +42,13 @@ BODY = (
     "I would keep the old schema."
 )
 QUESTION = "ship with the old schema?"
-NEW: dict[str, object] = {"question": QUESTION, "body": BODY, "standing": "operators"}
+IF_UNANSWERED = "I keep the old schema, and the migration waits"
+NEW: dict[str, object] = {
+    "question": QUESTION,
+    "body": BODY,
+    "standing": "operators",
+    "if_unanswered": IF_UNANSWERED,
+}
 REFUSED = "The decision was NOT raised."
 
 
@@ -70,15 +76,16 @@ def _filed(**given: object) -> Decision:
 # -- the new shape is filed whole ------------------------------------------------------
 
 
-def test_a_body_with_a_question_and_a_standing_is_a_whole_raise() -> None:
+def test_a_body_with_a_question_a_standing_and_if_unanswered_is_a_whole_raise() -> None:
     made = _filed()
 
     assert made.body == BODY
     assert made.question == QUESTION
     assert made.standing is Standing.OPERATORS
+    assert made.if_unanswered == IF_UNANSWERED
     # The three texts the body replaces are not filed, and nothing is made up for the rest.
     assert (made.situation, made.evidence, made.recommendation) == ("", "", "")
-    assert made.if_unanswered == "" and made.options == () and made.sources == ()
+    assert made.options == () and made.sources == ()
     assert made.predates == ()
 
 
@@ -103,15 +110,13 @@ def test_options_left_out_or_empty_are_no_options_and_not_a_refusal(none: object
     assert _filed(options=none).options == ()
 
 
-def test_the_machine_fields_are_all_optional_and_kept_when_given() -> None:
+def test_the_optional_machine_fields_are_kept_when_given() -> None:
     made = _filed(
-        if_unanswered="I keep the old schema",
         reversible=True,
         undo="run the down migration",
         sources=["notes/migration.md"],
     )
 
-    assert made.if_unanswered == "I keep the old schema"
     assert made.reversible is True and made.undo == "run the down migration"
     assert made.sources == ("notes/migration.md",)
 
@@ -128,9 +133,10 @@ def test_a_decision_with_no_sources_and_no_options_is_not_said_to_predate_them()
     assert [part.heading for part in parts] == [
         "what is going on:",
         "what you are asked:",
+        "if you do not answer, what happens:",
         "the tasks it blocks:",
     ]
-    assert [part.text for part in parts][:2] == [BODY, QUESTION]
+    assert [part.text for part in parts][:3] == [BODY, QUESTION, IF_UNANSWERED]
 
 
 def test_the_schema_requires_the_question_and_the_standing_and_describes_the_body() -> None:

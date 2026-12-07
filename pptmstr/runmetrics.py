@@ -2298,13 +2298,21 @@ def _m14(records: RunRecords, asks: _Asks, m5: M5Reversals) -> M14NotStandalone:
 def refusal_reason(text: str) -> str:
     """
     Why a refused raise was refused, from its words: the argument its first
-    sentence names, or one of the refusals that name none, or else "other".
+    problem names, or one of the refusals that name none, or else "other".
+
+    ``bus.raise_decision`` says every problem of a call in one refusal, one to a
+    line, and the first is the one counted. So only the first line is read: the
+    phrases are matched there too, or a second problem's words would classify a
+    refusal whose first problem is another. No problem's line can be broken by
+    what the asker wrote: a refusal repeats the asker's text only escaped (a
+    source with whitespace in it as JSON, a standing or a reversible as a Python
+    literal).
     """
-    rest = text.removeprefix(RAISE_REFUSED).strip()
+    first = text.removeprefix(RAISE_REFUSED).strip().partition("\n")[0]
     for words, reason in _REFUSAL_PHRASES:
-        if words in rest:
+        if words in first:
             return reason
-    found = _REFUSAL_FIELD.match(rest)
+    found = _REFUSAL_FIELD.match(first)
     if found is not None and found.group(1) in _RAISE_FIELDS:
         return found.group(1)
     return "other"

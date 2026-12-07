@@ -760,8 +760,8 @@ def raised_decision(
     any other call.
 
     A call with a ``body`` is the body, the question, what happens if nobody
-    answers when the asker said, a standing R5 refuses, the options when it
-    offered any and the sources when it gave any -- the decision pane's order
+    answers, a standing R5 refuses, the options when it offered any and the
+    sources when it gave any -- the decision pane's order
     (``ui.decision_view``) up to the evidence, which the arguments below list.
     A call in the older shape, a ``situation`` and no ``body``, is its situation,
     question, what happens if nobody answers, each option with its consequence,
@@ -800,10 +800,10 @@ def raised_decision(
 def _body_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
     """
     The block for a raise that has a body (or should have), by the handler's
-    rules for that shape: the body and the one-line question are required, what
-    happens unanswered, the options and the sources are drawn only when given,
-    and a ``situation``, ``evidence`` or ``recommendation`` beside the body is
-    refused, since the body holds them.
+    rules for that shape: the body, the one-line question and what happens
+    unanswered are required, the options and the sources are drawn only when
+    given, and a ``situation``, ``evidence`` or ``recommendation`` beside the
+    body is refused, since the body holds them.
     """
     lines = [
         *_text_lines("body", "what is going on", tool_input.get("body"), MAX_DECISION_BODY_CHARS),
@@ -814,9 +814,8 @@ def _body_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
             MAX_DECISION_QUESTION_CHARS,
             one_line=True,
         ),
+        *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
     ]
-    if str(tool_input.get("if_unanswered") or "").strip():
-        lines += _text_lines("if_unanswered", "if you do not answer", tool_input["if_unanswered"])
     for name in ("situation", "evidence", "recommendation"):
         text = str(tool_input.get(name) or "")
         if text.strip():

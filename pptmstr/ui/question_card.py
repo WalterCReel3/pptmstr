@@ -241,11 +241,17 @@ def _options(shown: Card, decisions: DecisionState) -> None:
     for index, (label, answer) in enumerate(zip(labels, shown.answers, strict=True)):
         if index not in starts:
             imgui.same_line()
+        # The label is handed over bare and the id pushed around it. ImGui draws a
+        # label up to its first "##", and a "##" suffix after a label that ends in
+        # "#" begins one character early, so "C#" would draw as "C". Pushed per
+        # index, two options with the same label are still two buttons.
+        imgui.push_id(f"option-{index}")
         # ``taken`` as well as the click: a disabled button is greyed, and the rule
         # must not rest on what a greyed button reports.
-        if imgui.button(f"{label}###option-{index}") and not taken:
+        if imgui.button(label) and not taken:
             decisions.drafts[decision_id] = answer
             decisions.arm(decision_id, Act.SEND, Surface.CARD)
+        imgui.pop_id()
         if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
             if taken:
                 imgui.set_tooltip(CLEAR_TO_PICK)

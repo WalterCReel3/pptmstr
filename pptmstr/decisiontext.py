@@ -21,6 +21,7 @@ from .model import (
     MAX_ID_CHARS,
     MAX_OPEN_DECISIONS_PER_ASKER,
     MAX_OPEN_SUBAGENT_DECISIONS,
+    MAX_STOP_REASON_CHARS,
     RAISED_BEFORE_THE_FIELD,
     Answered,
     Decision,
@@ -76,6 +77,11 @@ _MAX_QUESTION_LINE_CHARS = 300
 #   8 ids      8 x (2 x 200 + 4)     =  3,232
 #   this                             =  1,850
 #                                      29,994  <=  30,000
+#
+# A decision withdrawn by the lead's stop of its asker has no answer. The lead's
+# reason stands where the answer would, cut at ``MAX_STOP_REASON_CHARS`` (at most
+# 3 x 600 + 2 = 1,802), and that read costs less than the answered one;
+# tests/test_decision_fixes.py reads both at their largest.
 #
 # tests/test_bus.py computes the sum from the constants and builds that reply.
 #
@@ -307,6 +313,67 @@ def _own_block(heading: str, text: str) -> list[str]:
     return [f"{heading}:", *_quoted(text, len(text), "")[0]]
 
 
+def _dismissed_said(decision: Decision, delivery: str | None) -> str:
+    """
+    What the asker is told of its decision the operator closed without
+    answering; ``delivery`` is when it was handed that, or None in the list.
+
+    "Go on as you said you would" only when it said something: a raise is
+    refused without an ``if_unanswered``, but a decision restored from a log may
+    hold a blank one. Then nothing was said to go on with, and the unattended
+    rule's answer stands: what it blocks stays blocked.
+    """
+    closed = "The operator closed it without answering" + (
+        "" if delivery is None else f" ({delivery})"
+    )
+    if decision.if_unanswered.strip():
+        return (
+            f"{closed}. No answer exists: go on as you said you would if it went "
+            f"unanswered, or raise it again if it still matters."
+        )
+    return (
+        f"{closed}. No answer exists, and you did not say what you would do if it "
+        f"went unanswered: what it blocks stays blocked and nothing is done in its "
+        f"place, unless you raise it again."
+    )
+
+
+def _withdrawn_said(outcome: Withdrawn, by: str | None) -> list[str]:
+    """
+    Who took a decision back. ``by`` is its asker as the reader names it, or
+    None when the reader is the asker.
+
+    A withdrawal by the lead's stop of the asker is the lead's act and is never
+    said as the asker's (``model.Withdrawn.stop_reason``): it says so, and gives
+    the lead's reason behind the agent's mark. The reason is cut at the bound the
+    stop accepted it under, which a record read from a log was held to by
+    nothing; within it the reason costs less than the answer a withdrawn decision
+    cannot have, so the read stays inside ``_DECISION_FRAME_CHARS``' sum.
+    """
+    reason = outcome.stop_reason
+    if reason is None:
+        return [
+            (
+                "You withdrew it. No answer exists."
+                if by is None
+                else f"{_sentence_opening(by)} withdrew it. No answer exists."
+            )
+        ]
+    said = (
+        "Your lead stopped you, and the stop withdrew it: you did not."
+        if by is None
+        else f"The lead stopped {by}, and the stop withdrew it: {by} did not."
+    )
+    lines = [f"{said} No answer exists."]
+    if not reason.strip():
+        return [*lines, "The lead's reason for the stop: (nothing was given)"]
+    quoted, dropped = _quoted(reason, MAX_STOP_REASON_CHARS, "")
+    lines += ["The lead's reason for the stop:", *quoted]
+    if dropped:
+        lines.append(f"... {dropped} more character(s) are on the record and are not shown")
+    return lines
+
+
 def _fields_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[str]]:
     """
     The situation, the options and the sources, each whole as the lines it is
@@ -355,10 +422,11 @@ def _body_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[
     as the labels the operator is offered, then the sources, each only when the
     asker gave one.
 
-    Nothing is said of what was not given. The shape has no required field, so
-    an empty list is a choice and not an omission, and there is no "raised
-    before this field existed" to say. An option's consequence is in the body;
-    one given as an object keeps its own, as the older shape's has.
+    Nothing is said of what was not given. In this shape the options and the
+    sources are optional, so an empty list is a choice and not an omission, and
+    there is no "raised before this field existed" to say. An option's
+    consequence is in the body; one given as an object keeps its own, as the
+    older shape's has.
     """
     body = ["Body:", *_quoted(decision.body, len(decision.body), "")[0]]
 
@@ -557,25 +625,19 @@ def _decision_whole(
             lines += _answer_lines(text) or ["(the operator answered with no text)"]
         case Dismissed():
             lines.append(
-                f"The operator closed it without answering ({delivery}). No answer "
-                f"exists: go on as you said you would if it went unanswered, or raise "
-                f"it again if it still matters."
+                _dismissed_said(decision, delivery)
                 if mine
                 else f"The operator closed it without answering, {delivery}. No answer " f"exists."
             )
-        case Withdrawn():
-            lines.append(
-                "You withdrew it. No answer exists."
-                if mine
-                else f"{_sentence_opening(by)} withdrew it. No answer exists."
-            )
+        case Withdrawn() as withdrawn:
+            lines += _withdrawn_said(withdrawn, None if mine else by)
 
     lines.append(f"It {_blocks_said(decision.blocks)}, as {by} stated it.")
-    # A decision with a body has no evidence or recommendation block (the body
-    # holds both), and its if_unanswered is optional: neither is said as absent.
+    # A decision with a body has no evidence or recommendation block: the body
+    # holds both. What happens unanswered is said in either shape, as "nothing
+    # was stated" when a restored record holds none.
     with_body = bool(decision.body.strip())
-    if decision.if_unanswered.strip() or not with_body:
-        lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
+    lines += _own_block(f"If unanswered, as {by} stated it", decision.if_unanswered)
     if decision.undo is not None:
         lines += _own_block(f"How to undo it, as {by} stated it", decision.undo)
     at_options = len(lines)
@@ -649,18 +711,12 @@ def _decision_listed(decision: Decision, now: float, asker: str | None) -> list[
                 lines.append(f"The operator answered, and {seen}: {by_id} returns it whole.")
         case Dismissed():
             lines.append(
-                "The operator closed it without answering. No answer exists: go on as "
-                "you said you would if it went unanswered, or raise it again if it "
-                "still matters."
+                _dismissed_said(decision, None)
                 if mine
                 else "The operator closed it without answering. No answer exists."
             )
-        case Withdrawn():
-            lines.append(
-                "You withdrew it. No answer exists."
-                if mine
-                else f"{_sentence_opening(by)} withdrew it. No answer exists."
-            )
+        case Withdrawn() as withdrawn:
+            lines += _withdrawn_said(withdrawn, None if mine else by)
     return lines
 
 

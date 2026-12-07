@@ -386,8 +386,12 @@ def test_the_card_is_a_header_the_body_the_options_the_box_and_a_note_about_the_
     said = [s.text for s in frame.screen.said]
     header = next(t for t in said if t.startswith("question from "))
     assert header.endswith("1 more waiting")
-    assert said.index(header) < said.index("Keep it###option-0") < said.index("Drop it###option-1")
-    assert said.index("Drop it###option-1") < said.index(decision_view.SEND)
+    assert said.index(header) < said.index("Keep it") < said.index("Drop it")
+    assert said.index("Drop it") < said.index(decision_view.SEND)
+    # Each button is handed its label bare, under an id of its own pushed around it.
+    pushed = [call.args for call in frame.fake.push_id.call_args_list]
+    assert ("option-0",) in pushed and ("option-1",) in pushed
+    assert frame.fake.pop_id.call_count == len(pushed)
     assert said[-1] == question_card.COMPOSER_NOTE
     # The asker's words are behind the bar; the card's own are not.
     assert header in frame.screen.own() and question_card.COMPOSER_NOTE in frame.screen.own()
@@ -424,7 +428,7 @@ def test_a_pane_switched_off_draws_every_text_raw_and_the_controls_stay(
     frame.draw(store.snapshot(), CardState(), DecisionState())
 
     assert "## Context\n\nit is **public**" in frame.screen.quoted()
-    assert "Keep it###option-0" in frame.buttons() and decision_view.SEND in frame.buttons()
+    assert "Keep it" in frame.buttons() and decision_view.SEND in frame.buttons()
 
 
 def test_no_question_draws_nothing_and_lets_the_pin_go(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -478,7 +482,7 @@ def test_a_button_fills_the_box_and_arms_the_second_press_and_sends_nothing(
 ) -> None:
     snap = _with_options().snapshot()
     decisions = DecisionState()
-    frame = Frame(monkeypatch, press=frozenset({"Drop it###option-1"}))
+    frame = Frame(monkeypatch, press=frozenset({"Drop it"}))
 
     frame.draw(snap, CardState(), decisions)
 
@@ -493,9 +497,7 @@ def test_the_second_press_sends_the_options_words_as_the_operators_answer_the_st
 ) -> None:
     store = _with_options()
     decisions, state = DecisionState(), CardState()
-    Frame(monkeypatch, press=frozenset({"Drop it###option-1"})).draw(
-        store.snapshot(), state, decisions
-    )
+    Frame(monkeypatch, press=frozenset({"Drop it"})).draw(store.snapshot(), state, decisions)
 
     frame = Frame(monkeypatch, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
     frame.draw(store.snapshot(), state, decisions)
@@ -513,9 +515,7 @@ def test_the_inbox_attending_between_the_two_presses_leaves_the_press_armed(
 ) -> None:
     store = _with_options()
     decisions, state = DecisionState(), CardState()
-    Frame(monkeypatch, press=frozenset({"Keep it###option-0"})).draw(
-        store.snapshot(), state, decisions
-    )
+    Frame(monkeypatch, press=frozenset({"Keep it"})).draw(store.snapshot(), state, decisions)
     decisions.attend(store.snapshot(), "d-2")
 
     frame = Frame(monkeypatch, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
@@ -529,7 +529,7 @@ def test_buttons_are_greyed_and_do_not_answer_over_a_draft_the_operator_typed(
 ) -> None:
     snap = _with_options().snapshot()
     decisions = DecisionState(drafts={"d-1": "my own words"})
-    frame = Frame(monkeypatch, press=frozenset({"Keep it###option-0"}))
+    frame = Frame(monkeypatch, press=frozenset({"Keep it"}))
     frame.fake.is_item_hovered.return_value = True
 
     frame.draw(snap, CardState(), decisions)
@@ -568,7 +568,7 @@ def test_after_an_answer_lands_the_next_question_is_drawn_with_the_count_gone(
     header = next(s.text for s in frame.screen.said if s.text.startswith("question from "))
     assert "waiting" not in header
     assert state.pinned == {"s1": "d-2"}
-    assert "Keep it###option-0" not in frame.buttons()
+    assert "Keep it" not in frame.buttons()
 
 
 # -- where it is drawn ------------------------------------------------------------------

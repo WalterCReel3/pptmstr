@@ -3829,15 +3829,16 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
             + ("" if older else ", as one line")
             + ", and you gave none."
         )
+    if not texts["if_unanswered"].strip():
+        # Refused in both shapes and never defaulted: when nobody is at the pane it
+        # is what happens (templates' unattended rule), and when someone is it is
+        # what they weigh a late answer against.
+        problems.append(
+            "if_unanswered is what happens if no answer comes -- what you will do "
+            "and what stays undone -- and you gave none. Say it even when it is "
+            "'I stop here'."
+        )
     if older:
-        if not texts["if_unanswered"].strip():
-            # Refused and not defaulted in this shape: it is what the operator
-            # weighs a late answer against.
-            problems.append(
-                "if_unanswered is what happens if no answer comes -- what you will do "
-                "and what stays undone -- and you gave none. Say it even when it is "
-                "'I stop here'."
-            )
         for name in ("situation", "question", "if_unanswered", "evidence", "recommendation"):
             too_long = _length_refusal(
                 name,
@@ -4023,11 +4024,12 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
 
 
 # What a raise must carry, which the briefings name. The schema below requires two
-# of them: the server checks ``required`` before the handler and in words that do not
-# name the field, and a session that loaded the older schema sends ``situation`` in
-# place of ``body`` and must still get through. ``raise_decision`` refuses a
-# missing ``body`` by name instead.
-RAISE_DECISION_REQUIRED = ("question", "body", "standing")
+# of them. The server checks ``required`` before the handler, so a field it
+# required would be refused alone, ahead of every other problem the call has; and a
+# session that loaded the older schema sends ``situation`` in place of ``body`` and
+# must still get through. ``raise_decision`` refuses a missing ``body`` or
+# ``if_unanswered`` by name instead, with the rest of what is wrong.
+RAISE_DECISION_REQUIRED = ("question", "body", "standing", "if_unanswered")
 
 RAISE_DECISION = Tool(
     "raise_decision",
@@ -4058,7 +4060,8 @@ RAISE_DECISION = Tool(
     "it ships with the release, and a rollback needs a restore. **Wait**: no "
     "release risk, and the feature slips a week. I would merge now, because the "
     'restore is rehearsed. Evidence: PR #42, task migrate.", standing '
-    '"operators", options ["Merge now", "Wait"]. '
+    '"operators", if_unanswered "I do not merge, and the feature slips a week", '
+    'options ["Merge now", "Wait"]. '
     f"You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
     "pptmstr once your session is resumed. A session's lead may raise "
@@ -4137,9 +4140,13 @@ RAISE_DECISION = Tool(
             "if_unanswered": {
                 "type": "string",
                 "description": (
-                    "Optional, at most "
+                    "Required, at most "
                     f"{MAX_DECISION_TEXT_CHARS} characters: what happens if no "
-                    "answer comes, what you will do and what stays undone."
+                    "answer comes, what you will do and what stays undone. Nobody "
+                    "may be at the pane to answer, and then what you write here is "
+                    "what happens, so make it something that is yours to settle. A "
+                    "decision only the operator can take has no honest one but "
+                    "this: it stays blocked, and nothing is done in its place."
                 ),
             },
             "blocks": {

@@ -772,18 +772,19 @@ def _raise_field_lines(indent: str) -> list[str]:
     told it. ``bus.raise_decision`` refuses a raise missing a required one, so a
     briefing that spelled the call without them would send an agent to a
     refusal first (tests/test_templates.py holds every spelling, and the
-    required list below, to the schema). ``sources`` is said to be a JSON list
-    because the string ``"[]"`` is refused.
+    required list below, to ``bus.RAISE_DECISION_REQUIRED``). ``sources`` is
+    said to be a list, which the handler also takes sent as JSON text.
     """
     return textwrap.wrap(
         "The operator reads it without having seen your work, so `body` is Markdown "
         "that says in plain words what is going on, each option with what choosing "
         "it changes, and what you would choose, and `question` is what you ask, in a "
         f"sentence. `options` are {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} short "
-        "labels that become the operator's buttons, and `sources` name what it rests "
-        "on that the operator may not have seen, as a JSON list: `[]` for nothing, and "
-        'not the string `"[]"`. '
-        "`question`, `body` and `standing` are required, and the rest are optional.",
+        "labels that become the operator's buttons, `sources` name what it rests "
+        "on that the operator may not have seen, as a list, and `if_unanswered` says "
+        "what you will do, and what stays undone, if no answer comes. "
+        "`question`, `body`, `standing` and `if_unanswered` are required, and the rest "
+        "are optional.",
         80,
         initial_indent=indent,
         subsequent_indent=indent,

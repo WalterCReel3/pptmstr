@@ -1428,9 +1428,10 @@ The first agent in a role is addressed by the bare role name, the second as
   that says in plain words what is going on, each option with what choosing it
   changes, and what you would choose, and `question` is what you ask, in a
   sentence. `options` are 2 to 4 short labels that become the operator's
-  buttons, and `sources` name what it rests on that the operator may not have
-  seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. `question`,
-  `body` and `standing` are required, and the rest are optional.
+  buttons, `sources` name what it rests on that the operator may not have seen,
+  as a list, and `if_unanswered` says what you will do, and what stays undone,
+  if no answer comes. `question`, `body`, `standing` and `if_unanswered` are
+  required, and the rest are optional.
   The operator answers one question at a time, with a count of those behind it,
   so raise the next only when the open one is answered or withdrawn, and not
   what you can settle yourself within what you are allowed to settle. Write for
@@ -3895,18 +3896,20 @@ def test_the_raise_field_line_names_exactly_the_required_fields(
         assert "Those three" not in prompt
 
 
-def test_sources_is_told_as_a_json_list_and_not_a_string() -> None:
+def test_sources_is_told_as_a_list_and_no_spelling_the_handler_takes_is_called_refused() -> None:
     """
-    reviewer-25: a model that sends the string "[]" is refused, since sources is
-    read as a list (dq-fields2 owns the parser side), so the briefing says a
-    JSON list.
+    ``sources`` is a list, and the handler also takes one sent as JSON text, the
+    string ``"[]"`` included (``model.sources_read``; tests/test_decision_fields.py
+    files it as an empty list). A briefing that called that string refused would
+    send an agent to avoid a call that works.
     """
     for prompt in (
         lead_briefing(FEATURE, Policy.STRICT),
         worker_prompt(FEATURE.roles[0], "/briefs/s1", Policy.STRICT),
     ):
         told = _flat(prompt)
-        assert 'as a JSON list: `[]` for nothing, and not the string `"[]"`' in told
+        assert "may not have seen, as a list," in told
+        assert '"[]"' not in told
 
 
 _SETTLED = (

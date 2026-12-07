@@ -41,7 +41,15 @@ NEW_SHAPE: dict[str, Any] = {
     "question": "Ship the 4 MB hero image?",
     "body": BODY,
     "standing": "operators",
+    "if_unanswered": "I shrink it first.",
     "options": ["ship it", "shrink it first"],
+}
+# A body raise with only what the handler requires of it.
+BARE: dict[str, Any] = {
+    "question": "Ship it?",
+    "body": "It is 4 MB.",
+    "standing": "operators",
+    "if_unanswered": "I stop here.",
 }
 OLD_SHAPE: dict[str, Any] = {
     "situation": "The hero image is 4 MB.",
@@ -123,41 +131,59 @@ def test_what_decides_the_outcome_does_not_read_the_display() -> None:
 # -- the body shape ---------------------------------------------------------------------
 
 
-def test_a_raise_with_a_body_is_the_body_then_the_question_then_its_buttons() -> None:
+def test_a_raise_with_a_body_is_the_body_the_question_what_happens_unanswered_and_its_buttons() -> (
+    None
+):
     assert _said(dict(NEW_SHAPE, channel="brand")) == [
         ("heading", 0, "what is going on"),
         ("said", 1, BODY),
         ("heading", 0, "question"),
         ("said", 1, "Ship the 4 MB hero image?"),
+        ("heading", 0, "if you do not answer"),
+        ("said", 1, "I shrink it first."),
         ("heading", 0, "options"),
         ("said", 1, "ship it"),
         ("said", 1, "shrink it first"),
     ]
 
 
-def test_what_a_body_raise_leaves_out_is_not_drawn_as_missing() -> None:
-    """Options, sources and if_unanswered are optional in this shape."""
-    bare = {"question": "Ship it?", "body": "It is 4 MB.", "standing": "operators"}
-    assert _headings(bare) == ["what is going on", "question"]
+def test_what_a_body_raise_may_leave_out_is_not_drawn_as_missing() -> None:
+    """Options and sources are optional in this shape."""
+    required = ["what is going on", "question", "if you do not answer"]
+    assert _headings(BARE) == required
     empties: tuple[object, ...] = (None, [], "[]")
     for empty in empties:
-        assert _headings(dict(bare, options=empty, sources=empty)) == [
-            "what is going on",
-            "question",
-        ]
-    assert _headings(dict(bare, sources="  ", if_unanswered=None)) == [
-        "what is going on",
-        "question",
-    ]
-    assert _headings(dict(bare, if_unanswered="I stop here.")) == [
-        "what is going on",
-        "question",
-        "if you do not answer",
-    ]
+        assert _headings(dict(BARE, options=empty, sources=empty)) == required
+    assert _headings(dict(BARE, sources="  ")) == required
+
+
+@pytest.mark.parametrize("given", ["absent", None, "", " \n "])
+def test_a_body_raise_without_if_unanswered_is_said_to_be_refused(given: object) -> None:
+    """
+    The handler refuses it, and a channel raise is held here before the handler
+    runs: a row that left it out would be approved and raise nothing.
+    """
+    args = {k: v for k, v in BARE.items() if k != "if_unanswered"}
+    if given != "absent":
+        args["if_unanswered"] = given
+    said = _said(args)
+
+    at = said.index(("heading", 0, "if you do not answer"))
+    assert said[at + 1] == ("refused", 1, REFUSED)
+
+
+def test_an_if_unanswered_over_its_limit_is_said_to_be_refused_in_this_shape_too() -> None:
+    over = "x" * (MAX_DECISION_TEXT_CHARS + 1)
+    said = _said(dict(BARE, if_unanswered=over))
+
+    at = said.index(("heading", 0, "if you do not answer"))
+    assert said[at + 1][0] == "refused"
+    assert f"the limit is {MAX_DECISION_TEXT_CHARS}" in said[at + 1][2]
+    assert over not in [text for _, _, text in said]
 
 
 def test_sources_a_body_raise_gives_are_listed_and_a_refused_list_says_so() -> None:
-    bare = {"question": "Ship it?", "body": "It is 4 MB.", "standing": "operators"}
+    bare = BARE
     said = _said(dict(bare, sources=["c-0123456789ab", "planning/hero.md"]))
     assert ("heading", 0, "sources") in said
     assert ("said", 1, "planning/hero.md") in said

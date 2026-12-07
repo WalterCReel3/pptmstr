@@ -13,6 +13,8 @@ body. The guidance never tells an agent to withhold what its gate asks.
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 import pytest
@@ -185,18 +187,38 @@ def test_raise_decision_says_when_it_is_the_channel_and_carries_an_example() -> 
 
 def test_the_raise_decision_example_is_a_call_that_is_not_refused() -> None:
     """
-    An example that the tool itself refuses would teach the refusal. The one in
-    the description is checked against the handler's own shape checks.
+    An example that the tool itself refuses would teach the refusal. The call in
+    the description is read out of it and raised through the server and the
+    handler, so a field the handler requires and the example leaves out fails here.
     """
-    example = _told(_tool("raise_decision").description).split("Example: ", 1)[1]
-    assert 'standing "operators"' in example
-    assert 'options ["Merge now", "Wait"]' in example
-    question = example.split('question "', 1)[1].split('"', 1)[0]
-    body = example.split('body "', 1)[1].split('", standing', 1)[0]
-    assert len(question) <= model.MAX_DECISION_QUESTION_CHARS and "\n" not in question
-    assert len(body) <= model.MAX_DECISION_BODY_CHARS
-    for label in ("Merge now", "Wait"):
-        assert len(label) <= model.MAX_DECISION_LABEL_CHARS
+    from pptmstr.store import Store
+    from tests.test_bus import DEV, _live_bus, _team
+
+    described = _tool("raise_decision").description
+    found = re.search(
+        r'Example: question "([^"]*)", body "([^"]*)", standing "(\w+)", '
+        r'if_unanswered "([^"]*)", options (\[[^\]]*\])\.',
+        " ".join(described.split()),
+    )
+    assert found is not None, described
+    question, body, standing, if_unanswered, options = found.groups()
+    args = {
+        "question": question,
+        "body": body,
+        "standing": standing,
+        "if_unanswered": if_unanswered,
+        "options": json.loads(options),
+    }
+    assert set(bus.RAISE_DECISION_REQUIRED) <= set(args)
+    store = Store()
+    _team(store)
+    with _live_bus() as live:
+        said = live.call(store, "raise_decision", args, sender=DEV)
+
+    assert not said.startswith("The decision was NOT raised."), said
+    (made,) = store.snapshot().decisions.values()
+    assert (made.question, made.body, made.if_unanswered) == (question, body, if_unanswered)
+    assert [option.choice for option in made.options] == ["Merge now", "Wait"]
 
 
 def test_send_to_peer_states_its_limits_and_carries_an_example() -> None:
