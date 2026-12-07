@@ -439,9 +439,9 @@ paragraph added to `planning/2026-10-18-building-the-inter-lead-channel.md`.
 eventually, and `_sendable` still agrees with `store.waking._wakeable` (its
 docstring says why a disagreement climbs the chain).
 
-**For the operator to run:** a mid-turn `client.query` on CLI 2.1.300. Does it run
-as its own turn or join the running one? Use
-`scripts/verify_lead_turn_via_agent_session.py`'s method.
+**Was for the operator to run, and was run (2026-11-30, measured above):** a mid-turn
+`client.query` on CLI 2.1.300. Does it run as its own turn or join the running one? It
+depends on where the prompt lands.
 
 ---
 
@@ -651,7 +651,8 @@ unknown, and nothing here assumes either.
 
 The operator asked whether A1-A6 are a regression. **No item is a regression in the
 strict sense.** Every core mechanism was already in the tree at `a28f951` (the last
-merged HEAD, 2026-11-20), most since August or October. The round's first commit,
+merged HEAD, Fri Nov 20 13:13:31 2026 -0500, the merge of PR #24), most since August
+or October. The round's first commit,
 `807c4e1`, **widened** A2 (more calls that always park), widened A3 and A4 (the `Outbox`
 adds a held state that is silent), and **added the surface that made A5 misleading**
 (the per-peer "running" sentence). Nothing committed after the dogfood can have caused
@@ -660,18 +661,26 @@ what the dogfood saw.
 **Method.** Read-only git: `show`, `log -S`, `log -L`, `blame`, and `grep` over `git
 show` output; each commit below can be found again from the symbol named. Committed
 history only, through `27f07bb`; the uncommitted `pptmstr/app.py` edits (another task's
-A4 work) are not covered.
+A4 work) are not covered. **Every "now", "none" and "unchanged since" below is as of
+`27f07bb`.** The build that answers A1-A6 is `e9502f8` (2026-11-30), after it, and
+where it changed a fact below the item says so.
 
 **The timeline that bounds every answer.** The dogfood ran from 2026-11-25 to
 2026-11-29 (relayed from the second dogfood brief: the V2 coordinator lead, session
-c175352d).
-- **`a28f951` and before:** merged before the dogfood.
-- **`4100346`..`e685207`:** fourteen commits with the identical timestamp 11-29 22:28.
+c175352d, run 2026-11-25 to 2026-11-29). The source is in-tree, at line 7 of
+`planning/2026-11-29-the-second-dogfood-brief.md` as of commit `6a7cf6a`, and it is
+relayed from that brief.
+- **`a28f951` and before:** merged before the dogfood (`a28f951` is an ancestor of
+  `27f07bb`).
+- **`4100346`..`e685207`:** fourteen commits (`807c4e1` is the second) with the
+  identical timestamp 11-29 22:28.
   This is the round's work, committed in one batch after the dogfood had run on it
   uncommitted, so git cannot say which build the dogfood ran. The brief ties at least
   one piece to the run window: "op-nomemory (implementation in `807c4e1`...) decided by
-  the operator on 2026-11-25" (brief line 264, relayed).
-- **`c4a6534`..`27f07bb`:** written in answer to the brief. That includes mode restarts
+  the operator on 2026-11-25" (brief line 264, relayed; the brief's own line 7 is the
+  source of the dogfood dates).
+- **`c4a6534`..`27f07bb`:** `c4a6534` is stamped 11-29 22:32 and `27f07bb` 11-30 07:24.
+  They were written in answer to the brief. That includes mode restarts
   (`c4a6534`, `4f7155a`, `53e2d13`, `2d14012`) and the double-announce fix (`1363106`).
   None can have caused an observation from the dogfood; they can only change future
   frequency.
@@ -686,8 +695,9 @@ other lead is on".
 
 - **At `a28f951`: yes.** A stream end with no failure emits DONE without checking
   `teardown_requested` (DONE line `6919662`, 2026-08-15; first `d6f0c96`, 2026-08-09).
-  `WakeReason` had no stop member then and has none now; the one member added since is
-  `CHECK_IN` (`807c4e1`). Peer links, the precondition for a peer to need telling,
+  `WakeReason` had no stop member then and had none at `27f07bb`; the one member added
+  between was `CHECK_IN` (`807c4e1`). `e9502f8`, which builds A1, then added
+  `PEER_STOPPED`. Peer links, the precondition for a peer to need telling,
   arrived in `720b406` (2026-10-18).
 - **After:** not widened. `807c4e1` added the polled sentence "its session is not
   running in this window" (`channels/text.py`), a partial mitigation, and no stop
@@ -706,15 +716,17 @@ other lead is on".
   `pause_link` joined `REVIEW`; `read_contract` with `into` is classified with
   `_BUS_PEER`; `request_session` is `REQUIRE_APPROVAL` ahead of every rung, AUTONOMOUS
   included. Each can sit 6 h and be abandoned the same silent way. `_park`'s cancel arm
-  is untouched since. The steward parking `send_to_peer` at STRICT is the 2026-10-18
-  rule, unchanged; the steward role and requested sessions are new. Long unattended
+  was untouched through `27f07bb`; `e9502f8` then made the abandonment a row, through
+  `intents.ParkAbandoned` (A2). The steward parking `send_to_peer` at STRICT is the
+  2026-10-18 rule, unchanged; the steward role and requested sessions are new. Long unattended
   sessions (`807c4e1`, `cdc0147`) make an overnight park likelier, which git cannot
   measure.
 - **A comment that disagrees with its code.** At `a28f951` `_park`'s cancel arm says
   "The reason reaches the operator's queue and the log, not the model". `3699a68`
   wrote that comment and the `LOG.error` together. The reason reaches the log; in the
-  queue the store's `ApprovalResolved` arm removes the row, so the reason reaches it
-  only as the row going away. The comment overstated the code the day it was written.
+  queue the store's `ApprovalResolved` arm removes the row (read, in A2 above),
+  so the reason reaches it only as the row going away. The comment overstated the code
+  the day it was written.
 
 ### A3 origin: DROPPED is August's, HELD is new
 
@@ -728,14 +740,16 @@ other lead is on".
   HELD can occur only while a pptmstr notice is in the CLI's queue (a wake, a check-in
   new in `807c4e1`, or a restart notice from `4f7155a`, post-dogfood), so more wakes
   mean more held prompts.
-- The dc607f5b observation fits DROPPED or HELD. Git cannot say which.
+- The dc607f5b observation fits DROPPED or HELD (11-29 record, relayed). Git cannot say
+  which.
 
 ### A4 origin: October's, made worse
 
 - **At `a28f951`: yes.** `_send_wakes` and `WAKE_WINDOW_S` came in `32fb3d3`
   (2026-10-16); peer wakes, `_still_to_read` and "sent means handed to the pool" in
-  `91d4426` (2026-10-20). `_send_wakes` itself is unchanged since `ae8b1d0`
-  (2026-11-07).
+  `91d4426` (2026-10-20). `_send_wakes` itself was unchanged since `ae8b1d0`
+  (2026-11-07) through `27f07bb`; `e9502f8` then changed `app.py` to hold a wake
+  while its session is mid-turn (`_MID_TURN`, A4).
 - **After: widened by `807c4e1`.** Before it, `AgentSession.wake` called
   `await client.query(text)` directly. Now it goes through the `Outbox`: `sent = await
   self._offer(_Held(Author.PPTMSTR, lambda: self._wake_now(text), None))`, then `return
@@ -759,7 +773,8 @@ other lead is on".
 
 - **At `a28f951`: yes.** A fresh in-process server per run (`create_sdk_mcp_server`,
   `eccaa24`, 2026-08-12) with `resume=` (`d8f1dcd`, 2026-09-01), and no tool
-  fingerprint: no commit ever had one.
+  fingerprint: no commit through `27f07bb` had one. `e9502f8` added
+  `bus.tools_fingerprint` (A6).
 - **After:** no mechanism change. The trigger is a tool's text changing between runs:
   `807c4e1` added `request_session` and other tools (0 mentions at `a28f951`), and
   `c7b0fbb` and `d8046b7` changed `bus.py` descriptions. The coordinator saw the old
@@ -788,9 +803,11 @@ other lead is on".
 - the git reads of the last section.
 
 **Not run:**
-- any test (none existed when this was designed; each is specified above);
+- any test when this was designed (none existed; each is specified above, and
+  `e9502f8` added them, which this record does not claim to have run);
 - the live CLI probes still listed under "For the operator to run": A2's 2.1.300 abort
-  re-run and P4, A4's mid-turn query, A6's transcript and ToolSearch check;
+  re-run (`exceeds-short`) and P4. A4's mid-turn query and A6's transcript and
+  ToolSearch check were run on CLI 2.1.300 on 2026-11-30 (A4 and A6 above);
 - whether a non-zero CLI exit's `ProcessError` reaches `AgentSession.run` through the
   SDK's query reader;
 - the session logs behind the evidence, which are read-denied to this sandbox;
