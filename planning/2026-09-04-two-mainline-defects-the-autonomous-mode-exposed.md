@@ -1,7 +1,10 @@
 # Two mainline defects the autonomous-mode research exposed
 
-**Dated:** 2026-09-04 · **Status:** both established, neither fixed; each needs a decision rather
-than a measurement · **Origin:** found while researching
+**Dated:** 2026-09-04 · **Status:** both were established on 2026-09-04 and neither was fixed then. Defect 2
+(a nested spawn counted against the cap) is fixed in `74db9ab` and `96c9392`; defect 1's loud half
+(`relative_write` against the repository root) in `4c17bce`, as "Loud half: fixed" below says. Defect 1's
+silent half, `store._auto_depends` missing a collision between two spellings of one path, is **open and has
+no test**; it needs a decision rather than a measurement · **Origin:** found while researching
 [`2026-09-03-a-dangerously-autonomous-mode.md`](2026-09-03-a-dangerously-autonomous-mode.md),
 and filed separately because neither is about that mode
 

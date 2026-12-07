@@ -80,8 +80,10 @@ Consequences worth stating before building:
   beside `Transcript` and `Bridge` on `STYLE.md` §1's exception list, with its own reason written
   down, and it must not go on the frame path.
 
-**The sampling trigger works in a solo session — measured, 2026-09-04, on the
-bundled CLI, 2.1.226 (§11's correction of §8c's version applies to this run too).**
+**The sampling trigger works in a solo session — measured, 2026-09-04. The run
+gave no CLI version; 2.1.226 is inferred, not recorded: §12.7 found that the SDK launches the
+bundled binary, which reports 2.1.226 on this host, and that is the binary this run would have
+used.**
 `scripts/verify_root_tool_bracket.py` (removed; in git history at `4f4f3cc`) settled the design's declared weakest step. A root-session
 tool call **does** get a closing hook: three of three paired exactly by `tool_use_id`, with the
 failing `Bash` arriving as `PostToolUseFailure` and the two successes as `PostToolUse`. The

@@ -81,7 +81,7 @@ dated scope snapshots. Currently open, roughly in the order they cost something:
 
 | | |
 |---|---|
-| [`needs_you` sorts two clocks](planning/archive/2026-08-12-needs-you-sorts-two-different-clocks.md) | the inbox is not oldest-first; approvals always sort last |
+| [A path declared two ways is not seen as one](planning/2026-09-04-two-mainline-defects-the-autonomous-mode-exposed.md) | `store._auto_depends` misses a collision when two tasks spell one path differently; no test pins it |
 | [The README shows nothing](planning/2026-08-13-the-readme-cannot-show-what-it-sells.md) | captures are not reproducible, so the screenshots above are placeholders |
 | [A halt does not reach queued work](planning/2026-08-14-a-halt-has-to-reach-work-that-has-not-started-yet.md) | closing a queued session starts it anyway, and it is then unreachable |
 

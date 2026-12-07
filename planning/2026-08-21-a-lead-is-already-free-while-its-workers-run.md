@@ -7,7 +7,8 @@
 Nothing else. What this ran into and did not pursue is listed at the bottom.
 
 **Yes, measured.** Two runs of `scripts/verify_lead_turn_during_subagents.py`
-(removed; in git history at `76f2667`; CLI version not recorded; model
+(removed; in git history at `76f2667`; the CLI version, 2.1.226, is
+stated only in the closing note's flags, with no run output behind it; model
 `claude-sonnet-5`).
 The capability needs no code change. The reason it looked absent is that
 `THINKING` is what the code displays either way, so the thing the operator was
