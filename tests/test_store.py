@@ -5200,14 +5200,16 @@ def test_a_reason_the_operator_edited_is_the_operators_on_the_task_and_the_notic
 
 def test_withdrawal_facts_on_a_task_nobody_withdrew_are_not_placed() -> None:
     """``withdrawn_by_lead`` and ``withdrawal_edited`` are facts about a withdrawal."""
-    for wrong in ({"withdrawn_by_lead": True}, {"withdrawal_edited": True}):
-        logged = RestoredTask(
-            id="t1",
-            title="T",
-            declared_by=ROOT,
-            versions=(boardlog.TaskVersion(_wall(50.0), "", ROOT),),
-            **wrong,
-        )
+    never_withdrawn = RestoredTask(
+        id="t1",
+        title="T",
+        declared_by=ROOT,
+        versions=(boardlog.TaskVersion(_wall(50.0), "", ROOT),),
+    )
+    for wrong, logged in (
+        ("withdrawn_by_lead", dataclasses.replace(never_withdrawn, withdrawn_by_lead=True)),
+        ("withdrawal_edited", dataclasses.replace(never_withdrawn, withdrawal_edited=True)),
+    ):
         store = Store()
         _restore(store, boardlog.Board(tasks=(logged,), concerns=()))
         assert store.snapshot().tasks == {}, wrong

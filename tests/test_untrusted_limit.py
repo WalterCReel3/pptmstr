@@ -467,6 +467,25 @@ def test_the_probe_says_a_fork_it_was_allowed_apart_from_a_check_that_did_not_an
     assert worktree._limit_holds() is False
 
 
+def test_a_probe_that_exits_with_neither_answer_is_named_by_its_exit_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Only the probe's exit for a refused fork confirms the limit. A fork refused for
+    another reason than EAGAIN raises past the probe's ``except`` and Python exits 1;
+    here a prefix that runs no probe at all exits 1 the same way. That exit is named,
+    nothing is kept, and untrusted git does not run on it.
+    """
+    monkeypatch.setattr(worktree, "_LIMIT_HELD", set())
+    monkeypatch.setattr(worktree, "_NO_CHILDREN", ("false",))
+
+    said = worktree.limit_unconfirmed()
+
+    assert said == "the check exited 1, not with the refused fork it looks for"
+    assert worktree._LIMIT_HELD == set()
+    assert worktree._limit_holds() is False
+
+
 # -- a checkout that fails after git registered the worktree -------------------------------
 
 

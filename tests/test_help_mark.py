@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from imgui_bundle import imgui
 
-from pptmstr import cli_version, sessionfile, templates, theme
+from pptmstr import cli_version, region, sessionfile, templates, theme
 from pptmstr.gate.policy import Policy
 from pptmstr.sessions import SessionRow
 from pptmstr.ui import launcher, resume_form, widgets
@@ -32,6 +32,7 @@ from pptmstr.ui.launcher import LauncherState, SessionPicker
 from pptmstr.ui.resume_form import ResumeForms
 from pptmstr.ui.widgets import Help, Notice, Tone
 from tests import test_small_button as _buttons
+from tests.test_new_task_trust import trust_landed
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 PREMISE = "do the thing\nand here is the reason it is worth doing"
@@ -60,6 +61,14 @@ def _answer_at_the_end() -> Iterator[None]:
 def _slow() -> cli_version.FloorCheck:
     _UNANSWERED.wait(timeout=30.0)
     return _meets()
+
+
+def _reading(policy: Policy, directory: str, fresh: bool) -> region.Reach | None:
+    """
+    A trust reading of the launch directory that is still out when the test ends.
+    """
+    _UNANSWERED.wait(timeout=30.0)
+    return None
 
 
 def _row(session_id: str, cwd: str | None) -> SessionRow:
@@ -217,15 +226,43 @@ def _help_window(title: str) -> Any:
     return None
 
 
+def _trust_lands_at_the_open(monkeypatch: pytest.MonkeyPatch, state: LauncherState) -> None:
+    """
+    The launch directory's trust reading, landed as the draw opens New Task. The open
+    drops the last reading so that each open reads the directory again
+    (``LauncherState.begin_open``), and until a reading lands a rung that requires
+    containment is held on it. The reading is the real one, against the suite's empty
+    trust store, so every frame drawn after the open is the dialog as it stands once
+    its directory has been read: nothing reached in an empty directory, pptmstr's own
+    trees reached inside its checkout.
+    """
+    opening = state.begin_open
+
+    def opened(**kwargs: Any) -> threading.Thread | None:
+        worker = opening(**kwargs)
+        trust_landed(state)
+        return worker
+
+    monkeypatch.setattr(state, "begin_open", opened)
+
+
 def _launcher(
     monkeypatch: pytest.MonkeyPatch,
     state: LauncherState,
     *,
     prober: launcher.Prober = _meets,
+    truster: launcher.TrustReader | None = None,
     live: frozenset[str] = frozenset(),
     running: int = 0,
 ) -> _Frames:
+    """
+    New Task, drawn a frame at a time. With no ``truster`` the directory's real trust
+    reading lands as the dialog opens (``_trust_lands_at_the_open``); one that is given
+    is what the draw reads with, and is not waited for.
+    """
     state.request_open()
+    if truster is None:
+        _trust_lands_at_the_open(monkeypatch, state)
 
     def draw() -> None:
         launcher.draw(
@@ -240,6 +277,7 @@ def _launcher(
             subagent_cap=4,
             live=live,
             recorder=lambda session_id: None,
+            truster=truster or launcher.read_trust,
         )
 
     return _Frames(monkeypatch, draw)
@@ -434,6 +472,7 @@ def _launcher_states(tmp_path: Path) -> dict[str, tuple[LauncherState, dict[str,
     made("new-autonomous-refused", policy=Policy.AUTONOMOUS).cwd = INSIDE_THE_CHECKOUT
     made("new-autonomous-cli-below", policy=Policy.AUTONOMOUS, _draw={"prober": _below})
     made("new-autonomous-checking", policy=Policy.AUTONOMOUS, _draw={"prober": _slow})
+    made("new-autonomous-trust-reading", policy=Policy.AUTONOMOUS, _draw={"truster": _reading})
     made("new-autonomous-thin", policy=Policy.AUTONOMOUS).task = "one line"
     made("new-team", template_index=1)
     made("new-at-cap", _draw={"running": 4})
@@ -637,6 +676,8 @@ def test_every_paragraph_either_dialog_drew_is_behind_a_mark(
         "_HOLD_THIN": launcher._HOLD_THIN,
         "_HOLD_REFUSED": launcher._HOLD_REFUSED,
         "_HOLD_CHECKING": launcher._HOLD_CHECKING,
+        "_HOLD_TRUST_READING": launcher._HOLD_TRUST_READING,
+        "_TRUST_READING_PARAGRAPH": launcher._TRUST_READING_PARAGRAPH,
         "_HOLD_GONE": launcher._HOLD_GONE,
         "_PRESSED_PAST": launcher._PRESSED_PAST,
         "_FAILED_NOT_HERE": launcher._FAILED_NOT_HERE,
@@ -660,7 +701,12 @@ def test_every_paragraph_either_dialog_drew_is_behind_a_mark(
     assert missing == []
     # The ones whose words carry a path or a reason, by their fixed part.
     for fragment in (
-        "refused for the working directory above -- this launch will use the ordinary gate.",
+        "is not a directory you have trusted, and a session under the autonomous policy "
+        "writes there without asking: ",
+        "Trusting it is remembered, for New Task and agents' requests alike; until you "
+        "trust it, this launch runs one rung down, under the ordinary gate",
+        "Trusting it is remembered, for New Task and agents' requests alike; the resume is "
+        "held until you trust it or choose another gate",
         "refused for this session's directory -- the resume is held",
         "contained: Bash and anything it starts run in a sandbox",
         "file writes are held to",
@@ -702,6 +748,7 @@ def test_no_line_a_dialog_draws_by_itself_wraps_or_runs_past_one_row(
         resume_form._MESSAGE_CAPTION,
         *[launcher.REFUSED_RUNS_LOWER.format(asked=r.value, granted="strict") for r in Policy],
         *[launcher.REFUSED_HOLDS_RESUME.format(rung=r.value) for r in Policy],
+        *[launcher.UNTRUSTED_HOLDS_RESUME.format(rung=r.value) for r in Policy],
         *[
             launcher.CLI_HOLDS.format(rung=r.value, what=what)
             for r in Policy
@@ -741,6 +788,7 @@ def test_the_alarm_is_the_one_loud_line_and_only_on_a_top_rung_that_will_start(
     for refused in (
         "launcher new-autonomous-refused",
         "launcher new-autonomous-cli-below",
+        "launcher new-autonomous-trust-reading",
         "launcher picked-refused",
         "launcher picked-gone-autonomous",
         "resume autonomous-refused",

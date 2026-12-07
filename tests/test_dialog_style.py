@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 import re
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from pptmstr.ui import launcher, link_form, resume_form, widgets
 from pptmstr.ui.launcher import LauncherState
 from pptmstr.ui.resume_form import ResumeForm, ResumeForms
 from tests.conftest import draw_through
+from tests.test_new_task_trust import trust_landed
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 
@@ -432,6 +434,17 @@ def _launcher(
     worker.join(timeout=5.0)
     state.version_gate.poll()
     state.request_open()
+    # The draw opens the modal, and an open drops the trust reading so that each open
+    # reads the directory again: land the one it asks for, so a rung that requires
+    # containment is drawn as it stands once its directory, an empty one, is read.
+    opening = state.begin_open
+
+    def opened(**kwargs: Any) -> threading.Thread | None:
+        worker = opening(**kwargs)
+        trust_landed(state)
+        return worker
+
+    monkeypatch.setattr(state, "begin_open", opened)
 
     def draw() -> None:
         launcher.draw(

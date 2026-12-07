@@ -78,6 +78,8 @@ class _OptionRow:
     The card's option row (``question_card._options``) drawn frame by frame in a
     window of the real ImGui, with each button recorded as ImGui laid it out: a spy
     on ``imgui.button`` passes the call on, then reads the item ImGui just added.
+    The spy is set on the ImGui module itself, which every pptmstr module draws
+    through, so no button drawn by way of another module escapes it.
     """
 
     def __init__(self, imgui: Any, monkeypatch: pytest.MonkeyPatch, *choices: str) -> None:
@@ -87,7 +89,7 @@ class _OptionRow:
         if shown is None or shown.answers != choices:
             pytest.fail(f"no card with the options {choices!r} to draw: {shown!r}")
         self.shown = shown
-        self.imgui = imgui
+        self.im = imgui
         self.decisions = DecisionState()
         self.drawn: list[_Button] = []
         real_button = imgui.button
@@ -108,7 +110,7 @@ class _OptionRow:
         monkeypatch.setattr(imgui, "button", button)
 
     def frame(self, count: int = 1) -> None:
-        im = self.imgui
+        im = self.im
         for _ in range(count):
             self.drawn = []
             im.new_frame()
@@ -129,7 +131,7 @@ class _OptionRow:
         """
         self.frame()
         x, y = self.drawn[index].centre
-        io = self.imgui.get_io()
+        io = self.im.get_io()
         io.add_mouse_pos_event(x, y)
         self.frame(2)
         io.add_mouse_button_event(0, True)
