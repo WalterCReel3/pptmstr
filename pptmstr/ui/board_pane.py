@@ -82,6 +82,12 @@ where a concern has a triangle), scrolls to it once, and the reveal is over. A
 note this board does not hold is said in a dim line above the rows until the
 operator moves on (``fleet_find.missed``), and nothing is opened for it.
 
+**A claim the lead's stop gave back is said on its row** (``stop_line``), which
+otherwise reads as an ordinary open task with no holder. Closed, it is one line
+cut to the pane, the whole of it on hover; opened, a heading names the holder
+and the lead's account is quoted under it. It is never ``owner_label``'s
+``[holder, stopped]``: that is a run that ended with the claim still held.
+
 Bounded like every other pane here, and it announces every bound when it bites.
 
 ## With the typeset seam on
@@ -183,7 +189,14 @@ from . import fleet_find, typeset, widgets
 from .clip import clip
 from .focus import FocusState
 from .typeset import Kind, Part, Weight
-from .widgets import CTRL_ENTER_SUBMITS, closed_line, ellipsis, multiline_input, section
+from .widgets import (
+    CTRL_ENTER_SUBMITS,
+    closed_line,
+    ellipsis,
+    flat_line,
+    multiline_input,
+    section,
+)
 
 # The one-line rules and the author bar live with the other shared drawing helpers.
 # Re-exported under this module's name because the command and decision views and
@@ -218,6 +231,12 @@ _MAX_RESULT_CHARS = 4000
 _MAX_CONCERN_CHARS = 1500
 # What a claimer listed as not run. A note's bound, for the reason the bus gives.
 _MAX_NOT_RUN_CHARS = 1500
+# The lead's account of one stop on an opened row: its reason, at most
+# ``model.MAX_STOP_REASON_CHARS``, and at most twenty paths. A note's bound.
+_MAX_STOP_CHARS = 1500
+# A cut line's tooltip wraps at this many font heights: a tooltip as wide as the
+# display is a line nobody can follow back to its start.
+_TOOLTIP_EMS = 36.0
 
 # Lines of typeset text an opened row's specification shows before the view scrolls
 # on its own: a little over half of the pane at its default size, so one long
@@ -695,7 +714,8 @@ def _task_row(
 
     What goes in the headline is what an operator scanning for trouble needs
     without opening anything -- who holds it, whether that owner has stopped, what
-    it waits on, whether somebody explained why it is not moving, and, once it is
+    it waits on, whether somebody explained why it is not moving, whether the
+    lead's stop of a holder gave it back and why (``stop_line``), and, once it is
     finished, how its claimer says it knows and what it says it did not run. The
     specification, the file list and the texts themselves are what you open a row
     to read.
@@ -741,7 +761,10 @@ def _task_row(
     # On the row open or closed: a wait nothing on this board can end is the row
     # the operator has to act on, and it reads as an ordinary wait without this.
     foreign = foreign_wait_label(row)
-    if held_to or owner or blocked or reasons or standing or replaced or foreign:
+    # Only on the closed row, cut to it. The opened one has the heading and the
+    # lead's account whole, under it.
+    stops = () if opened else row.stopped
+    if held_to or owner or blocked or reasons or standing or replaced or foreign or stops:
         # An open non-leaf has already pushed a tree indent that everything after it
         # inherits; a closed row or a leaf has not. Indenting unconditionally would
         # therefore put the qualifiers one level deeper on exactly the rows whose
@@ -770,6 +793,8 @@ def _task_row(
             if owner or blocked:
                 imgui.same_line()
             imgui.text_colored(P.accent.vec4, reasons_marker(reasons))
+        for holder, note in stops:
+            _cut_line(stop_line(holder, note), stop_colour(row))
         if foreign:
             imgui.text_colored(P.warn.vec4, foreign)
         if replaced:
@@ -792,6 +817,15 @@ def _task_row(
 
     if row.touches:
         imgui.text_colored(P.text_dim.vec4, touches_label(row))
+    for holder, note in row.stopped:
+        # First of the texts, as ``read_board`` serves it: the lead's stop is why
+        # the work is back on the board, and the paths in it are what the next
+        # claimer finds half-written.
+        imgui.text_colored(stop_colour(row).vec4, stop_heading(holder))
+        body, dropped = clip(note, _MAX_STOP_CHARS)
+        author(body)
+        if dropped:
+            imgui.text_colored(P.text_dim.vec4, f"... {dropped} more character(s) not shown")
     for reason in reasons:
         # An incident is warn-coloured in the log below, and is the same concern
         # here. An unstated basis is warn-coloured on every heading that has one.
@@ -1210,6 +1244,11 @@ def _typeset_task_row(
             if owner or blocked:
                 imgui.same_line()
             typeset.label(reasons_marker(reasons), weight=Weight.REGULAR, colour=P.accent)
+    # The native row's cut line for each stop, in ImGui's own font for the reason
+    # the property is: the lead's reason is an agent's sentence.
+    for holder, note in () if opened else row.stopped:
+        _under_headline(opened)
+        _cut_line(stop_line(holder, note), stop_colour(row))
     # The native row's other lines, in its words and colours (``_task_row``): a
     # wait nothing here can end, which specification this is and whether its
     # holder has seen it, and on the closed row where a finished one stands.
@@ -1224,6 +1263,9 @@ def _typeset_task_row(
         typeset.label(title, colour=P.text)
     if row.touches:
         typeset.label(touches_label(row), weight=Weight.CODE, colour=P.text_dim)
+    for at, (holder, note) in enumerate(row.stopped):
+        imgui.text_colored(stop_colour(row).vec4, stop_heading(holder))
+        _note(pane, (session_id, "stop", row.id, str(at)), note, _MAX_STOP_CHARS)
     for reason in reasons:
         alarming = reason.incident or reason.basis is None
         imgui.text_colored((P.warn if alarming else P.accent).vec4, reason_heading(reason))
@@ -1340,6 +1382,26 @@ def _fitted(text: str, width: float, *, whole: str = "", colour: Color | None = 
     if (cut or whole) and imgui.is_item_hovered():
         imgui.set_tooltip(whole or text)
     return cut
+
+
+def _cut_line(text: str, colour: Color) -> None:
+    """
+    ``text`` on one line, cut to the room left on it with the cut marked, and the
+    whole of it in a tooltip when it was cut: ``detail._title_line``'s rule, in
+    ImGui's own font under either renderer.
+
+    The tooltip wraps at a reading width, because what is cut here is a lead's
+    account that can run to a reason and twenty paths.
+    """
+    shown = ellipsis(text, float(imgui.get_content_region_avail().x))
+    imgui.text_colored(colour.vec4, shown)
+    if shown == flat_line(text) or not imgui.is_item_hovered():
+        return
+    if imgui.begin_tooltip():
+        imgui.push_text_wrap_pos(imgui.get_font_size() * _TOOLTIP_EMS)
+        imgui.text_colored(colour.vec4, author_text(text))
+        imgui.pop_text_wrap_pos()
+        imgui.end_tooltip()
 
 
 def _typeset_concerns(
@@ -1905,6 +1967,8 @@ def flat_task(row: BoardTask) -> BoardTask:
         held_elsewhere=each(row.held_elsewhere),
         touches=each(row.touches),
         property=one_line(row.property),
+        # The holder only: the lead's account is quoted whole on the opened row.
+        stopped=tuple((one_line(holder), note) for holder, note in row.stopped),
     )
 
 
@@ -2021,6 +2085,38 @@ def owner_label(row: BoardTask) -> str:
     if row.owner is None:
         return ""
     return f"[{row.owner}, stopped]" if row.owner_gone else f"[{row.owner}]"
+
+
+def stop_heading(holder: str) -> str:
+    """
+    What a row says of one claim the session's lead ended by stopping its holder
+    (``BoardTask.stopped``), in the words ``read_board`` says it in.
+
+    Not ``owner_label``'s ``[holder, stopped]``, which is a claimer whose run
+    ended with the task still claimed and nobody to release it. Here the lead
+    stopped the holder and gave the claim back: the row is open to another
+    claimer, the store refuses it to this one, and the holder is named here and
+    not as an owner. A row claimed again after a stop can carry both.
+    """
+    return f"stopped by the lead, and its claim given back: {holder}"
+
+
+def stop_line(holder: str, note: str) -> str:
+    """
+    One stop as a closed row carries it: ``stop_heading`` and the lead's account
+    (its reason, then the files the holder's calls were allowed to write) on one
+    line, which the row cuts to its width (``_cut_line``).
+    """
+    return f"{stop_heading(holder)} · {note}"
+
+
+def stop_colour(row: BoardTask) -> Color:
+    """
+    The ink of a row's stops: the warning colour while the work is unfinished,
+    because what the stopped holder half-wrote is still behind it, and dim once
+    another claimer has finished it, whose own standing then says what is owed.
+    """
+    return P.text_dim if row.state is TaskState.COMPLETED else P.warn
 
 
 def result_heading(row: BoardTask) -> str:
