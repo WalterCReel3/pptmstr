@@ -137,9 +137,12 @@ hold treats the whole root as that category.
   answers with a reason that names the limit and New Task: it fails closed. Two children
   start git themselves and check nothing out, so they run without the limit:
   `worktree add --no-checkout`, whose checkout is then a limited `reset --hard`, and
-  `clone --no-checkout`. Every child also gets `core.hooksPath=/dev/null`,
-  `core.fsmonitor=false`, git's own threads off, and empty `smudge`/`clean`/`process` with
-  `required=true` for each listed driver. `untrusted` refuses any include whose scope is not
+  `clone --no-checkout`. They run only where a second probe (`worktree.hooks_unconfirmed`)
+  saw no hook a repository's configuration defines run in such an add, and are refused
+  elsewhere (F9). Every child also gets `core.hooksPath=/dev/null`,
+  `core.fsmonitor=false`, git's own threads off, every hook event switched off
+  (`hook.<event>.enabled=false`, git 2.55 and later), and empty `smudge`/`clean`/`process`
+  with `required=true` for each listed driver. `untrusted` refuses any include whose scope is not
   `global` or `system` (**read**, `worktree.untrusted` at `0e2839d`). A relative
   `core.hooksPath`, a committed filter program and a decoy's hooks were each measured running
   without `untrusted` and not with it (S11; `test_launch_requests_hooks.py`, `_includeif.py`,
@@ -749,14 +752,42 @@ reproduced with a failing test before it was fixed (`tests/test_spinoff_review.p
   the version measured; a newer git is unmeasured. *What holds now* (**read**,
   `worktree.untrusted` at `0e2839d`): the heading is true only of the two children
   `untrusted` starts without the process limit, `worktree add --no-checkout` and
-  `clone --no-checkout`, and of the git each starts (`symbolic-ref`, `upload-pack`), which
-  inherits the overrides but no limit. Every other untrusted child starts with
-  `RLIMIT_NPROC=0` behind a Python wrapper, so a hook of either kind is a program it cannot
-  start. Where a shell-free probe does not see the limit hold, no untrusted git runs at all,
-  those two included. Still unmeasured: a configuration-defined hook on those two children,
-  on a git that has such hooks. What changed this gap is A1's fix, D2 of
+  `clone --no-checkout`. Every other untrusted child starts with `RLIMIT_NPROC=0` behind a
+  Python wrapper, so a hook of either kind is a program it cannot start. Where a shell-free
+  probe does not see the limit hold, no untrusted git runs at all, those two included.
+  - *On those two the gap is real from git 2.54*, which runs a configuration's hooks
+    (`hook.<name>.command` on each `hook.<name>.event`) through the shell whatever
+    `core.hooksPath` says, and `worktree add` writes `HEAD` in a ref transaction, which runs
+    `reference-transaction` (**read**: git master's `hook.c` and `builtin/worktree.c`, the
+    2.54 release notes; the fix review's finding 1). 2.54 can switch off only a hook it is
+    told the name of, and the repository picks the name. 2.55's `hook.<event>.enabled=false`
+    is now among the overrides for every documented event, but a repository that also names
+    a hook for the event (`hook.<event>.command` or `.parallel`) makes it a switch for that
+    hook alone, and its other hooks on the event run (**read**, git master's
+    `is_friendly_name`, not run).
+  - So those two start only where a second probe, `worktree.hooks_unconfirmed`, sees no hook
+    run: it plants that configuration in a scratch repository of its own, runs the add there
+    with the overrides, and passes only for an add that succeeded and ran nothing. A pass is
+    kept per `git --version`. Elsewhere both refuse, unrun, saying "this git runs hooks from
+    config that pptmstr cannot switch off" and offering New Task. By the reading above that
+    is every git from 2.54, so on those gits a request for a new worktree or a clone is
+    refused at the press. Measured on 2.39.5 only, where the probe passes; 2.54 and later
+    are stand-ins in `tests/test_untrusted_limit.py`, one for each reading of `hook.c`.
+  - The git those two start. `symbolic-ref`, which 2.39's `worktree add` starts, inherits
+    the overrides. `upload-pack`, which the clone starts, does not: git removes
+    `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` from its environment and starts it
+    through `/bin/sh` (**run**, the fix review's finding 4: `GIT_TRACE` and trace2 on
+    2.39.5). What runs there rests on two things. The source is pptmstr's own repository,
+    and a contained session cannot write its `config` (**run** by the audit's x6, n=1: the
+    common `.git/config` was read-only in a contained linked worktree). And `upload-pack`
+    runs no program: with a hook directory, an fsmonitor, `uploadpack.packObjectsHook`,
+    `core.alternateRefsCommand`, `core.sshCommand`, a pager and filters in the source's
+    `config`, it ran none of them on 2.39.5 (**run**, finding 4).
+
+  What changed this gap is A1's fix, D2 of
   [`2026-12-06-fixing-merges-26-and-27-forward.md`](2026-12-06-fixing-merges-26-and-27-forward.md)
-  (commit `115d72d`; `tests/test_untrusted_limit.py`, **run** by its builder).
+  (commit `115d72d`; `tests/test_untrusted_limit.py`, **run** by its builder), and the fix
+  review's finding 1, closed by `worktree.hooks_unconfirmed`.
 - **F10, a clone's release does not re-check `HEAD` or uncommitted changes** as a
   worktree's does (the base is a pinned object, so neither is asked of the source's
   checkout; a clone is of the source's objects, not of its working tree).

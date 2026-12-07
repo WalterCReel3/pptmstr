@@ -61,8 +61,9 @@ operator, in the directory they are given, and git runs other programs.
 So running any of this in a directory an autonomous session has written is running
 the operator's git on that session's terms. A requested session's checkout is such a
 directory and nobody typed it, so its git runs inside ``untrusted``, where a git child
-can start no program at all. New Task's does not: the operator typed the directory,
-which is the record's ground (R1) for running what it configures.
+can start no program its configuration names, or is not run. New Task's does not: the
+operator typed the directory, which is the record's ground (R1) for running what it
+configures.
 
 **Blocking, and split the way ``tree.py`` and ``cli_version.py`` split.** The
 subprocess sits behind six names -- ``detect``, ``list_worktrees``, ``uncommitted``,
@@ -140,6 +141,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -308,6 +310,42 @@ class Untrusted:
 # The record of the ``untrusted`` block this thread is in, or None outside one.
 _RECORD: ContextVar[Untrusted | None] = ContextVar("pptmstr_worktree_record", default=None)
 
+# Every hook event githooks(5) documents, as git master names them (read 2026-12-07).
+# From git 2.54 a configuration can run a command on any of them, through the shell,
+# wherever ``core.hooksPath`` points: ``hook.<name>.command`` on each
+# ``hook.<name>.event``.
+_HOOK_EVENTS = (
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "receive-report",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+)
+
 # What every untrusted child is run with, whatever its repository configures: no hook
 # from any directory, no fsmonitor program, and none of the threads git starts of its
 # own accord. On Linux a thread counts against ``RLIMIT_NPROC`` as a process does, so
@@ -316,12 +354,19 @@ _RECORD: ContextVar[Untrusted | None] = ContextVar("pptmstr_worktree_record", de
 # "unable to create load_index_extensions thread" for an index ``index.threads`` wrote;
 # a checkout with ``checkout.workers`` above 1 dies "cannot fork() for
 # checkout--worker". Command scope outranks the repository's values.
-_NO_PROGRAMS = (
+#
+# ``hook.<event>.enabled=false`` is git's documented switch, from 2.55, for every hook of
+# one event, the ones a configuration defines included; older git ignores the key. It is
+# not relied on: a repository can make it a switch for one hook alone
+# (``hooks_unconfirmed``), so the two children that run without the limit start only
+# where a probe saw it hold.
+_NO_PROGRAMS: tuple[tuple[str, str], ...] = (
     ("core.hooksPath", os.devnull),
     ("core.fsmonitor", "false"),
     ("core.preloadIndex", "false"),
     ("index.threads", "1"),
     ("checkout.workers", "1"),
+    *((f"hook.{event}.enabled", "false") for event in _HOOK_EVENTS),
 )
 
 # The prefix every untrusted child starts behind: a Python that sets ``RLIMIT_NPROC``
@@ -436,6 +481,148 @@ def limit_refusal(why: str) -> str:
 # ``limit_unconfirmed`` before its first untrusted git (``app._limit_hold``).
 _LIMIT_DOES_NOT_HOLD = limit_refusal("the check did not find a fork refused")
 
+# The name of the hook ``hooks_unconfirmed`` plants, which no hook event has.
+_PROBE_HOOK = "pptmstr-probe"
+
+# Why ``hooks_unconfirmed`` refuses where the hook it planted ran.
+_HOOKS_RUN = "this git runs hooks from config that pptmstr cannot switch off"
+
+# The git versions, as ``git --version`` prints them, and the overrides, with which
+# ``hooks_unconfirmed`` saw no planted hook run. Only that answer is kept.
+_HOOKS_HELD: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+
+
+def hooks_unconfirmed() -> str | None:
+    """
+    Why it is not confirmed that ``worktree add --no-checkout``, run as ``create`` runs
+    it under ``untrusted`` (the overrides, and no ``_NO_CHILDREN``), runs no hook a
+    repository's configuration defines, in a few words, or None when it is.
+    **Blocking**: ``git --version``, and while no pass is kept for that version, five
+    git children: four that make a scratch repository, and the add in it.
+
+    **Why a probe and not the switch.** git 2.54 runs a hook a configuration defines
+    whatever ``core.hooksPath`` says, and the add writes the new worktree's ``HEAD`` in
+    a ref transaction, which runs ``reference-transaction``. 2.54 switches off only a
+    hook it is told the name of, and the repository chooses the name. 2.55 adds
+    ``hook.<event>.enabled`` (in ``_NO_PROGRAMS``), but a name the configuration has
+    given a hook is not taken as an event: on git master (``hook.c``,
+    ``is_friendly_name``, read 2026-12-07, not run) a repository that also sets
+    ``hook.<event>.command`` or ``hook.<event>.parallel`` turns the switch into one for
+    its hook of that name, and every other hook on the event runs. So the probe plants
+    what such a repository would -- ``_PROBE_HOOK`` on every event in ``_HOOK_EVENTS``,
+    its command writing a marker, and a hook named for every event -- and runs the add
+    with the same overrides. None only for an add that exited 0 and left no marker: a
+    git that has no such hooks, or one on which the switch held.
+
+    A pass is kept for the version ``git --version`` printed, so a git upgraded under
+    a running pptmstr is asked again; any other answer is not kept. The probe's answer
+    is only as good as its scratch directory is pptmstr's alone: ``mkdtemp`` makes it
+    0700, under a name nobody can know beforehand, in pptmstr's temporary directory.
+    """
+    env = _child_env()
+    version = _run(["git", "--version"], env, _QUERY_TIMEOUT)
+    held = (version.stdout.strip(), _NO_PROGRAMS)
+    if version.returncode == 0 and held in _HOOKS_HELD:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="pptmstr-hooks-", ignore_cleanup_errors=True
+        ) as scratch:
+            why = _planted_hook_ran(scratch, dict(env, **_config_entries(list(_NO_PROGRAMS))))
+    except OSError as exc:
+        return f"the check could not write its scratch repository: {exc}"
+    if why is None and version.returncode == 0:
+        _HOOKS_HELD.add(held)
+    return why
+
+
+def _planted_hook_ran(scratch: str, env: dict[str, str]) -> str | None:
+    """
+    ``hooks_unconfirmed``'s run in ``scratch``: a repository with one commit on a
+    branch, ``_planted`` added to its ``config`` only then, so that nothing before the
+    add runs the planted hook, and the add of that branch, as ``create`` gives it.
+    **Blocking.** Raises ``OSError`` for a ``config`` that cannot be written.
+    """
+    repo = os.path.join(scratch, "repo")
+    marker = os.path.join(scratch, "ran")
+    made = _run(["git", "init", "-q", repo], env, _QUERY_TIMEOUT)
+    if made.returncode != 0:
+        return f"the check could not make its scratch repository: {_words(made)}"
+    tree = _run(["git", "-C", repo, "mktree"], env, _QUERY_TIMEOUT)
+    if tree.returncode != 0:
+        return f"the check could not make its scratch repository: {_words(tree)}"
+    author = {
+        f"GIT_{role}_{part}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for part, value in (("NAME", "pptmstr"), ("EMAIL", "pptmstr@localhost"))
+    }
+    commit = _run(
+        ["git", "-C", repo, "commit-tree", "--no-gpg-sign", "-m", "probe", tree.stdout.strip()],
+        dict(env, **author),
+        _QUERY_TIMEOUT,
+    )
+    if commit.returncode != 0:
+        return f"the check could not make its scratch repository: {_words(commit)}"
+    branch = _run(
+        ["git", "-C", repo, "branch", "--no-track", "probe", commit.stdout.strip()],
+        env,
+        _QUERY_TIMEOUT,
+    )
+    if branch.returncode != 0:
+        return f"the check could not make its scratch repository: {_words(branch)}"
+    with open(os.path.join(repo, ".git", "config"), "a", encoding="utf-8") as config:
+        config.write(_planted(marker))
+    at = os.path.join(scratch, "worktree")
+    added = _run(
+        ["git", "-C", repo, "worktree", "add", "--no-checkout", "--", at, "probe"],
+        env,
+        _QUERY_TIMEOUT,
+    )
+    if os.path.lexists(marker):
+        return _HOOKS_RUN
+    if added.returncode != 0:
+        return f"the check's own worktree add failed: {_words(added)}"
+    return None
+
+
+def _planted(marker: str) -> str:
+    """
+    What ``hooks_unconfirmed`` adds to its scratch repository's ``config``: the hook
+    ``_PROBE_HOOK`` on every event in ``_HOOK_EVENTS``, whose command writes
+    ``marker``, and a hook named for every event, with a ``command`` and a
+    ``parallel``, the keys that make a name a hook's on git master. Pure.
+    """
+    command = _config_value(f": >{shlex.quote(marker)}")
+    lines = ["", f'[hook "{_PROBE_HOOK}"]', f"\tcommand = {command}"]
+    lines += [f"\tevent = {event}" for event in _HOOK_EVENTS]
+    for event in _HOOK_EVENTS:
+        lines += [f'[hook "{event}"]', f"\tcommand = {command}", "\tparallel = false"]
+    return "\n".join(lines) + "\n"
+
+
+def _config_value(text: str) -> str:
+    """
+    ``text`` as a double-quoted value in a git ``config`` file. Pure.
+    """
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
+
+
+def hooks_refusal(why: str) -> str:
+    """
+    What ``worktree add --no-checkout`` and ``clone --no-checkout`` answer under
+    ``untrusted``, unrun, where ``hooks_unconfirmed`` answered ``why``: that they run
+    without the process limit and so only where no configured hook can run in them,
+    and where the operator can start the session instead. Pure.
+    """
+    return (
+        "git for a request's new worktree or clone has to start git itself, so it runs "
+        "without the process limit, and it is run only where no hook a repository's "
+        f"configuration defines can run in it; here {why}, so git was not run; the "
+        "operator can start this session from New Task"
+    )
+
+
 # The configuration names that say a filter driver exists, as `git config --name-only`
 # prints them: the section and variable lowercased, the driver's name as written.
 _FILTER_KEYS = r"^filter\."
@@ -477,7 +664,9 @@ def untrusted() -> Iterator[Untrusted]:
     call answers ``_LIMIT_DOES_NOT_HOLD``. Two children are started without it, because
     each must start git itself and neither checks anything out: ``worktree add
     --no-checkout`` (``create``, whose checkout is then its own child, under the
-    limit) and ``clone --no-checkout`` (``clone_checkout``).
+    limit) and ``clone --no-checkout`` (``clone_checkout``). Each is started only where
+    ``hooks_unconfirmed`` planted a hook in a repository's configuration and saw such
+    an add not run it; elsewhere it answers ``hooks_refusal``, unrun.
 
     Each child is also given, as ``GIT_CONFIG_COUNT`` entries, which git ranks with
     ``-c`` above every file: ``core.hooksPath`` at ``/dev/null``, ``core.fsmonitor``
@@ -510,11 +699,21 @@ def untrusted() -> Iterator[Untrusted]:
     configuration brings in only for the new worktree is not listed, so it is not
     made ``required``: it cannot start under the limit, and a checkout that needed it
     has those files unfiltered rather than refused. The two children started without
-    the limit run with the overrides above and so with no hook and no fsmonitor, as
-    does the git each starts (``symbolic-ref``, ``upload-pack``), which inherits them;
-    neither signs, diffs or opens an editor or a pager, and every child has no
-    terminal and no transport but the ``file`` one ``clone_checkout`` allows its
-    clone (``_child_env``).
+    the limit run with the overrides above, so with no hook from a directory and no
+    fsmonitor, and with a hook a configuration defines only as far as
+    ``hooks_unconfirmed`` saw it kept from running. The ``symbolic-ref`` that
+    ``worktree add`` starts on git 2.39 inherits the overrides. The ``upload-pack``
+    the clone starts does not: git takes the ``GIT_CONFIG_*`` entries out of its
+    environment, starts it through ``/bin/sh``, and it reads the source's
+    configuration (measured, 2.39.5). That it starts no program a request can name
+    rests on the source being pptmstr's own repository, whose ``config`` a contained
+    session cannot write, and on ``upload-pack`` running none: on 2.39.5, with a hook
+    directory, an fsmonitor, a pack-objects hook, an alternate-refs command, an ssh
+    command, a pager and filters in the source's ``config``, it ran none of them
+    (measured). Neither
+    child signs, diffs or opens an editor or a pager, and every child has no terminal
+    and no transport but the ``file`` one ``clone_checkout`` allows its clone
+    (``_child_env``).
 
     A context variable and not a parameter, so that ``ui/launcher``'s reads and
     ``make_worktree``, which New Task shares, run the same code under it. It is set
@@ -689,8 +888,9 @@ def _git(
     path it was handed by pptmstr's own location.
 
     ``starts_git`` runs this one child without ``_NO_CHILDREN``, for the two that
-    must start git themselves and check nothing out (``untrusted``). Its listings
-    are still limited.
+    must start git themselves and check nothing out (``untrusted``), and only where
+    ``hooks_unconfirmed`` found nothing; elsewhere the call answers
+    ``hooks_refusal``, unrun. Its listings are still limited.
     """
     env = _child_env()
     if protocols:
@@ -700,6 +900,10 @@ def _git(
     if _UNTRUSTED.get():
         if not _limit_holds():
             return _Ran(None, "", _LIMIT_DOES_NOT_HOLD)
+        if starts_git:
+            why = hooks_unconfirmed()
+            if why is not None:
+                return _Ran(None, "", hooks_refusal(why))
         guarded = _without_programs(directory, env)
         if isinstance(guarded, _Ran):
             return guarded
@@ -1952,11 +2156,14 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     ``git symbolic-ref`` before that, so it cannot run behind ``_NO_CHILDREN`` (measured,
     2.39.5: "cannot fork() for symbolic-ref"). So the add is ``worktree add
     --no-checkout``, run without the limit, which checks nothing out and so runs no
-    filter, and the checkout is then ``reset --hard --no-recurse-submodules`` in the
-    new worktree, behind the limit (``_filled``). A checkout that fails there leaves
-    the worktree registered with this call's branch in it: ``AddFailedWorktreeLeft``,
-    nothing removed (the record's D8), and a filter the checkout needed is one such
-    failure. New Task's add checks out in one command, as git does it.
+    filter, and which runs only where ``hooks_unconfirmed`` saw no hook a configuration
+    defines run in one (``_git``); where it is refused, the branch this call made is
+    removed as after any add that registered nothing. The checkout is then ``reset
+    --hard --no-recurse-submodules`` in the new worktree, behind the limit
+    (``_filled``). A checkout that fails there leaves the worktree registered with this
+    call's branch in it: ``AddFailedWorktreeLeft``, nothing removed (the record's D8),
+    and a filter the checkout needed is one such failure. New Task's add checks out in
+    one command, as git does it.
 
     After a failed add:
 
@@ -2167,17 +2374,20 @@ def clone_checkout(
     gives a clone whose objects are its own, which is what a contained session in
     it must not be able to reach past.
 
-    **No program runs.** The whole of it is inside ``untrusted`` whether or not the
-    caller entered it: the clone is made with ``--no-checkout`` so the source's
-    ``HEAD`` is not checked out only to be left again, and so checks nothing out and
-    can run without ``_NO_CHILDREN`` (it must start ``git-upload-pack``; measured,
-    2.39.5: "cannot fork() for git-upload-pack" behind it). The one checkout, of the
-    new branch at ``base``, runs behind the limit, with no hook and no filter. A clone
-    inherits none of the source's configuration, so a ``core.hooksPath`` or a filter
-    the source's ``config`` holds is not in the new repository; the global and system
-    configuration are the operator's own and ``untrusted`` empties the drivers they
-    define. A checkout that needed a filter fails and is ``CloneLeft``
-    (``Untrusted.needed_filter``).
+    **No program a request can name runs.** The whole of it is inside ``untrusted``
+    whether or not the caller entered it: the clone is made with ``--no-checkout`` so
+    the source's ``HEAD`` is not checked out only to be left again, and so checks
+    nothing out and can run without ``_NO_CHILDREN`` (it must start
+    ``git-upload-pack``; measured, 2.39.5: "cannot fork() for git-upload-pack" behind
+    it), and only where ``hooks_unconfirmed`` saw no hook a configuration defines run.
+    ``upload-pack`` runs without the overrides, through ``/bin/sh``, on the source's
+    configuration, pptmstr's own (``untrusted``, "What it does not cover"). The one
+    checkout, of the new branch at ``base``, runs behind the limit, with no hook and no
+    filter. A clone inherits none of the source's configuration, so a
+    ``core.hooksPath`` or a filter the source's ``config`` holds is not in the new
+    repository; the global and system configuration are the operator's own and
+    ``untrusted`` empties the drivers they define. A checkout that needed a filter
+    fails and is ``CloneLeft`` (``Untrusted.needed_filter``).
 
     The sequence is ``preflight`` of the branch, ``base`` and ``path`` in the source
     (the branch must be one the source does not have either, since the branch comes

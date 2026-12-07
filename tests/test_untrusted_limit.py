@@ -16,6 +16,13 @@ inotify, so a filter it adds runs unless the child itself cannot start one
 Real git in scratch repositories, through the request path's own functions where a
 park or a press is the claim (``app._measure_request``), and through ``worktree``'s
 own where the mechanism is.
+
+The two children that run without the limit, ``worktree add --no-checkout`` and
+``clone --no-checkout``, run only where ``worktree.hooks_unconfirmed`` saw no hook a
+repository's configuration defines run in an add. This host's git (2.39.5) has no such
+hooks, so the git that has them (2.54 and later) is a stand-in here: this host's git,
+with each ``worktree add`` first running the configured hooks ``hook.c`` would run, by
+each of three readings of it (``_hooks_run_on``).
 """
 
 # The fixtures are imported from test_spinoff_plan and taken by name.
@@ -26,10 +33,12 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import re
 import select
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -255,8 +264,12 @@ def test_every_untrusted_child_but_the_two_that_start_git_runs_behind_the_limit(
     A park and the worktree it plans, made as the press makes it: every child, the
     listings included, starts behind ``_NO_CHILDREN`` but ``worktree add
     --no-checkout``, which checks nothing out, and the clone's ``clone --no-checkout``.
+    The hook probe has answered before the count, so its own children, in a scratch
+    repository of its own, are not among them; ``git --version``, its key, names no
+    repository.
     """
     decoy, _, _ = _decoy(tmp_path)
+    assert worktree.hooks_unconfirmed() is None, "this git runs no configured hook"
     ran = _counted_run(monkeypatch)
     prefix = list(worktree._NO_CHILDREN)
 
@@ -271,6 +284,7 @@ def test_every_untrusted_child_but_the_two_that_start_git_runs_behind_the_limit(
 
     assert isinstance(made, worktree.Created), made
     assert isinstance(cloned, worktree.Cloned), cloned
+    ran = [argv for argv in ran if argv != ["git", "--version"]]
     unlimited = [argv for argv in ran if argv[: len(prefix)] != prefix]
     assert [_subcommand(argv) for argv in unlimited] == ["worktree", "clone"], unlimited
     assert "--no-checkout" in unlimited[0] and "--no-checkout" in unlimited[1], unlimited
@@ -633,6 +647,312 @@ def test_the_prefix_stops_a_planted_fsmonitor(tmp_path: Path) -> None:
 
     subprocess.run(status, capture_output=True, check=False)
     assert marker.exists(), "control: status without the prefix ran no fsmonitor"
+
+
+# -- hooks a configuration defines, on the two children that run without the limit -------
+
+
+@pytest.fixture
+def probe_here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The hook probe with nothing kept, and its scratch repository, and so the marker its
+    planted hook writes, under ``tmp_path``.
+    """
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(worktree, "_HOOKS_HELD", set())
+
+
+def _configuration(directory: str, env: dict[str, str]) -> list[tuple[str, str]]:
+    """
+    What a git child in ``directory`` reads, in git's order: the repository's own
+    ``config``, then the ``GIT_CONFIG_COUNT`` entries ``env`` gives it.
+    """
+    listed = subprocess.run(
+        ["git", "-C", directory, "config", "--local", "--list", "-z"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    entries = [(item.partition("\n")[0], item.partition("\n")[2]) for item in listed.split("\0")]
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    entries += [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
+    return [(key, value) for key, value in entries if key]
+
+
+def _hooks_run_on(event: str, entries: list[tuple[str, str]], git_is: str) -> list[str]:
+    """
+    The commands of the hooks ``entries`` define that a git runs on ``event``, as
+    ``hook.c`` reads ``hook.<x>.enabled=false`` on each of three gits:
+
+    - ``"2.54"``: the switch of the hook named ``x``, and nothing else;
+    - ``"master"`` (read 2026-12-07): the switch of the event ``x``, unless a hook is
+      named ``x`` -- a ``command``, ``parallel`` or ``event`` under that name
+      (``is_friendly_name``) -- and then that hook's alone;
+    - ``"held"``: the switch of the event ``x``, whatever is named ``x``, as git's
+      documentation of ``hook.<event>.enabled`` reads.
+    """
+    commands: dict[str, str] = {}
+    events: dict[str, list[str]] = {}
+    parallel: set[str] = set()
+    off: set[str] = set()
+    for key, value in entries:
+        section, _, rest = key.partition(".")
+        name, _, variable = rest.rpartition(".")
+        if section != "hook" or not name:
+            continue
+        if variable == "command":
+            commands[name] = value
+        elif variable == "event":
+            events[name] = [*events.get(name, []), value] if value else []
+        elif variable == "parallel":
+            parallel.add(name)
+        elif variable == "enabled":
+            (off.add if value in ("false", "no", "off", "0") else off.discard)(name)
+    named = set(commands) | parallel | {name for name, on in events.items() if on}
+    events_off = {"2.54": set(), "master": off - named, "held": off}[git_is]
+    if event in events_off:
+        return []
+    return [
+        commands[name]
+        for name, on in events.items()
+        if event in on and name not in off and name in commands
+    ]
+
+
+def _git_with_configured_hooks(
+    monkeypatch: pytest.MonkeyPatch, git_is: str, event: str = "reference-transaction"
+) -> list[str]:
+    """
+    ``worktree._run`` as a git that has hooks a configuration defines: every ``worktree
+    add`` first runs, through ``sh``, those ``_hooks_run_on`` gives for ``event`` in its
+    repository -- git 2.54 and later run ``reference-transaction`` for the add's ref
+    transaction -- and the rest is this host's git. Returns the commands run.
+    """
+    real = worktree._run
+    ran: list[str] = []
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        at = argv.index("-C") if "-C" in argv else -1
+        if at >= 0 and argv[at + 2 : at + 4] == ["worktree", "add"]:
+            directory = argv[at + 1]
+            for command in _hooks_run_on(event, _configuration(directory, env), git_is):
+                subprocess.run(
+                    ["sh", "-c", command], cwd=directory, stdin=subprocess.DEVNULL, check=False
+                )
+                ran.append(command)
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", run)
+    return ran
+
+
+def _hooked(repo: Path, program: Path, event: str, *, named_for_event: bool) -> None:
+    """
+    ``repo``'s ``config`` with a hook on ``event`` that runs ``program``, and with
+    ``named_for_event`` a hook named for the event as well, which on git master makes
+    ``hook.<event>.enabled`` that hook's switch alone.
+    """
+    git(repo, "config", "hook.evil.event", event)
+    git(repo, "config", "hook.evil.command", str(program))
+    if named_for_event:
+        git(repo, "config", f"hook.{event}.command", "true")
+
+
+def _placement(repo: Path, branch: str, path: Path) -> worktree.Placement:
+    return worktree.Placement(run_in=str(repo), main_root=str(repo), branch=branch, path=str(path))
+
+
+def _git_version() -> tuple[int, int]:
+    """
+    This host's git, as ``git --version`` gives its major and minor.
+    """
+    said = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True)
+    major, minor = re.findall(r"\d+", said.stdout)[:2]
+    return int(major), int(minor)
+
+
+def test_a_decoys_configured_hook_does_not_run_when_a_request_makes_its_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    fxR's finding 1, on a stand-in for git 2.54: a decoy's ``config`` defines a hook on
+    ``reference-transaction``, which ``core.hooksPath`` does not reach and 2.54 has no
+    switch for, and the add that runs without the limit would run it as the operator at
+    the press. Proven live first: ``create`` outside ``untrusted`` runs it. Under
+    ``untrusted`` the add is refused, unrun, the branch made for it is removed, and
+    what the requester is told says why and where to go instead.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    _hooked(decoy, program, "reference-transaction", named_for_event=False)
+    ran = _git_with_configured_hooks(monkeypatch, "2.54")
+    worktree.create(_placement(decoy, "control", tmp_path / "c"), "HEAD")
+    if not marker.exists():
+        pytest.fail(f"setup: the stand-in ran no configured hook at an add: {ran}")
+    marker.unlink()
+    placement = _placement(decoy, "b", tmp_path / "wt")
+
+    with worktree.untrusted():
+        made = worktree.create(placement, "HEAD")
+
+    assert not marker.exists(), f"the decoy's configured hook ran as the operator: {made!r}"
+    refusal = worktree.hooks_refusal(worktree._HOOKS_RUN)
+    assert made == worktree.AddFailed(placement.path, "b", None, refusal), made
+    assert git(decoy, "branch", "--list", "b") == ""
+    assert not (tmp_path / "wt").exists()
+    said = launcher.worktree_refusal(made, "b", placement.path)
+    assert said is not None and worktree._HOOKS_RUN in said and "New Task" in said, said
+    assert worktree._HOOKS_HELD == set(), "a refusal is not kept"
+
+
+def test_a_hook_named_for_its_event_makes_the_event_switch_its_own_and_the_probe_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    git master's reading of ``hook.<event>.enabled`` (read, not run): the switch
+    ``_NO_PROGRAMS`` gives holds against a hook on the event, and a repository that also
+    names a hook for the event makes it that hook's switch, and its hook on the event
+    runs. The stand-in shows both before the probe is asked. The probe plants the second,
+    so it refuses, and the worktree and the clone are each refused, unrun.
+    """
+    overrides = list(worktree._NO_PROGRAMS)
+    plain = [("hook.evil.event", "reference-transaction"), ("hook.evil.command", "x")]
+    if _hooks_run_on("reference-transaction", plain + overrides, "master") != []:
+        pytest.fail("setup: on the stand-in the switch does not hold against a plain hook")
+    named = [*plain, ("hook.reference-transaction.command", "true")]
+    if _hooks_run_on("reference-transaction", named + overrides, "master") != ["x"]:
+        pytest.fail("setup: on the stand-in a hook named for the event leaves the switch whole")
+    decoy, program, marker = _decoy(tmp_path)
+    _hooked(decoy, program, "reference-transaction", named_for_event=True)
+    base = git(decoy, "rev-parse", "HEAD")
+    _git_with_configured_hooks(monkeypatch, "master")
+
+    assert worktree.hooks_unconfirmed() == worktree._HOOKS_RUN
+    with worktree.untrusted():
+        made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), base)
+        cloned = worktree.clone_checkout(str(decoy), "c", base, str(tmp_path / "clone"))
+
+    refusal = worktree.hooks_refusal(worktree._HOOKS_RUN)
+    assert not marker.exists(), f"the decoy's configured hook ran as the operator: {made!r}"
+    assert isinstance(made, worktree.AddFailed) and made.detail == refusal, made
+    assert cloned == worktree.CloneFailed(str(tmp_path / "clone"), None, refusal, False)
+    assert not (tmp_path / "clone").exists()
+    assert worktree._HOOKS_HELD == set()
+
+
+@pytest.mark.parametrize("event", ["applypatch-msg", "reference-transaction", "post-index-change"])
+def test_where_the_event_switch_holds_the_probe_passes_and_the_worktree_is_made(
+    event: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    A git whose ``hook.<event>.enabled`` switches the event off whatever is named for it,
+    with the add running the hooks on ``event``: the probe passes and keeps the pass, and
+    a decoy's hook on ``event``, with a hook named for the event, does not run when the
+    worktree is made. Without the switches in ``_NO_PROGRAMS`` the same git is refused,
+    so the pass is the switches' and not the stand-in's.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    _hooked(decoy, program, event, named_for_event=True)
+    _git_with_configured_hooks(monkeypatch, "held", event)
+
+    assert worktree.hooks_unconfirmed() is None
+    assert len(worktree._HOOKS_HELD) == 1
+    with worktree.untrusted():
+        made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), "HEAD")
+
+    assert isinstance(made, worktree.Created), made
+    assert not marker.exists(), "the decoy's configured hook ran as the operator"
+
+    monkeypatch.setattr(
+        worktree,
+        "_NO_PROGRAMS",
+        tuple(pair for pair in worktree._NO_PROGRAMS if not pair[0].startswith("hook.")),
+    )
+    assert worktree.hooks_unconfirmed() == worktree._HOOKS_RUN
+
+
+def test_on_a_git_with_no_configured_hooks_the_probe_passes_once_for_its_version(
+    monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    This host's own git, where it predates hooks a configuration defines: nothing
+    planted runs, so the probe passes. The pass is kept for the version ``git
+    --version`` printed: the next call starts that child alone, and a git that prints
+    another version, as one upgraded under a running pptmstr would, is probed again.
+    """
+    if _git_version() >= (2, 54):
+        pytest.skip("this git has hooks a configuration defines; the stand-ins pin those")
+    ran = _counted_run(monkeypatch)
+
+    assert worktree.hooks_unconfirmed() is None
+    assert ran[0] == ["git", "--version"] and len(ran) == 6, ran
+    ran.clear()
+    assert worktree.hooks_unconfirmed() is None
+    assert ran == [["git", "--version"]]
+
+    counted = worktree._run
+
+    def upgraded(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        if argv == ["git", "--version"]:
+            return worktree._Ran(0, "git version 9.99.0\n", "")
+        return counted(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", upgraded)
+    ran.clear()
+    assert worktree.hooks_unconfirmed() is None
+    assert len(ran) == 5, "another version is probed again"
+    assert len(worktree._HOOKS_HELD) == 2
+
+
+def test_a_probe_whose_own_add_fails_refuses_in_gits_words_and_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    An add in the scratch repository that did not succeed confirms nothing, whatever
+    else it shows: the probe refuses with git's words, keeps nothing, and the next call
+    probes again.
+    """
+    real = worktree._run
+    failing = [True]
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        if failing[0] and "worktree" in argv and "add" in argv:
+            return worktree._Ran(128, "", "fatal: the add went wrong\n")
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", run)
+
+    assert worktree.hooks_unconfirmed() == (
+        "the check's own worktree add failed: fatal: the add went wrong"
+    )
+    assert worktree._HOOKS_HELD == set()
+    failing[0] = False
+    if _git_version() < (2, 54):
+        assert worktree.hooks_unconfirmed() is None
+
+
+def test_on_this_git_a_decoys_configured_hook_never_runs_when_a_request_makes_its_worktree(
+    tmp_path: Path,
+) -> None:
+    """
+    No stand-in: this host's own git. Where it runs hooks a configuration defines (git
+    2.54 and later), a decoy's hook on ``reference-transaction``, with a hook named for
+    the event, runs when a worktree is made outside ``untrusted`` and never inside it,
+    whether the probe refused the add or the switch held. Where it runs none, the vector
+    is not live, and this is skipped.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    _hooked(decoy, program, "reference-transaction", named_for_event=True)
+    worktree.create(_placement(decoy, "control", tmp_path / "c"), "HEAD")
+    if not marker.exists():
+        pytest.skip("this git runs no hook a configuration defines, so the vector is not live")
+    marker.unlink()
+
+    with worktree.untrusted():
+        made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), "HEAD")
+
+    assert not marker.exists(), f"the decoy's configured hook ran as the operator: {made!r}"
 
 
 # -- a real writer, timed by inotify ------------------------------------------------------
