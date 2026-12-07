@@ -566,7 +566,7 @@ def test_the_suite_runs_under_the_display_the_makefile_gives_its_window_targets(
     env = _workflow()["env"]
     assert env["LIBGL_ALWAYS_SOFTWARE"] == "1"
     assert env["GALLIUM_DRIVER"] == "llvmpipe"
-    assert env["PYTEST_ADDOPTS"] == "-rs"  # the log names every skip and its reason
+    assert env["PYTEST_ADDOPTS"] == "-rfEs"  # short summary: failures, errors, skips
     suites = [run for run in _runs() if re.search(r"\bmake test\b", run)]
     assert len(suites) == 2
     for run in suites:

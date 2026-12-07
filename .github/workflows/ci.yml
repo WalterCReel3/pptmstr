@@ -56,8 +56,9 @@
 #   * That the suite passes on a runner. The tests were run offline on one
 #     CPython; a test that needs the Claude CLI, a login or a real display is
 #     named in the pull request that adds this file, with the reason it is
-#     skipped, and PYTEST_ADDOPTS=-rs below puts every skip and its reason in the
-#     log.
+#     skipped, and PYTEST_ADDOPTS=-rfEs below puts every failure, error and
+#     skip (with its reason) in the log's short summary. -r replaces pytest's
+#     default `fE`, so f and E are named again here.
 #   * That merman's wheel installs on a runner. merman 0.9.1's manylinux_2_35
 #     wheel was judged to fit ubuntu-24.04's glibc 2.39 by reading its tag, and
 #     was not fetched. A leg red at the merman step, with bootstrap.sh's install
@@ -141,7 +142,7 @@ concurrency:
 env:
   LIBGL_ALWAYS_SOFTWARE: "1"
   GALLIUM_DRIVER: llvmpipe
-  PYTEST_ADDOPTS: "-rs"
+  PYTEST_ADDOPTS: "-rfEs"
 
 jobs:
   check:
