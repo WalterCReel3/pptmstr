@@ -41,8 +41,10 @@ from pptmstr.model import (
     RequestedClone,
     RequestedWorktree,
     RequestHeld,
+    RequestRung,
 )
 from pptmstr.ui import inbox, launcher, review
+from tests import test_approval_rows as rows
 from tests.test_spinoff_holds import (
     _Deciding,
     hold,
@@ -188,7 +190,7 @@ def test_autonomous_on_own_is_held_and_offers_the_clone_as_its_second_remedy(
     assert held.remedy == Edit("approve at permissive", (("policy", "permissive"),), approves=True)
     other = held.alternative
     assert isinstance(other, Edit) and other.approves
-    assert other.label == "approve as a separate clone: own .git, returns by fetch"
+    assert other.label == "approve as a separate clone"
     assert other.set == (("checkout", "clone"),)
     clone = clone_of(other.plan)
     assert clone.source == str(own)
@@ -230,9 +232,21 @@ def test_a_clone_is_asked_for_at_any_rung_and_shown_at_that_rung(own: Path, stew
 def test_a_session_in_place_is_offered_no_clone(
     own: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """
+    A clone stands where a worktree would, and a session in place makes none: whatever
+    the hold offers instead, none of its remedies is a separate clone.
+    """
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(own))
     args = {"directory": str(own), "task": "t\nu", "reason": "r", "policy": "autonomous"}
-    assert hold(parked(_state(), steward, args)).alternative is None
+    held = hold(parked(_state(), steward, args))
+    offered = [remedy for remedy in (held.remedy, held.alternative) if remedy is not None]
+    assert offered, held
+    for remedy in offered:
+        assert getattr(remedy, "label", None) != app.CLONE_REMEDY, remedy
+        if isinstance(remedy, Edit):
+            assert ("checkout", launchrequest.CLONE) not in remedy.set, remedy
+            assert not isinstance(remedy.plan, NewClone), remedy
+    assert not isinstance(held.plan, NewClone)
 
 
 # -- the hazard: a string that names another repository ---------------------------------
@@ -382,15 +396,58 @@ def test_the_row_of_a_clone_says_where_it_goes_how_it_returns_and_that_m1_is_ope
     said = inbox.request_said(pending_for(clone, clone_args(own)))
     texts = [text for _, text in said]
     first = texts[0]
-    # One line: where, of what, which branch from which commit, and the policy.
-    assert first.startswith(f"will make a separate clone at {clone.path}, a copy of {own}")
-    assert f"on new branch {BRANCH} from {clone.base[:12]}" in first and "policy" in first
+    # One line: the policy, then where, of what, which branch from which commit.
+    assert first.startswith(
+        "policy autonomous, sandboxed (autonomous needs it); "
+        f"will make a separate clone at {clone.path}, a copy of {own}"
+    )
+    assert f"on new branch {BRANCH} from {clone.base[:12]}" in first
     assert any("fetch" in t and f"{BRANCH}:{BRANCH}" in t for t in texts)
     assert all("git fetch " not in t for t in texts)
     m1 = [who for who, t in said if "not measured (M1)" in t]
     assert m1 == [inbox.WARN]
     assert any("verify_worktree_containment.py --only clone" in t for t in texts)
     assert any(t.startswith("runs: autonomous, sandboxed") for t in texts)
+
+
+@pytest.mark.parametrize("contained", [True, False], ids=["sandboxed", "not sandboxed"])
+def test_the_clone_remedy_says_its_whole_policy_on_its_first_line_in_needs_you(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch, contained: bool
+) -> None:
+    """
+    The clone's press approves at the rung asked, and its first line says that rung and
+    whether the session is sandboxed before any path. In NEEDS YOU at a 1280 px window,
+    with a branch long enough to wrap the line, the whole policy ends on the first visual
+    line beside the button's label: "not sandboxed", the longest it can be, included.
+    """
+    rung = RequestRung(Policy.AUTONOMOUS, contained, Policy.AUTONOMOUS, True)
+    branch = "b" * 200
+    path = f"/home/me/.pptmstr/worktrees/pptmstr/{branch}"
+    own_, base, rules = rows.OWN, rows.BASE, rows.RULES
+    plan = RequestedWorktree(
+        run_in=own_,
+        main_root=own_,
+        branch=branch,
+        path=path,
+        base=base,
+        rung=rung,
+        project_rules=rules,
+    )
+    clone = RequestedClone(
+        source=own_, branch=branch, path=path, base=base, rung=rung, project_rules=rules
+    )
+    held = app._own_hold(Policy.AUTONOMOUS, "it writes pptmstr's own git", plan, clone=clone)
+    args = {"branch": branch, "task": "t\nu", "reason": "r", "policy": "autonomous"}
+
+    lines = rows.drawn(imgui, monkeypatch, review.ReviewState(), rows.parked_as(held, args))
+
+    head = f"{app.CLONE_REMEDY}: "
+    text, width, low, high, _ = next(line for line in lines if line[0].startswith(head))
+    policy = f"policy autonomous, {'sandboxed' if contained else 'not sandboxed'}"
+    assert text.startswith(f"{head}{policy}")
+    assert width == pytest.approx(rows.NEEDS_YOU, abs=1.0)
+    assert high.y - low.y >= 3 * imgui.get_text_line_height(), "the setup wraps the line"
+    assert rows.on_first_line(imgui, text, policy, width), text[:100]
 
 
 # -- the release re-checks -------------------------------------------------------------
@@ -657,7 +714,13 @@ def test_a_clone_whose_checkout_needs_a_filter_is_refused_and_runs_none(
 
     refused = app._make_requested(plan)
     assert isinstance(refused, launcher.WorktreeRefused)
-    assert refused.reason == app.REQUEST_NEEDS_FILTER
+    # The clone was made before its checkout needed the filter, and is left and named.
+    assert refused.reason == (
+        f"{app.REQUEST_NEEDS_FILTER}; the clone of {own} had been made at {plan.path} before "
+        "the checkout of the branch 'feat' in it failed, and it was left as it is for the "
+        "operator to remove"
+    )
+    assert (Path(plan.path) / ".git").is_dir()
     assert not ran.exists()
 
 
@@ -749,6 +812,27 @@ def test_a_checkout_that_fails_after_the_clone_is_left_for_the_operator(
     refused = app._make_requested(NewClone(str(own), "feat", str(tmp_path / "o" / "c"), base))
     assert isinstance(refused, launcher.WorktreeRefused)
     assert "left as it is" in refused.reason
+    assert "(exit 1): error: could not write" in refused.reason
+
+
+def test_a_clone_checkout_stopped_at_its_limit_says_no_exit_status_not_exit_none(
+    own: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = git(own, "rev-parse", "HEAD").strip()
+    real = worktree._git
+
+    def stopped(directory: str, *args: str, **kw: Any) -> Any:
+        if args[:1] == ("checkout",):
+            return worktree._Ran(None, "", "git was stopped after 300s", timed_out=True)
+        return real(directory, *args, **kw)
+
+    monkeypatch.setattr(worktree, "_git", stopped)
+    app._own_repository()
+    path = tmp_path / "o" / "c"
+    refused = app._make_requested(NewClone(str(own), "feat", str(path), base))
+    assert isinstance(refused, launcher.WorktreeRefused)
+    assert "failed (no exit status): git was stopped after 300s" in refused.reason
+    assert "exit None" not in refused.reason and str(path) in refused.reason
 
 
 # -- what the session can write ---------------------------------------------------------

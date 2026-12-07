@@ -4650,6 +4650,43 @@ REQUEST_NEEDS_FILTER = (
 )
 
 
+def _limit_hold() -> RequestHeld | None:
+    """
+    The hold for a host where the process limit untrusted git runs under could not be
+    confirmed (``worktree.limit_unconfirmed``), or None. **Blocking**: the probe, until
+    it answers yes once in this process. Asked before a park's first git, so that the
+    row says why no git ran: a read that was never made comes back as
+    ``worktree.Unclassified``, which the row would word as a directory git does not
+    place.
+    """
+    why = worktree.limit_unconfirmed()
+    if why is None:
+        return None
+    return RequestHeld(
+        worktree.limit_refusal(why),
+        HoldKind.UNAVAILABLE,
+        ByHand(_FROM_NEW_TASK),
+        line=f"no git was run: the process limit a request's git needs could not be confirmed "
+        f"({why})",
+    )
+
+
+def _left_registered(plan: NewWorktree, *, ended: str = "failed", left: str = "as they are") -> str:
+    """
+    What a request's checkout that ``ended`` after git had registered its worktree
+    left on disk, and how, for the operator to remove (``Untrusted.unfilled``). Pure.
+    """
+    return (
+        f"git had registered the worktree at {plan.path}, on the new branch {plan.branch!r}, "
+        f"before its checkout {ended}, and both were left {left} for the operator to remove"
+    )
+
+
+def _exit_said(code: int | None) -> str:
+    """A git child's exit as a refusal says it: None is no exit status at all."""
+    return "no exit status" if code is None else f"exit {code}"
+
+
 def _make_requested(
     plan: NewWorktree | NewClone,
 ) -> launcher.WorktreeRefused | launcher.UncommittedFound | None:
@@ -4668,9 +4705,11 @@ def _make_requested(
       outcome, since ``untrusted`` runs none and nothing is retried without it. A
       filter ``status`` needed is met before anything is made (``UncommittedFound``).
       One the checkout needed is met after git has registered the worktree
-      (``worktree.create``), and that is the only ``WorktreeRefused`` a needed
-      filter gives; the worktree and its branch are left as they are (the record's
-      D8), and the refusal names them for the operator to remove;
+      (``worktree.create``); the worktree and its branch are left as they are (the
+      record's D8), and the refusal names them for the operator to remove;
+    - the checkout failed, or was stopped, for any other reason after git had
+      registered the worktree (``Untrusted.unfilled``): refused, saying it was the
+      checkout, in git's words, and naming what was left, as for a filter;
     - ``HEAD`` moved since the park: refused, and the requester may ask again;
     - uncommitted changes to tracked files: held, as New Task is, but a request
       has no press that accepts them, so the requester is told to commit or stash
@@ -4690,15 +4729,28 @@ def _make_requested(
         made = launcher.make_worktree(plan)
     if made is None:
         return None
+    left = met.unfilled
     if met.needed_filter:
-        if isinstance(made, launcher.WorktreeRefused):
-            return launcher.WorktreeRefused(
-                f"{REQUEST_NEEDS_FILTER}; git had registered the worktree at {plan.path}, "
-                f"on the new branch {plan.branch!r}, before its checkout failed, and both "
-                "were left as they are for the operator to remove"
-            )
+        if left is not None:
+            return launcher.WorktreeRefused(f"{REQUEST_NEEDS_FILTER}; {_left_registered(plan)}")
         return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
     nothing = "so nothing was launched"
+    match left:
+        case worktree.AddFailedWorktreeLeft(returncode=code, detail=detail):
+            return launcher.WorktreeRefused(
+                f"the checkout of the new worktree failed ({_exit_said(code)}): {detail}; "
+                f"{_left_registered(plan)}, {nothing}"
+            )
+        case worktree.AddTimedOut(seconds=seconds):
+            return launcher.WorktreeRefused(
+                f"the checkout of the new worktree was stopped after {seconds:g}s; "
+                + _left_registered(
+                    plan, ended="was stopped", left="as they are, in a state not known,"
+                )
+                + f", {nothing}"
+            )
+        case None:
+            pass
     match made:
         case launcher.WorktreeRefused(moved_to=moved_to, in_use=in_use):
             if moved_to is not None:
@@ -4737,9 +4789,10 @@ def _make_clone_requested(plan: NewClone) -> launcher.WorktreeRefused | None:
     own repository as pptmstr locates it, whatever the plan says. Then
     ``worktree.clone_checkout``, inside ``worktree.untrusted``: no hook, fsmonitor or
     filter runs, and a filter that was needed refuses the launch
-    (``REQUEST_NEEDS_FILTER``), as it does for a worktree. A branch or path taken
-    since the park, and a clone that failed or was left half made, each refuse and say
-    which; nothing here retries or removes anything.
+    (``REQUEST_NEEDS_FILTER``), as it does for a worktree, naming the clone it was
+    needed in, which is left. A branch or path taken since the park, and a clone that
+    failed or was left half made, each refuse and say which; nothing here retries or
+    removes anything.
     """
     refusal = _clone_refusal(plan)
     if refusal is not None:
@@ -4750,19 +4803,25 @@ def _make_clone_requested(plan: NewClone) -> launcher.WorktreeRefused | None:
         return None
     nothing = "so nothing was launched"
     if met.needed_filter:
+        if isinstance(made, worktree.CloneLeft):
+            return launcher.WorktreeRefused(
+                f"{REQUEST_NEEDS_FILTER}; the clone of {plan.source} had been made at "
+                f"{plan.path} before the checkout of the branch {plan.branch!r} in it "
+                "failed, and it was left as it is for the operator to remove"
+            )
         return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
     match made:
         case worktree.CloneFailed(returncode=code, detail=detail, left=left):
             kept = f"; something is at {plan.path} and was not removed" if left else ""
             return launcher.WorktreeRefused(
-                f"git could not clone {plan.source} to {plan.path} (exit {code}): {detail}"
-                f"{kept}, {nothing}"
+                f"git could not clone {plan.source} to {plan.path} ({_exit_said(code)}): "
+                f"{detail}{kept}, {nothing}"
             )
         case worktree.CloneLeft(returncode=code, detail=detail):
             return launcher.WorktreeRefused(
                 f"the clone of {plan.source} was made at {plan.path} but putting the branch "
-                f"{plan.branch!r} at {plan.base[:12]} in it failed (exit {code}): {detail}; "
-                f"the clone was left as it is for the operator to remove, {nothing}"
+                f"{plan.branch!r} at {plan.base[:12]} in it failed ({_exit_said(code)}): "
+                f"{detail}; the clone was left as it is for the operator to remove, {nothing}"
             )
         case _:
             # preflight's: the branch or path is taken now, or git could not answer.
@@ -5089,7 +5148,8 @@ async def _measure_request(
     at release of the rung as released).
 
     **The git it runs**, on a worker and inside ``worktree.untrusted``
-    (``_untrusted``), in that checkout:
+    (``_untrusted``), in that checkout, once the process limit that git runs under is
+    confirmed (``_limit_hold``, which holds the request, naming why, where it is not):
 
     - ``launcher.read_checkout``: ``rev-parse`` (``worktree.detect``, run
       again in ``main_root`` for a linked worktree), ``rev-parse`` of ``HEAD``
@@ -5190,6 +5250,9 @@ async def _measure_request(
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
         return RequestHeld(_in_requester(asked.repo, cwd), HoldKind.BELOW_REQUESTER)
+    unconfirmed = await asyncio.to_thread(_limit_hold)
+    if unconfirmed is not None:
+        return unconfirmed
     reader = (
         launcher.read_checkout
         if asked.base is None
@@ -5288,7 +5351,8 @@ async def _measure_in_place(
       made. The requester's own directory is not below itself;
     - **git** is asked only ``worktree.detect`` and the ``HEAD`` of the checkout
       (``launcher.read_checkout`` with ``in_place``), on a worker inside
-      ``worktree.untrusted`` as every request's git is. A directory git does not
+      ``worktree.untrusted`` as every request's git is, and only once that git's
+      process limit is confirmed (``_limit_hold``). A directory git does not
       place is held: whatever it is, the shared git directory a sandbox admits
       for a linked worktree would be the one a ``.git`` there names;
     - **a linked worktree of pptmstr's own repository**, for a rung that writes
@@ -5327,6 +5391,9 @@ async def _measure_in_place(
             HoldKind.BELOW_REQUESTER,
             line=f"{directory} lies inside the requester's directory",
         )
+    unconfirmed = await asyncio.to_thread(_limit_hold)
+    if unconfirmed is not None:
+        return unconfirmed
     read = await asyncio.to_thread(
         _untrusted, functools.partial(launcher.read_checkout, in_place=True), directory
     )
@@ -6053,7 +6120,12 @@ def _own_hold(
 # that go with it. M1 is the question a clone's isolation rests on: whether a contained
 # session can replace its ``.git`` as a directory entry. Nobody has measured it, so
 # every row that offers or shows a clone says it is open.
-CLONE_REMEDY = "approve as a separate clone: own .git, returns by fetch"
+#
+# The label heads the remedy's plan line (``inbox.remedies_said``), so it is kept short
+# enough that the policy after it ends on the first visual line in NEEDS YOU at a 1280 px
+# window (654 px, 81 columns of the product's font): what the clone is and how its branch
+# returns are the plan line's and the hold reason's to say.
+CLONE_REMEDY = "approve as a separate clone"
 CLONE_UNMEASURED = (
     "a clone is not proven: whether a contained session can replace its .git is " "unmeasured (M1)"
 )

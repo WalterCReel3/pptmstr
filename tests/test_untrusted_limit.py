@@ -1,7 +1,9 @@
 """
 Under ``worktree.untrusted`` a git child can start no program, whatever the
 repository's configuration says when the child reads it, and where that cannot be
-confirmed no untrusted git runs at all.
+confirmed no untrusted git runs at all. What the requester is told names the real
+reason: that the limit could not be confirmed and why, or that it was the checkout
+after git registered the worktree that failed, with what it left on disk.
 
 The configuration a request names is the requester's, and a contained session can
 rewrite it between the ``git config`` listing ``untrusted`` empties drivers by and
@@ -34,9 +36,11 @@ from typing import Any
 
 import pytest
 
-from pptmstr import worktree
-from pptmstr.model import NewWorktree
+from pptmstr import app, worktree
+from pptmstr.model import ByHand, HoldKind, NewWorktree, RequestHeld
+from pptmstr.ui import launcher
 from tests.test_spinoff_plan import (  # noqa: F401 - fixtures, used by name or autouse
+    ARGS,
     _hermetic_git,
     _state,
     commit,
@@ -384,20 +388,164 @@ def test_where_the_limit_does_not_hold_no_untrusted_git_runs_and_new_task_is_una
     assert ran, "New Task's git is not under the limit and asks nothing of it"
 
 
+@pytest.mark.parametrize("shape", ["named repo", "the requester's checkout", "in place"])
 def test_a_park_where_the_limit_does_not_hold_says_why_and_offers_new_task(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    shape: str, steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """
+    Asked before the park's first git, in each of its shapes: the row's one line says the
+    limit could not be confirmed and why, and not what a read never made looks like
+    ("git does not place <repo> as a checkout").
+    """
     decoy, _, _ = _decoy(tmp_path)
-    monkeypatch.setattr(worktree, "_limit_holds", lambda: False)
+    why = "the check did not answer within 5 s"
+    monkeypatch.setattr(worktree, "limit_unconfirmed", lambda: why)
     ran = _counted_run(monkeypatch)
+    cwd, args = {
+        "named repo": (steward, named(decoy)),
+        "the requester's checkout": (decoy, ARGS),
+        "in place": (steward, {"directory": str(decoy), "task": "t\nu", "reason": "r"}),
+    }[shape]
 
-    answer = park(_state(), steward, named(decoy))
+    answer = park(_state(), cwd, args)
 
     assert ran == []
-    assert not isinstance(answer, NewWorktree), answer
-    said = getattr(answer, "reason", answer)
-    assert isinstance(said, str), answer
-    assert "RLIMIT_NPROC" in said and "New Task" in said, said
+    assert isinstance(answer, RequestHeld), answer
+    assert answer.kind is HoldKind.UNAVAILABLE
+    assert answer.remedy == ByHand("start it from New Task")
+    assert "RLIMIT_NPROC" in answer.reason and "New Task" in answer.reason, answer.reason
+    assert why in answer.reason
+    line = answer.line
+    assert line is not None and "could not be confirmed" in line and why in line, line
+    assert "does not place" not in line and "\n" not in line
+
+
+def test_the_probe_says_a_fork_it_was_allowed_apart_from_a_check_that_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A limit that does not bind stays so, and a probe that did not answer may answer the
+    next time: the words say which, and neither is kept.
+    """
+    monkeypatch.setattr(worktree, "_LIMIT_HELD", set())
+    monkeypatch.setattr(worktree, "_NO_CHILDREN", ("env",))
+    allowed = worktree.limit_unconfirmed()
+    if os.geteuid() == 0:
+        assert allowed == "pptmstr runs as root, and the limit does not bind root"
+    else:
+        assert allowed == "a process started under the limit could still start another"
+
+    def out_of_time(argv: list[str], *args: Any, **kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, worktree._PROBE_TIMEOUT)
+
+    monkeypatch.setattr(subprocess, "run", out_of_time)
+    assert worktree.limit_unconfirmed() == "the check did not answer within 5 s"
+
+    def unstartable(argv: list[str], *args: Any, **kw: Any) -> Any:
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr(subprocess, "run", unstartable)
+    said = worktree.limit_unconfirmed()
+    assert said is not None and said.startswith("the check could not be started: "), said
+    assert worktree._LIMIT_HELD == set()
+    assert worktree._limit_holds() is False
+
+
+# -- a checkout that fails after git registered the worktree -------------------------------
+
+
+def _unwritable_base(tmp_path: Path) -> tuple[Path, str]:
+    """
+    A main checkout, and a commit in it on no branch that no checkout can write: it holds
+    a file whose name is longer than a directory entry may be, so ``reset --hard`` fails
+    "File name too long" (measured, git 2.39.5: exit 128), a failure that is no filter's,
+    as a full disk is not. The checkout's own index and ``HEAD`` are the commit before.
+    """
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, "a.txt")
+    blob = tmp_path / "blob"
+    blob.write_text("a name too long\n")
+    oid = git(repo, "hash-object", "-w", str(blob))
+    git(repo, "update-index", "--add", "--cacheinfo", f"100644,{oid},{'x' * 300}")
+    tree = git(repo, "write-tree")
+    base = git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "a name too long")
+    git(repo, "reset", "-q", "--mixed", "HEAD")
+    return repo, base
+
+
+def _named_base(repo: Path, base: str) -> NewWorktree:
+    """
+    The plan a request naming ``base`` parks with, read as the park reads it: a named base
+    asks neither ``HEAD`` nor ``status`` at the press, so the checkout is the first git
+    that can fail.
+    """
+    with worktree.untrusted():
+        read = launcher.read_checkout(str(repo), base=base)
+    plan = launcher.plan_worktree(read, "b", {})
+    assert isinstance(plan, NewWorktree) and plan.base_ref is not None, plan
+    return plan
+
+
+def _registered_at(plan: NewWorktree) -> bool:
+    """Whether git lists a worktree on ``plan``'s branch at ``plan``'s path."""
+    entries = worktree.list_worktrees(plan.run_in)
+    assert not isinstance(entries, worktree.GitFailed), entries
+    return any(
+        os.path.realpath(entry.path) == os.path.realpath(plan.path)
+        and entry.branch == f"refs/heads/{plan.branch}"
+        for entry in entries
+    )
+
+
+def test_a_checkout_that_fails_for_no_filter_says_the_checkout_failed_and_names_what_is_left(
+    tmp_path: Path,
+) -> None:
+    repo, base = _unwritable_base(tmp_path)
+    plan = _named_base(repo, base)
+
+    refused = app._make_requested(plan)
+
+    assert isinstance(refused, launcher.WorktreeRefused), refused
+    said = refused.reason
+    assert said.startswith("the checkout of the new worktree failed (exit 128): "), said
+    assert "File name too long" in said
+    assert said.endswith(
+        f"; git had registered the worktree at {plan.path}, on the new branch 'b', before "
+        "its checkout failed, and both were left as they are for the operator to remove, "
+        "so nothing was launched"
+    ), said
+    assert "worktree add" not in said and app.REQUEST_NEEDS_FILTER not in said
+    assert _registered_at(plan), "what the refusal names is there"
+
+
+def test_a_checkout_stopped_at_its_limit_says_so_and_names_what_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    base = commit(repo, "a.txt")
+    plan = _named_base(repo, base)
+    real = worktree._run
+
+    def stopped(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        if "git" in argv and _subcommand(argv) == "reset":
+            return worktree._Ran(None, "", f"git was stopped after {timeout:g}s", timed_out=True)
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", stopped)
+
+    refused = app._make_requested(plan)
+
+    assert refused == launcher.WorktreeRefused(
+        f"the checkout of the new worktree was stopped after {worktree._ADD_TIMEOUT:g}s; git "
+        f"had registered the worktree at {plan.path}, on the new branch 'b', before its "
+        "checkout was stopped, and both were left as they are, in a state not known, for the "
+        "operator to remove, so nothing was launched"
+    )
+    assert _registered_at(plan)
 
 
 @pytest.mark.skipif(not _LINUX, reason="RLIMIT_NPROC is measured to bind on Linux")

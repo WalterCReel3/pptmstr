@@ -183,6 +183,8 @@ __all__ = [
     "detect",
     "foreign_includes",
     "head_commit",
+    "limit_refusal",
+    "limit_unconfirmed",
     "list_worktrees",
     "parse_worktree_list",
     "place",
@@ -291,9 +293,16 @@ class Untrusted:
     filter '<name>' failed``, measured on git 2.39.5 under ``LC_ALL=C`` -- so the
     checkout needs a program ``untrusted`` will not run. It is a reading of what
     failed, never a reason to run the call again without the emptying.
+
+    ``unfilled`` is the checkout ``create`` ran in a worktree it had registered
+    (``_filled``), when that checkout failed or was stopped: the worktree is there with
+    the new branch in it, and the failure is the checkout's, not the add's. A caller
+    that hands the outcome on in other words (``ui.launcher.make_worktree``) loses
+    which step failed, and this keeps it.
     """
 
     needed_filter: bool = False
+    unfilled: AddFailedWorktreeLeft | AddTimedOut | None = None
 
 
 # The record of the ``untrusted`` block this thread is in, or None outside one.
@@ -336,7 +345,7 @@ _NO_CHILDREN = (
     "os.execvp(sys.argv[1],sys.argv[1:])",
 )
 
-# What ``_limit_holds`` runs behind the prefix: exit 42 when a fork is refused with
+# What ``limit_unconfirmed`` runs behind the prefix: exit 42 when a fork is refused with
 # ``BlockingIOError``, which is EAGAIN, the refusal git's own children meet; 0 when the
 # fork is allowed.
 _FORK_PROBE = (
@@ -355,21 +364,22 @@ _FORK_REFUSED = 42
 # on a loaded host), so a probe still running at this is stuck, not slow.
 _PROBE_TIMEOUT = 5.0
 
-# The prefixes ``_limit_holds`` has seen refuse a fork. Only a yes is kept.
+# The prefixes ``limit_unconfirmed`` has seen refuse a fork. Only that answer is kept.
 _LIMIT_HELD: set[tuple[str, ...]] = set()
 
 
-def _limit_holds() -> bool:
+def limit_unconfirmed() -> str | None:
     """
-    Whether a child started behind ``_NO_CHILDREN`` is refused a fork of its own.
-    **Blocking**: one Python child, asked until it answers yes and then never again
-    for that prefix.
+    Why a child started behind ``_NO_CHILDREN`` was not seen to be refused a fork of
+    its own, in a few words, or None when it was. **Blocking**: one Python child,
+    asked until it answers None and then never again for that prefix.
 
-    True only for ``_FORK_REFUSED``. False where ``RLIMIT_NPROC`` does not bind --
-    root, a process with ``CAP_SYS_RESOURCE`` or ``CAP_SYS_ADMIN``, a system that does
-    not enforce it -- and for whatever keeps the probe from answering: a timeout, a
-    Python that cannot start. A no is not kept, so one that had a passing cause is
-    asked again by the next call.
+    None only for ``_FORK_REFUSED``. A fork the child was allowed means
+    ``RLIMIT_NPROC`` does not bind here -- root, a process with ``CAP_SYS_RESOURCE``
+    or ``CAP_SYS_ADMIN``, a system that does not enforce it -- and is said apart from
+    whatever kept the probe from answering, a timeout or a Python that cannot start,
+    because only the second can pass. An answer other than None is not kept, so one
+    that had a passing cause is asked again by the next call.
 
     The probe is Python and never a shell: bash retries a refused fork with sleeps of
     1, 2, 4 and 8 seconds before it gives up (measured: 15 s), so a shell probe would
@@ -377,7 +387,7 @@ def _limit_holds() -> bool:
     """
     prefix = _NO_CHILDREN
     if prefix in _LIMIT_HELD:
-        return True
+        return None
     try:
         probe = subprocess.run(
             [*prefix, sys.executable, "-I", "-S", "-c", _FORK_PROBE],
@@ -387,22 +397,44 @@ def _limit_holds() -> bool:
             timeout=_PROBE_TIMEOUT,
             check=False,
         )
-    except (subprocess.SubprocessError, OSError, ValueError):
-        return False
+    except subprocess.TimeoutExpired:
+        return f"the check did not answer within {_PROBE_TIMEOUT:g} s"
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        return f"the check could not be started: {exc}"
+    if probe.returncode == 0:
+        if os.geteuid() == 0:
+            return "pptmstr runs as root, and the limit does not bind root"
+        return "a process started under the limit could still start another"
     if probe.returncode != _FORK_REFUSED:
-        return False
+        return f"the check exited {probe.returncode}, not with the refused fork it looks for"
     _LIMIT_HELD.add(prefix)
-    return True
+    return None
 
 
-# What an untrusted call answers, unrun, where ``_limit_holds`` is false.
-_LIMIT_DOES_NOT_HOLD = (
-    "git for a checkout an agent named is run only where its process can be kept from "
-    "starting any program (a process limit of 0, RLIMIT_NPROC), and here that limit was "
-    "not seen to hold -- it does not for root, for a process with CAP_SYS_RESOURCE, or "
-    "on a system that does not enforce it -- so git was not run; the operator can start "
-    "this session from New Task"
-)
+def _limit_holds() -> bool:
+    """Whether untrusted git may run here: ``limit_unconfirmed`` found nothing."""
+    return limit_unconfirmed() is None
+
+
+def limit_refusal(why: str) -> str:
+    """
+    What a request is told where ``limit_unconfirmed`` answered ``why``: that git was
+    not run, the limit it is run under, and where the operator can start the session
+    instead. Pure.
+    """
+    return (
+        "git for a checkout an agent named is run only where its process can be kept from "
+        "starting any program (a process limit of 0, RLIMIT_NPROC), and here that limit "
+        f"could not be confirmed: {why} -- it does not hold for root, for a process with "
+        "CAP_SYS_RESOURCE, or on a system that does not enforce it -- so git was not run; "
+        "the operator can start this session from New Task"
+    )
+
+
+# What an untrusted call answers, unrun, where ``_limit_holds`` is false. The call does
+# not ask the probe again for its words; a caller that wants them asks
+# ``limit_unconfirmed`` before its first untrusted git (``app._limit_hold``).
+_LIMIT_DOES_NOT_HOLD = limit_refusal("the check did not find a fork refused")
 
 # The configuration names that say a filter driver exists, as `git config --name-only`
 # prints them: the section and variable lowercased, the driver's name as written.
@@ -441,8 +473,8 @@ def untrusted() -> Iterator[Untrusted]:
     its configuration names runs, whatever that configuration says at the moment the
     child reads it. That, and not the listing, is what stops a filter: a session can
     rewrite ``config`` between a listing and the call it was taken for. Where the
-    limit is not seen to hold (``_limit_holds``) no child is run at all and the call
-    answers ``_LIMIT_DOES_NOT_HOLD``. Two children are started without it, because
+    limit is not seen to hold (``limit_unconfirmed``) no child is run at all and the
+    call answers ``_LIMIT_DOES_NOT_HOLD``. Two children are started without it, because
     each must start git itself and neither checks anything out: ``worktree add
     --no-checkout`` (``create``, whose checkout is then its own child, under the
     limit) and ``clone --no-checkout`` (``clone_checkout``).
@@ -490,7 +522,8 @@ def untrusted() -> Iterator[Untrusted]:
     worker ends with it and reaches nothing the caller starts later.
 
     It yields an ``Untrusted`` that the block's git fills in, so that a refusal
-    which a filter caused can be worded as one (``app._make_requested``).
+    which a filter or a failed checkout caused can be worded as one
+    (``app._make_requested``).
     """
     record = Untrusted()
     token = _UNTRUSTED.set(True)
@@ -2011,14 +2044,21 @@ def _filled(
     --no-checkout``, under ``untrusted``: the ``reset --hard --no-recurse-submodules``
     the add would have started, here a child of its own behind ``_NO_CHILDREN``.
     **Blocking.** A checkout that fails or is stopped leaves the worktree registered,
-    and nothing is removed.
+    and nothing is removed; the outcome is noted on the block's ``Untrusted`` as well
+    (``unfilled``), since its kind is the add's and the failed step was the checkout.
     """
     filled = _git(path, "reset", "--hard", "--no-recurse-submodules", "--quiet", timeout=timeout)
     if filled.returncode == 0:
         return Created(path, branch, commit)
-    if filled.timed_out:
-        return AddTimedOut(path, branch, timeout)
-    return AddFailedWorktreeLeft(path, branch, commit, filled.returncode, _words(filled))
+    left: AddFailedWorktreeLeft | AddTimedOut = (
+        AddTimedOut(path, branch, timeout)
+        if filled.timed_out
+        else AddFailedWorktreeLeft(path, branch, commit, filled.returncode, _words(filled))
+    )
+    record = _RECORD.get()
+    if record is not None:
+        record.unfilled = left
+    return left
 
 
 def _drop_branch(
