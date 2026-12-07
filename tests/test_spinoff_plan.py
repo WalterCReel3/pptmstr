@@ -327,7 +327,9 @@ def test_a_requester_in_a_linked_worktree_runs_git_in_the_main_repository_for_a_
     monkeypatch.setattr(worktree, "_git", watching)
 
     assert approve(state) is None
-    assert ran_in and set(ran_in) == {str(project)}
+    # The new worktree's checkout is a child of its own, run in the worktree it fills,
+    # which pptmstr placed; nothing runs in ``mine``.
+    assert ran_in and set(ran_in) == {str(project), plan.path}
 
 
 # -- one planning function ------------------------------------------------------------------

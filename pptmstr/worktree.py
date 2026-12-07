@@ -60,9 +60,9 @@ operator, in the directory they are given, and git runs other programs.
 
 So running any of this in a directory an autonomous session has written is running
 the operator's git on that session's terms. A requested session's checkout is such a
-directory and nobody typed it, so its git runs inside ``untrusted``, which takes the
-hooks, the fsmonitor and the filters away. New Task's does not: the operator typed
-the directory, which is the record's ground (R1) for running what it configures.
+directory and nobody typed it, so its git runs inside ``untrusted``, where a git child
+can start no program at all. New Task's does not: the operator typed the directory,
+which is the record's ground (R1) for running what it configures.
 
 **Blocking, and split the way ``tree.py`` and ``cli_version.py`` split.** The
 subprocess sits behind six names -- ``detect``, ``list_worktrees``, ``uncommitted``,
@@ -142,6 +142,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -299,8 +300,109 @@ class Untrusted:
 _RECORD: ContextVar[Untrusted | None] = ContextVar("pptmstr_worktree_record", default=None)
 
 # What every untrusted child is run with, whatever its repository configures: no hook
-# from any directory, and no fsmonitor program.
-_NO_PROGRAMS = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"))
+# from any directory, no fsmonitor program, and none of the threads git starts of its
+# own accord. On Linux a thread counts against ``RLIMIT_NPROC`` as a process does, so
+# under ``_NO_CHILDREN`` git dies starting one. Measured on git 2.39.5 with 1,200 files:
+# ``status`` dies "unable to create threaded lstat" by default (preload-index), and
+# "unable to create load_index_extensions thread" for an index ``index.threads`` wrote;
+# a checkout with ``checkout.workers`` above 1 dies "cannot fork() for
+# checkout--worker". Command scope outranks the repository's values.
+_NO_PROGRAMS = (
+    ("core.hooksPath", os.devnull),
+    ("core.fsmonitor", "false"),
+    ("core.preloadIndex", "false"),
+    ("index.threads", "1"),
+    ("checkout.workers", "1"),
+)
+
+# The prefix every untrusted child starts behind: a Python that sets ``RLIMIT_NPROC``
+# to 0, soft and hard, and executes git in its own place. Every program a configuration
+# can name -- a filter, an fsmonitor, a hook -- is a process git starts, so whatever the
+# configuration says at the moment the child reads it, none starts, and the child cannot
+# raise the limit back. Measured on git 2.39.5: a ``clean``, ``smudge`` or ``process``
+# filter that is not ``required`` is skipped ("cannot fork"), and one that is fails the
+# call in git's own words (``failed_on_filter``). The limit is set in the child after
+# ``fork``, by the program it executes, so nothing runs between ``fork`` and ``exec``
+# in this threaded process. Python rather than ``prlimit``, which is util-linux and so
+# Linux alone, at the cost of a Python start per child, tens of milliseconds; ``-I -S``
+# so no environment variable, ``.pth`` file or site directory puts code in front of
+# the call.
+_NO_CHILDREN = (
+    sys.executable,
+    "-I",
+    "-S",
+    "-c",
+    "import os,resource,sys; resource.setrlimit(resource.RLIMIT_NPROC,(0,0)); "
+    "os.execvp(sys.argv[1],sys.argv[1:])",
+)
+
+# What ``_limit_holds`` runs behind the prefix: exit 42 when a fork is refused with
+# ``BlockingIOError``, which is EAGAIN, the refusal git's own children meet; 0 when the
+# fork is allowed.
+_FORK_PROBE = (
+    "import os,sys\n"
+    "try:\n"
+    "    pid = os.fork()\n"
+    "except BlockingIOError:\n"
+    "    sys.exit(42)\n"
+    "if pid == 0:\n"
+    "    os._exit(0)\n"
+    "os.waitpid(pid, 0)\n"
+)
+_FORK_REFUSED = 42
+
+# A Python that starts and forks once takes tens of milliseconds (measured: up to 90 ms
+# on a loaded host), so a probe still running at this is stuck, not slow.
+_PROBE_TIMEOUT = 5.0
+
+# The prefixes ``_limit_holds`` has seen refuse a fork. Only a yes is kept.
+_LIMIT_HELD: set[tuple[str, ...]] = set()
+
+
+def _limit_holds() -> bool:
+    """
+    Whether a child started behind ``_NO_CHILDREN`` is refused a fork of its own.
+    **Blocking**: one Python child, asked until it answers yes and then never again
+    for that prefix.
+
+    True only for ``_FORK_REFUSED``. False where ``RLIMIT_NPROC`` does not bind --
+    root, a process with ``CAP_SYS_RESOURCE`` or ``CAP_SYS_ADMIN``, a system that does
+    not enforce it -- and for whatever keeps the probe from answering: a timeout, a
+    Python that cannot start. A no is not kept, so one that had a passing cause is
+    asked again by the next call.
+
+    The probe is Python and never a shell: bash retries a refused fork with sleeps of
+    1, 2, 4 and 8 seconds before it gives up (measured: 15 s), so a shell probe would
+    stall a worker wherever ``/bin/sh`` is bash.
+    """
+    prefix = _NO_CHILDREN
+    if prefix in _LIMIT_HELD:
+        return True
+    try:
+        probe = subprocess.run(
+            [*prefix, sys.executable, "-I", "-S", "-c", _FORK_PROBE],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_PROBE_TIMEOUT,
+            check=False,
+        )
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+    if probe.returncode != _FORK_REFUSED:
+        return False
+    _LIMIT_HELD.add(prefix)
+    return True
+
+
+# What an untrusted call answers, unrun, where ``_limit_holds`` is false.
+_LIMIT_DOES_NOT_HOLD = (
+    "git for a checkout an agent named is run only where its process can be kept from "
+    "starting any program (a process limit of 0, RLIMIT_NPROC), and here that limit was "
+    "not seen to hold -- it does not for root, for a process with CAP_SYS_RESOURCE, or "
+    "on a system that does not enforce it -- so git was not run; the operator can start "
+    "this session from New Task"
+)
 
 # The configuration names that say a filter driver exists, as `git config --name-only`
 # prints them: the section and variable lowercased, the driver's name as written.
@@ -331,20 +433,32 @@ def untrusted() -> Iterator[Untrusted]:
     from files the session wrote and never committed; a filter whose command is a
     relative path runs a program the session committed, with the new worktree as its
     directory; and through a rewritten ``.git`` file, a decoy repository's hooks and
-    ``core.fsmonitor`` run. ``rev-parse`` and ``worktree list``, which are all a park
-    runs, were not seen to run anything; they are covered all the same.
+    ``core.fsmonitor`` run. ``rev-parse`` and ``worktree list`` were not seen to run
+    anything; they are covered all the same.
 
-    **What it does.** Each child is given, as ``GIT_CONFIG_COUNT`` entries, which
-    git ranks with ``-c`` above every file: ``core.hooksPath`` at ``/dev/null`` and
-    ``core.fsmonitor`` off, and for every filter driver the configuration git reads in
-    that directory defines, empty ``smudge``, ``clean`` and ``process`` commands and
-    ``required`` on. So a hook, an fsmonitor or a filter never runs, and a checkout
-    or ``status`` that needed a filter fails rather than writing the unfiltered
-    bytes as if they were the file: a request into a git-lfs checkout is refused,
-    not launched. The drivers are listed by a ``git config`` child before each call,
-    in the same directory; one that cannot be listed is the call's failure, in git's
-    words, and the call is not run. Environment entries rather than ``-c`` because
-    a driver's name may hold ``=``, which ``-c`` would split on.
+    **What it does.** Every child, the two listings below included, starts behind
+    ``_NO_CHILDREN``, unable to start a process or a thread of its own, so no program
+    its configuration names runs, whatever that configuration says at the moment the
+    child reads it. That, and not the listing, is what stops a filter: a session can
+    rewrite ``config`` between a listing and the call it was taken for. Where the
+    limit is not seen to hold (``_limit_holds``) no child is run at all and the call
+    answers ``_LIMIT_DOES_NOT_HOLD``. Two children are started without it, because
+    each must start git itself and neither checks anything out: ``worktree add
+    --no-checkout`` (``create``, whose checkout is then its own child, under the
+    limit) and ``clone --no-checkout`` (``clone_checkout``).
+
+    Each child is also given, as ``GIT_CONFIG_COUNT`` entries, which git ranks with
+    ``-c`` above every file: ``core.hooksPath`` at ``/dev/null``, ``core.fsmonitor``
+    off, git's own threads off, and for every filter driver the configuration git
+    reads in that directory defines, empty ``smudge``, ``clean`` and ``process``
+    commands and ``required`` on. The drivers are listed by a ``git config`` child
+    before each call, in the same directory. What the listing buys is wording: a
+    checkout or ``status`` that needed a listed filter fails rather than writing the
+    unfiltered bytes as if they were the file, so a request into a git-lfs checkout
+    is refused, not launched (``Untrusted.needed_filter``). A listing that fails is
+    the call's failure, in git's words, and the call is not run. Environment entries
+    rather than ``-c`` because a driver's name may hold ``=``, which ``-c`` would
+    split on.
 
     **An include from the repository's own configuration refuses the call.** The
     drivers are listed in the requester's checkout, and an ``includeIf`` can bring
@@ -361,10 +475,14 @@ def untrusted() -> Iterator[Untrusted]:
     requests; New Task is unaffected.
 
     **What it does not cover.** A driver an include in the operator's own
-    configuration brings in conditionally is theirs, and is not emptied when its
-    condition holds only for the new worktree. Nothing else in a configuration names
-    a program these calls run: they do not fetch, sign, diff or open an editor or a
-    pager, and every child has no transport and no terminal (``_child_env``).
+    configuration brings in only for the new worktree is not listed, so it is not
+    made ``required``: it cannot start under the limit, and a checkout that needed it
+    has those files unfiltered rather than refused. The two children started without
+    the limit run with the overrides above and so with no hook and no fsmonitor, as
+    does the git each starts (``symbolic-ref``, ``upload-pack``), which inherits them;
+    neither signs, diffs or opens an editor or a pager, and every child has no
+    terminal and no transport but the ``file`` one ``clone_checkout`` allows its
+    clone (``_child_env``).
 
     A context variable and not a parameter, so that ``ui/launcher``'s reads and
     ``make_worktree``, which New Task shares, run the same code under it. It is set
@@ -450,11 +568,13 @@ def _without_programs(
     ``env`` with ``untrusted``'s entries for a child in ``directory``, and the filter
     drivers they empty, or the child to answer the call with: a listing that failed,
     or ``_refused_includes`` for an include the operator's own files did not make.
-    **Blocking**: two ``git config``, which read configuration and run nothing.
+    **Blocking**: two ``git config``, which read configuration, each behind
+    ``_NO_CHILDREN`` as every untrusted child is.
     """
     base = dict(env, **_config_entries(list(_NO_PROGRAMS)))
     includes = _run(
         [
+            *_NO_CHILDREN,
             "git",
             "-C",
             directory,
@@ -477,7 +597,17 @@ def _without_programs(
     if found:
         return _refused_includes(found)
     listed = _run(
-        ["git", "-C", directory, "config", "--name-only", "-z", "--get-regexp", _FILTER_KEYS],
+        [
+            *_NO_CHILDREN,
+            "git",
+            "-C",
+            directory,
+            "config",
+            "--name-only",
+            "-z",
+            "--get-regexp",
+            _FILTER_KEYS,
+        ],
         base,
         _QUERY_TIMEOUT,
     )
@@ -508,26 +638,42 @@ def failed_on_filter(stderr: str, drivers: tuple[str, ...]) -> bool:
     )
 
 
-def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT, protocols: str = "") -> _Ran:
+def _git(
+    directory: str,
+    *args: str,
+    timeout: float = _QUERY_TIMEOUT,
+    protocols: str = "",
+    starts_git: bool = False,
+) -> _Ran:
     """
-    Run ``git -C directory args``, under ``untrusted``'s overrides when this thread is
-    in it. **Blocking.** Never raises. A child that fails on a filter it was run
-    without is noted on the block's ``Untrusted`` and answered as it failed.
+    Run ``git -C directory args``, under ``untrusted``'s limit and overrides when this
+    thread is in it, and not at all there when the limit does not hold. **Blocking.**
+    Never raises. A child that fails on a filter it was run without is noted on the
+    block's ``Untrusted`` and answered as it failed.
 
     ``protocols`` is the ``GIT_ALLOW_PROTOCOL`` of this one child, none by default
     (``_child_env``): only ``clone_checkout`` names one, ``file``, for a source
     path it was handed by pptmstr's own location.
+
+    ``starts_git`` runs this one child without ``_NO_CHILDREN``, for the two that
+    must start git themselves and check nothing out (``untrusted``). Its listings
+    are still limited.
     """
     env = _child_env()
     if protocols:
         env["GIT_ALLOW_PROTOCOL"] = protocols
     drivers: tuple[str, ...] = ()
+    prefix: tuple[str, ...] = ()
     if _UNTRUSTED.get():
+        if not _limit_holds():
+            return _Ran(None, "", _LIMIT_DOES_NOT_HOLD)
         guarded = _without_programs(directory, env)
         if isinstance(guarded, _Ran):
             return guarded
         env, drivers = guarded
-    ran = _run(["git", "-C", directory, *args], env, timeout)
+        if not starts_git:
+            prefix = _NO_CHILDREN
+    ran = _run([*prefix, "git", "-C", directory, *args], env, timeout)
     record = _RECORD.get()
     if record is not None and ran.returncode != 0 and failed_on_filter(ran.stderr, drivers):
         record.needed_filter = True
@@ -536,12 +682,14 @@ def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT, protocols:
 
 def _run(argv: list[str], env: dict[str, str], timeout: float) -> _Ran:
     """
-    Run one git child. **Blocking.** Never raises.
+    Run one git child, behind the prefix ``argv`` starts with if any (``_git``).
+    **Blocking.** Never raises.
 
     ``-C`` rather than the child's cwd, so a directory that does not exist is git's
-    exit 128 with a sentence, and the only ``OSError`` left is git itself being
-    missing or not executable. ``ValueError`` is an argument no process can be given:
-    a NUL, or a lone surrogate, which has no encoding.
+    exit 128 with a sentence, and the only ``OSError`` left is the program ``argv``
+    names being missing or not executable; behind ``_NO_CHILDREN`` a missing git is
+    that Python's traceback and exit 1 instead. ``ValueError`` is an argument no
+    process can be given: a NUL, or a lone surrogate, which has no encoding.
 
     **git's exit is what is waited for, and its output goes to files.** A hook that
     leaves a child running hands that child git's stdout and stderr. Read through
@@ -1071,9 +1219,12 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     ``.gitattributes`` choose, an untracked one included, where ``create`` runs the
     ``smudge`` filters the base commit's choose.
 
-    **So this is asked only once the operator has pressed launch**, with the trust
-    ``create`` already needs of ``directory`` (``ui/launcher``'s ``make_worktree``),
-    and never to describe a checkout before then.
+    **So for a checkout nobody typed it is asked only inside** ``untrusted``, whose
+    child can start no program whatever the configuration says when it is read
+    (``_NO_CHILDREN``). There it is asked at a request's park (``app._park_holds``),
+    before the operator has seen the row, and again after the press. New Task asks
+    it only once the operator has pressed launch, with the trust ``create`` already
+    needs of ``directory`` (``ui/launcher``'s ``make_worktree``).
     """
     ran = _git(
         directory,
@@ -1634,13 +1785,16 @@ class AddFailed:
 @dataclass(frozen=True, slots=True)
 class AddFailedWorktreeLeft:
     """
-    ``worktree add`` exited non-zero **and the worktree is registered at** ``path``
-    with this call's branch checked out in it. Nothing was removed.
+    ``worktree add`` exited non-zero, or under ``untrusted`` the checkout that follows
+    it did (``create``), **and the worktree is registered at** ``path`` with this
+    call's branch checked out in it. Nothing was removed.
 
-    The measured way to get here is a ``post-checkout`` hook exiting non-zero: the
-    checkout is complete and the hook's status is the command's. Whether the tree is
-    usable is not something this module can say, and it is not this module's to
-    remove.
+    The measured ways to get here: a ``post-checkout`` hook exiting non-zero, where
+    the checkout is complete and the hook's status is the command's; and under
+    ``untrusted`` a checkout that failed after ``worktree add --no-checkout`` had
+    registered the worktree, a filter the checkout needed among the causes. Whether
+    the tree is usable is not something this module can say, and it is not this
+    module's to remove.
     """
 
     path: str
@@ -1758,7 +1912,20 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     form. ``--`` in the add because the path is whatever the placement holds, and
     without it a path of ``--detach`` is a request for a detached worktree somewhere
     else. ``git branch`` needs none: the pre-flight has refused a name that starts
-    with a dash, and the commit is an object id. After a failed add:
+    with a dash, and the commit is an object id.
+
+    **Under** ``untrusted`` **the checkout is a child of its own.** ``worktree add``
+    checks out by starting ``git reset --hard`` in the new worktree, and it starts
+    ``git symbolic-ref`` before that, so it cannot run behind ``_NO_CHILDREN`` (measured,
+    2.39.5: "cannot fork() for symbolic-ref"). So the add is ``worktree add
+    --no-checkout``, run without the limit, which checks nothing out and so runs no
+    filter, and the checkout is then ``reset --hard --no-recurse-submodules`` in the
+    new worktree, behind the limit (``_filled``). A checkout that fails there leaves
+    the worktree registered with this call's branch in it: ``AddFailedWorktreeLeft``,
+    nothing removed (the record's D8), and a filter the checkout needed is one such
+    failure. New Task's add checks out in one command, as git does it.
+
+    After a failed add:
 
     - the worktree is registered with this branch in it → ``AddFailedWorktreeLeft``,
       nothing removed;
@@ -1791,7 +1958,22 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     if made.returncode != 0:
         return GitFailed("branch", made.returncode, _words(made))
 
-    added = _git(run_in, "worktree", "add", "--", path, branch, timeout=timeout)
+    if _UNTRUSTED.get():
+        added = _git(
+            run_in,
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--",
+            path,
+            branch,
+            timeout=timeout,
+            starts_git=True,
+        )
+        if added.returncode == 0:
+            return _filled(path, branch, cleared.commit, timeout)
+    else:
+        added = _git(run_in, "worktree", "add", "--", path, branch, timeout=timeout)
     if added.returncode == 0:
         return Created(path, branch, cleared.commit)
     if added.timed_out:
@@ -1819,6 +2001,24 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     if kept is not None:
         return AddFailedBranchLeft(path, branch, added.returncode, detail, kept)
     return AddFailed(path, branch, added.returncode, detail)
+
+
+def _filled(
+    path: str, branch: str, commit: str, timeout: float
+) -> Created | AddTimedOut | AddFailedWorktreeLeft:
+    """
+    The checkout of the worktree ``create`` registered at ``path`` with ``worktree add
+    --no-checkout``, under ``untrusted``: the ``reset --hard --no-recurse-submodules``
+    the add would have started, here a child of its own behind ``_NO_CHILDREN``.
+    **Blocking.** A checkout that fails or is stopped leaves the worktree registered,
+    and nothing is removed.
+    """
+    filled = _git(path, "reset", "--hard", "--no-recurse-submodules", "--quiet", timeout=timeout)
+    if filled.returncode == 0:
+        return Created(path, branch, commit)
+    if filled.timed_out:
+        return AddTimedOut(path, branch, timeout)
+    return AddFailedWorktreeLeft(path, branch, commit, filled.returncode, _words(filled))
 
 
 def _drop_branch(
@@ -1929,10 +2129,12 @@ def clone_checkout(
 
     **No program runs.** The whole of it is inside ``untrusted`` whether or not the
     caller entered it: the clone is made with ``--no-checkout`` so the source's
-    ``HEAD`` is not checked out only to be left again, and the one checkout, of the
-    new branch at ``base``, runs no hook and no filter. A clone inherits none of
-    the source's configuration, so a ``core.hooksPath`` or a filter the source's
-    ``config`` holds is not in the new repository; the global and system
+    ``HEAD`` is not checked out only to be left again, and so checks nothing out and
+    can run without ``_NO_CHILDREN`` (it must start ``git-upload-pack``; measured,
+    2.39.5: "cannot fork() for git-upload-pack" behind it). The one checkout, of the
+    new branch at ``base``, runs behind the limit, with no hook and no filter. A clone
+    inherits none of the source's configuration, so a ``core.hooksPath`` or a filter
+    the source's ``config`` holds is not in the new repository; the global and system
     configuration are the operator's own and ``untrusted`` empties the drivers they
     define. A checkout that needed a filter fails and is ``CloneLeft``
     (``Untrusted.needed_filter``).
@@ -1962,6 +2164,7 @@ def clone_checkout(
         path,
         timeout=timeout,
         protocols="file",
+        starts_git=True,
     )
     if cloned.returncode != 0:
         return CloneFailed(path, cloned.returncode, _words(cloned), os.path.lexists(path))

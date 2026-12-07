@@ -167,14 +167,42 @@ def _smudge_needed(requester: tuple[Path, Path], marks: Path) -> Path:
     return linked
 
 
+def _left_for_the_operator(plan: NewWorktree) -> launcher.WorktreeRefused:
+    """
+    The refusal for a checkout that needed a filter. Under ``untrusted`` the checkout
+    fails after git has registered the worktree (``worktree.create``), which is left
+    where it is and named.
+    """
+    return launcher.WorktreeRefused(
+        f"{app.REQUEST_NEEDS_FILTER}; git had registered the worktree at {plan.path}, "
+        f"on the new branch {plan.branch!r}, before its checkout failed, and both were "
+        "left as they are for the operator to remove"
+    )
+
+
+def _registered(plan: NewWorktree) -> bool:
+    """
+    Whether a worktree on ``plan``'s branch is registered at ``plan``'s path.
+    """
+    entries = worktree.list_worktrees(plan.run_in)
+    assert not isinstance(entries, worktree.GitFailed), entries
+    return any(
+        os.path.realpath(entry.path) == os.path.realpath(plan.path)
+        and entry.branch == f"refs/heads/{plan.branch}"
+        for entry in entries
+    )
+
+
 def test_a_checkout_that_needs_a_smudge_filter_is_refused_in_the_requests_words(
     requester: tuple[Path, Path], marks: Path
 ) -> None:
     linked = _smudge_needed(requester, marks)
+    plan = _plan(linked)
 
-    made = app._make_requested(_plan(linked))
+    made = app._make_requested(plan)
 
-    assert made == launcher.WorktreeRefused(app.REQUEST_NEEDS_FILTER)
+    assert made == _left_for_the_operator(plan)
+    assert _registered(plan)
     assert ran(marks) == []
 
 
@@ -213,7 +241,7 @@ def test_a_needed_filter_is_never_tried_again_without_the_emptying(
     monkeypatch.setattr(launcher, "make_worktree", counted)
     made = app._make_requested(plan)
     assert calls == [True]
-    assert made == launcher.WorktreeRefused(app.REQUEST_NEEDS_FILTER)
+    assert made == _left_for_the_operator(plan)
     assert ran(marks) == []
 
 

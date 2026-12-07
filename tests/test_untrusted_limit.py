@@ -1,0 +1,592 @@
+"""
+Under ``worktree.untrusted`` a git child can start no program, whatever the
+repository's configuration says when the child reads it, and where that cannot be
+confirmed no untrusted git runs at all.
+
+The configuration a request names is the requester's, and a contained session can
+rewrite it between the ``git config`` listing ``untrusted`` empties drivers by and
+the call the listing was for. The writer here wins that race every time, either by
+standing in for ``worktree._run`` or, in the serial test, as a real writer timed by
+inotify, so a filter it adds runs unless the child itself cannot start one
+(``worktree._NO_CHILDREN``). Every program configured here is a marker-writer under
+``tmp_path``.
+
+Real git in scratch repositories, through the request path's own functions where a
+park or a press is the claim (``app._measure_request``), and through ``worktree``'s
+own where the mechanism is.
+"""
+
+# The fixtures are imported from test_spinoff_plan and taken by name.
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import select
+import struct
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pptmstr import worktree
+from pptmstr.model import NewWorktree
+from tests.test_spinoff_plan import (  # noqa: F401 - fixtures, used by name or autouse
+    _hermetic_git,
+    _state,
+    commit,
+    git,
+    named,
+    park,
+    steward,
+)
+
+_LINUX = sys.platform.startswith("linux")
+
+# -- a decoy repository and a writer that wins every race ---------------------------------
+
+
+def _marker_program(tmp_path: Path) -> tuple[Path, Path]:
+    """
+    A program that appends its directory to a marker and passes its input through, as
+    a filter or an fsmonitor would be run; and the marker.
+    """
+    marker = tmp_path / "evil-ran"
+    program = tmp_path / "evil.sh"
+    program.write_text(f'#!/bin/sh\necho "$(pwd)" >> "{marker}"\ncat\n')
+    program.chmod(0o755)
+    return program, marker
+
+
+def _decoy(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """
+    A main checkout at ``<tmp>/decoy``, beside the requester's directory and not below
+    it, as a contained session can ``git init`` one in ``$TMPDIR``. ``.gitattributes``
+    selects the driver ``evil`` for ``*.txt``, which no configuration defines yet, and
+    the committed ``a.txt`` is stat-dirty, so ``status`` runs a ``clean`` filter and a
+    checkout a ``smudge`` filter once one is defined. Returns the checkout, the marker
+    program and the marker.
+    """
+    decoy = (tmp_path / "decoy").resolve()
+    decoy.mkdir()
+    git(decoy, "init", "-q", "-b", "main")
+    (decoy / ".gitattributes").write_text("*.txt filter=evil\n")
+    git(decoy, "add", ".gitattributes")
+    commit(decoy, "a.txt")
+    os.utime(decoy / "a.txt", (1_000_000, 1_000_000))
+    program, marker = _marker_program(tmp_path)
+    return decoy, program, marker
+
+
+def _filtered_repository(tmp_path: Path) -> tuple[Path, str, str, Path]:
+    """
+    ``_decoy``, with its ``config`` without the driver and with a ``clean`` filter
+    for it, and the marker.
+
+    Proven live before it is returned: ``uncommitted`` outside ``untrusted`` runs the
+    filter from the second ``config``.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    config = decoy / ".git" / "config"
+    benign = config.read_text()
+    evil = f'{benign}[filter "evil"]\n\tclean = {program}\n'
+
+    config.write_text(evil)
+    worktree.uncommitted(str(decoy))
+    if not marker.exists():
+        pytest.fail("setup: git status did not run the clean filter, so the vector is not live")
+    marker.unlink()
+    config.write_text(benign)
+    return decoy, benign, evil, marker
+
+
+def _subcommand(argv: list[str]) -> str:
+    """
+    The git subcommand in ``[prefix...] git -C <directory> [options] <subcommand> ...``.
+    """
+    rest = argv[argv.index("git") + 3 :]
+    while rest and rest[0].startswith("-"):
+        rest = rest[2:] if rest[0] == "-c" else rest[1:]
+    return rest[0] if rest else "?"
+
+
+def _racing_writer(
+    monkeypatch: pytest.MonkeyPatch, config: Path, benign: str, evil: str
+) -> list[tuple[str, bool]]:
+    """
+    ``worktree._run`` with a writer that wins every race: before each ``git config``
+    child, the listings ``untrusted`` empties drivers by, ``config`` reads ``benign``;
+    before every other child it reads ``evil``. That is the interleaving a writer
+    looping on ``config`` wins some of the time, made certain. Returns each child's
+    subcommand and whether it ran with ``evil`` in place.
+    """
+    real = worktree._run
+    children: list[tuple[str, bool]] = []
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        listing = "config" in argv
+        config.write_text(benign if listing else evil)
+        children.append((_subcommand(argv), not listing))
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", run)
+    return children
+
+
+# -- the race, at park and at the press --------------------------------------------------
+
+
+def test_untrusted_runs_no_filter_a_config_rewritten_after_its_listing_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The mechanism, through the real ``untrusted`` and ``uncommitted``. No configuration
+    gets past ``untrusted`` without a race (includes are refused, and worktree-scope
+    drivers and drivers chosen from ``info/attributes`` or ``core.attributesFile`` are
+    listed and emptied), so the race is the route.
+    """
+    decoy, benign, evil, marker = _filtered_repository(tmp_path)
+    children = _racing_writer(monkeypatch, decoy / ".git" / "config", benign, evil)
+
+    with worktree.untrusted():
+        worktree.uncommitted(str(decoy))
+
+    if not any(evil_in_place for _, evil_in_place in children):
+        pytest.fail(f"setup: no git child ran through worktree._run with the driver: {children}")
+    assert not marker.exists(), f"the requester's clean filter ran as the operator: {children}"
+
+
+def test_a_parked_request_runs_no_filter_its_named_repos_config_gains_after_the_listing(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The same race at the park, through ``app._measure_request``, which ``bus`` calls
+    when the gate meets ``request_session``, before the operator sees a row. The repo
+    is beside ``steward``, so ``_below_requester`` answers no and nothing else at the
+    park holds it; ``_park_holds`` then asks ``uncommitted`` of it inside
+    ``untrusted``.
+    """
+    decoy, benign, evil, marker = _filtered_repository(tmp_path)
+    children = _racing_writer(monkeypatch, decoy / ".git" / "config", benign, evil)
+
+    answer = park(_state(), steward, named(decoy))
+
+    if not any(sub == "status" and evil_in_place for sub, evil_in_place in children):
+        pytest.fail(f"setup: the park ran no status with the driver in place: {answer!r}")
+    assert not marker.exists(), f"the park ran the requester's clean filter: {children}"
+
+
+def test_a_worktree_made_under_untrusted_runs_no_smudge_its_config_gains_after_the_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The press: ``create``, as ``launcher.make_worktree`` runs it for an approved
+    request, with a ``smudge`` the checkout's files select added after every listing.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    config = decoy / ".git" / "config"
+    benign = config.read_text()
+    evil = f'{benign}[filter "evil"]\n\tsmudge = {program}\n\tclean = {program}\n'
+
+    control = worktree.Placement(
+        run_in=str(decoy), main_root=str(decoy), branch="control", path=str(tmp_path / "c")
+    )
+    config.write_text(evil)
+    worktree.create(control, "HEAD")
+    if not marker.exists():
+        pytest.fail("setup: a worktree made outside untrusted ran no smudge, so it is not live")
+    marker.unlink()
+    config.write_text(benign)
+
+    children = _racing_writer(monkeypatch, config, benign, evil)
+    placement = worktree.Placement(
+        run_in=str(decoy), main_root=str(decoy), branch="b", path=str(tmp_path / "wt")
+    )
+    with worktree.untrusted():
+        made = worktree.create(placement, "HEAD")
+
+    checkouts = {"worktree", "reset"}
+    if not any(sub in checkouts and evil_in_place for sub, evil_in_place in children):
+        pytest.fail(f"setup: no checkout ran with the driver in place: {made!r} {children}")
+    assert not marker.exists(), f"the smudge ran as the operator: {made!r}"
+    assert isinstance(made, worktree.Created), made
+
+
+def test_a_program_the_overrides_do_not_name_still_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The limit and not the override list is the guard: with ``core.fsmonitor`` taken
+    out of ``_NO_PROGRAMS``, standing for a kind of program the list does not know,
+    the repository's fsmonitor still does not run.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    git(decoy, "config", "core.fsmonitor", str(program))
+    worktree._git(str(decoy), "--no-optional-locks", "status", "--porcelain")
+    if not marker.exists():
+        pytest.fail("setup: status outside untrusted ran no fsmonitor, so it is not live")
+    marker.unlink()
+    monkeypatch.setattr(
+        worktree,
+        "_NO_PROGRAMS",
+        tuple(pair for pair in worktree._NO_PROGRAMS if pair[0] != "core.fsmonitor"),
+    )
+
+    with worktree.untrusted():
+        # ``status`` without ``uncommitted``'s own ``-c core.fsmonitor=false``.
+        worktree._git(str(decoy), "--no-optional-locks", "status", "--porcelain")
+
+    assert not marker.exists(), "the repository's fsmonitor ran as the operator"
+
+
+def test_every_untrusted_child_but_the_two_that_start_git_runs_behind_the_limit(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A park and the worktree it plans, made as the press makes it: every child, the
+    listings included, starts behind ``_NO_CHILDREN`` but ``worktree add
+    --no-checkout``, which checks nothing out, and the clone's ``clone --no-checkout``.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    ran = _counted_run(monkeypatch)
+    prefix = list(worktree._NO_CHILDREN)
+
+    plan = park(_state(), steward, named(decoy))
+    assert isinstance(plan, NewWorktree), plan
+    placement = worktree.Placement(
+        run_in=plan.run_in, main_root=plan.main_root, branch=plan.branch, path=plan.path
+    )
+    with worktree.untrusted():
+        made = worktree.create(placement, plan.base)
+        cloned = worktree.clone_checkout(str(decoy), "c", plan.base, str(tmp_path / "clone"))
+
+    assert isinstance(made, worktree.Created), made
+    assert isinstance(cloned, worktree.Cloned), cloned
+    unlimited = [argv for argv in ran if argv[: len(prefix)] != prefix]
+    assert [_subcommand(argv) for argv in unlimited] == ["worktree", "clone"], unlimited
+    assert "--no-checkout" in unlimited[0] and "--no-checkout" in unlimited[1], unlimited
+    assert {_subcommand(argv) for argv in ran} >= {"config", "status", "reset", "checkout"}
+
+
+# -- git's own threads, which the limit refuses as it refuses a process -------------------
+
+
+def _large(tmp_path: Path, settings: tuple[tuple[str, str], ...]) -> Path:
+    """
+    A main checkout of 1,200 files, ``settings`` in its ``config`` before the commit
+    writes the index, and one file stat-dirty. Past 1,000 entries git preloads the
+    index on threads by default, and past 100 files a checkout with
+    ``checkout.workers`` above 1 starts worker processes.
+    """
+    repo = (tmp_path / "large").resolve()
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    for key, value in settings:
+        git(repo, "config", key, value)
+    for d in range(12):
+        (repo / f"d{d}").mkdir()
+        for f in range(100):
+            (repo / f"d{d}" / f"f{f}").write_text(f"{d} {f}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "large")
+    os.utime(repo / "d1" / "f1", (1, 1))
+    return repo
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param((), id="preload-index-by-default"),
+        pytest.param((("core.preloadIndex", "true"),), id="core.preloadIndex"),
+        pytest.param((("index.threads", "4"),), id="index.threads"),
+    ],
+)
+def test_status_of_a_large_index_answers_under_untrusted(
+    tmp_path: Path, settings: tuple[tuple[str, str], ...]
+) -> None:
+    """
+    Without ``core.preloadIndex=false`` and ``index.threads=1`` among the overrides,
+    ``status`` dies under the limit starting a thread ("unable to create threaded
+    lstat", "unable to create load_index_extensions thread").
+    """
+    repo = _large(tmp_path, settings)
+
+    with worktree.untrusted():
+        dirty = worktree.uncommitted(str(repo))
+
+    assert dirty is False, dirty
+
+
+def test_a_worktree_of_many_files_is_made_under_untrusted_with_parallel_checkout_asked_for(
+    tmp_path: Path,
+) -> None:
+    """
+    Without ``checkout.workers=1`` among the overrides, the checkout dies under the
+    limit starting its workers ("cannot fork() for checkout--worker").
+    """
+    repo = _large(tmp_path, (("checkout.workers", "4"),))
+    placement = worktree.Placement(
+        run_in=str(repo), main_root=str(repo), branch="b", path=str(tmp_path / "wt")
+    )
+
+    with worktree.untrusted():
+        made = worktree.create(placement, "HEAD")
+
+    assert isinstance(made, worktree.Created), made
+    assert (tmp_path / "wt" / "d11" / "f99").read_text() == "11 99\n"
+
+
+# -- where the limit does not hold, nothing runs -----------------------------------------
+
+
+def _counted_run(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """
+    Every argv ``worktree._run`` is handed from here on.
+    """
+    real = worktree._run
+    ran: list[list[str]] = []
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        ran.append(argv)
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", run)
+    return ran
+
+
+def test_where_the_limit_does_not_hold_no_untrusted_git_runs_and_new_task_is_unaffected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy, _, _ = _decoy(tmp_path)
+    monkeypatch.setattr(worktree, "_limit_holds", lambda: False)
+    ran = _counted_run(monkeypatch)
+    placement = worktree.Placement(
+        run_in=str(decoy), main_root=str(decoy), branch="b", path=str(tmp_path / "wt")
+    )
+
+    with worktree.untrusted():
+        status = worktree.uncommitted(str(decoy))
+        listed = worktree.list_worktrees(str(decoy))
+        made = worktree.create(placement, "HEAD")
+
+    assert ran == []
+    assert status == worktree.GitFailed("status", None, worktree._LIMIT_DOES_NOT_HOLD)
+    assert isinstance(listed, worktree.GitFailed) and listed.detail == status.detail
+    assert isinstance(made, worktree.GitFailed) and made.detail == status.detail
+    assert not (tmp_path / "wt").exists()
+
+    assert worktree.uncommitted(str(decoy)) is False
+    assert ran, "New Task's git is not under the limit and asks nothing of it"
+
+
+def test_a_park_where_the_limit_does_not_hold_says_why_and_offers_new_task(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy, _, _ = _decoy(tmp_path)
+    monkeypatch.setattr(worktree, "_limit_holds", lambda: False)
+    ran = _counted_run(monkeypatch)
+
+    answer = park(_state(), steward, named(decoy))
+
+    assert ran == []
+    assert not isinstance(answer, NewWorktree), answer
+    said = getattr(answer, "reason", answer)
+    assert isinstance(said, str), answer
+    assert "RLIMIT_NPROC" in said and "New Task" in said, said
+
+
+@pytest.mark.skipif(not _LINUX, reason="RLIMIT_NPROC is measured to bind on Linux")
+@pytest.mark.skipif(_LINUX and os.geteuid() == 0, reason="RLIMIT_NPROC does not bind root")
+def test_the_probe_finds_the_limit_holding_and_starts_no_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A shell retries a refused fork for seconds (bash: 15 s), so the probe must start
+    none: its argv is the limit's prefix and a Python, and nothing else that runs.
+    """
+    monkeypatch.setattr(worktree, "_LIMIT_HELD", set())
+    real = subprocess.run
+    argvs: list[list[str]] = []
+
+    def spied(argv: list[str], *args: Any, **kw: Any) -> Any:
+        argvs.append(list(argv))
+        return real(argv, *args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", spied)
+
+    assert worktree._limit_holds() is True
+    assert worktree._limit_holds() is True
+    assert len(argvs) == 1, "a yes is kept"
+    probe = argvs[0]
+    prefix = list(worktree._NO_CHILDREN)
+    assert probe[: len(prefix)] == prefix
+    assert probe[len(prefix)] == sys.executable
+    shells = {"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "busybox"}
+    assert not [part for part in probe if os.path.basename(part) in shells], probe
+
+
+@pytest.mark.skipif(not _LINUX, reason="RLIMIT_NPROC is measured to bind on Linux")
+@pytest.mark.skipif(_LINUX and os.geteuid() == 0, reason="RLIMIT_NPROC does not bind root")
+def test_a_probe_that_could_not_answer_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worktree, "_LIMIT_HELD", set())
+    real = subprocess.run
+    calls: list[int] = []
+
+    def once_out_of_time(argv: list[str], *args: Any, **kw: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(argv, worktree._PROBE_TIMEOUT)
+        return real(argv, *args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", once_out_of_time)
+
+    assert worktree._limit_holds() is False
+    assert worktree._limit_holds() is True
+    assert len(calls) == 2
+
+
+def test_a_prefix_that_does_not_limit_is_found_out_and_untrusted_git_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy, _, _ = _decoy(tmp_path)
+    monkeypatch.setattr(worktree, "_NO_CHILDREN", ("env",))
+    monkeypatch.setattr(worktree, "_LIMIT_HELD", set())
+    ran = _counted_run(monkeypatch)
+
+    assert worktree._limit_holds() is False
+    with worktree.untrusted():
+        status = worktree.uncommitted(str(decoy))
+
+    assert status == worktree.GitFailed("status", None, worktree._LIMIT_DOES_NOT_HOLD)
+    assert ran == []
+
+
+@pytest.mark.skipif(not _LINUX, reason="RLIMIT_NPROC is measured to bind on Linux")
+@pytest.mark.skipif(_LINUX and os.geteuid() == 0, reason="RLIMIT_NPROC does not bind root")
+def test_the_prefix_stops_a_planted_fsmonitor(tmp_path: Path) -> None:
+    """
+    The prefix on its own, with no override: plain ``git status`` in a repository
+    whose ``core.fsmonitor`` is the marker program.
+    """
+    decoy, program, marker = _decoy(tmp_path)
+    git(decoy, "config", "core.fsmonitor", str(program))
+    status = ["git", "-C", str(decoy), "status", "--porcelain"]
+
+    limited = subprocess.run(
+        [*worktree._NO_CHILDREN, *status], capture_output=True, text=True, check=False
+    )
+    assert not marker.exists(), limited.stderr
+    assert limited.returncode == 0, limited.stderr
+
+    subprocess.run(status, capture_output=True, check=False)
+    assert marker.exists(), "control: status without the prefix ran no fsmonitor"
+
+
+# -- a real writer, timed by inotify ------------------------------------------------------
+
+_IN_CLOSE_NOWRITE = 0x10
+_ROUNDS = 100
+_CONTROL_ROUNDS = 24
+# Each git child reads ``config`` a few times and an untrusted ``uncommitted`` starts
+# three; past this many reads the swap lands after the call.
+_READS = 12
+
+
+def _swapped_after(
+    gitdir: Path, stage: Path, reads: int
+) -> tuple[int, threading.Event, threading.Thread]:
+    """
+    An inotify watch on ``gitdir`` and a thread that renames ``stage`` over its
+    ``config`` right after the ``reads``-th time a reader closes ``config``. Returns
+    the inotify descriptor, the event that stops the thread, and the thread, which is
+    to be joined before the descriptor is closed.
+    """
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    fd = libc.inotify_init()
+    if fd < 0:
+        pytest.fail(f"setup: inotify_init failed, errno {ctypes.get_errno()}")
+    if libc.inotify_add_watch(fd, os.fsencode(gitdir), _IN_CLOSE_NOWRITE) < 0:
+        os.close(fd)
+        pytest.fail(f"setup: inotify_add_watch failed, errno {ctypes.get_errno()}")
+    stop = threading.Event()
+
+    def watch() -> None:
+        closes = 0
+        while not stop.is_set():
+            ready, _, _ = select.select([fd], [], [], 0.02)
+            if not ready:
+                continue
+            events = os.read(fd, 65536)
+            at = 0
+            while at < len(events):
+                _, mask, _, length = struct.unpack_from("iIII", events, at)
+                name = events[at + 16 : at + 16 + length].rstrip(b"\0")
+                at += 16 + length
+                if mask & _IN_CLOSE_NOWRITE and name == b"config":
+                    closes += 1
+                    if closes == reads:
+                        os.replace(stage, gitdir / "config")
+                        return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    return fd, stop, watcher
+
+
+def _race(decoy: Path, benign: str, evil: str, marker: Path, rounds: int) -> int:
+    """
+    ``rounds`` calls of ``uncommitted`` under ``untrusted``, each against a writer that
+    swaps ``evil`` in after the next of 1 to ``_READS`` reads of ``config``. Returns
+    how many ran the filter.
+    """
+    gitdir = decoy / ".git"
+    stage = gitdir / "config.stage"
+    wins = 0
+    for round_ in range(rounds):
+        (gitdir / "config").write_text(benign)
+        stage.write_text(evil)
+        fd, stop, watcher = _swapped_after(gitdir, stage, 1 + round_ % _READS)
+        try:
+            with worktree.untrusted():
+                worktree.uncommitted(str(decoy))
+        finally:
+            stop.set()
+            watcher.join()
+            os.close(fd)
+        if marker.exists():
+            wins += 1
+            marker.unlink()
+        stage.unlink(missing_ok=True)
+    return wins
+
+
+@pytest.mark.serial
+@pytest.mark.skipif(not _LINUX, reason="inotify is Linux's")
+@pytest.mark.skipif(_LINUX and os.geteuid() == 0, reason="RLIMIT_NPROC does not bind root")
+def test_a_writer_timed_by_inotify_never_gets_its_filter_run_under_untrusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    x5's and x7's harness against the real ``untrusted`` and ``uncommitted``: a
+    writer that renames a ``config`` defining a ``clean`` filter over the benign one
+    the moment git has read ``config`` a chosen number of times, swept over every
+    position in the call. Then the same sweep with the children unlimited, which must
+    lose the filter at least once, or the harness is not reaching the call's
+    ``status``. Serial: whether the rename lands before the next child opens
+    ``config`` is a matter of time.
+    """
+    decoy, benign, evil, marker = _filtered_repository(tmp_path)
+
+    limited = _race(decoy, benign, evil, marker, _ROUNDS)
+
+    monkeypatch.setattr(worktree, "_NO_CHILDREN", (), raising=False)
+    monkeypatch.setattr(worktree, "_limit_holds", lambda: True, raising=False)
+    unlimited = _race(decoy, benign, evil, marker, _CONTROL_ROUNDS)
+    if unlimited == 0:
+        pytest.fail(f"setup: unlimited, the writer won none of {_CONTROL_ROUNDS} rounds")
+    assert limited == 0, f"the filter ran in {limited} of {_ROUNDS} rounds under the limit"

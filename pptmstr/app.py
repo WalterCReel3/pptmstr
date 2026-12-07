@@ -4652,7 +4652,12 @@ def _make_requested(
     by its sentences, so this is the one place the request path's words live:
 
     - a filter was needed (``Untrusted.needed_filter``): refused, whatever the
-      outcome, since ``untrusted`` runs none and nothing is retried without it;
+      outcome, since ``untrusted`` runs none and nothing is retried without it. A
+      filter ``status`` needed is met before anything is made (``UncommittedFound``).
+      One the checkout needed is met after git has registered the worktree
+      (``worktree.create``), and that is the only ``WorktreeRefused`` a needed
+      filter gives; the worktree and its branch are left as they are (the record's
+      D8), and the refusal names them for the operator to remove;
     - ``HEAD`` moved since the park: refused, and the requester may ask again;
     - uncommitted changes to tracked files: held, as New Task is, but a request
       has no press that accepts them, so the requester is told to commit or stash
@@ -4673,6 +4678,12 @@ def _make_requested(
     if made is None:
         return None
     if met.needed_filter:
+        if isinstance(made, launcher.WorktreeRefused):
+            return launcher.WorktreeRefused(
+                f"{REQUEST_NEEDS_FILTER}; git had registered the worktree at {plan.path}, "
+                f"on the new branch {plan.branch!r}, before its checkout failed, and both "
+                "were left as they are for the operator to remove"
+            )
         return launcher.WorktreeRefused(REQUEST_NEEDS_FILTER)
     nothing = "so nothing was launched"
     match made:
@@ -4860,9 +4871,11 @@ def _park_holds(parked: tuple[launcher.CheckoutRead, NewWorktree]) -> RequestHel
     worker; it opens its own ``worktree.untrusted`` block, since a filter the
     checkout needs (``Untrusted.needed_filter``) is a hold of its own.
 
-    ``status`` runs under ``untrusted``, which empties every filter and sets
-    ``required``, so it cannot run a program the checkout names; a checkout that
-    needs one fails and is held (``REQUEST_NEEDS_FILTER``). A named base asks neither
+    ``status`` runs under ``untrusted``, whose child can start no process, so it
+    cannot run a program the checkout names whatever its configuration says when
+    ``status`` reads it, and this is before the operator has seen the row; a checkout
+    that needs a filter the listing found fails and is held
+    (``REQUEST_NEEDS_FILTER``). A named base asks neither
     ``HEAD`` nor ``status``: it is an object pinned at park. The release asks both
     again (``_make_requested``), since either can change while the call is parked.
 

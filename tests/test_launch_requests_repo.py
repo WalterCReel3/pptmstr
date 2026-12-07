@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from pptmstr import launchrequest, worktree
+from pptmstr import app, launchrequest, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
@@ -403,8 +403,14 @@ def test_a_named_repos_committed_smudge_filter_does_not_run_and_refuses(
     made = approve(state)
 
     assert ran(marks) == []
+    # The checkout fails after git has registered the worktree, which is left for the
+    # operator to remove, and the refusal says where.
     assert isinstance(made, launcher.WorktreeRefused), made
-    assert not Path(plan.path).exists()
+    assert made.reason.startswith(app.REQUEST_NEEDS_FILTER), made
+    assert f"git had registered the worktree at {plan.path}" in made.reason, made
+    entries = worktree.list_worktrees(str(project))
+    assert not isinstance(entries, worktree.GitFailed), entries
+    assert os.path.realpath(plan.path) in {os.path.realpath(e.path) for e in entries}
 
 
 def test_a_named_repos_own_include_is_held_at_park(
