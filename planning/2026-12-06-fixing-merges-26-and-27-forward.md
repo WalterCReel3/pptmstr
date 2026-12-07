@@ -87,6 +87,12 @@ said it never should have been offered:
   to confirm that the startup check passes. If it fails, untrusted git is refused on that Mac.
   That is safe, but untrusted git does not work there. The check is item 10 of the report's
   live-window list (§10).
+- **Two children run without the limit**, because each has to start git itself:
+  `worktree add --no-checkout` and `clone --no-checkout` (commit `115d72d`). On git 2.54
+  and later, what keeps a hook a repository's configuration defines out of them is not
+  the limit but a probe, and on those gits worktree and clone requests are refused. That
+  is the fix lead's call, not the operator's: "Config-defined hooks" under "Calls the fix
+  lead made".
 
 ## D3 — Directory trust is persisted, as Claude Code does it (D)
 
@@ -246,6 +252,49 @@ by the builders, and is **relayed**. Nothing was run for this section.
   kept, so a no is asked again by the next call. D2's check on a first Mac launch therefore
   shows at the first request that needs untrusted git, as that request's hold reason, not as
   a notice when pptmstr starts.
+
+### Config-defined hooks on the two children that run without the limit
+
+These too are the fix lead's calls, not the operator's, and each can be reversed without
+touching a ruling. The basis differs from the bullets above. What git does on 2.54 and later
+was read from git's documentation and source on 2026-12-07 by rfA's builder, and is
+**relayed**. Nothing was run on a git that has config-defined hooks: this host has 2.39.5,
+and the tests model 2.54 and later with a stand-in. The code named was read by this writer at
+`e33e9a6` and in this commit (**read**). The park's hold was run by its tests in
+`tests/test_untrusted_limit.py` (**run**).
+
+- **git has no global switch for config-defined hooks.** 2.54 added hooks defined in
+  configuration (`hook.<name>.command`, `hook.<name>.event`), and `core.hooksPath` redirects
+  only the hook directory. 2.54 can switch off a hook only by its name, which the repository
+  chooses. 2.55's `hook.<event>.enabled=false` switches off an event, and git master's
+  documentation lists no switch for every hook (**relayed**).
+- **2.55's event switch can be defeated by the repository.** On git master's `hook.c`
+  (`is_friendly_name`), a repository that also names a hook after the event, with
+  `hook.<event>.command` or `.parallel`, turns `hook.<event>.enabled=false` into the switch
+  for that one hook, and its other hooks on the event still run (**relayed**: read from
+  source, not run). `_NO_PROGRAMS` still sets the switch for every event, but nothing relies
+  on it.
+- **So pptmstr probes, and on git 2.54 and later refuses worktree and clone requests.**
+  `worktree.hooks_unconfirmed` plants that bypass in a scratch repository of its own and
+  runs the add as `create` runs it. Where the planted hook runs or the check fails, the add
+  and the clone are refused, with the reason and New Task as the way through. By master's
+  source that is every git from 2.54 on (**relayed**). On 2.39.5 the probe passes
+  (**run**). The park asks the probe too (`app._limit_hold`), so a request whose plan is a
+  new worktree or a clone is held on its row before the operator can press approve
+  (principle 4). A session in place makes neither, so the probe does not hold it (**run**,
+  on the stand-ins). Reversing this means trusting the switch on 2.55 and later, which
+  master's source says a repository can defeat.
+- **A possible later improvement, not built.** On git master, `worktree add --no-checkout`
+  writes the new `HEAD` in-process and starts no child (`builtin/worktree.c`, **relayed**:
+  read, not run; 2.39.5 starts `git symbolic-ref`). Where a probe saw that add succeed under
+  the limit, `create` could run it under the limit, where no hook can start whatever the
+  switch does, and worktree requests would work on 2.54 and later again. Only a git of 2.54
+  or later can verify this, and this host has none.
+- **The clone refusal is conservative.** The clone's source is pptmstr's own repository,
+  whose `config` a contained session cannot write (x6, **relayed**), and `clone` writes the
+  new repository's `config` itself, so no configuration a requester can write is in play.
+  The clone is refused on the probe's answer all the same, because the probe tests the add
+  and not the clone. Lifting the refusal for the clone alone is a later call.
 
 ---
 

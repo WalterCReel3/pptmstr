@@ -22,7 +22,9 @@ The two children that run without the limit, ``worktree add --no-checkout`` and
 repository's configuration defines run in an add. This host's git (2.39.5) has no such
 hooks, so the git that has them (2.54 and later) is a stand-in here: this host's git,
 with each ``worktree add`` first running the configured hooks ``hook.c`` would run, by
-each of three readings of it (``_hooks_run_on``).
+each of three readings of it (``_hooks_run_on``). The park asks the same probe of a
+request that would make either (``app._limit_hold``), so the row holds where the press
+would refuse.
 """
 
 # The fixtures are imported from test_spinoff_plan and taken by name.
@@ -45,8 +47,8 @@ from typing import Any
 
 import pytest
 
-from pptmstr import app, worktree
-from pptmstr.model import ByHand, HoldKind, NewWorktree, RequestHeld
+from pptmstr import app, launchrequest, worktree
+from pptmstr.model import ByHand, HoldKind, InPlace, NewWorktree, RequestHeld
 from pptmstr.ui import launcher
 from tests.test_spinoff_plan import (  # noqa: F401 - fixtures, used by name or autouse
     ARGS,
@@ -955,6 +957,82 @@ def test_on_this_git_a_decoys_configured_hook_never_runs_when_a_request_makes_it
         made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), "HEAD")
 
     assert not marker.exists(), f"the decoy's configured hook ran as the operator: {made!r}"
+
+
+@pytest.mark.parametrize("git_is", ["2.54", "master"])
+@pytest.mark.parametrize("shape", ["named repo", "the requester's checkout", "a separate clone"])
+def test_a_park_whose_press_the_probe_would_refuse_is_held_before_any_git_in_the_checkout(
+    shape: str,
+    git_is: str,
+    steward: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    Where the probe refuses, the press refuses the add and the clone (above), so the park
+    asks it too, once the limit is confirmed and before any git in the requester's
+    checkout: the row holds in the press's words, with New Task as the way through,
+    before the operator presses anything. On both stand-ins that refuse, and in every
+    shape whose press starts one of the two.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    _git_with_configured_hooks(monkeypatch, git_is)
+    ran = _counted_run(monkeypatch)
+    cwd, args = {
+        "named repo": (steward, named(decoy)),
+        "the requester's checkout": (decoy, ARGS),
+        "a separate clone": (steward, named(decoy, checkout=launchrequest.CLONE)),
+    }[shape]
+
+    answer = park(_state(), cwd, args)
+
+    assert isinstance(answer, RequestHeld), answer
+    assert answer.reason == worktree.hooks_refusal(worktree._HOOKS_RUN), answer.reason
+    assert answer.kind is HoldKind.UNAVAILABLE
+    assert answer.remedy == ByHand("start it from New Task")
+    line = answer.line
+    assert line is not None and worktree._HOOKS_RUN in line and "\n" not in line, line
+    assert ["git", "--version"] in ran, "setup: the park did not ask the probe"
+    in_checkout = [argv for argv in ran if any(str(decoy) in part for part in argv)]
+    assert in_checkout == [], f"the park ran git in the requester's checkout: {in_checkout}"
+    assert worktree._HOOKS_HELD == set()
+
+
+def test_where_the_switch_holds_a_park_is_planned_and_the_probes_pass_kept(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    The park's hold is the probe's answer, not the stand-in's: on the git whose event
+    switch holds, the same park is planned, and the pass it asked for is kept.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    _git_with_configured_hooks(monkeypatch, "held")
+
+    plan = park(_state(), steward, named(decoy))
+
+    assert isinstance(plan, NewWorktree), plan
+    assert len(worktree._HOOKS_HELD) == 1
+
+
+def test_a_session_in_place_makes_no_worktree_or_clone_so_the_probe_does_not_hold_it(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    A session in place starts in a directory that exists, so its press starts neither
+    child the probe is for: on a git where the probe refuses, it is planned, and the
+    probe is not asked.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    _git_with_configured_hooks(monkeypatch, "2.54")
+    ran = _counted_run(monkeypatch)
+
+    answer = park(_state(), steward, {"directory": str(decoy), "task": "t\nu", "reason": "r"})
+
+    assert isinstance(answer, InPlace), answer
+    assert ["git", "--version"] not in ran, "a session in place asked the hook probe"
+    if worktree.hooks_unconfirmed() != worktree._HOOKS_RUN:
+        pytest.fail("setup: the probe does not refuse on this stand-in")
 
 
 # -- a real writer, timed by inotify ------------------------------------------------------

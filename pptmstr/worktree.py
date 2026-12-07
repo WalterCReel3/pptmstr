@@ -615,7 +615,10 @@ def hooks_refusal(why: str) -> str:
     What ``worktree add --no-checkout`` and ``clone --no-checkout`` answer under
     ``untrusted``, unrun, where ``hooks_unconfirmed`` answered ``why``: that they run
     without the process limit and so only where no configured hook can run in them,
-    and where the operator can start the session instead. Pure.
+    and where the operator can start the session instead. The park asks the same
+    question of a request that would make either and holds it in these words
+    (``app._limit_hold``), so the press meets this only where the answer changed
+    since. Pure.
     """
     return (
         "git for a request's new worktree or clone has to start git itself, so it runs "
@@ -644,7 +647,13 @@ def untrusted() -> Iterator[Untrusted]:
     Within it, every git child this module starts on this thread runs no program the
     repository's configuration names. For a checkout an agent's request named rather
     than one the operator typed: ``app`` enters it on the worker that reads or makes
-    a requested session's worktree, and New Task never does.
+    a requested session's worktree. New Task's own git -- the checkout the operator
+    typed and the worktree it makes there -- runs outside it. One read runs under it
+    outside a request as well: ``region.own_repository`` runs ``detect`` on pptmstr's
+    own checkout under it the first time the process asks for pptmstr's own trees --
+    New Task's screen or press, a spawn, or a request's park or release, whichever
+    comes first -- and keeps any answer git gave, so it is asked again only after an
+    ``Unclassified`` one.
 
     **Why it is needed.** The git calls a request makes run in the requester's
     checkout, unsandboxed, as the operator (the module docstring), and a contained

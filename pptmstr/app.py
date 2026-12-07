@@ -4657,7 +4657,7 @@ REQUEST_NEEDS_FILTER = (
 )
 
 
-def _limit_hold() -> RequestHeld | None:
+def _limit_hold(*, starts_git: bool = False) -> RequestHeld | None:
     """
     The hold for a host where the process limit untrusted git runs under could not be
     confirmed (``worktree.limit_unconfirmed``), or None. **Blocking**: the probe, until
@@ -4665,16 +4665,33 @@ def _limit_hold() -> RequestHeld | None:
     row says why no git ran: a read that was never made comes back as
     ``worktree.Unclassified``, which the row would word as a directory git does not
     place.
+
+    ``starts_git`` is for a request whose plan is a new worktree or a clone, which the
+    press makes with one of the two children ``untrusted`` starts without the limit
+    (``worktree add --no-checkout``, ``clone --no-checkout``). Once the limit is
+    confirmed, it also holds where ``worktree.hooks_unconfirmed`` has not confirmed that
+    those children run no hook a repository's configuration defines: the press would
+    refuse it for that (``worktree.hooks_refusal``), and the row says so before the
+    operator presses anything. A session in place makes neither, so is not asked.
+    **Blocking** too: ``git --version`` once a pass is kept, and the probe until then.
     """
     why = worktree.limit_unconfirmed()
-    if why is None:
+    if why is not None:
+        return RequestHeld(
+            worktree.limit_refusal(why),
+            HoldKind.UNAVAILABLE,
+            ByHand(_FROM_NEW_TASK),
+            line="no git was run: the process limit a request's git needs could not be "
+            f"confirmed ({why})",
+        )
+    hooks = worktree.hooks_unconfirmed() if starts_git else None
+    if hooks is None:
         return None
     return RequestHeld(
-        worktree.limit_refusal(why),
+        worktree.hooks_refusal(hooks),
         HoldKind.UNAVAILABLE,
         ByHand(_FROM_NEW_TASK),
-        line=f"no git was run: the process limit a request's git needs could not be confirmed "
-        f"({why})",
+        line=f"no worktree or clone is made for a request on this git: {hooks}",
     )
 
 
@@ -5158,7 +5175,10 @@ async def _measure_request(
 
     **The git it runs**, on a worker and inside ``worktree.untrusted``
     (``_untrusted``), in that checkout, once the process limit that git runs under is
-    confirmed (``_limit_hold``, which holds the request, naming why, where it is not):
+    confirmed and, since every plan here is a worktree or a clone, once
+    ``worktree.hooks_unconfirmed`` has confirmed that the add or the clone the press
+    starts without that limit runs no hook a configuration defines (``_limit_hold``,
+    which holds the request, naming why, where either is not):
 
     - ``launcher.read_checkout``: ``rev-parse`` (``worktree.detect``, run
       again in ``main_root`` for a linked worktree), ``rev-parse`` of ``HEAD``
@@ -5259,7 +5279,7 @@ async def _measure_request(
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
         return RequestHeld(_in_requester(asked.repo, cwd), HoldKind.BELOW_REQUESTER)
-    unconfirmed = await asyncio.to_thread(_limit_hold)
+    unconfirmed = await asyncio.to_thread(_limit_hold, starts_git=True)
     if unconfirmed is not None:
         return unconfirmed
     reader = (
