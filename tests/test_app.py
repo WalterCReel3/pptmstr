@@ -517,6 +517,46 @@ def test_a_hand_edit_to_off_mid_run_leaves_no_grant_armed_and_launch_not_held(
     assert state.launcher.spec().grants == ()
 
 
+def test_a_fifo_at_the_settings_path_takes_the_grants_back_and_holds_no_frame() -> None:
+    """The frame feeds grants off for a FIFO, within a timeout, and never waits on it."""
+    from pptmstr import app
+
+    _write_grants(True)
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings(launch_grants=True))
+    app._feed_grants(state)
+    assert state.launcher.grants_enabled is True
+
+    target = settings_mod.settings_path()
+    target.unlink()
+    os.mkfifo(target)
+    frame = threading.Thread(target=app._feed_grants, args=(state,), daemon=True)
+    frame.start()
+    frame.join(5)
+    assert not frame.is_alive()
+    assert state.launcher.grants_enabled is False and state.settings.launch_grants is False
+
+
+def test_the_frame_reads_the_settings_file_only_when_it_has_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr import app
+
+    opened: list[Path] = []
+    real = settings_mod._read_text
+    monkeypatch.setattr(
+        settings_mod, "_read_text", lambda target: (opened.append(target), real(target))[1]
+    )
+    _write_grants(True)
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    for _ in range(4):
+        app._feed_grants(state)
+    assert len(opened) == 1 and state.launcher.grants_enabled is True
+
+    _write_grants(False)
+    app._feed_grants(state)
+    assert len(opened) == 2 and state.launcher.grants_enabled is False
+
+
 def test_a_file_that_goes_unreadable_mid_run_takes_the_grants_back() -> None:
     from pptmstr import app
 
