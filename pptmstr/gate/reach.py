@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ from typing import Any
 from .. import settings
 from ..model import written_path
 from ..shellscan import _split_segments, is_read_only
+from ..tree import placed
 from .sandbox import DENIED_CREDENTIAL_FILES
 from .tools import FILE_READS, TREE_READS
 
@@ -149,9 +150,169 @@ def _place(raw: str, base: Path) -> Path | None:
     would run up through ``PreToolUse`` into the CLI.
     """
     try:
-        return (base / Path(raw).expanduser()).resolve()
+        return placed(base / Path(raw).expanduser())
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def _folded(raw: str, base: Path) -> Path | None:
+    """
+    ``raw`` as it reads with ``..`` folded away and no symlink followed, or None when
+    that cannot be spelled. Nothing here touches the disk.
+    """
+    try:
+        return Path(os.path.abspath(base / Path(raw).expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _walked(raw: str, base: Path) -> Path | None:
+    """
+    Where ``raw`` leads as far as the filesystem can say, or None when that cannot be
+    spelled: ``os.path.realpath``, which follows every symlink up to the first one
+    that loops, keeps the looping link, and applies what remains. It never raises
+    for a loop, on any Python.
+
+    This is the location ``Path.resolve()`` reached for a path before it stopped
+    saying that a loop is a loop: through 3.12 ``realpath`` followed by a stat that
+    raises for the loop, from 3.13 ``realpath`` alone. Either way the links before
+    the loop, a symlinked ancestor among them, are followed before a ``..`` is
+    applied, which a fold of the letters does not do. The answer is absolute and has
+    no ``..`` left in it, on every Python, so nothing is normalised after it.
+    """
+    try:
+        return Path(os.path.realpath(base / Path(raw).expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _followed(raw: str, base: Path) -> Path | None:
+    """
+    Where ``raw`` leads once its ``..`` are folded away by their letters, with the
+    links in what remains followed, or None when that cannot be spelled. This is what
+    a client that normalises the string it is given and then opens the result
+    reaches: ``a/../lnk/x`` through a loop ``a`` is ``lnk/x`` to it, and the kernel
+    follows ``lnk``.
+
+    The fold removes the loop, so a link after it is followed the same on every
+    Python. ``_walked`` is not that: ``os.path.realpath`` keeps the looping link
+    through 3.12 and does not follow what comes after it, and from 3.13 it does.
+    """
+    folded = _folded(raw, base)
+    if folded is None:
+        return None
+    try:
+        return Path(os.path.realpath(folded))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _bases(cwd: str | None) -> list[Path] | None:
+    """
+    The directories a ``DENY`` measures a relative path from: ``cwd`` as spelled, and
+    where it reaches by way of a symlink, where that really is. None when ``cwd``
+    cannot be spelled.
+
+    A path that can be placed is placed the same from either, because symlinks are
+    followed in order and the base's are followed first, and so is ``_walked``. A
+    path read with ``..`` folded and nothing followed (``_lexical``) differs:
+    ``a/../../cfg`` from ``<R>/work/linkwork``, a link to ``<R>/work``, is
+    ``<R>/work/cfg`` from the spelling and ``<R>/cfg`` from where the kernel is.
+    ``getcwd`` reports the second, so a client that folds against the process's
+    directory and not the string the gate was given reads the second, while one that
+    keeps the string reads the first.
+
+    Asking ``_lexical`` from either is a fail-closed safeguard, not a reading a test
+    holds: no test fails without it from either base, and no row of an adversarial
+    sweep changes, because ``_walked`` reaches the case named (it follows
+    ``linkwork``, keeps the loop and folds the rest). Asking ``_kernel`` from the
+    as-given base is held by a test.
+
+    ``realpath`` never raises for a loop on any Python, so a ``cwd`` that is itself
+    a loop gives a second spelling like any other and no failure; such a session
+    places nothing and ``tree.lies_inside_checkout`` refuses to start it, so the
+    extra spelling only ever refuses more.
+    """
+    try:
+        given = Path(os.path.abspath(Path(cwd or ".").expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    try:
+        real = Path(os.path.realpath(given))
+    except (OSError, RuntimeError, ValueError):
+        return [given]
+    return [given] if real == given else [given, real]
+
+
+def _refusable(raw: str, base: Path) -> Path | None:
+    """
+    Where ``raw`` leads for a check that ``DENY``s, which is ``_place`` and, for a
+    path the filesystem cannot place, ``_walked``: where the gate this one replaced
+    judged it, so that nothing it refused is anything less than refused.
+
+    A path through a symlink loop is held for the operator for want of a location,
+    and a ``DENY`` is not a rule an unplaceable path may slip past: where it leads
+    as far as the filesystem goes names a file nothing may write, or a conversation
+    nothing may read, the answer is the same as it would be for a path that could be
+    placed. A path that can be placed is judged where it leads and by no other
+    spelling, so a link to a real directory is not read by its letters.
+
+    The fall back to ``_walked`` is held by a test: one fails if ``_refusable`` falls
+    back to ``_folded``, if ``_walked`` is read as ``abspath``, or if every path is
+    folded. Its use as the first reading of ``_readings`` is not: no test fails if
+    that reading is ``_lexical`` instead, so it is kept there as a safeguard.
+    """
+    found = _place(raw, base)
+    return found if found is not None else _walked(raw, base)
+
+
+def _lexical(raw: str, base: Path) -> Path | None:
+    """
+    The other reading of a path that cannot be placed: its letters with ``..``
+    folded and no link followed, from ``base``. A client that normalises the string
+    it is given, and not what the kernel opens, reads this one, so it is asked as
+    well as ``_refusable``. A path that can be placed is judged where it leads, as
+    there.
+
+    This reading is a safeguard that fails closed, from either base: no test fails
+    without it, nor if it only places and returns None for the rest.
+    """
+    found = _place(raw, base)
+    return found if found is not None else _folded(raw, base)
+
+
+def _kernel(raw: str, base: Path) -> Path | None:
+    """
+    The last reading of a path that cannot be placed, ``_followed``: its letters
+    folded from ``base`` and then the links in the result followed. A path that can
+    be placed is judged where it leads, as there.
+
+    This reading is held by a test: several fail without it, and without the fold
+    inside ``_followed``.
+    """
+    found = _place(raw, base)
+    return found if found is not None else _followed(raw, base)
+
+
+def _readings(cwd: str | None) -> list[tuple[Path, Callable[[str, Path], Path | None]]] | None:
+    """
+    Every way a ``DENY`` reads a path from ``cwd``, as a base and the function that
+    places a word from it, or None when ``cwd`` cannot be spelled: where it leads
+    (``_refusable``), which is the same from any base, and from each of ``_bases`` its
+    letters folded (``_lexical``) and its letters folded and then followed
+    (``_kernel``).
+
+    A test fails without ``_kernel`` from the as-given base. The rest are safeguards
+    that fail closed and that no test shows necessary: the first reading as
+    ``_refusable`` and not ``_lexical``, and ``_lexical`` from either base.
+    """
+    bases = _bases(cwd)
+    if bases is None:
+        return None
+    return [
+        (bases[0], _refusable),
+        *((base, locate) for base in bases for locate in (_lexical, _kernel)),
+    ]
 
 
 def _configuration() -> Path:
@@ -246,7 +407,9 @@ def _names_in(word: str) -> Iterator[str]:
         yield word[2:]
 
 
-def _shell_places(command: str, start: Path) -> list[tuple[Path, bool]] | None:
+def _shell_places(
+    command: str, start: Path, locate: Callable[[str, Path], Path | None] = _place
+) -> list[tuple[Path, bool]] | None:
     """
     Every place a ``shellscan``-admitted command reads, each with whether it is
     read as a tree, or None when one of them cannot be placed.
@@ -273,6 +436,9 @@ def _shell_places(command: str, start: Path) -> list[tuple[Path, bool]] | None:
     Not followed: ``CDPATH``, which sends a relative ``cd`` somewhere this cannot
     see, and a symlink a recursive command walks through under a directory that
     is itself outside the records.
+
+    ``locate`` places each word: ``_place``, or ``_refusable`` or ``_lexical`` for a
+    caller that ``DENY``s.
     """
     spelled = [start]
     lost = False
@@ -290,7 +456,7 @@ def _shell_places(command: str, start: Path) -> list[tuple[Path, bool]] | None:
             if lost:
                 return None
             for directory in spelled:
-                here = _place(".", directory)
+                here = locate(".", directory)
                 if here is None:
                     return None
                 places.append((here, True))
@@ -308,14 +474,14 @@ def _shell_places(command: str, start: Path) -> list[tuple[Path, bool]] | None:
                 if lost and relative:
                     return None
                 for directory in spelled:
-                    placed = _place(fixed, directory)
-                    if placed is None:
+                    there = locate(fixed, directory)
+                    if there is None:
                         return None
                     if moving:
                         dotted = os.path.normpath(directory / Path(fixed).expanduser())
-                        arrived.extend((placed, Path(dotted)))
+                        arrived.extend((there, Path(dotted)))
                     else:
-                        places.append((placed, descends or fixed != name))
+                        places.append((there, descends or fixed != name))
         spelled.extend(p for p in dict.fromkeys(arrived) if p not in spelled)
         if len(spelled) > _MAX_DIRECTORIES:
             return None
@@ -323,12 +489,18 @@ def _shell_places(command: str, start: Path) -> list[tuple[Path, bool]] | None:
 
 
 def _named_places(
-    tool_name: str, tool_input: Mapping[str, Any], base: Path
+    tool_name: str,
+    tool_input: Mapping[str, Any],
+    base: Path,
+    locate: Callable[[str, Path], Path | None] = _place,
 ) -> list[tuple[Path, bool]] | None:
     """
     The places a reading call names, each with whether it is read as a tree, or
     None when one of them cannot be placed. An empty list is a call that names
     nothing this function reads.
+
+    ``locate`` places each path: ``_place``, or ``_refusable`` or ``_lexical`` for a
+    caller that ``DENY``s.
     """
 
     def placed(raw: object, origins: list[Path]) -> list[Path] | None:
@@ -337,7 +509,7 @@ def _named_places(
         found: list[Path] = []
         for spelling in _spellings(raw):
             for origin in origins:
-                place = _place(spelling, origin)
+                place = locate(spelling, origin)
                 if place is None:
                     return None
                 found.append(place)
@@ -369,7 +541,7 @@ def _named_places(
         # known to be its arguments, and no rung admits it on its words.
         if not isinstance(command, str) or not is_read_only(command):
             return []
-        return _shell_places(command, base)
+        return _shell_places(command, base, locate)
 
     return []
 
@@ -488,39 +660,38 @@ def channels_read(
     operator is not the gate on a conversation, membership is, and only the peer
     tools ask it.
 
-    A path that cannot be placed is ``records_read``'s to answer, and it does, so
-    this says None for one rather than a second refusal. ``Bash`` is placed only
+    A path that cannot be placed is ``records_read``'s to hold, and it does, but a
+    ``DENY`` is not one an unplaceable path slips past: it is measured where it
+    leads as far as the filesystem goes, and as it reads with ``..`` folded
+    (``_readings``). ``Bash`` is placed only
     when ``shellscan`` vouches for the command; any other command is bounded by
     the sandbox (``gate.sandbox.denied_channels``) where there is one, and parks
     where there is not.
     """
     if tool_name not in FILE_READS and tool_name not in TREE_READS and tool_name != "Bash":
         return None
-    try:
-        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
-    except (OSError, RuntimeError, ValueError):
-        return None
-    places = _named_places(tool_name, tool_input, base)
-    if not places:
+    readings = _readings(cwd)
+    if readings is None:
         return None
     closed = _records(None, _CLOSED_ROOTS)
     if closed is None:
         return None
-    for place, tree in places:
-        root = closed.holding(place)
-        if root is not None:
-            return (
-                f"{tool_name} reads {place}, which is under {root}, where pptmstr keeps "
-                f"every link's conversation and which no session reads by path: "
-                f"{_PEER_TOOLS}"
-            )
-        root = closed.beneath(place) if tree else None
-        if root is not None:
-            return (
-                f"{tool_name} reads everything under {place}, and every link's "
-                f"conversation is under it, in {root}, which no session reads by path. "
-                f"Name a directory that does not contain it, and {_PEER_TOOLS}"
-            )
+    for base, locate in readings:
+        for place, tree in _named_places(tool_name, tool_input, base, locate) or []:
+            root = closed.holding(place)
+            if root is not None:
+                return (
+                    f"{tool_name} reads {place}, which is under {root}, where pptmstr keeps "
+                    f"every link's conversation and which no session reads by path: "
+                    f"{_PEER_TOOLS}"
+                )
+            root = closed.beneath(place) if tree else None
+            if root is not None:
+                return (
+                    f"{tool_name} reads everything under {place}, and every link's "
+                    f"conversation is under it, in {root}, which no session reads by path. "
+                    f"Name a directory that does not contain it, and {_PEER_TOOLS}"
+                )
     return None
 
 
@@ -537,8 +708,9 @@ def channels_written(
     a link's log back as what was said on it, so a session that wrote there would
     put words in a member's mouth, its own links included.
 
-    A target that cannot be placed is ``records_written``'s to answer, and it does,
-    so this says None for one. ``Bash`` is not asked, for ``records_written``'s
+    A target that cannot be placed is ``records_written``'s to hold, and it does,
+    but is measured as ``channels_read`` measures it (``_readings``) so that a loop
+    is not a way past the refusal. ``Bash`` is not asked, for ``records_written``'s
     reason: a contained command is bounded by the sandbox
     (``gate.sandbox.denied_record_writes``), and no rung admits a command that
     writes on what it says.
@@ -546,15 +718,14 @@ def channels_written(
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
-    try:
-        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
-    except (OSError, RuntimeError, ValueError):
+    readings = _readings(cwd)
+    if readings is None:
         return None
     closed = _records(None, _CLOSED_ROOTS)
     if closed is None:
         return None
-    for spelling in _spellings(raw):
-        place = _place(spelling, base)
+    for spelling, (base, locate) in ((s, r) for s in _spellings(raw) for r in readings):
+        place = locate(spelling, base)
         root = None if place is None else closed.holding(place)
         if root is not None:
             return (
@@ -587,17 +758,20 @@ def settings_written(
     The four write tools only, their target placed as ``channels_written`` places
     it, against each file and the templates directory as spelled and as they
     resolve, the directory itself included. A target that cannot be placed is
-    ``records_written``'s to answer. Reads are not refused: nothing in them is
+    ``records_written``'s to hold, and is measured as ``channels_read`` measures it
+    (``_readings``). Reads are not refused: nothing in them is
     secret. ``Bash`` is bounded by the sandbox (``gate.sandbox.denied_settings``)
     and by no rung admitting a write on what a command says.
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
+    readings = _readings(cwd)
     try:
-        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
         config = _configuration()
     except (OSError, RuntimeError, ValueError):
+        return None
+    if readings is None:
         return None
     files: list[tuple[Path, str]] = []
     for name, what in _OPERATOR_FILES:
@@ -609,8 +783,8 @@ def settings_written(
         for name, what in _OPERATOR_ROOTS
         for root in (_records(None, (name,)) or _Records((), ())).roots
     ]
-    for spelling in _spellings(raw):
-        place = _place(spelling, base)
+    for spelling, (base, locate) in ((s, r) for s in _spellings(raw) for r in readings):
+        place = locate(spelling, base)
         if place is None:
             continue
         found = next((w for p, w in files if place == p), None) or next(
@@ -639,29 +813,31 @@ def grants_written(
 
     The four write tools only, their target placed as ``channels_written`` places
     it, against the sessions root as spelled and as it resolves, and judged twice:
-    where the path leads with symlinks followed, and where it reads with ``..``
-    folded and nothing followed. Either one landing on a grants file is enough, so
+    where the path leads with symlinks followed (``_refusable``), where it reads
+    with ``..`` folded and nothing followed, and where it leads once folded and then
+    followed (``_followed``). Any one landing on a grants file is enough, so
     a name in a session's directory that is itself a symlink elsewhere is refused
-    as well. A target that cannot be placed is ``records_written``'s to answer.
+    as well. A test fails without ``_followed``. Using ``_refusable`` and not
+    ``_place`` is a safeguard that fails closed: no test fails without it. A target
+    that cannot be placed is ``records_written``'s to answer.
     ``Bash`` is bounded by the sandbox, which denies writes to the sessions root
     whole (``gate.sandbox.denied_record_writes``).
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
-    try:
-        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
-    except (OSError, RuntimeError, ValueError):
+    bases = _bases(cwd)
+    if bases is None:
         return None
     records = _records(None, ("sessions",))
     if records is None:
         return None
-    for spelling in _spellings(raw):
-        try:
-            folded = Path(os.path.abspath(base / Path(spelling).expanduser()))
-        except (OSError, RuntimeError, ValueError):
-            folded = None
-        for place in (_place(spelling, base), folded):
+    for spelling, base in ((s, b) for s in _spellings(raw) for b in bases):
+        for place in (
+            _refusable(spelling, base),
+            _folded(spelling, base),
+            _followed(spelling, base),
+        ):
             if place is None or place.name != _GRANTS_FILE:
                 continue
             if place.parent.parent in records.roots:

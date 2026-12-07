@@ -156,7 +156,7 @@ from .templates import (
     worker_prompt,
 )
 from .transcript import Receipt, SegmentKind, Transcript
-from .tree import lies_inside_checkout, source_tree_of
+from .tree import lies_inside_checkout, placed, source_tree_of
 from .waketext import PPTMSTR_SAYS
 
 # How long a call may wait at the gate for the operator: 72 hours, a Friday evening
@@ -1083,7 +1083,7 @@ def _located(raw: str, base: Path | None = None) -> Path | None:
     """
     try:
         named = Path(raw).expanduser()
-        return (base / named if base is not None else named).resolve()
+        return placed(base / named if base is not None else named)
     except (OSError, RuntimeError, ValueError):
         return None
 
