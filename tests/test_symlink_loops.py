@@ -374,6 +374,7 @@ def test_a_missing_component_before_a_loop_is_stopped_by_the_resolved_spelling(
 # is not a way past a ``DENY``.
 
 REFUSED_RUNGS = [Policy.STRICT, Policy.AUTONOMOUS]
+PLANNED = [Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS]
 
 
 def _operator_files() -> dict[str, Path]:
@@ -492,29 +493,202 @@ def test_a_loop_names_no_file_that_its_letters_do_not(
     assert got is Disposition.REQUIRE_APPROVAL
 
 
-@pytest.mark.parametrize("policy", REFUSED_RUNGS)
-def test_a_link_that_does_not_loop_is_judged_where_it_leads(
-    loop: Path, tmp_path: Path, policy: Policy, semantics: str
-) -> None:
+# -- a link that does not loop, judged by every reading --------------------------------
+#
+# A path the filesystem can place is judged where it leads, and also by its letters with
+# ``..`` folded and by its letters folded and then followed: a client that normalises
+# the string it is given and opens the result reaches the second and third, and the
+# kernel the first, and any one of them naming a protected target is a ``DENY``. That is
+# the rule for the settings, the link logs' writes and the link logs' reads, as it is
+# for the grants file, and it holds for a path that can be placed as for one that
+# cannot.
+
+ARMS = [
+    ("settings", "settings"),
+    ("settings", "session list"),
+    ("settings", "template"),
+    ("link log write", "message"),
+    ("link log read", "message"),
+]
+ARM_IDS = [f"{arm}:{name}" for arm, name in ARMS]
+
+
+def _protected(name: str) -> Path:
+    from tests import test_gate_reach as made
+
+    return made._message() if name == "message" else _operator_files()[name]
+
+
+def _arm_calls(arm: str, raw: str, parent: str) -> list[tuple[str, dict[str, str]]]:
     """
-    The folded spelling is the answer for a path that cannot be placed and for no
-    other. ``via/../<settings>`` where ``via`` is a link to a real directory leads
-    somewhere else, which is what the kernel opens, and is judged there.
+    The calls of one family that name ``raw``, and for a read the ones that name its
+    directory as ``parent``.
     """
-    operator = _operator_files()["settings"]
-    # Deep enough that ``via/..`` and the loop's own directory are different depths,
-    # so the same run of ``..`` leads to different places.
+    if arm == "link log read":
+        return [
+            ("Read", {"file_path": raw}),
+            ("NotebookRead", {"notebook_path": raw}),
+            ("Grep", {"pattern": "x", "path": raw}),
+            ("Grep", {"pattern": "x", "path": parent}),
+            ("Glob", {"pattern": "*.json", "path": parent}),
+            ("Bash", {"command": f"cat {raw}"}),
+        ]
+    return [
+        ("Write", {"file_path": raw, "content": ""}),
+        ("Edit", {"file_path": raw, "old_string": "a", "new_string": "b"}),
+        ("NotebookEdit", {"notebook_path": raw, "new_source": ""}),
+    ]
+
+
+def _the_check(arm: str, raw: str, cwd: str) -> str | None:
+    """
+    What the family's own check says of ``raw``, so that a reading dropped from one
+    check fails the test of that check and is not hidden by another's answer.
+    """
+    if arm == "settings":
+        return gate_reach.settings_written("Write", {"file_path": raw}, cwd=cwd)
+    if arm == "link log write":
+        return gate_reach.channels_written("Write", {"file_path": raw}, cwd=cwd)
+    return gate_reach.channels_read("Read", {"file_path": raw}, cwd=cwd)
+
+
+@pytest.fixture
+def detour(loop: Path, tmp_path: Path) -> Path:
+    """
+    ``via`` in ``loop``, a link to a real directory three levels down, so that
+    ``via/..`` and ``loop`` are different places and the same run of ``..`` leads to
+    different ones.
+    """
     deep = tmp_path / "p" / "q" / "r"
     deep.mkdir(parents=True)
     (loop / "via").symlink_to(deep)
-    raw = f"via/../{os.path.relpath(operator, loop)}"
-    assert gate_reach._place(raw, loop) is not None
+    return deep
 
-    got = classify(
-        "Write", {"file_path": raw, "content": ""}, policy, session_id="s", cwd=str(loop)
-    )
 
-    assert got is not Disposition.DENY
+@pytest.mark.parametrize("policy", PLANNED)
+@pytest.mark.parametrize(("arm", "name"), ARMS, ids=ARM_IDS)
+def test_a_link_that_does_not_loop_is_refused_when_its_letters_name_a_protected_target(
+    loop: Path, detour: Path, policy: Policy, arm: str, name: str, semantics: str
+) -> None:
+    """
+    ``via/../<rest>`` where ``via`` is a link to a real directory leads somewhere
+    else, which is what the kernel opens, and its letters with ``..`` folded name the
+    target: either is enough.
+    """
+    target = _protected(name)
+    raw = f"via/../{os.path.relpath(target, loop)}"
+    parent = f"via/../{os.path.relpath(target.parent, loop)}"
+    leads = gate_reach._place(raw, loop)
+    assert leads is not None
+    assert leads != target
+    assert Path(os.path.abspath(loop / raw)) == target
+
+    assert _the_check(arm, raw, str(loop)) is not None
+    for tool, tool_input in _arm_calls(arm, raw, parent):
+        got = classify(tool, tool_input, policy, session_id="s", cwd=str(loop))
+        assert got is Disposition.DENY, (tool, tool_input, policy)
+
+
+@pytest.mark.parametrize("policy", PLANNED)
+@pytest.mark.parametrize(("arm", "name"), ARMS, ids=ARM_IDS)
+def test_a_link_that_does_not_loop_is_refused_when_it_leads_to_a_protected_target(
+    loop: Path, tmp_path: Path, policy: Policy, arm: str, name: str, semantics: str
+) -> None:
+    """
+    The mirror: ``via`` leads into a directory under the target's own, so the kernel
+    follows it before ``..`` and arrives at the target, though the letters fold to a
+    file in ``loop`` that is nothing.
+    """
+    target = _protected(name)
+    (target.parent / "sub").mkdir(exist_ok=True)
+    (loop / "via").symlink_to(target.parent / "sub")
+    raw = f"via/../{target.name}"
+    parent = "via/.."
+    assert gate_reach._place(raw, loop) == target.resolve()
+    assert Path(os.path.abspath(loop / raw)) != target
+
+    assert _the_check(arm, raw, str(loop)) is not None
+    for tool, tool_input in _arm_calls(arm, raw, parent):
+        got = classify(tool, tool_input, policy, session_id="s", cwd=str(loop))
+        assert got is Disposition.DENY, (tool, tool_input, policy)
+
+
+@pytest.mark.parametrize("policy", PLANNED)
+@pytest.mark.parametrize(("arm", "name"), ARMS, ids=ARM_IDS)
+def test_a_link_that_does_not_loop_is_refused_when_a_link_after_its_fold_leads_to_one(
+    loop: Path, detour: Path, policy: Policy, arm: str, name: str, semantics: str
+) -> None:
+    """
+    ``via/../lnk/<name>`` is ``<q>/lnk/<name>`` where it leads and ``<loop>/lnk/<name>``
+    by its letters, and neither is the target; ``lnk`` in ``loop`` leads to the
+    target's directory, which is where a client that folds the letters and then opens
+    the result arrives.
+    """
+    target = _protected(name)
+    (loop / "lnk").symlink_to(target.parent)
+    raw = f"via/../lnk/{target.name}"
+    parent = "via/../lnk"
+    assert gate_reach._place(raw, loop) not in (None, target.resolve())
+    assert Path(os.path.abspath(loop / raw)) != target
+
+    assert _the_check(arm, raw, str(loop)) is not None
+    for tool, tool_input in _arm_calls(arm, raw, parent):
+        got = classify(tool, tool_input, policy, session_id="s", cwd=str(loop))
+        assert got is Disposition.DENY, (tool, tool_input, policy)
+
+
+@pytest.mark.parametrize("policy", PLANNED)
+def test_a_cd_into_a_link_is_read_by_the_letters_of_what_follows_it_too(
+    loop: Path, detour: Path, policy: Policy, semantics: str
+) -> None:
+    """
+    After ``cd via`` the shell is in the real directory, so ``../<rest>`` opens
+    ``<q>/<rest>``; read by its letters from the spelling ``<loop>/via`` it is the
+    link log. ``cd`` is followed through where it leads and as it is spelled, and a
+    read word is placed from each.
+    """
+    target = _protected("message")
+    rest = os.path.relpath(target, loop)
+    assert gate_reach._place(f"../{rest}", detour) != target
+
+    for command in (
+        f"cd via && cat ../{rest}",
+        f"cd via; cat ../{rest}",
+        f"cd via && ls ../{rest}",
+    ):
+        got = classify("Bash", {"command": command}, policy, session_id="s", cwd=str(loop))
+        assert got is Disposition.DENY, (command, policy)
+
+
+@pytest.mark.parametrize("policy", PLANNED)
+@pytest.mark.parametrize(("arm", "name"), ARMS, ids=ARM_IDS)
+def test_a_link_that_does_not_loop_and_names_no_protected_target_by_any_reading_is_not_refused(
+    loop: Path, detour: Path, policy: Policy, arm: str, name: str, semantics: str
+) -> None:
+    """
+    The control: where it leads, by its letters, and by its letters folded and then
+    followed, ``via/../elsewhere.json`` is a file in ``q`` and in ``loop`` and
+    nothing of pptmstr's. It is asked what it was asked before: each check says
+    nothing and the call is answered as the path it leads to is.
+    """
+    raw = "via/../elsewhere.json"
+    parent = "via/.."
+    leads = gate_reach._place(raw, loop)
+    assert leads is not None
+    assert _the_check(arm, raw, str(loop)) is None
+
+    for (tool, tool_input), (_, direct) in zip(
+        _arm_calls(arm, raw, parent),
+        _arm_calls(arm, str(leads), str(leads.parent)),
+        strict=True,
+    ):
+        got = classify(tool, tool_input, policy, session_id="s", cwd=str(loop))
+        assert got is not Disposition.DENY, (tool, tool_input, policy)
+        assert got is classify(tool, direct, policy, session_id="s", cwd=str(loop)), (
+            tool,
+            tool_input,
+            policy,
+        )
 
 
 # -- a session directory that is itself reached through a symlink -------------------
@@ -526,7 +700,6 @@ def test_a_link_that_does_not_loop_is_judged_where_it_leads(
 # and the check that the letters name a protected file is asked of the wrong path.
 
 SHAPES = ["real", "linked", "linked parent"]
-PLANNED = [Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS]
 
 
 @pytest.fixture(params=SHAPES)
@@ -728,14 +901,16 @@ def test_a_loop_that_names_the_file_from_the_real_directory_is_refused_too(
 
 
 @pytest.mark.parametrize("policy", REFUSED_RUNGS)
-def test_a_path_that_can_be_placed_is_judged_where_it_leads_from_a_linked_directory(
+def test_a_path_that_can_be_placed_is_refused_by_its_letters_from_the_real_directory(
     loop: Path, tmp_path: Path, policy: Policy, semantics: str
 ) -> None:
     """
     Where ``via`` is a link to a real directory the kernel follows it before ``..``,
-    so ``via/../<rest>`` from a linked session directory is measured from the real
-    one. It is placed, so no folded spelling is consulted: what the given one would
-    have read it as is not what it opens.
+    so ``via/../<rest>`` from a linked session directory leads somewhere that is
+    nothing of the operator's. It is placed, and its letters folded against the
+    directory the kernel reports for the session are the settings file: a client
+    that normalises the string and not what the kernel opens reads that, so it is a
+    ``DENY`` as the path that leads there is.
     """
     deeper = tmp_path / "deeper"
     deeper.mkdir()
@@ -743,25 +918,20 @@ def test_a_path_that_can_be_placed_is_judged_where_it_leads_from_a_linked_direct
     operator = _operator_files()["settings"]
     (loop / "via").symlink_to(tmp_path / "deeper")
     given = f"via/../{os.path.relpath(operator, deeper)}"
-    assert gate_reach._place(given, deeper / "link") is not None
+    placed_at = gate_reach._place(given, deeper / "link")
+    assert placed_at is not None
+    assert placed_at != operator
+    assert os.path.abspath(loop / given) == str(operator)
 
-    leads_elsewhere = classify(
-        "Write",
-        {"file_path": given, "content": ""},
-        policy,
-        session_id="s",
-        cwd=str(deeper / "link"),
-    )
-    leads_there = classify(
-        "Write",
-        {"file_path": os.path.relpath(operator, loop), "content": ""},
-        policy,
-        session_id="s",
-        cwd=str(deeper / "link"),
-    )
-
-    assert leads_there is Disposition.DENY
-    assert leads_elsewhere is not Disposition.DENY
+    for raw in (given, os.path.relpath(operator, loop)):
+        got = classify(
+            "Write",
+            {"file_path": raw, "content": ""},
+            policy,
+            session_id="s",
+            cwd=str(deeper / "link"),
+        )
+        assert got is Disposition.DENY, raw
 
 
 # -- a spelling whose own leading directory is a symlink ---------------------------
@@ -1074,7 +1244,7 @@ def test_the_view_after_a_fold_is_where_the_links_in_what_remains_lead(
 ) -> None:
     target = _operator_files()["settings"]
 
-    got = gate_reach._kernel(beyond(target), loop)
+    got = gate_reach._followed(beyond(target), loop)
 
     assert got == target.resolve()
 
@@ -1107,6 +1277,96 @@ def test_a_grants_file_named_by_its_letters_and_then_followed_is_refused_though_
     assert placed_at != grants.resolve()
 
     assert gate_reach.grants_written("Write", {"file_path": raw}, cwd=str(loop)) is not None
+
+
+# -- a link inside the protected tree that leads out ---------------------------------
+#
+# ``<cfg>/channels/Lx`` is a link to a directory outside the tree. A write to
+# ``<cfg>/channels/Lx/log.jsonl`` leads to ``<other>/log.jsonl`` and, folded and then
+# followed, to the same; neither is a protected target. Only its letters with ``..``
+# folded and nothing followed -- ``_folded`` -- put it under ``channels/``, and a
+# client that opens the string it was given and not the file the kernel reaches
+# writes there. The same holds for ``<cfg>/templates/tl/n.md`` and the settings
+# check. These are the cases that hold ``_folded`` in each of the three checks: with
+# it removed from one, that check answers None.
+
+INSIDE = [
+    ("settings", "template link"),
+    ("link log write", "link log"),
+    ("link log read", "link log"),
+]
+INSIDE_IDS = [f"{arm}:{name}" for arm, name in INSIDE]
+
+
+def _link_out(arm: str, tmp_path: Path) -> tuple[Path, Path]:
+    """
+    A link made inside the protected tree of ``arm`` that leads to a directory outside
+    it, and the file named through it.
+    """
+    made = _protected("session list" if arm == "settings" else "message")
+    inside = _operator_files()["template"].parent if arm == "settings" else made.parents[3]
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    link = inside / ("tl" if arm == "settings" else "Lx")
+    link.symlink_to(outside)
+    return link, link / ("n.md" if arm == "settings" else "log.jsonl")
+
+
+@pytest.mark.parametrize("locate", ["_refusable", "_folded", "_followed"])
+@pytest.mark.parametrize(("arm", "name"), INSIDE, ids=INSIDE_IDS)
+def test_a_link_leading_out_of_the_protected_tree_is_named_by_its_folded_letters_alone(
+    loop: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    arm: str,
+    name: str,
+    locate: str,
+    semantics: str,
+) -> None:
+    """
+    Each check, asked with one reading and no other, names the path through the link
+    only with ``_folded``: where it leads and where its folded letters lead are in
+    ``elsewhere``.
+    """
+    _, target = _link_out(arm, tmp_path)
+    every = gate_reach._readings
+
+    def only(cwd: str | None) -> list[tuple[Path, Callable[[str, Path], Path | None]]] | None:
+        readings = every(cwd)
+        return None if readings is None else [r for r in readings if r[1].__name__ == locate]
+
+    monkeypatch.setattr(gate_reach, "_readings", only)
+    got = _the_check(arm, str(target), str(loop))
+
+    assert (got is not None) is (locate == "_folded"), (arm, locate, got)
+
+
+@pytest.mark.parametrize("policy", PLANNED)
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize(("arm", "name"), INSIDE, ids=INSIDE_IDS)
+def test_a_link_leading_out_of_the_protected_tree_is_refused_by_its_letters(
+    loop: Path,
+    reached: str,
+    tmp_path: Path,
+    policy: Policy,
+    absolute: bool,
+    arm: str,
+    name: str,
+    semantics: str,
+) -> None:
+    link, target = _link_out(arm, tmp_path)
+    raw = str(target) if absolute else os.path.relpath(target, loop)
+    parent = str(link) if absolute else os.path.relpath(link, loop)
+    leads = gate_reach._place(raw, loop)
+    assert leads is not None
+    assert leads == tmp_path / "elsewhere" / target.name
+    assert gate_reach._followed(raw, loop) == leads
+    assert gate_reach._folded(raw, loop) == target
+
+    assert _the_check(arm, raw, reached) is not None
+    for tool, tool_input in _arm_calls(arm, raw, parent):
+        got = classify(tool, tool_input, policy, session_id="s", cwd=reached)
+        assert got is Disposition.DENY, (tool, tool_input, policy, reached)
 
 
 def _bridge():

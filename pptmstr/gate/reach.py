@@ -213,20 +213,19 @@ def _bases(cwd: str | None) -> list[Path] | None:
     where it reaches by way of a symlink, where that really is. None when ``cwd``
     cannot be spelled.
 
-    A path that can be placed is placed the same from either, because symlinks are
-    followed in order and the base's are followed first, and so is ``_walked``. A
-    path read with ``..`` folded and nothing followed (``_lexical``) differs:
-    ``a/../../cfg`` from ``<R>/work/linkwork``, a link to ``<R>/work``, is
-    ``<R>/work/cfg`` from the spelling and ``<R>/cfg`` from where the kernel is.
-    ``getcwd`` reports the second, so a client that folds against the process's
-    directory and not the string the gate was given reads the second, while one that
-    keeps the string reads the first.
+    A path is placed the same from either, because symlinks are followed in order and
+    the base's are followed first, and so is ``_walked``. A path read with ``..``
+    folded and nothing followed (``_folded``) differs: ``a/../../cfg`` from
+    ``<R>/work/linkwork``, a link to ``<R>/work``, is ``<R>/work/cfg`` from the
+    spelling and ``<R>/cfg`` from where the kernel is. ``getcwd`` reports the second,
+    so a client that folds against the process's directory and not the string the
+    gate was given reads the second, while one that keeps the string reads the first.
 
-    Asking ``_lexical`` from either is a fail-closed safeguard, not a reading a test
-    holds: no test fails without it from either base, and no row of an adversarial
-    sweep changes, because ``_walked`` reaches the case named (it follows
-    ``linkwork``, keeps the loop and folds the rest). Asking ``_kernel`` from the
-    as-given base is held by a test.
+    Asking from the second base is held by a test: a session started in a link, and a
+    loop whose letters name a file only from where the kernel is. Either fold of its
+    letters from there is enough to hold it, so each is a fail-closed repetition of
+    the other that no test shows necessary, as is ``_refusable`` from there, which
+    places the path as it does from the first.
 
     ``realpath`` never raises for a loop on any Python, so a ``cwd`` that is itself
     a loop gives a second spelling like any other and no failure; such a session
@@ -254,65 +253,41 @@ def _refusable(raw: str, base: Path) -> Path | None:
     and a ``DENY`` is not a rule an unplaceable path may slip past: where it leads
     as far as the filesystem goes names a file nothing may write, or a conversation
     nothing may read, the answer is the same as it would be for a path that could be
-    placed. A path that can be placed is judged where it leads and by no other
-    spelling, so a link to a real directory is not read by its letters.
+    placed.
 
     The fall back to ``_walked`` is held by a test: one fails if ``_refusable`` falls
     back to ``_folded``, if ``_walked`` is read as ``abspath``, or if every path is
-    folded. Its use as the first reading of ``_readings`` is not: no test fails if
-    that reading is ``_lexical`` instead, so it is kept there as a safeguard.
+    folded.
     """
     found = _place(raw, base)
     return found if found is not None else _walked(raw, base)
 
 
-def _lexical(raw: str, base: Path) -> Path | None:
-    """
-    The other reading of a path that cannot be placed: its letters with ``..``
-    folded and no link followed, from ``base``. A client that normalises the string
-    it is given, and not what the kernel opens, reads this one, so it is asked as
-    well as ``_refusable``. A path that can be placed is judged where it leads, as
-    there.
-
-    This reading is a safeguard that fails closed, from either base: no test fails
-    without it, nor if it only places and returns None for the rest.
-    """
-    found = _place(raw, base)
-    return found if found is not None else _folded(raw, base)
-
-
-def _kernel(raw: str, base: Path) -> Path | None:
-    """
-    The last reading of a path that cannot be placed, ``_followed``: its letters
-    folded from ``base`` and then the links in the result followed. A path that can
-    be placed is judged where it leads, as there.
-
-    This reading is held by a test: several fail without it, and without the fold
-    inside ``_followed``.
-    """
-    found = _place(raw, base)
-    return found if found is not None else _followed(raw, base)
-
-
 def _readings(cwd: str | None) -> list[tuple[Path, Callable[[str, Path], Path | None]]] | None:
     """
     Every way a ``DENY`` reads a path from ``cwd``, as a base and the function that
-    places a word from it, or None when ``cwd`` cannot be spelled: where it leads
-    (``_refusable``), which is the same from any base, and from each of ``_bases`` its
-    letters folded (``_lexical``) and its letters folded and then followed
-    (``_kernel``).
+    places a word from it, or None when ``cwd`` cannot be spelled. From each of
+    ``_bases`` a path is read three ways, whether or not the filesystem can place it:
+    where it leads (``_refusable``), its letters with ``..`` folded and no link
+    followed (``_folded``), and its letters folded and then followed (``_followed``).
+    A path that any one of them puts on a protected target is refused: a client that
+    normalises the string it is given and opens the result reaches the second or the
+    third, and the kernel the first, and which of them a tool is cannot be known from
+    here. ``settings_written``, ``channels_written``, ``channels_read`` and
+    ``grants_written`` all ask these and no others.
 
-    A test fails without ``_kernel`` from the as-given base. The rest are safeguards
-    that fail closed and that no test shows necessary: the first reading as
-    ``_refusable`` and not ``_lexical``, and ``_lexical`` from either base.
+    A test of each check fails if a path that can be placed is judged only where it
+    leads, one if it is not read by its letters folded and then followed, and one if
+    it is not read by its letters folded alone, which a link inside the protected tree
+    that leads out needs. From the as-given base a test fails without any of the
+    three, except ``_refusable`` in ``grants_written``, which there is a safeguard
+    that fails closed and that no test shows necessary. From the second base, see
+    ``_bases``.
     """
     bases = _bases(cwd)
     if bases is None:
         return None
-    return [
-        (bases[0], _refusable),
-        *((base, locate) for base in bases for locate in (_lexical, _kernel)),
-    ]
+    return [(base, locate) for base in bases for locate in (_refusable, _folded, _followed)]
 
 
 def _configuration() -> Path:
@@ -437,8 +412,9 @@ def _shell_places(
     see, and a symlink a recursive command walks through under a directory that
     is itself outside the records.
 
-    ``locate`` places each word: ``_place``, or ``_refusable`` or ``_lexical`` for a
-    caller that ``DENY``s.
+    ``locate`` places each word: ``_place``, or one of ``_readings`` for a caller that
+    ``DENY``s. Whichever it is, a ``cd`` adds the directory it leads to and the
+    spelling with its ``..`` dropped, and every later word is placed from each.
     """
     spelled = [start]
     lost = False
@@ -499,8 +475,8 @@ def _named_places(
     None when one of them cannot be placed. An empty list is a call that names
     nothing this function reads.
 
-    ``locate`` places each path: ``_place``, or ``_refusable`` or ``_lexical`` for a
-    caller that ``DENY``s.
+    ``locate`` places each path: ``_place``, or one of ``_readings`` for a caller that
+    ``DENY``s.
     """
 
     def placed(raw: object, origins: list[Path]) -> list[Path] | None:
@@ -660,13 +636,15 @@ def channels_read(
     operator is not the gate on a conversation, membership is, and only the peer
     tools ask it.
 
-    A path that cannot be placed is ``records_read``'s to hold, and it does, but a
-    ``DENY`` is not one an unplaceable path slips past: it is measured where it
-    leads as far as the filesystem goes, and as it reads with ``..`` folded
-    (``_readings``). ``Bash`` is placed only
-    when ``shellscan`` vouches for the command; any other command is bounded by
-    the sandbox (``gate.sandbox.denied_channels``) where there is one, and parks
-    where there is not.
+    **A path is refused when any reading of it names a conversation**, placeable or
+    not (``_readings``): where it leads, its letters with ``..`` folded, and its
+    letters folded and then followed. ``link/../x`` through a link to a real
+    directory is the log by its letters or by where it leads, and either is a
+    ``DENY``. A path that cannot be placed is ``records_read``'s to hold, and it
+    does, but is no way past this one. ``Bash`` is placed only when ``shellscan``
+    vouches for the command, from every directory its ``cd`` may leave it in; any
+    other command is bounded by the sandbox (``gate.sandbox.denied_channels``) where
+    there is one, and parks where there is not.
     """
     if tool_name not in FILE_READS and tool_name not in TREE_READS and tool_name != "Bash":
         return None
@@ -708,10 +686,11 @@ def channels_written(
     a link's log back as what was said on it, so a session that wrote there would
     put words in a member's mouth, its own links included.
 
-    A target that cannot be placed is ``records_written``'s to hold, and it does,
-    but is measured as ``channels_read`` measures it (``_readings``) so that a loop
-    is not a way past the refusal. ``Bash`` is not asked, for ``records_written``'s
-    reason: a contained command is bounded by the sandbox
+    Every reading of the target is asked, as ``channels_read`` asks them
+    (``_readings``), whether or not it can be placed, and any one naming a link's log
+    is a refusal. A target that cannot be placed is ``records_written``'s to hold,
+    and it does, but a loop is no way past this one. ``Bash`` is not asked, for
+    ``records_written``'s reason: a contained command is bounded by the sandbox
     (``gate.sandbox.denied_record_writes``), and no rung admits a command that
     writes on what it says.
     """
@@ -757,11 +736,12 @@ def settings_written(
 
     The four write tools only, their target placed as ``channels_written`` places
     it, against each file and the templates directory as spelled and as they
-    resolve, the directory itself included. A target that cannot be placed is
-    ``records_written``'s to hold, and is measured as ``channels_read`` measures it
-    (``_readings``). Reads are not refused: nothing in them is
-    secret. ``Bash`` is bounded by the sandbox (``gate.sandbox.denied_settings``)
-    and by no rung admitting a write on what a command says.
+    resolve, the directory itself included. Every reading of the target is asked, as
+    ``channels_read`` asks them (``_readings``), whether or not it can be placed, and
+    any one naming one of them is a refusal. A target that cannot be placed is
+    ``records_written``'s to hold, and a loop is no way past this one. Reads are not
+    refused: nothing in them is secret. ``Bash`` is bounded by the sandbox
+    (``gate.sandbox.denied_settings``) and by no rung admitting a write on what a command says.
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
@@ -811,41 +791,35 @@ def grants_written(
     Every session's file counts, the caller's own included. pptmstr's own
     ``grantfile.write`` is not a tool call and never comes here.
 
-    The four write tools only, their target placed as ``channels_written`` places
-    it, against the sessions root as spelled and as it resolves, and judged twice:
-    where the path leads with symlinks followed (``_refusable``), where it reads
-    with ``..`` folded and nothing followed, and where it leads once folded and then
-    followed (``_followed``). Any one landing on a grants file is enough, so
-    a name in a session's directory that is itself a symlink elsewhere is refused
-    as well. A test fails without ``_followed``. Using ``_refusable`` and not
-    ``_place`` is a safeguard that fails closed: no test fails without it. A target
-    that cannot be placed is ``records_written``'s to answer.
+    The four write tools only, their target read as ``channels_written`` reads it
+    (``_readings``), against the sessions root as spelled and as it resolves: where
+    the path leads with symlinks followed, where it reads with ``..`` folded and
+    nothing followed, and where it leads once folded and then followed. Any one
+    landing on a grants file is enough, so a name in a session's directory that is
+    itself a symlink elsewhere is refused as well. A target that cannot be placed is
+    ``records_written``'s to answer.
     ``Bash`` is bounded by the sandbox, which denies writes to the sessions root
     whole (``gate.sandbox.denied_record_writes``).
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
-    bases = _bases(cwd)
-    if bases is None:
+    readings = _readings(cwd)
+    if readings is None:
         return None
     records = _records(None, ("sessions",))
     if records is None:
         return None
-    for spelling, base in ((s, b) for s in _spellings(raw) for b in bases):
-        for place in (
-            _refusable(spelling, base),
-            _folded(spelling, base),
-            _followed(spelling, base),
-        ):
-            if place is None or place.name != _GRANTS_FILE:
-                continue
-            if place.parent.parent in records.roots:
-                return (
-                    f"{tool_name} writes {place}, a session's grants file, which says what "
-                    f"the session may run without asking: no session writes it, its own "
-                    f"included. Ask the operator for a command you need with request_command"
-                )
+    for spelling, (base, locate) in ((s, r) for s in _spellings(raw) for r in readings):
+        place = locate(spelling, base)
+        if place is None or place.name != _GRANTS_FILE:
+            continue
+        if place.parent.parent in records.roots:
+            return (
+                f"{tool_name} writes {place}, a session's grants file, which says what "
+                f"the session may run without asking: no session writes it, its own "
+                f"included. Ask the operator for a command you need with request_command"
+            )
     return None
 
 
