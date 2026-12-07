@@ -147,7 +147,7 @@ by `Settings…`.
 
 - **A connector editor.** `admitted_connectors` are records with an account
   identifier, and admitting one decides what every session can reach
-  (`planning/archive/2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`). No
+  (`planning/2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`). No
   editor exists to embed. The dialog lists name and URL — not the identifier — and
   the path of the file. `settings.py` points at `scripts/verify_mcp_status.py` for
   re-reading an identifier and **that script is not in the tree**.

@@ -599,7 +599,7 @@ None is edited by this record.
 - [`2026-08-22-session-controls-and-the-mode-dial.md`](2026-08-22-session-controls-and-the-mode-dial.md)
   — D1 (the dial is over gate policy) is the reason the seam is a relaunch; D2 and D3 are engaged
   above; D5's surfaces are found unbuilt; D8's vocabulary collisions are extended in O8.
-- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
+- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
   — D2/D3 are why the session id is not an open question here; D6 is why an authored first
   message can land in the brief. Its two unresolved picker items (the `"."` default and the
   stale-directory scan) are neighbours of O1 and are not the same defect: those are about which

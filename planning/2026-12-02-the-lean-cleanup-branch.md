@@ -612,6 +612,14 @@ statement is false for three of the seven (read, 2026-12-06, in the archived fil
 **Operator decision, not taken here:** move these three back to `planning/`, where a
 reader looks for open work, or keep them in `planning/archive/` with the open items stated.
 `f6-prose` fixed only the stale facts inside them and did not move anything.
+
+**Settled 2026-12-06 on the coordinator's settlement (reversible, docs only):** the
+`2026-08-31-sessions-can-be-resumed-and-bookmarked` and
+`2026-09-27-containment-took-the-operators-mcp-tools-with-it` records were moved back to
+`planning/` (their paths at `6d89070`) because their open items stand; the `../` their
+relative links gained in `8415b40` is removed, and every citation of the two is re-pointed
+(`git grep` for either basename finds no `archive/` path). The model-list record stays in
+`planning/archive/`. The operator can still overturn this.
 **The list is the task's own, built from the tree, because the audit's list is not in the
 tree; whether these seven are the audit's records is not checked here.**
 
@@ -907,8 +915,10 @@ All relayed from the task results, which ran only the tests and tools named in e
 ### 11.2 Listed for the operator, not fixed
 
 - **Three archived records have open items** (9.4): `sessions-can-be-resumed-and-bookmarked`,
-  `containment-took-the-mcp-tools-with-it` and `model-list`. Move back, or keep with the
-  items stated.
+  `containment-took-the-mcp-tools-with-it` and `model-list`. The first two were moved back to
+  `planning/` on the coordinator's settlement, 2026-12-06, because their open items stand;
+  `model-list` stays archived (nothing open inside it; the conflict risk is
+  `feat/packaging`'s).
 - **`settings.json` is capped at 1 MiB everywhere** (`c3e775d`): over it, the file reads as
   unreadable, the board log is off and a save is refused. Symlinks are still followed. A
   hung network mount can still block `os.stat` before the guard runs. A same-size edit inside

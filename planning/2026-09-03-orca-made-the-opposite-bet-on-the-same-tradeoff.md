@@ -220,9 +220,11 @@ coordinator's.
    changed"*, and `bus._board_line` implements several of its items today. **The only
    authority for "is it built" is the source tree, module and symbol. Neither folder is
    evidence.**
-   *Note, 2026-12-02:* the lean-cleanup branch has since moved the 08-31 record to
-   `planning/archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md`; the sentence above is
-   dated to when it was written.
+   *Note, 2026-12-02:* the lean-cleanup branch moved the 08-31 record to
+   `planning/archive/`; on 2026-12-06 it was moved back to
+   `planning/2026-08-31-sessions-can-be-resumed-and-bookmarked.md` because its open items
+   stand, so "is not in the archive" holds again. The sentence above is dated to when it
+   was written.
 4. **`notes/2026-08-31-the-instrument-is-the-product.md` is not this project's thesis.**
    It is untracked in git, says of itself "nothing here is decided", and its author lists
    `approval.py`, `store.py`, `driver.py` and `bus.py` among the files they did not open.

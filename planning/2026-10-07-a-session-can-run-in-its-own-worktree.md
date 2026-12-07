@@ -503,7 +503,7 @@ by this launch or already one. This is D2 applied. Its relation to `launcher.ref
 `app._launch.go` (`app.py:500-565`): `AgentSession(cwd=…, session_base=…)` at l.522, then
 `_seed_brief` (slug from cwd) at l.557, then `pool.submit` at l.565, which announces. Three things
 read cwd before any subprocess exists, the same shape
-[`2026-08-31`](archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md) D2 records for the session
+[`2026-08-31`](2026-08-31-sessions-can-be-resumed-and-bookmarked.md) D2 records for the session
 id. Two consequences:
 
 - The *path* must be final when `LauncherState.spec` builds the `LaunchSpec`, because `spec`
@@ -981,7 +981,7 @@ None of these was edited.
   [`2026-08-15-what-the-board-does-not-carry.md`](2026-08-15-what-the-board-does-not-carry.md)
   l.468-471 — not corrected. D1 is a different granularity from the first and does not deliver the
   second.
-- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](archive/2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
+- [`2026-08-31-sessions-can-be-resumed-and-bookmarked.md`](2026-08-31-sessions-can-be-resumed-and-bookmarked.md)
   D6 — "a resumed session… derives the directory it already owns" holds only when the resume is
   launched in the session's original cwd. Step 1.
 - `notes/2026-10-07-a-linked-worktree-as-the-clone-substitute.md` (staged, uncommitted) — its §4
