@@ -1,7 +1,12 @@
 # An unattended session is told it has memory it can write
 
-**Dated:** 2026-11-25 · **Status:** design, not built. Nothing here is boarded. The choice between
-the options is **the operator's**; the recommendation is this record's. · **Found by:** board task
+**Dated:** 2026-11-25 · **Status:** decided and built as option (c), in `cdc0147`: the operator chose it on
+2026-11-25. `driver.AUTO_MEMORY_OFF` goes into the launch environment when the session runs unattended
+(`AgentSession._env`; `tests/test_unattended_memory.py`), and `templates.UNATTENDED_MEMORY_LINES` tells it so. Two parts of the
+recommendation did not land: the briefing does not name the repository's memory index for the session
+to `Read`, and it names no lessons directory (a note file under the launch directory, or the link). O1 is
+still unmeasured, and O3 was answered yes: no operator attached is unattended too (`runs_unattended`).
+The text below is the design as of 2026-11-25, before any of this was built. · **Found by:** board task
 `cf-memory`, citing "brief A4" and "dogfood §5". Neither source was found in this tree or in
 `~/Documents` (the inventory's own A4 is about connector tools, not memory), so the defect is
 **relayed** from the task text. · **Evidence:** HEAD `a28f951` with other builds in flight. What

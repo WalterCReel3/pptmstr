@@ -207,7 +207,7 @@ These untracked items sit in the worktree:
 - the old commit plan and script (`COMMIT-PLAN-2026-11-25.md`, `commit-msgs/`,
   `commit-series.sh`);
 - `probe_request_stamps.out`, `scripts/verify_mcp_status.last.json`;
-- the probe logs (`scripts/*.last.txt`): measured, and the logs were not kept.
+- the probe logs (`scripts/*.last.txt`), untracked and never committed.
 
 The probe logs are quoted in the planning records. The probe scripts that produce
 them are committed, except the ones the lean-cleanup branch removed after writing
