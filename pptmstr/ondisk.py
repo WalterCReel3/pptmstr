@@ -3,7 +3,7 @@ The disk primitives every record goes through: one bounded read, and the two
 atomic writes that put a file under its name.
 
 Every on-disk record pptmstr reads back -- a board or channel log entry, a command's
-JSON files, a session file, a cross-team request -- is written by linking or renaming
+JSON files, a session file, a launch request -- is written by linking or renaming
 a regular file into place, under a name another process can also write to. Reading
 one therefore has the same three requirements wherever it happens: the name holds a
 regular file and not a link, a FIFO or a directory; reading it cannot block; and

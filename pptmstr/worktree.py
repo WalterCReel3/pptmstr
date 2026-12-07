@@ -839,7 +839,7 @@ def _lies_inside(path: str, directory: str) -> bool:
     try:
         inner, outer = os.path.realpath(path), os.path.realpath(directory)
         return os.path.commonpath([inner, outer]) == outer
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return True
 
 
@@ -903,8 +903,9 @@ def detect(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> Checkout:
     if isinstance(answer, LinkedWorktree):
         if _lies_inside(answer.main_root, answer.root):
             return Unclassified(
-                f"{answer.root} is a worktree of {answer.main_root}, which lies inside it: "
-                "a worktree placed beside that checkout would be inside this one"
+                f"{answer.root} is a worktree of {answer.main_root}, which lies inside it "
+                "or cannot be resolved: a worktree placed beside that checkout could be "
+                "inside this one"
             )
         # The third line of the answer `classify_checkout` has just accepted.
         admin = ran.stdout.split("\n")[2]

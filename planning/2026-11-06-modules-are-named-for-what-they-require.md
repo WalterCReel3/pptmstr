@@ -71,7 +71,7 @@ Scoring tests for a layout, each checked against existing doctrine:
 | T4 | A closed set of variants is a union checked with `match` + `assert_never`. An open set of models is a Protocol. Never a base class. | STYLE.md:18-32 | Do not replace Intent/Effect with a Protocol. The closed match is the safety argument. |
 | T5 | Where behaviour is a table, the table is the source. | `t-bus-auto-reasons` (2026-09-21:104-108) | Stops where the data would be its own oracle: `t-pin-corpus-drift` (:109-111) keeps the test corpus hand-written on purpose. |
 | T6 | A new reader finds a domain's few functions from its package `__init__` alone. | STYLE "derive; do not store" | None |
-| T7 | A pure module reads no clock and does no IO. Check by grep. | STYLE.md:41-53, q1-fit P11 | None |
+| T7 | A pure module reads no clock and does no IO. Check by grep. | STYLE.md:41-53, P11 in the two-leads record's Evidence Q1 (`planning/2026-10-17-two-leads-in-one-window-share-a-channel.md`) | None |
 | T8 | A move does not orphan file:line citations. | orchestrator-design invariants I1-I8 are cited by number | **No recorded rule.** Needs a decision; see below. |
 
 ## What the graph says (run), and what it does not
@@ -79,8 +79,9 @@ Scoring tests for a layout, each checked against existing doctrine:
 `planning/2026-11-06-refactor-graph/graph.py` is stdlib-only and runs in about 11 s from the repo
 root. `tables.md` and the CSV/JSON files beside it are its output; the files no record cites
 (the per-module import and reference tables and the per-monolith edge lists) were deleted later
-and are in git history, and `graph.py` regenerates them. The narrative its author wrote
-is on the board task `graph`. Its `findings.md` was not written because the harness refused it.
+and are in git history. A re-run of `graph.py` writes into its own directory from the live tree, so
+it would overwrite the cited `tables.md`, CSV and JSON files with the tree's current numbers. The
+narrative its author wrote is on the board task `graph`. Its `findings.md` was not written because the harness refused it.
 This section stands in for it.
 
 - 97 modules and 103,758 lines. Eager imports have **no cycles**. Function-local imports close
@@ -566,12 +567,13 @@ These are not refactor scope. Round 1 takes the first four.
   `feat/packaging` branch removed that read on 2026-10-17 on terms-of-use grounds. This was
   flagged by the scrub review (read). It is not refactor scope; whether to cherry-pick the removal
   ahead of the branch is the operator's call.
-- **`lies_inside` disagreement** (run, p11).
+- **`lies_inside` disagreement** (run, p11, at the time of the run; since closed).
   - `tree.lies_inside_checkout` reaches its except branch on a symlink loop, a NUL or an unknown
     `~user`, and answers "inside" by design: it fails closed.
-  - `worktree._lies_inside` reaches its except branch only on a NUL, which its one caller (paths
-    from git stdout) cannot produce.
-  - The disagreement is real but unreachable in practice.
+  - `worktree._lies_inside` reached its except branch only on a NUL, which its one caller (paths
+    from git stdout) cannot produce, and answered "not inside" there.
+  - `worktree._lies_inside` now answers "inside" on `OSError`, `RuntimeError` and `ValueError`, so
+    both fail closed.
 
 ## Planning scrub
 

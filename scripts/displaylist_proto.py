@@ -5,11 +5,10 @@ display list, with no raster.
     .venv/bin/python -B scripts/displaylist_proto.py selftest   # pure checks, no display
     .venv/bin/python -B scripts/displaylist_proto.py dump       # child conversion, no display
 
-The probe once also had a ``run`` mode that drew each diagram natively beside the
-raster ``FigureWidget`` and shot the window; the raster figure is gone from pptmstr
-(task ``raster-removal``) and the native drawing it prototyped is
-``pptmstr/figures/host.py`` now, so the mode was cut. It is in git history, and its
-numbers stand in the write-up, ``notes/vector-rendering/probe-displaylist.md``.
+The two modes need no display. The native drawing this prototyped is
+``pptmstr/figures/host.py``, and the measurements are in
+``notes/vector-rendering/probe-displaylist.md``. A mode that drew each diagram beside
+the raster figure and shot the window is in git history at 6d89070.
 Nothing in ``pptmstr/`` is changed by this script.
 
 **Where the display list comes from.** merman 0.9.1's ``layout_json`` gives node

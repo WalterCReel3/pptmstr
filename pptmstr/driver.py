@@ -163,8 +163,11 @@ from .waketext import PPTMSTR_SAYS
 # to a Monday morning, because leaving a session parked over a weekend is normal use
 # (planning/2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md, decision
 # 1). HookMatcher.timeout defaults to 60s and the CLI enforces it with a per-hook
-# abort (design §5.2.1; on CLI 2.1.300 the cancel arrives exactly at the timeout,
-# scripts/verify_hook_timeout.py measures it).
+# abort (design §5.2.1). scripts/verify_hook_timeout.py measures it: the 2026-08-22
+# record's P1/P2 ran on CLI 2.1.226, and a 2.1.300 run of its failopen suite (a probe
+# log that was not committed) logged a 2.0 s timeout cancelled after 2.0 s, as
+# planning/2026-11-29-a-session-never-fails-silently.md, "Measured on CLI 2.1.300",
+# records. That record still asks for the `exceeds-short` re-run on 2.1.300.
 #
 # It is not what detects a dead host. Host death ends the CLI with it (P2, recorded
 # in planning/2026-08-22-four-items-buy-back-session-time.md), and the drain watchdog
@@ -3873,9 +3876,10 @@ class AgentSession:
         # scripts/verify_bus_live.py saw a concern's sender resolve from FROM_KEY,
         # a two-item list, through this gate and the bus server (same record, no
         # CLI version given). A probe of the real gate and bus, run by the
-        # operator as cmd-20261125T020554Z-4f5168a1a915 on 2026-11-25 (CLI
-        # 2.1.251, SDK 0.2.167, haiku, STRICT; planning/2026-11-24-a-lead-
-        # proposes-a-session.md, Probe commands), had a bool (EDITED_KEY, False
+        # operator as cmd-20261125T020554Z-4f5168a1a915 on 2026-11-25 (`claude`
+        # on PATH 2.1.251, SDK 0.2.167, haiku, STRICT; the CLI the SDK spawned
+        # was not printed, planning/2026-11-24-a-lead-proposes-a-session.md,
+        # Probe commands), had a bool (EDITED_KEY, False
         # and True), a float (SEEN_AT_KEY), CALLED_AT_KEY, a nested object
         # (ASKED_KEY) and an edit-added array of objects (`links`) all reach a
         # request_session handler on every call. Not measured: whether the CLI

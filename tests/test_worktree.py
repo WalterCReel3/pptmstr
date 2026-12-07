@@ -289,19 +289,22 @@ def test_detect_through_a_symlink_answers_with_the_real_root(repo: Path) -> None
     assert detect(str(repo.parent / "linked-link")) == LinkedWorktree(str(linked), str(repo))
 
 
-def _realpath_fails_for(monkeypatch: pytest.MonkeyPatch, *, unreadable: str) -> None:
+def _realpath_fails_for(
+    monkeypatch: pytest.MonkeyPatch, *, unreadable: str, error: type[Exception] = OSError
+) -> None:
     real = os.path.realpath
 
     def realpath(path: str) -> str:
         if path == unreadable:
-            raise OSError("cannot resolve")
+            raise error("cannot resolve")
         return real(path)
 
     monkeypatch.setattr(os.path, "realpath", realpath)
 
 
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
 def test_a_containment_question_that_cannot_be_resolved_answers_inside(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
     """
     The answer that costs containment is a no, so a path that cannot be resolved is
@@ -311,7 +314,7 @@ def test_a_containment_question_that_cannot_be_resolved_answers_inside(
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     assert not worktree._lies_inside(str(tmp_path / "a"), str(tmp_path / "b"))
-    _realpath_fails_for(monkeypatch, unreadable=str(tmp_path / "a"))
+    _realpath_fails_for(monkeypatch, unreadable=str(tmp_path / "a"), error=error)
 
     assert worktree._lies_inside(str(tmp_path / "a"), str(tmp_path / "b"))
 
