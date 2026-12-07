@@ -2053,6 +2053,10 @@ class HoldKind(enum.Enum):
     - ``WORKTREE_AS_REPO``: a linked worktree named as ``repo`` whose main
       repository does not list it, or that was not placed for its repository.
     - ``OWN_REPO``: pptmstr's own repository at a rung that writes unattended.
+    - ``UNTRUSTED``: a session in place, at a rung that writes unattended, in a
+      directory the operator has not trusted (``trust.is_trusted``) whose region
+      reaches something worth saying: a git repository below it, a look that could
+      not finish, or a sensitive place (``SensitiveCase``).
     - ``IN_USE``: the branch or the placed path is taken.
     - ``UNCOMMITTED``: the checkout a default base is read from has uncommitted
       changes to tracked files that the worktree will not have.
@@ -2068,6 +2072,7 @@ class HoldKind(enum.Enum):
     BELOW_REQUESTER = "below_requester"
     WORKTREE_AS_REPO = "worktree_as_repo"
     OWN_REPO = "own_repo"
+    UNTRUSTED = "untrusted"
     IN_USE = "in_use"
     UNCOMMITTED = "uncommitted"
     BASE = "base"
@@ -2116,7 +2121,24 @@ class ByHand:
     how: str
 
 
-Remedy = Edit | ReadAgain | ByHand
+@dataclass(frozen=True, slots=True)
+class TrustDirectory:
+    """
+    The remedy of a ``HoldKind.UNTRUSTED`` hold: trust ``directory`` and approve, in
+    one press (``review.apply_remedy``). The press records the trust
+    (``trust.grant``) with ``shown``, the summary of what a session there can reach
+    that the hold's own words carry (``region.reach_text``), so the store keeps what
+    the operator was shown; then it approves the call as the agent made it. Nothing
+    of the call is edited: what changes is the operator's trust, which the release
+    asks again (``app._launch_from_request``).
+    """
+
+    label: str
+    directory: str
+    shown: str
+
+
+Remedy = Edit | ReadAgain | ByHand | TrustDirectory
 
 
 @dataclass(frozen=True, slots=True)
@@ -2132,11 +2154,14 @@ class RequestHeld:
     row offers beside it, or None where only the requester can change the call.
 
     ``plan`` is the worktree or directory the request resolves to when only the
-    hold's own cause is set aside, kept by the holds a pure edit of the call lifts
-    (``HoldKind.OWN_REPO``): the reading is not asked for again, and the release
-    plans from the reading taken at park (``app._measure_request``).
+    hold's own cause is set aside, kept by the holds a press on the row lifts
+    without a new reading: a pure edit of the call (``HoldKind.OWN_REPO``'s rung and
+    clone, ``HoldKind.UNTRUSTED``'s rung) or the operator's trust
+    (``TrustDirectory``). The reading is not asked for again, and the release plans
+    from the reading taken at park (``app._measure_request``).
     ``alternative`` is a second way forward beside ``remedy``, drawn as a button of
-    its own: for pptmstr's own repository, a separate clone beside the lower rung.
+    its own: for pptmstr's own repository, a separate clone beside the lower rung;
+    for an untrusted directory, the lower rung beside the trust.
     """
 
     reason: str
@@ -2216,6 +2241,76 @@ class RequestedClone(NewClone):
     project_rules: ProjectRules = ProjectRules()
 
 
+@dataclass(frozen=True, slots=True)
+class RepositoriesFound:
+    """
+    The git repositories ``region.repositories_below`` found strictly below a
+    directory, as the directory holding each ``.git`` entry (a directory, a file or a
+    link), shallowest first. A session whose region is that directory can write each
+    one's ``.git``, sandboxed or not (report §3 A29).
+    """
+
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class NoRepositoriesFound:
+    """No ``.git`` entry lay strictly below the directory when it was walked."""
+
+
+@dataclass(frozen=True, slots=True)
+class RepositoriesNotKnown:
+    """
+    The walk stopped before it had seen everything below the directory: ``why``
+    (past the cap, or a directory it could not list), after ``visited`` entries.
+    Read as reaching repositories, since it may.
+    """
+
+    visited: int
+    why: str
+
+
+# What lies below a directory a session would start in, as far as git repositories go.
+RepositoriesBelow = RepositoriesFound | NoRepositoriesFound | RepositoriesNotKnown
+
+
+class SensitiveKind(enum.Enum):
+    """
+    Why a directory is a sensitive place for a session's region, apart from the git
+    repositories below it (report §3 A5), as ``region.sensitive_cases`` names it.
+
+    - ``HOME``: it is the home directory, or holds it.
+    - ``CREDENTIALS``: it is or lies in ``~/.ssh``, ``~/.gnupg`` or ``~/.aws``.
+    - ``DOT_DIRECTORY``: it is or lies in another dot-directory of the home, where
+      programs keep the settings and startup files that run as the operator.
+    - ``ON_PATH``: it is or holds a directory on ``$PATH``.
+    - ``OWN_TREES``: it holds one of pptmstr's own trees, or the root the worktrees
+      pptmstr makes are placed under.
+    - ``UNRESOLVED``: it cannot be resolved, so nothing about it is known.
+    """
+
+    HOME = "home"
+    CREDENTIALS = "credentials"
+    DOT_DIRECTORY = "dot_directory"
+    ON_PATH = "on_path"
+    OWN_TREES = "own_trees"
+    UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class SensitiveCase:
+    """
+    One sensitive place a directory's region is or reaches: its ``kind``, and the
+    ``path`` that makes it so (the home directory, the dot-directory, the ``$PATH``
+    entry, the own tree). ``is_it`` is whether the directory is that path itself,
+    rather than lying in it or holding it, for the words.
+    """
+
+    kind: SensitiveKind
+    path: str
+    is_it: bool = False
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RequestedInPlace(InPlace):
     """
@@ -2226,11 +2321,19 @@ class RequestedInPlace(InPlace):
     (``live_here``, session ids): what ``app._measure_request`` resolves a
     request with a ``directory`` to when it knows the requester. An ``InPlace``
     in every other respect, and planned and launched as one.
+
+    What the session's region reaches, as walked at park: the git repositories
+    below the directory (``repositories``, None where nobody looked) and the
+    sensitive places it is or holds (``sensitive``). The row says both
+    (``ui.inbox.in_place_reach_said``), and at a rung that writes unattended an
+    untrusted directory that reaches any of them is held (``app._measure_in_place``).
     """
 
     rung: RequestRung
     project_rules: ProjectRules = ProjectRules()
     live_here: tuple[str, ...] = ()
+    repositories: RepositoriesBelow | None = None
+    sensitive: tuple[SensitiveCase, ...] = ()
 
 
 # What a parked ``request_session`` resolves to at park: the worktree it would

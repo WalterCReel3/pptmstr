@@ -33,6 +33,7 @@ from pptmstr.intents import AgentSpawned, StateChanged
 from pptmstr.launchrequest import Request, Requester
 from pptmstr.model import (
     AgentState,
+    Edit,
     HoldKind,
     InPlace,
     LaunchSpec,
@@ -44,6 +45,7 @@ from pptmstr.model import (
     RequestedInPlace,
     RequestHeld,
     RequestRung,
+    TrustDirectory,
 )
 from pptmstr.ui import inbox, launcher
 from tests.test_launch_requests import ROOT as REQUESTER
@@ -393,11 +395,14 @@ def test_autonomous_in_a_directory_above_pptmstrs_own_checkout_is_held(
 ) -> None:
     """
     A session in the directory holding the checkout writes the checkout: containment is
-    the session's cwd and below, so inside-the-checkout alone answers no for it.
+    the session's cwd and below, so inside-the-checkout alone answers no for it. It is
+    held until the operator trusts the directory, and the hold says why.
     """
     above = own.parent
-    said = held(park(_state(), steward, here(above, policy="autonomous")))
-    assert "own repository" in said and "autonomous policy" in said
+    answer = park(_state(), steward, here(above, policy="autonomous"))
+    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.UNTRUSTED
+    assert f"holds {own}, one of pptmstr's own trees" in answer.reason
+    assert "autonomous policy" in answer.reason
 
 
 def test_autonomous_in_a_directory_above_the_main_checkout_of_pptmstrs_own_repository_is_held(
@@ -408,7 +413,7 @@ def test_autonomous_in_a_directory_above_the_main_checkout_of_pptmstrs_own_repos
     git(own, "worktree", "add", "-q", "-b", "running", str(running))
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(running))
     said = held(park(_state(), steward, here(own.parent, policy="autonomous")))
-    assert "own repository" in said
+    assert f"holds {own}, one of pptmstr's own trees" in said
 
 
 @pytest.mark.parametrize("above", ["worktrees", "pptmstr-dir", "home"])
@@ -432,12 +437,14 @@ def test_autonomous_in_one_worktree_pptmstr_made_is_not_held_for_being_in_the_ro
     assert isinstance(park(_state(), steward, here(other, policy="autonomous")), InPlace)
 
 
-def test_a_directory_above_pptmstrs_own_checkout_is_offered_the_lower_rung(
+def test_a_directory_above_pptmstrs_own_checkout_is_offered_trust_and_the_lower_rung(
     own: Path, steward: Path
 ) -> None:
     answer = park(_state(), steward, here(own.parent, policy="autonomous"))
-    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.OWN_REPO
-    assert answer.remedy is not None and answer.remedy.set == (("policy", "permissive"),)
+    assert isinstance(answer, RequestHeld) and answer.kind is HoldKind.UNTRUSTED
+    assert isinstance(answer.remedy, TrustDirectory)
+    assert isinstance(answer.alternative, Edit)
+    assert answer.alternative.set == (("policy", "permissive"),)
 
 
 @pytest.mark.parametrize("rung", ["strict", "permissive"])
@@ -456,7 +463,8 @@ def test_a_directory_above_pptmstrs_own_checkout_is_refused_at_the_release(
     outcome, launched = launch(state, monkeypatch, steward, here(own.parent, policy="autonomous"))
 
     assert isinstance(outcome, launchrequest.Refused), outcome
-    assert "own repository" in outcome.reason
+    assert "not one the operator has trusted" in outcome.reason
+    assert "pptmstr's own trees" in outcome.reason
     assert launched == []
 
 
@@ -1156,6 +1164,7 @@ def test_a_released_request_in_place_is_recorded_launched_and_told_where(
     state.request_reads["sess-req-toolu_01"] = launcher.CheckoutRead(
         str(directory), worktree.NotARepository(), in_place=True
     )
+    state.request_rules["sess-req-toolu_01"] = ProjectRules()
 
     said = _release(bridge, shell, branch=None, directory=str(directory))
 

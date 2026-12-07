@@ -333,11 +333,11 @@ class Asked:
     ``checkout`` is ``CLONE`` when the new session's checkout is to be a separate
     clone with its own ``.git`` instead of a linked worktree, and None otherwise. It
     is the operator's remedy for a request on pptmstr's own repository
-    (``model.Edit``, ``app._own_hold``) and is not advertised to the requester
-    (``OPERATOR_ARGUMENTS``);
-    whoever put it in the call, the row shows the clone and what is unmeasured
-    about it, and nothing but pptmstr's own repository, as pptmstr locates it, is
-    ever cloned (``app._clone_source``).
+    (``model.Edit``, ``app._own_hold``), and only the operator's edit sets it: it is
+    not advertised to the requester (``OPERATOR_ARGUMENTS``), and the gate takes it
+    out of a requester's call (``without_operator_arguments``). The row shows the
+    clone and what is unmeasured about it, and nothing but pptmstr's own repository,
+    as pptmstr locates it, is ever cloned (``app._clone_source``).
     """
 
     branch: str | None

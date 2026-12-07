@@ -52,11 +52,13 @@ from . import (
     links,
     model_catalog,
     naming,
+    region,
     sessionfile,
     template_files,
     templates,
     theme,
     tree,
+    trust,
     waketext,
     worktree,
 )
@@ -140,6 +142,7 @@ from .model import (
     PendingApproval,
     ProjectRules,
     ReadAgain,
+    RepositoriesBelow,
     RequestedClone,
     RequestedInPlace,
     RequestedWorktree,
@@ -147,8 +150,10 @@ from .model import (
     RequestResolution,
     RequestRung,
     Restart,
+    SensitiveCase,
     Snapshot,
     TranscriptPresence,
+    TrustDirectory,
 )
 from .pool import SessionPool
 from .sessions import SessionRow
@@ -1142,6 +1147,13 @@ class AppState:
     # before the shell is asked (the seen stamp, the arguments, the ceiling,
     # the links, the count), or cancelled after the read.
     request_reads: dict[str, CheckoutRead] = field(default_factory=dict)
+    # The project rules each parked request for a session in place was read with, by
+    # the park's id: the ones its row lists. Written beside its reading in
+    # ``request_reads`` (``_measure_in_place``), dropped with it (``_reread``) and taken
+    # by the launch (``_launch_from_request``), which refuses when the directory's
+    # settings read then carry other rules (``_in_place_release_hold``). A worktree's
+    # rules are its base commit's, which nothing moves, so it keeps none here.
+    request_rules: dict[str, ProjectRules] = field(default_factory=dict)
     # The worktree each released request's launch makes, by its id: planned once
     # from ``request_reads`` before the handler records it (``_plan_requested``)
     # and taken by its launch (``_launch_from_request``), on the asyncio thread
@@ -5221,9 +5233,11 @@ async def _measure_request(
             project_rules=reading,
         )
     if asked.checkout is not None:
-        # A separate clone was asked for (the operator's remedy, or whoever wrote the
-        # call): of pptmstr's own repository only, and at any rung, since the session
-        # then writes its own ``.git`` and not the running copy's.
+        # A separate clone was asked for, which only the operator's remedy does: the gate
+        # takes ``checkout`` out of a requester's call
+        # (``launchrequest.without_operator_arguments``), so it is here only in a call
+        # the operator edited. Of pptmstr's own repository only, and at any rung, since
+        # the session then writes its own ``.git`` and not the running copy's.
         source = await asyncio.to_thread(_clone_source, plan.main_root)
         if source is None:
             state.request_reads.pop(request_id, None)
@@ -5281,7 +5295,18 @@ async def _measure_in_place(
     - **the project settings** the directory holds now (``_in_place_project_reading``),
       read from the disk with no link followed and again at the launch, since there
       is no snapshot to hold them still. A contained requester cannot write
-      ``.claude/**``; an uncontained one has each write reviewed;
+      ``.claude/**``; an uncontained one has each write reviewed. The rules they
+      carry are kept beside the reading (``AppState.request_rules``), and the launch
+      refuses other ones;
+    - **what the region reaches**, walked on the worker at every rung and carried on
+      ``RequestedInPlace`` for the row: the git repositories below the directory
+      (``region.repositories_below``) and the sensitive places it is or holds
+      (``region.sensitive_here``). The session's region is its directory and
+      everything below, and no sandbox setting pptmstr can pass protects a ``.git``
+      down there (report §3 A29). At a rung that writes unattended, a directory the
+      operator has not trusted that reaches any of them is held
+      (``_untrusted_reach``, ``_trust_hold``), with "trust this directory and
+      approve" as one press; asked again at release;
     - and a warning, not a hold: the live sessions already running in the
       directory (``RequestedInPlace.live_here``).
 
@@ -5310,7 +5335,10 @@ async def _measure_in_place(
     reading = await asyncio.to_thread(_in_place_project_reading, directory)
     if isinstance(reading, str):
         return RequestHeld(reading, HoldKind.PROJECT, ByHand(_FROM_NEW_TASK))
+    below = await asyncio.to_thread(region.repositories_below, plan.directory)
+    sensitive = await asyncio.to_thread(_sensitive, plan.directory)
     state.request_reads[request_id] = read
+    state.request_rules[request_id] = reading
     resolved: InPlace = plan
     if now is not None:
         resolved = RequestedInPlace(
@@ -5325,10 +5353,14 @@ async def _measure_in_place(
             ),
             project_rules=reading,
             live_here=launchrequest.sessions_in(state.store.snapshot(), plan.directory),
+            repositories=below,
+            sensitive=sensitive,
         )
     own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
     if own is not None:
         return _own_hold(asked.policy, own, resolved, in_place=True)
+    if await asyncio.to_thread(_untrusted_reach, asked.policy, plan.directory, below, sensitive):
+        return _trust_hold(asked.policy, plan.directory, below, sensitive, resolved)
     return resolved
 
 
@@ -5392,9 +5424,12 @@ def _unusable_in_place(read: launcher.CheckoutRead, cwd: str | None) -> RequestH
     Why the directory ``read`` is of is not one to start a session in, from what
     git said of it, or None. **Blocking** (``_below_requester``), so for a worker.
 
-    A directory in no repository is fine. One git does not place (a submodule, a
-    bare repository, a ``.git`` that does not name it back) is held, and so is one
-    whose checkout root, or whose main repository as the directory claims it, lies
+    A directory in no repository is not held here. Being in none says nothing of
+    what lies below it: repositories there are writable, ``.git`` and all, and
+    ``_measure_in_place`` walks for them (``region.repositories_below``). One git
+    does not place (a submodule, a bare repository, a ``.git`` that does not name it
+    back) is held, and so is one whose checkout root, or whose main repository as
+    the directory claims it, lies
     below ``cwd`` (``_below_requester``): a repository the requester built there
     can be rewritten while the session starts.
     """
@@ -5442,31 +5477,131 @@ def _own_in_place_refusal(policy: Policy, plan: InPlace) -> str | None:
     ``_own_repository_refusal`` for a session in place. **Blocking**, so for a
     worker.
 
-    Held when a rung that writes unattended would have the session write pptmstr's
-    own trees: the directory lies in the checkout pptmstr runs from
+    Held when a rung that writes unattended would have the session write inside
+    pptmstr's own repository: the directory lies in the checkout pptmstr runs from
     (``launcher.refusal_for``, which also answers yes to a path it cannot resolve),
-    or its repository's main checkout is one of them (``_holds_own_repository``),
-    or **it holds one of them** (``_holds_own_trees``): the session's region is its
-    directory and everything below, so a directory above pptmstr's checkout, or above
-    the worktrees root, is a region that contains them. In place the session writes
-    the working tree itself, and in a main checkout the ``.git`` too, so this is wider
-    than a worktree's. A lower rung is not held, because each of its writes is
-    reviewed.
+    or its repository's main checkout is one of them (``_holds_own_repository``). In
+    place the session writes the working tree itself, and in a main checkout the
+    ``.git`` too, so this is wider than a worktree's. A lower rung is not held,
+    because each of its writes is reviewed. Trust does not lift it: the request is
+    for the repository pptmstr runs from, not for a directory that holds it.
+
+    A directory that **holds** one of pptmstr's trees (its checkout, its repository,
+    the worktrees root) is a region that contains them, and is held as an untrusted
+    directory is (``_untrusted_reach``, a ``SensitiveKind.OWN_TREES`` case), so the
+    operator can trust it once it has been said.
     """
     if not requires_containment(policy):
         return None
     main = _main_root_of(plan.layout)
-    if (
-        launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT) is None
-        and not (main is not None and _holds_own_repository(policy, main))
-        and not _holds_own_trees(plan.directory)
+    if launcher.refusal_for(plan.directory, checkout=launcher.OWN_CHECKOUT) is None and not (
+        main is not None and _holds_own_repository(policy, main)
     ):
         return None
     return (
-        f"the directory {plan.directory} is in pptmstr's own repository, or holds it or "
-        "the worktrees pptmstr makes, or cannot be resolved at all, and a session under "
-        f"the {policy.value} policy writes there without asking, so it was not started; "
-        "ask for a lower rung, whose writes are each reviewed"
+        f"the directory {plan.directory} is in pptmstr's own repository, or cannot be "
+        f"resolved at all, and a session under the {policy.value} policy writes there "
+        "without asking, so it was not started; ask for a lower rung, whose writes are "
+        "each reviewed"
+    )
+
+
+def _sensitive(directory: str) -> tuple[SensitiveCase, ...]:
+    """
+    The sensitive places a session's region at ``directory`` is or holds
+    (``region.sensitive_here``), pptmstr's own trees among them: ``_own_repository``,
+    or just ``launcher.OWN_CHECKOUT`` when those cannot be read, and the worktrees
+    root. **Blocking** (git once a process, and ``realpath``), so for a worker.
+    """
+    root = _worktrees_root()
+    trees = _own_repository() or (launcher.OWN_CHECKOUT,)
+    return region.sensitive_here(directory, own_trees=(*trees, root), worktrees_root=root)
+
+
+def _untrusted_reach(
+    policy: Policy,
+    directory: str,
+    below: RepositoriesBelow,
+    sensitive: Sequence[SensitiveCase],
+) -> bool:
+    """
+    Whether a session at ``policy`` in ``directory`` is held until the operator
+    trusts the directory: a rung that writes unattended (``requires_containment``),
+    a directory not trusted (``trust.is_trusted``, read from the store now), and a
+    region that reaches something worth saying (``region.needs_trust``: a repository
+    below, a walk that could not finish, a sensitive place). **Blocking** (the
+    store), so for a worker.
+
+    A lower rung is not held, because each of its writes is reviewed. Whether
+    ``PERMISSIVE`` in place needs the same is the operator's open question
+    (research/MERGE-AUDIT-26-27-DECISIONS.md, "Open"), so it is not held here.
+    """
+    if not requires_containment(policy) or not region.needs_trust(below, sensitive):
+        return False
+    return not trust.is_trusted(directory)
+
+
+# The label of the button that trusts a held directory and approves the request.
+TRUST_REMEDY = "trust this directory and approve"
+
+
+def _trust_hold(
+    policy: Policy,
+    directory: str,
+    below: RepositoriesBelow,
+    sensitive: Sequence[SensitiveCase],
+    plan: InPlace,
+) -> RequestHeld:
+    """
+    The hold for a directory the operator has not trusted at ``policy``, which keeps
+    ``plan``. It says what the session could reach (``region.reach_text``), and offers
+    two ways through: trusting the directory and approving, in one press
+    (``TrustDirectory``, whose ``shown`` is that same text and is what the store
+    records), and the rung below, whose writes are each reviewed (``Edit`` that
+    approves, read purely by ``review._lifted_by_remedy``). A worktree instead is the
+    requester's to ask for, so the words name it. The release asks the trust and the
+    reach again (``_launch_from_request``).
+    """
+    said = region.reach_text(directory, below, sensitive)
+    rung = launchrequest.highest_allowed(policy, True)
+    reason = (
+        f"{directory} is not a directory you have trusted, and a session under the "
+        f"{policy.value} policy writes there without asking. {said}. Trust it and approve "
+        f"if that is what you mean to allow, or approve at {rung.value}, whose writes are "
+        "each reviewed; a worktree instead is the requester's to ask for (a branch, and "
+        "repo if it is not its own directory, and no directory)"
+    )
+    return RequestHeld(
+        reason,
+        HoldKind.UNTRUSTED,
+        TrustDirectory(TRUST_REMEDY, directory, said),
+        line=(
+            f"not trusted, and {policy.value} would let the session write "
+            f"{region.reach_short(below, sensitive)}"
+        ),
+        plan=plan,
+        alternative=Edit(f"approve at {rung.value}", (("policy", rung.value),), approves=True),
+    )
+
+
+def _untrusted_refusal(policy: Policy, directory: str) -> str | None:
+    """
+    ``_untrusted_reach`` asked again at release, with the region walked again, as the
+    requester is told it: the directory may hold a repository it did not at park.
+    **Blocking** (the walk, the store), so for a worker; the walk only for a rung that
+    writes unattended in a directory that is not trusted.
+    """
+    if not requires_containment(policy) or trust.is_trusted(directory):
+        return None
+    below = region.repositories_below(directory)
+    sensitive = _sensitive(directory)
+    if not region.needs_trust(below, sensitive):
+        return None
+    return (
+        f"the directory {directory} is not one the operator has trusted, and a session "
+        f"under the {policy.value} policy writes there without asking: "
+        f"{region.reach_text(directory, below, sensitive)}; so it was not started. Ask "
+        "for a lower rung, whose writes are each reviewed, or for a worktree"
     )
 
 
@@ -5808,18 +5943,6 @@ def _in_own_repository(main_root: str) -> bool:
     return own is None or any(tree.lies_inside_checkout(main_root, each) for each in own)
 
 
-def _holds_own_trees(directory: str) -> bool:
-    """
-    Whether ``directory`` is or holds one of pptmstr's own trees
-    (``_own_repository``, or just ``launcher.OWN_CHECKOUT`` when those cannot be
-    read) or the root the worktrees pptmstr makes are placed under
-    (``_worktrees_root``). ``tree.lies_inside_checkout`` asked the other way round,
-    so it answers yes to a path it cannot resolve. **Blocking**, so for a worker.
-    """
-    trees = _own_repository() or (launcher.OWN_CHECKOUT,)
-    return any(tree.lies_inside_checkout(each, directory) for each in (*trees, _worktrees_root()))
-
-
 def _holds_own_repository(policy: Policy, main_root: str) -> bool:
     """
     Whether a session at ``policy`` in a repository whose main checkout is
@@ -6067,11 +6190,12 @@ async def _reread(
     hold the park asks is asked again of the edited checkout and the git runs
     as it did there, on a worker inside ``worktree.untrusted``.
 
-    The park's reading is dropped first, so a reading that ends in a hold
-    leaves none and the release refuses for want of one; one that does not
-    replaces it, and the release plans from it.
+    The park's reading is dropped first, with the project rules kept beside it, so a
+    reading that ends in a hold leaves none and the release refuses for want of one;
+    one that does not replaces it, and the release plans from it.
     """
     state.request_reads.pop(request_id, None)
+    state.request_rules.pop(request_id, None)
     session = state.ran.get(node[0])
     measure = None if session is None else session.measure_request
     if session is None or measure is None:
@@ -6209,6 +6333,7 @@ async def _launch_from_request(
     # not again: a launch that made any other worktree than ``request.json``
     # names would leave the count judging the wrong repository.
     state.request_reads.pop(request.id, None)
+    shown_rules = state.request_rules.pop(request.id, None)
     plan = state.request_plans.pop(request.id, None)
     if launchrequest.checkout_of(requester, asked) is None:
         return launchrequest.Refused("the requesting session has no recorded directory")
@@ -6232,10 +6357,12 @@ async def _launch_from_request(
     if isinstance(plan, InPlace):
         # No snapshot holds a directory still, so what it is and what it holds are read
         # again here, as late as this side can, before the rung is judged on them.
-        changed = await asyncio.to_thread(_in_place_release_hold, plan)
+        changed = await asyncio.to_thread(_in_place_release_hold, plan, shown_rules)
         if changed is not None:
             return launchrequest.Refused(changed)
         own = await asyncio.to_thread(_own_in_place_refusal, asked.policy, plan)
+        if own is None:
+            own = await asyncio.to_thread(_untrusted_refusal, asked.policy, plan.directory)
     elif isinstance(plan, NewClone):
         # The clone is the one way past the own-repository hold, and only when its
         # source is still pptmstr's own, and when the call released asks for it.
@@ -6306,7 +6433,7 @@ async def _launch_from_request(
             assert_never(outcome)
 
 
-def _in_place_release_hold(plan: InPlace) -> str | None:
+def _in_place_release_hold(plan: InPlace, shown: ProjectRules | None) -> str | None:
     """
     Why a session in place may no longer start in ``plan``'s directory now the
     operator has approved, or None: the directory as ``_in_place_directory_hold`` sees
@@ -6318,6 +6445,12 @@ def _in_place_release_hold(plan: InPlace) -> str | None:
     may write the git directory its ``.git`` pointer names, and a requester that could
     write the directory can plant that pointer between the park and the approve. Only
     ``detect`` is run, as at the park; the ``HEAD`` shown is a fact and is not compared.
+
+    The settings must carry the rules ``shown``, the ones read at park and listed on the
+    row (``AppState.request_rules``): a reading that parses is not enough, since rules
+    removed since then would launch unseen. None, a park that kept no rules, is refused
+    too, since there is nothing the operator was shown to compare with. This closes the
+    window up to here and not the one to the CLI's own read.
     """
     directory = plan.directory
     held = _directory_held(directory)
@@ -6332,7 +6465,27 @@ def _in_place_release_hold(plan: InPlace) -> str | None:
     reading = _in_place_project_reading(directory)
     if isinstance(reading, str):
         return f"{reading} (read again at the launch), so nothing was started"
+    if shown is None:
+        return (
+            f"the project settings of {directory} were not kept when the request parked, "
+            "so there are no rules the operator was shown to launch on, and nothing was "
+            "started"
+        )
+    if reading != shown:
+        return (
+            f"the project settings of {directory} carry other rules now than the ones the "
+            f"operator was shown: {_rules_said(shown)} then, {_rules_said(reading)} now; so "
+            "nothing was started"
+        )
     return None
+
+
+def _rules_said(rules: ProjectRules) -> str:
+    """``rules`` in a few words for a refusal: each rule with its kind and file, or none."""
+    each = [f"ask {text} ({path})" for path, text in rules.ask] + [
+        f"deny {text} ({path})" for path, text in rules.deny
+    ]
+    return ", ".join(each) if each else "no rules"
 
 
 async def _recorded(state: AppState, spec: LaunchSpec) -> sessionfile.SessionFile | None:

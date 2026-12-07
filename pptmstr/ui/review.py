@@ -26,8 +26,9 @@ from dataclasses import dataclass, field
 
 from imgui_bundle import imgui
 
-from .. import launchrequest
+from .. import launchrequest, trust
 from ..bridge import Bridge, Decision
+from ..gate.policy import requires_containment
 from ..gate.rows import command_shown
 from ..gate.tools import SESSION_REQUEST_TOOL, connector, markable
 from ..model import (
@@ -46,6 +47,7 @@ from ..model import (
     RequestHeld,
     RequestResolution,
     Snapshot,
+    TrustDirectory,
 )
 from . import fleet_view, health
 from .command_view import ARM_DELAY_S
@@ -111,6 +113,10 @@ PLAN_TOO_SOON = (
     f"not sent - the plan this button approves has not been on screen whole for "
     f"{ARM_DELAY_S:g}s: it is drawn on this row beside the button; ask again"
 )
+# Said of "trust this directory and approve" (``TrustDirectory``) when the trust could not
+# be recorded (``trust.grant`` raised), ahead of why: nothing is approved on a trust the
+# store does not hold, since the next request there would be held with no reason given.
+NOT_TRUSTED = "not sent - the directory was not trusted, so nothing was approved: "
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
 REQUEST_HELD = "not sent - this request starts nothing as it stands: "
@@ -349,6 +355,14 @@ class ReviewState:
     # without a break, the newest frame it was drawn in). Written by ``plan_shown``, read
     # by ``plan_refusal``.
     plans_shown: dict[str, dict[str, tuple[object, float, int]]] = field(default_factory=dict)
+    # The directories the operator trusted from a held row in this window
+    # (``TrustDirectory``, ``apply_remedy``), each recorded in the trust store by then. A
+    # row held as ``HoldKind.UNTRUSTED`` on one of them reads as its kept plan
+    # (``request_reading``), so a directory is trusted once and not once a request.
+    # Not the store itself, which is a file and is not read on every frame: a trust
+    # removed from the file by hand while a row is up is found by the release, which
+    # reads the store again (``app._launch_from_request``).
+    trusted: set[str] = field(default_factory=set)
 
     def plan_shown(
         self, pending_id: str, label: str, plan: object, frame: int, now: float | None = None
@@ -554,7 +568,28 @@ def request_reading(
     The first time a reading is found answered, ``now`` (the monotonic clock
     when not given) is kept as when the row changed, for the dwell; not with
     ``note`` False, for a caller that only asks whether to read.
+
+    **A hold for an untrusted directory reads as its kept plan once the operator
+    has trusted that directory from a row** (``ReviewState.trusted``,
+    ``TrustDirectory``): nothing of the call changed, so nothing is read again, and
+    the release asks the trust once more of the store.
     """
+    reading = _reading(state, pending, now, note=note)
+    if (
+        isinstance(reading, RequestHeld)
+        and reading.kind is HoldKind.UNTRUSTED
+        and reading.plan is not None
+        and isinstance(reading.remedy, TrustDirectory)
+        and reading.remedy.directory in state.trusted
+    ):
+        return reading.plan
+    return reading
+
+
+def _reading(
+    state: ReviewState, pending: PendingApproval, now: float | None, *, note: bool
+) -> RequestResolution | Rereading | None:
+    """``request_reading`` before the operator's trust is read into it."""
     if not is_session_request(pending):
         return pending.resolved
     kept = state.rereads.get(pending.id)
@@ -614,8 +649,10 @@ def _lifted_by_remedy(
     only by a remedy a hold offered as one press (``Edit.approves``), judged
     without reading anything again, or None for every other edit.
 
-    The one hold of that kind is pptmstr's own repository at a rung that writes
-    unattended (``HoldKind.OWN_REPO``), and it offers two. **The lower rung**: what git
+    Two holds are of that kind, both at a rung that writes unattended: pptmstr's own
+    repository (``HoldKind.OWN_REPO``), which offers two, and a directory the operator
+    has not trusted (``HoldKind.UNTRUSTED``), whose edit is the lower rung beside its
+    trust. **The lower rung**: what git
     was asked at park does not depend on the rung, so the plan the hold kept stands,
     with the rung it is now asked at, and the sandbox the rung needs
     (``launchrequest.contained``). **A separate clone**: a different kind of plan and
@@ -629,7 +666,9 @@ def _lifted_by_remedy(
     launch through.
     """
     if not (
-        isinstance(last, RequestHeld) and last.kind is HoldKind.OWN_REPO and last.plan is not None
+        isinstance(last, RequestHeld)
+        and last.kind in (HoldKind.OWN_REPO, HoldKind.UNTRUSTED)
+        and last.plan is not None
     ):
         return None
     changed = {key for key in released.keys() | read.keys() if released.get(key) != read.get(key)}
@@ -644,7 +683,9 @@ def _lifted_by_remedy(
             continue
         if remedy.plan is not None:
             return remedy.plan if isinstance(remedy.plan, NewClone) else None
-        if launchrequest.holds_own(asked.policy, True):
+        # Both holds are of a rung that writes unattended, so a rung that still is
+        # one is held as the park held it.
+        if requires_containment(asked.policy):
             return None
         plan = last.plan
         if isinstance(plan, RequestedWorktree | RequestedInPlace):
@@ -709,19 +750,24 @@ def approve_line(state: ReviewState, pending: PendingApproval) -> HeldLine | Non
 
 def remedy_plans(
     state: ReviewState | None, pending: PendingApproval, held: RequestHeld
-) -> list[tuple[Edit, NewWorktree | NewClone | InPlace]]:
+) -> list[tuple[Edit | TrustDirectory, NewWorktree | NewClone | InPlace]]:
     """
-    The plan each one-press remedy of ``held`` (``Edit.approves``) would approve, in
-    the order the row offers them: what the call resolves to once the remedy's fields
-    are set (``_lifted_by_remedy``), which is what the row draws beside the button and
+    The plan each one-press remedy of ``held`` (``Edit.approves``, ``TrustDirectory``)
+    would approve, in the order the row offers them: what the call resolves to once the
+    remedy's fields are set (``_lifted_by_remedy``), or, for the trust, the plan the
+    hold kept, since it edits nothing. That is what the row draws beside the button and
     what ``plan_refusal`` holds the press to. ``state`` is the operator's draft of the
     call, or the call as the agent made it for None. Pure.
     """
     args = _released_args(state, pending) if state is not None else _released_args_as_sent(pending)
     if args is None:
         return []
-    plans: list[tuple[Edit, NewWorktree | NewClone | InPlace]] = []
+    plans: list[tuple[Edit | TrustDirectory, NewWorktree | NewClone | InPlace]] = []
     for remedy in (held.remedy, held.alternative):
+        if isinstance(remedy, TrustDirectory):
+            if held.kind is HoldKind.UNTRUSTED and held.plan is not None:
+                plans.append((remedy, held.plan))
+            continue
         if isinstance(remedy, Edit) and remedy.approves:
             plan = _lifted_by_remedy({**args, **dict(remedy.set)}, args, held)
             if plan is not None:
@@ -730,7 +776,10 @@ def remedy_plans(
 
 
 def plan_refusal(
-    state: ReviewState, pending: PendingApproval, remedy: Edit, now: float | None = None
+    state: ReviewState,
+    pending: PendingApproval,
+    remedy: Edit | TrustDirectory,
+    now: float | None = None,
 ) -> str | None:
     """
     Why the one-press ``remedy`` may not be pressed yet, or None. The press approves
@@ -761,9 +810,10 @@ def apply_remedy(
     bridge: Bridge,
     state: ReviewState,
     pending: PendingApproval,
-    remedy: Edit | ReadAgain,
+    remedy: Edit | ReadAgain | TrustDirectory,
     *,
     clock: Callable[[], float] = time.monotonic,
+    grant: Callable[[str, str], None] | None = None,
 ) -> None:
     """
     The press of a hold's remedy button. An ``Edit`` sets its fields in the operator's
@@ -775,10 +825,29 @@ def apply_remedy(
     (``plan_refusal``), since the body the dwell is kept on is the call's and not what
     the remedy makes of it. ``ReadAgain`` reads the same call once more. The edit stamp
     is the gate's, set when approve sends arguments that differ from the agent's.
+
+    **"Trust this directory and approve"** (``TrustDirectory``) waits on its plan's dwell
+    the same way, then records the trust with the text the hold showed (``grant``,
+    ``trust.grant`` when not given, on this thread, the one that answers the operator),
+    and approves the call as the agent made it. A trust the store did not take approves
+    nothing and says why on the row (``NOT_TRUSTED``): the operator pressed for both.
     """
     match remedy:
         case ReadAgain():
             read_again(state, pending)
+        case TrustDirectory(directory=directory, shown=shown):
+            early = plan_refusal(state, pending, remedy, clock())
+            if early is not None:
+                state.refusal = Refusal(frozenset({pending.id}), early)
+                return
+            try:
+                (trust.grant if grant is None else grant)(directory, shown)
+            except (OSError, TypeError) as error:
+                state.refusal = Refusal(frozenset({pending.id}), f"{NOT_TRUSTED}{error}")
+                return
+            state.trusted.add(directory)
+            state.refusal = None
+            resolve(bridge, state, pending, approved=True, clock=clock)
         case Edit(set=fields, approves=approves):
             import json
 

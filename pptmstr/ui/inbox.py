@@ -43,7 +43,7 @@ from typing import Any, assert_never
 
 from imgui_bundle import imgui
 
-from .. import launchrequest, worktree
+from .. import launchrequest, region, worktree
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..command import (
@@ -86,6 +86,7 @@ from ..model import (
     NewClone,
     NewWorktree,
     NodeId,
+    NoRepositoriesFound,
     Obligation,
     PeerMailHeld,
     PeerQuestionUnanswered,
@@ -102,6 +103,7 @@ from ..model import (
     SessionFailed,
     Snapshot,
     TranscriptPresence,
+    TrustDirectory,
     WakeChainHeld,
     wait_said,
 )
@@ -1969,9 +1971,9 @@ def in_place_said(resolved: InPlace, draft: str | None) -> list[tuple[str, str]]
     worktree is made, so the lines are the directory, what it is to git, its
     ``HEAD`` as a fact and not a pin, the rung and whether it is sandboxed, on
     one line first (``in_place_line``); then the rung, what its project settings
-    deny, what the session can write of git (``in_place_reach_said``), and a
-    warning for each live session already running in the directory
-    (``RequestedInPlace.live_here``).
+    deny, what the session can write of git and what else its region reaches
+    (``in_place_reach_said``), and a warning for each live session already running
+    in the directory (``RequestedInPlace.live_here``).
     """
     if isinstance(resolved, RequestedInPlace):
         runs = runs_said(resolved.rung, draft)
@@ -1990,7 +1992,7 @@ def in_place_said(resolved: InPlace, draft: str | None) -> list[tuple[str, str]]
             )
         ]
         live = ()
-    said = [in_place_line(resolved, runs), runs, *rules, in_place_reach_said(resolved)]
+    said = [in_place_line(resolved, runs), runs, *rules, *in_place_reach_said(resolved)]
     if live:
         named = ", ".join(visible(each) for each in live)
         said.append(
@@ -2064,13 +2066,46 @@ def _head_said(plan: InPlace) -> str:
     assert_never(head)
 
 
-def in_place_reach_said(plan: InPlace) -> tuple[str, str]:
+def in_place_reach_said(plan: InPlace) -> list[tuple[str, str]]:
     """
-    What a session started in ``plan``'s directory can write of git, as (who, text):
-    in a linked worktree the git directory it shares with its main repository, as
-    ``git_reach_said`` says; in a main checkout the whole working tree and its
-    ``.git``, which is wider than a worktree's; in no repository nothing there.
-    Said sandboxed or not.
+    What a session started in ``plan``'s directory can write of git, and what else its
+    region reaches, as (who, text) lines, said sandboxed or not.
+
+    First the directory's own repository, by its layout (``_own_repository_said``): in
+    a linked worktree the git directory it shares with its main repository; in a main
+    checkout the whole working tree and its ``.git``; for a directory in no repository,
+    no line, since the first line of the row says so. Being in no repository says
+    nothing of what lies below.
+
+    Then the git repositories found below the directory when it parked
+    (``RequestedInPlace.repositories``, in ``region.repositories_said``'s words): a
+    warning naming them, a warning that the look could not finish, or a plain line
+    that none was found and that one put there later is writable too. A plan that
+    was not walked says so as a warning. Then each sensitive place the directory is or
+    holds (``RequestedInPlace.sensitive``), a warning each. These are the sentences of
+    ``region.reach_text``, the text a held request's trust records.
+    """
+    said: list[tuple[str, str]] = []
+    own = _own_repository_said(plan)
+    if own is not None:
+        said.append(own)
+    below = plan.repositories if isinstance(plan, RequestedInPlace) else None
+    if below is None:
+        said.append((WARN, "what git repositories lie below it was not looked for when it parked"))
+    else:
+        who = PANE if isinstance(below, NoRepositoriesFound) else WARN
+        said.append((who, visible(region.repositories_said(plan.directory, below))))
+    if isinstance(plan, RequestedInPlace):
+        said.extend(
+            (WARN, visible(region.sensitive_said(plan.directory, case))) for case in plan.sensitive
+        )
+    return said
+
+
+def _own_repository_said(plan: InPlace) -> tuple[str, str] | None:
+    """
+    What a session started in ``plan``'s directory can write of the repository the
+    directory itself is in, as (who, text), or None for one in no repository.
     """
     layout = plan.layout
     match layout:
@@ -2092,10 +2127,7 @@ def in_place_reach_said(plan: InPlace) -> tuple[str, str]:
                 "measured",
             )
         case worktree.NotARepository():
-            return (
-                PANE,
-                "the directory is in no git repository: there is no git directory to reach",
-            )
+            return None
         case worktree.Unclassified():
             return (WARN, "what git governs this directory with is not known")
     assert_never(layout)
@@ -2381,17 +2413,17 @@ def _held_beside(
     """
     Why approve is disabled, in the one line under the buttons, and the way forward
     on the same line: the remedy a hold offers as a button of its own (``Edit``,
-    ``ReadAgain``), or the words of one that is done elsewhere (``ByHand``). A held
-    approve is never disabled with nothing said.
+    ``ReadAgain``, ``TrustDirectory``), or the words of one that is done elsewhere
+    (``ByHand``). A held approve is never disabled with nothing said.
     """
     remedy = held.remedy
-    if isinstance(remedy, Edit | ReadAgain):
+    if isinstance(remedy, Edit | ReadAgain | TrustDirectory):
         label = remedy.label
         if imgui.button(f"{visible(label)}##remedy"):
             review.apply_remedy(bridge, state, pending, remedy)
         imgui.same_line()
     other = held.alternative
-    if isinstance(other, Edit | ReadAgain):
+    if isinstance(other, Edit | ReadAgain | TrustDirectory):
         if imgui.button(f"{visible(other.label)}##alternative"):
             review.apply_remedy(bridge, state, pending, other)
         imgui.same_line()
