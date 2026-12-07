@@ -217,6 +217,10 @@ def test_a_log_reached_through_a_linked_directory_reads_whole(tmp_path: Path) ->
     )
 
 
+def test_the_bound_on_a_record_is_one_mebibyte() -> None:
+    assert files.MAX_RECORD_BYTES == 1 << 20
+
+
 # -- the append -------------------------------------------------------------------
 
 

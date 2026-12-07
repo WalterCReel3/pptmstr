@@ -665,6 +665,9 @@ def main(argv: list[str]) -> None:
         "r1c": probe_r1c,
         "r2": probe_r2,
     }
+    if which != "all" and which not in probes:
+        names = "|".join([*probes, "all"])
+        sys.exit(f"unknown probe {which!r}\nusage: figure_render_probe.py [{names}]")
     for name, fn in probes.items():
         if which in (name, "all"):
             print(f"\n===== {name}")

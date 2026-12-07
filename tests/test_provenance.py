@@ -310,6 +310,15 @@ def test_every_channel_name_is_a_name_a_directory_can_have(name: str) -> None:
         assert name.isascii() and name == name.lower()
 
 
+@pytest.mark.parametrize("name", _NAMES)
+def test_the_oracle_is_the_rule_the_journal_directories_use(name: str, tmp_path: Path) -> None:
+    """
+    ``_directory_refuses`` is a copy of the rule ``journal.files.session_dir``
+    applies; this ties the copy to the live rule over the same names.
+    """
+    assert _directory_refuses(name) == (journal_files.session_dir(tmp_path, name) is None)
+
+
 def test_a_plain_name_no_longer_than_64_is_a_channel() -> None:
     assert stated_provenance("brand-2.v_x", None, None) == Provenance("brand-2.v_x")
     assert stated_provenance("0", None, None) == Provenance("0")
