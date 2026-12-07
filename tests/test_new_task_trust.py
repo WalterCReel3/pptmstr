@@ -90,7 +90,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (own / "pptmstr" / "gate").mkdir(parents=True)
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(own))
     monkeypatch.setattr(driver, "OWN_CHECKOUT", str(own))
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr(region, "_OWN_REPOSITORY", {})
     return own
 
 
@@ -362,7 +362,7 @@ def test_a_request_inside_pptmstrs_own_checkout_is_held_for_trust_and_lifted_by_
     own checkout is held for trust, with "trust this directory and approve", and a
     trusted one is planned.
     """
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr(region, "_OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(project))
     below = project / "gate"
     below.mkdir()
@@ -384,7 +384,7 @@ def test_a_request_in_a_worktree_of_pptmstrs_own_repository_is_not_lifted_by_tru
     repository's git directory, outside the directory, which a trust of the directory
     does not cover; it stays pptmstr's own repository's hold.
     """
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr(region, "_OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(project))
     other = tmp_path.resolve() / "an-own-worktree"
     git(project, "worktree", "add", "-q", "-b", "mine", str(other))

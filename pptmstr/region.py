@@ -36,7 +36,14 @@ operator, or the operator's keys: the home directory or a directory holding it, 
 credentials directory or another dot-directory of the home, a directory on ``$PATH``
 or one holding it, and pptmstr's own trees, held or lain in. A worktree pptmstr placed
 under ``~/.pptmstr/worktrees`` is the one dot-directory resident that is not one: it is
-a checkout pptmstr made for sessions to write.
+a checkout pptmstr made for sessions to write. A directory that is or holds pptmstr's
+configuration directory is one too, wherever ``XDG_CONFIG_HOME`` puts it: trust lifts
+it as it lifts the rest, and the words say which of pptmstr's files are there and what
+keeps them from the session (the gate, and a contained session's sandbox).
+
+**pptmstr's own trees** (``own_trees``) are the checkout it runs from and, when that is
+a linked worktree, its repository's main checkout. Every place that starts a session
+asks that one function, so none of them asks about fewer trees than another.
 
 **What trust does not cover.** Trust is about a directory and what lies below it. A
 linked worktree of pptmstr's own repository writes that repository's git directory,
@@ -55,9 +62,10 @@ import errno
 import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import assert_never
 
-from . import tree, trust
+from . import settings, tree, trust, worktree
 from .gate.policy import Policy, requires_containment
 from .model import (
     NoRepositoriesFound,
@@ -74,6 +82,8 @@ __all__ = [
     "NAMED",
     "Reach",
     "needs_trust",
+    "own_repository",
+    "own_trees",
     "reach_sentences",
     "reach_short",
     "reach_text",
@@ -165,13 +175,15 @@ def sensitive_cases(
     home: str | None,
     on_path: Iterable[str],
     worktrees_root: str | None,
+    config: str | None,
 ) -> tuple[SensitiveCase, ...]:
     """
     The sensitive places ``directory`` is, lies in or holds, apart from pptmstr's own
     trees (``sensitive_here`` asks those, since they are found on the disk). Pure:
     every path is absolute and already resolved; ``home`` is None when there is none,
-    ``on_path`` the ``$PATH`` entries, and ``worktrees_root`` where pptmstr places the
-    worktrees it makes.
+    ``on_path`` the ``$PATH`` entries, ``worktrees_root`` where pptmstr places the
+    worktrees it makes, and ``config`` pptmstr's configuration directory, None when it
+    cannot be located.
 
     - The home directory, or a directory holding it (``SensitiveKind.HOME``).
     - Below the home, a directory in a dot-directory of it: ``CREDENTIAL_DIRECTORIES``
@@ -180,6 +192,12 @@ def sensitive_cases(
     - A ``$PATH`` entry that is the directory or lies below it (``ON_PATH``): the
       session can put a program there that runs in place of another. A directory
       inside a ``$PATH`` entry is not one: what is written there is not on the path.
+    - ``config`` when it is the directory or lies below it (``OWN_CONFIG``), wherever
+      it is: below the home it comes with ``HOME`` or ``DOT_DIRECTORY``, which do not
+      say what pptmstr keeps there, and under an ``XDG_CONFIG_HOME`` outside the home
+      it is the only case. A directory inside it is not one: every root of pptmstr's
+      own in it is refused to a session's writes whole, so such a region holds none
+      of them that it could write.
     """
     cases: list[SensitiveCase] = []
     if home is not None and _at_or_below(home, directory):
@@ -202,6 +220,8 @@ def sensitive_cases(
     for entry in dict.fromkeys(on_path):
         if _at_or_below(entry, directory):
             cases.append(SensitiveCase(SensitiveKind.ON_PATH, entry, is_it=entry == directory))
+    if config is not None and _at_or_below(config, directory):
+        cases.append(SensitiveCase(SensitiveKind.OWN_CONFIG, config, is_it=config == directory))
     return tuple(cases)
 
 
@@ -227,6 +247,28 @@ def _resolved(path: str) -> str | None:
     return real
 
 
+def _configuration() -> Path:
+    """
+    pptmstr's configuration directory, asked of ``settings`` when this runs, as
+    ``gate.reach._configuration`` asks it: a test redirects ``settings.config_dir``.
+    A function of its own, taking nothing, so that tests/test_settings.py finds it and
+    holds what it answers inside the suite's temporary tree.
+    """
+    return settings.config_dir()
+
+
+def _configuration_located() -> str | None:
+    """
+    ``_configuration``, resolved, or None when it cannot be located: a home that
+    cannot be found, or a path that is not absolute or cannot be resolved.
+    """
+    try:
+        spelled = str(_configuration())
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return _resolved(spelled) if os.path.isabs(spelled) else None
+
+
 def sensitive_here(
     directory: str, *, own_trees: Sequence[str], worktrees_root: str
 ) -> tuple[SensitiveCase, ...]:
@@ -238,7 +280,8 @@ def sensitive_here(
     The home is ``~`` as the environment gives it, and ``$PATH`` this process's, each
     entry resolved. A relative ``$PATH`` entry, the empty one included, names whatever
     directory a shell is in when it runs, so it is no one directory a region can be
-    said to hold, and is left out.
+    said to hold, and is left out. pptmstr's configuration directory is
+    ``settings.config_dir``, resolved, asked through the module when this runs.
 
     Both questions about an own tree are ``tree.lies_inside_checkout``'s, one each way
     round, so a tree that cannot be resolved is counted as held. ``worktrees_root`` is
@@ -259,7 +302,11 @@ def sensitive_here(
         if os.path.isabs(entry) and (resolved := _resolved(entry)) is not None
     ]
     root = _resolved(worktrees_root)
-    cases = list(sensitive_cases(real, home=home, on_path=on_path, worktrees_root=root))
+    cases = list(
+        sensitive_cases(
+            real, home=home, on_path=on_path, worktrees_root=root, config=_configuration_located()
+        )
+    )
     inside: SensitiveCase | None = None
     for each in dict.fromkeys(own_trees):
         if tree.lies_inside_checkout(each, real):
@@ -363,6 +410,15 @@ def sensitive_said(directory: str, case: SensitiveCase) -> str:
                 "its repository): the session can write pptmstr's own code below it, the "
                 "gate that decides what the next session may do among it"
             )
+        case SensitiveKind.OWN_CONFIG:
+            where = "is" if case.is_it else "holds"
+            return (
+                f"{directory} {where} {path}, pptmstr's configuration directory, where it "
+                "keeps every session's records, your settings and the directory trust store "
+                "(trust.json): pptmstr's gate refuses a session's writes to those or puts "
+                "them to you, and a contained session's sandbox denies them to its Bash; "
+                "the rest of that directory is the session's to write"
+            )
         case SensitiveKind.UNRESOLVED:
             return (
                 f"{directory} cannot be resolved, so what a session there could reach is "
@@ -399,6 +455,7 @@ _SHORT = {
     SensitiveKind.ON_PATH: "a directory on $PATH",
     SensitiveKind.OWN_TREES: "pptmstr's own trees",
     SensitiveKind.IN_OWN_TREES: "pptmstr's own code",
+    SensitiveKind.OWN_CONFIG: "pptmstr's configuration directory",
     SensitiveKind.UNRESOLVED: "a directory that cannot be resolved",
 }
 
@@ -419,6 +476,64 @@ def reach_short(below: RepositoriesBelow, sensitive: Sequence[SensitiveCase]) ->
             pass
     parts.extend(dict.fromkeys(_SHORT[case.kind] for case in sensitive))
     return ", ".join(parts) if parts else "nothing below it"
+
+
+# -- pptmstr's own trees -------------------------------------------------------------
+
+# pptmstr's own trees by the checkout they were read for (``own_repository``). An
+# unreadable answer is not kept, so it is asked again next time.
+_OWN_REPOSITORY: dict[str, tuple[str, ...]] = {}
+
+
+def own_repository(checkout: str, *, known: bool = False) -> tuple[str, ...] | None:
+    """
+    pptmstr's own trees, for a pptmstr running out of ``checkout``: ``checkout`` and,
+    when git reads it as a checkout, its repository's main checkout; just ``checkout``
+    for an installed package, which git finds in no repository. None when git answers
+    otherwise (``worktree.Unclassified``), which a caller takes as unknown.
+    **Blocking** (git), so for a worker.
+
+    Git runs under ``worktree.untrusted``, as on a request's path, so this read runs
+    no program the checkout's configuration names; nobody pressed anything for it.
+    Read once per process and kept, so a request's release asks no git (by S11
+    nothing runs git between the approve and ``make_worktree``), and ``known``
+    answers from what is kept and runs nothing.
+    """
+    kept = _OWN_REPOSITORY.get(checkout)
+    if kept is not None or known:
+        return kept
+    with worktree.untrusted():
+        found = worktree.detect(checkout)
+    match found:
+        case worktree.MainCheckout(root=root):
+            own: tuple[str, ...] = (checkout, root)
+        case worktree.LinkedWorktree(main_root=main_root):
+            own = (checkout, main_root)
+        case worktree.NotARepository():
+            own = (checkout,)
+        case worktree.Unclassified():
+            return None
+        case _:
+            assert_never(found)
+    _OWN_REPOSITORY[checkout] = own
+    return own
+
+
+def own_trees(checkout: str) -> tuple[str, ...]:
+    """
+    pptmstr's own trees, for a pptmstr running out of ``checkout``, as every place that
+    starts a session asks about them: New Task's screen and the press
+    (``ui.launcher.read_trust``), the spawn (``driver.AgentSession._untrusted_refusal``)
+    and an agent's request at park and release (``app._own_trees``).
+    ``own_repository``, or just ``checkout`` when git cannot read it. **Blocking** (git
+    once a process), so for a worker.
+
+    One answer for all four. pptmstr running from a linked worktree has the main
+    checkout of its repository among its trees, so a directory inside that checkout,
+    or one holding it, waits for trust wherever it is started, and not only where an
+    agent asked for it.
+    """
+    return own_repository(checkout) or (checkout,)
 
 
 # -- the decision --------------------------------------------------------------------
@@ -484,8 +599,8 @@ def untrusted_reach(
 
     Read in the decision's order and no further than it needs: a rung whose writes are
     reviewed reads nothing, and a trusted directory is not walked. Trust is asked of the
-    real path. ``own_trees`` are pptmstr's own trees as the caller locates them; the
-    worktrees root is added here, so every caller asks about it.
+    real path. ``own_trees`` are pptmstr's own trees, which every caller takes from
+    ``own_trees``; the worktrees root is added here, so every caller asks about it.
 
     ``fresh`` is for a directory the launch has not made yet, a new worktree or clone.
     It is not walked, and is taken to hold no repository: a commit cannot hold a

@@ -2290,6 +2290,10 @@ class SensitiveKind(enum.Enum):
       pptmstr runs from, or the main checkout of its repository), so pptmstr's own
       files are below it. Never for the worktrees root: a directory below that is
       one worktree, and the root's other residents are not below it.
+    - ``OWN_CONFIG``: it is or holds pptmstr's configuration directory
+      (``settings.config_dir``), where pptmstr keeps every session's records, the
+      operator's settings and the directory trust store: wherever that directory is,
+      under an ``XDG_CONFIG_HOME`` outside the home too.
     - ``UNRESOLVED``: it cannot be resolved, so nothing about it is known.
     """
 
@@ -2299,6 +2303,7 @@ class SensitiveKind(enum.Enum):
     ON_PATH = "on_path"
     OWN_TREES = "own_trees"
     IN_OWN_TREES = "in_own_trees"
+    OWN_CONFIG = "own_config"
     UNRESOLVED = "unresolved"
 
 

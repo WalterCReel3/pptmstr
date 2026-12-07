@@ -219,6 +219,82 @@ def _spellings(raw: str) -> tuple[str, ...]:
     return (raw,) if raw == raw.strip() else (raw, raw.strip())
 
 
+def _written_places(spelling: str, base: Path) -> tuple[Path, ...]:
+    """
+    Where a write tool's target ``spelling``, measured from ``base``, may land: where
+    it leads with symlinks followed (``_place``), and where it reads with ``..`` folded
+    and nothing followed, since a ``..`` after a linked component leads one place and
+    reads as another. Either that can be placed; none when neither can.
+    """
+    try:
+        folded: Path | None = Path(os.path.abspath(base / Path(spelling).expanduser()))
+    except (OSError, RuntimeError, ValueError):
+        folded = None
+    return tuple(place for place in (_place(spelling, base), folded) if place is not None)
+
+
+def _existing(place: Path) -> tuple[Path, tuple[str, ...]]:
+    """
+    The nearest of ``place`` and its parents that exists, and the components of
+    ``place`` below it.
+    """
+    rest: list[str] = []
+    while not os.path.exists(place) and place.parent != place:
+        rest.append(place.name)
+        place = place.parent
+    return place, tuple(reversed(rest))
+
+
+def _same_directory(a: Path, b: Path) -> bool:
+    """
+    Whether two absolute directory paths name one place, on a filesystem that
+    folds case or one that does not.
+
+    The nearest existing ancestor of each is compared by what it is
+    (``os.path.samefile``), which a spelling in another case on a filesystem that
+    folds it and a bind mount both pass. The components below that, which name
+    nothing yet, are compared case-folded, because creating them on such a
+    filesystem lands on the one place either spelling names.
+    """
+    if a == b:
+        return True
+    a_base, a_rest = _existing(a)
+    b_base, b_rest = _existing(b)
+    if [part.casefold() for part in a_rest] != [part.casefold() for part in b_rest]:
+        return False
+    try:
+        return os.path.samefile(a_base, b_base)
+    except (OSError, ValueError):
+        return False
+
+
+def names_file(place: Path, file: Path) -> bool:
+    """
+    Whether a write to ``place`` would land on ``file``: the same directory
+    (``_same_directory``) and a name equal to its name case-folded, or the same
+    file already (a hard link or a bind mount of it). Both are absolute.
+
+    The name is compared case-folded on every filesystem, so on one that does not
+    fold case a name differing from the file's only by case is taken for it. That
+    refuses a write nobody needs and never admits one, and it does not depend on
+    whether the file exists yet.
+    """
+    if place.name.casefold() == file.name.casefold() and _same_directory(place.parent, file.parent):
+        return True
+    try:
+        return os.path.samefile(place, file)
+    except (OSError, ValueError):
+        return False
+
+
+def _lies_in(place: Path, directory: Path) -> bool:
+    """
+    Whether ``place`` is ``directory`` or below it, each ancestor compared with it as
+    ``_same_directory`` compares two directories. Both are absolute.
+    """
+    return any(_same_directory(each, directory) for each in (place, *place.parents))
+
+
 def _fixed_part(pattern: str) -> str:
     """
     The directory a pattern cannot match outside of: its leading components up to
@@ -584,40 +660,37 @@ def settings_written(
     write region. pptmstr's own saves (``settings.save``,
     ``sessions.save_overlay``) are not tool calls and never come here.
 
-    The four write tools only, their target placed as ``channels_written`` places
-    it, against each file and the templates directory as spelled and as they
-    resolve, the directory itself included. A target that cannot be placed is
-    ``records_written``'s to answer. Reads are not refused: nothing in them is
-    secret. ``Bash`` is bounded by the sandbox (``gate.sandbox.denied_settings``)
-    and by no rung admitting a write on what a command says.
+    The four write tools only. The target is placed from ``cwd``, ``~`` expanded,
+    both spellings of a padded one, twice (``_written_places``): where it leads with
+    symlinks followed, and where it reads with ``..`` folded. Each is measured by
+    what it is, as ``gate.classify.trust_written`` measures the trust store: a file
+    by ``names_file`` and the templates directory by ``_lies_in``, the directory
+    itself included. So a file reached through a linked configuration directory,
+    or spelled in another case that a case-folding filesystem (APFS) would open as
+    it, is refused too. A target that cannot be placed is ``records_written``'s to
+    answer. Reads are not refused: nothing in them is secret. ``Bash`` is bounded
+    by the sandbox (``gate.sandbox.denied_settings``) and by no rung admitting a
+    write on what a command says.
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
     try:
         base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
-        config = _configuration()
+        config = Path(os.path.abspath(_configuration()))
     except (OSError, RuntimeError, ValueError):
         return None
-    files: list[tuple[Path, str]] = []
-    for name, what in _OPERATOR_FILES:
-        spelled = config / name
-        resolved = _place(str(spelled), Path("/"))
-        files.extend((p, what) for p in (Path(os.path.abspath(spelled)), resolved) if p is not None)
-    directories = [
-        (root, what)
-        for name, what in _OPERATOR_ROOTS
-        for root in (_records(None, (name,)) or _Records((), ())).roots
-    ]
     for spelling in _spellings(raw):
-        place = _place(spelling, base)
-        if place is None:
-            continue
-        found = next((w for p, w in files if place == p), None) or next(
-            (w for d, w in directories if place == d or d in place.parents), None
-        )
-        if found is not None:
-            return f"{tool_name} writes {place}, {found}: {_SETTINGS_INSTEAD}"
+        for place in _written_places(spelling, base):
+            found = next(
+                (what for name, what in _OPERATOR_FILES if names_file(place, config / name)),
+                None,
+            ) or next(
+                (what for name, what in _OPERATOR_ROOTS if _lies_in(place, config / name)),
+                None,
+            )
+            if found is not None:
+                return f"{tool_name} writes {place}, {found}: {_SETTINGS_INSTEAD}"
     return None
 
 
@@ -637,14 +710,17 @@ def grants_written(
     Every session's file counts, the caller's own included. pptmstr's own
     ``grantfile.write`` is not a tool call and never comes here.
 
-    The four write tools only, their target placed as ``channels_written`` places
-    it, against the sessions root as spelled and as it resolves, and judged twice:
-    where the path leads with symlinks followed, and where it reads with ``..``
-    folded and nothing followed. Either one landing on a grants file is enough, so
-    a name in a session's directory that is itself a symlink elsewhere is refused
-    as well. A target that cannot be placed is ``records_written``'s to answer.
-    ``Bash`` is bounded by the sandbox, which denies writes to the sessions root
-    whole (``gate.sandbox.denied_record_writes``).
+    The four write tools only, their target placed as ``settings_written`` places
+    it (``_written_places``), judged twice: where the path leads with symlinks
+    followed, and where it reads with ``..`` folded and nothing followed. Either one
+    landing on a grants file is enough, so a name in a session's directory that is
+    itself a symlink elsewhere is refused as well. The name is compared case-folded
+    and the sessions root by what it is (``_same_directory``), against the root as
+    spelled and as it resolves, so a spelling in another case that a case-folding
+    filesystem (APFS) would open as a grants file is refused too. A target that
+    cannot be placed is ``records_written``'s to answer. ``Bash`` is bounded by the
+    sandbox, which denies writes to the sessions root whole
+    (``gate.sandbox.denied_record_writes``).
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
@@ -657,14 +733,10 @@ def grants_written(
     if records is None:
         return None
     for spelling in _spellings(raw):
-        try:
-            folded = Path(os.path.abspath(base / Path(spelling).expanduser()))
-        except (OSError, RuntimeError, ValueError):
-            folded = None
-        for place in (_place(spelling, base), folded):
-            if place is None or place.name != _GRANTS_FILE:
+        for place in _written_places(spelling, base):
+            if place.name.casefold() != _GRANTS_FILE.casefold():
                 continue
-            if place.parent.parent in records.roots:
+            if any(_same_directory(place.parent.parent, root) for root in records.roots):
                 return (
                     f"{tool_name} writes {place}, a session's grants file, which says what "
                     f"the session may run without asking: no session writes it, its own "

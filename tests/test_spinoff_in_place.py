@@ -363,7 +363,7 @@ def test_a_main_repository_the_directory_claims_below_the_requester_is_held(
 @pytest.fixture
 def own(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """``project`` stands in for the checkout pptmstr runs from."""
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(project))
     return project
 

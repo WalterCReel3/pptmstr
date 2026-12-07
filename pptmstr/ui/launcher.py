@@ -1072,12 +1072,15 @@ TrustReader = Callable[[Policy, str, bool], region.Reach | None]
 
 def read_trust(policy: Policy, directory: str, fresh: bool) -> region.Reach | None:
     """
-    ``region.untrusted_reach`` for a launch from this window. pptmstr's own tree is
-    ``OWN_CHECKOUT``, as the press (``app._start_launch``) and the spawn
-    (``driver.AgentSession.run``) locate it, so the screen asks the question they ask.
-    **Blocking**, so for a worker.
+    ``region.untrusted_reach`` for a launch from this window, the press
+    (``app._start_launch``) among them. pptmstr's own trees are
+    ``region.own_trees(OWN_CHECKOUT)``, as the spawn (``driver.AgentSession.run``)
+    and an agent's request (``app._own_trees``) take them, so the screen asks the
+    question they ask. **Blocking**, so for a worker.
     """
-    return region.untrusted_reach(policy, directory, own_trees=(OWN_CHECKOUT,), fresh=fresh)
+    return region.untrusted_reach(
+        policy, directory, own_trees=region.own_trees(OWN_CHECKOUT), fresh=fresh
+    )
 
 
 def _unexpanded(directory: LaunchDirectory) -> bool:

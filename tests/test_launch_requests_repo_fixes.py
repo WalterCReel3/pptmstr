@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from pptmstr import app, launchrequest, worktree
+from pptmstr import app, launchrequest, region, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Request, Requester
 from pptmstr.model import HoldKind, LaunchSpec, NewWorktree, NodeId, RequestHeld
@@ -50,7 +50,7 @@ def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         if name.startswith("GIT_") and name not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path.resolve() / "home"))
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr(region, "_OWN_REPOSITORY", {})
     assert worktree.detect(str(tmp_path)) == worktree.NotARepository()
 
 
@@ -176,7 +176,7 @@ def test_pptmstr_installed_outside_any_repository_holds_only_its_own_tree(
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(installed))
     other = repository(tmp_path / "example-project")
     assert isinstance(park(steward, named(other, Policy.AUTONOMOUS)), NewWorktree)
-    assert app._OWN_REPOSITORY[str(installed)] == (str(installed),)
+    assert region.own_repository(str(installed), known=True) == (str(installed),)
 
 
 def test_pptmstrs_own_repository_unreadable_holds_autonomous_and_is_asked_again(

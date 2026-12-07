@@ -30,6 +30,7 @@ from .reach import (
     channels_read,
     channels_written,
     grants_written,
+    names_file,
     records_read,
     records_written,
     settings_written,
@@ -256,60 +257,6 @@ def protected_path_written(
     return None
 
 
-def _existing(place: Path) -> tuple[Path, tuple[str, ...]]:
-    """
-    The nearest of ``place`` and its parents that exists, and the components of
-    ``place`` below it.
-    """
-    rest: list[str] = []
-    while not os.path.exists(place) and place.parent != place:
-        rest.append(place.name)
-        place = place.parent
-    return place, tuple(reversed(rest))
-
-
-def _same_directory(a: Path, b: Path) -> bool:
-    """
-    Whether two absolute directory paths name one place, on a filesystem that
-    folds case or one that does not.
-
-    The nearest existing ancestor of each is compared by what it is
-    (``os.path.samefile``), which a spelling in another case on a filesystem that
-    folds it and a bind mount both pass. The components below that, which name
-    nothing yet, are compared case-folded, because creating them on such a
-    filesystem lands on the one place either spelling names.
-    """
-    if a == b:
-        return True
-    a_base, a_rest = _existing(a)
-    b_base, b_rest = _existing(b)
-    if [part.casefold() for part in a_rest] != [part.casefold() for part in b_rest]:
-        return False
-    try:
-        return os.path.samefile(a_base, b_base)
-    except (OSError, ValueError):
-        return False
-
-
-def _names_file(place: Path, file: Path) -> bool:
-    """
-    Whether a write to ``place`` would land on ``file``: the same directory
-    (``_same_directory``) and a name equal to its name case-folded, or the same
-    file already (a hard link or a bind mount of it).
-
-    The name is compared case-folded on every filesystem, so on one that does not
-    fold case a name differing from the file's only by case is taken for it. That
-    refuses a write nobody needs and never admits one, and it does not depend on
-    whether the file exists yet.
-    """
-    if place.name.casefold() == file.name.casefold() and _same_directory(place.parent, file.parent):
-        return True
-    try:
-        return os.path.samefile(place, file)
-    except (OSError, ValueError):
-        return False
-
-
 def trust_written(
     tool_name: str, tool_input: Mapping[str, Any], *, cwd: str | None = None
 ) -> str | None:
@@ -327,7 +274,7 @@ def trust_written(
     both spellings of a padded one, twice: where it leads with symlinks followed,
     and where it reads with ``..`` folded and nothing followed, since a ``..``
     after a linked component leads one place and reads as another. Each is
-    measured against the store by ``_names_file``, which compares directories by
+    measured against the store by ``reach.names_file``, which compares directories by
     what they are, so the store reached through a linked configuration directory,
     or spelled in another case that a case-folding filesystem would open as it,
     is refused too. The store need not exist yet. Reads are not refused: nothing
@@ -349,7 +296,7 @@ def trust_written(
         except (OSError, RuntimeError, ValueError):
             folded = None
         for place in (_place(spelling, base), folded):
-            if place is not None and _names_file(place, store):
+            if place is not None and names_file(place, store):
                 return (
                     f"{tool_name} writes {place}, pptmstr's directory trust store "
                     f"({store}), which says which directories an unattended session "

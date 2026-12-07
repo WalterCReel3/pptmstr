@@ -5588,11 +5588,11 @@ def _own_in_place_refusal(policy: Policy, plan: InPlace) -> str | None:
 
 def _own_trees() -> tuple[str, ...]:
     """
-    pptmstr's own trees as a request's park and release locate them: ``_own_repository``,
-    or just ``launcher.OWN_CHECKOUT`` when those cannot be read. **Blocking** (git once
-    a process), so for a worker.
+    pptmstr's own trees at a request's park and release: ``region.own_trees``, which
+    New Task's screen, the press and the spawn ask too. **Blocking** (git once a
+    process), so for a worker.
     """
-    return _own_repository() or (launcher.OWN_CHECKOUT,)
+    return region.own_trees(launcher.OWN_CHECKOUT)
 
 
 def _sensitive(directory: str) -> tuple[SensitiveCase, ...]:
@@ -5980,41 +5980,15 @@ def _in_requester(repo: str, cwd: str) -> str:
     )
 
 
-# pptmstr's own trees by the checkout they were read for (``_own_repository``).
-# An unreadable answer is not kept, so it is asked again next time.
-_OWN_REPOSITORY: dict[str, tuple[str, ...]] = {}
-
-
 def _own_repository() -> tuple[str, ...] | None:
     """
-    pptmstr's own trees: ``launcher.OWN_CHECKOUT`` and, when git reads it as a
-    checkout, its main repository's checkout; just the first for an installed
-    package, which git finds in no repository. None when git answers otherwise,
-    which ``_own_repository_refusal`` takes as unknown. **Blocking**, so for a
-    worker; under ``worktree.untrusted`` like every other git call on the
-    request path.
-
-    Read once per process and kept, so the release asks no git: by S11 nothing
-    runs git between the approve and ``make_worktree``.
+    pptmstr's own trees for ``launcher.OWN_CHECKOUT`` (``region.own_repository``), or
+    None when git cannot read them, which ``_own_repository_refusal`` takes as
+    unknown. **Blocking**, so for a worker; under ``worktree.untrusted`` like every
+    other git call on the request path, and kept for the process, so the release
+    asks no git.
     """
-    checkout = launcher.OWN_CHECKOUT
-    kept = _OWN_REPOSITORY.get(checkout)
-    if kept is not None:
-        return kept
-    found = _untrusted(worktree.detect, checkout)
-    match found:
-        case worktree.MainCheckout(root=root):
-            own: tuple[str, ...] = (checkout, root)
-        case worktree.LinkedWorktree(main_root=main_root):
-            own = (checkout, main_root)
-        case worktree.NotARepository():
-            own = (checkout,)
-        case worktree.Unclassified():
-            return None
-        case _:
-            assert_never(found)
-    _OWN_REPOSITORY[checkout] = own
-    return own
+    return region.own_repository(launcher.OWN_CHECKOUT)
 
 
 def _in_own_repository(main_root: str) -> bool:
@@ -6159,7 +6133,7 @@ def _clone_source(main_root: str, *, known: bool = False) -> str | None:
     pptmstr is not in a repository at all, as an installed package is not: there is
     nothing to clone.
     """
-    own = _OWN_REPOSITORY.get(launcher.OWN_CHECKOUT) if known else _own_repository()
+    own = region.own_repository(launcher.OWN_CHECKOUT, known=known)
     if own is None or len(own) < 2:
         return None
     source = own[-1]

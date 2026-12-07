@@ -151,7 +151,7 @@ from .model import (
 )
 from .model_catalog import DEFAULT_MODEL
 from .naming import ROOT_NAMES, address_for
-from .region import untrusted_reach, untrusted_said
+from .region import own_trees, untrusted_reach, untrusted_said
 from .replies import Tool, _one_line
 from .sessionfile import SessionFile
 from .settings import McpConnector
@@ -4902,16 +4902,18 @@ class AgentSession:
         the live policy rather than of whether a containment string is set: the
         rung is what releases writes from review, and a session whose rung was
         withdrawn while it waited parks like any other and has nothing to be
-        refused for. pptmstr's own tree is ``OWN_CHECKOUT``, as New Task's screen
-        and the press locate it.
+        refused for. pptmstr's own trees are ``region.own_trees(OWN_CHECKOUT)``, as
+        New Task's screen, the press and an agent's request take them.
 
-        Nothing is remembered between calls. The whole point is the answer at the
-        moment of asking; the cost is a read of the trust store and, for a
-        directory not trusted, a walk of it, once per start. The policy is read
-        once, since the UI thread may narrow it while this walks.
+        Nothing about the directory is remembered between calls. The whole point is
+        the answer at the moment of asking; the cost is a read of the trust store
+        and, for a directory not trusted, a walk of it, once per start. pptmstr's
+        own trees are read once a process (``region.own_repository``), since they
+        do not move while it runs. The policy is read once, since the UI thread may
+        narrow it while this walks.
         """
         policy, spelled = self.policy, self._write_region()
-        reach = untrusted_reach(policy, spelled, own_trees=(OWN_CHECKOUT,))
+        reach = untrusted_reach(policy, spelled, own_trees=own_trees(OWN_CHECKOUT))
         if reach is None:
             return None
         said = untrusted_said(policy, reach)

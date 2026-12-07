@@ -200,7 +200,7 @@ def test_autonomous_in_a_subdirectory_of_an_installed_pptmstr_is_held(
     nothing is below the directory and it is no other sensitive place. It is held for
     the operator's trust, as New Task asks it, and a trust of the directory lifts it.
     """
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(plain))
     below = plain / "gate"
     below.mkdir()
@@ -477,7 +477,7 @@ def test_a_sensitive_directory_holds_an_autonomous_request(
     monkeypatch.setenv("PATH", f"{tools / 'bin'}{os.pathsep}{os.environ['PATH']}")
     installed = (tmp_path / "holder" / "pptmstr").resolve()
     installed.mkdir(parents=True)
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(installed))
     directory = {
         "home": home,

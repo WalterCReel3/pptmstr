@@ -163,7 +163,7 @@ def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     linked = (tmp_path / "wt" / "pptmstr" / "feature").resolve()
     git(main, "worktree", "add", "-q", "-b", "feature", str(linked))
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(linked))
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     return main
 
 

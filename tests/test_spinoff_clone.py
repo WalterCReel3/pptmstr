@@ -319,7 +319,7 @@ def test_pptmstr_in_no_repository_has_nothing_to_clone(
     installed = tmp_path / "site-packages" / "pptmstr"
     installed.mkdir(parents=True)
     monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(installed))
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     assert app._clone_source(str(project)) is None
     assert app._clone_source(str(installed)) is None
 
@@ -521,7 +521,7 @@ def test_a_release_when_pptmstrs_location_was_never_read_plans_no_clone(
     state = _state()
     args = named(own, policy="autonomous")
     parked(state, steward, args)
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
+    monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
     outcome, launched = released(state, monkeypatch, {**args, "checkout": "clone"}, steward)
     assert isinstance(outcome, str) and "not that one" in outcome and launched == []
 
