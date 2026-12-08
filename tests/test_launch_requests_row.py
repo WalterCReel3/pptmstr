@@ -29,6 +29,8 @@ from pptmstr.model import HoldKind, NewWorktree, NodeId, PendingApproval, Reques
 from pptmstr.ui import command_view, inbox, review
 from tests.test_launch_requests import clear_park_checks, launch_as_released
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 ROOT: NodeId = ("s", None)
 REQUEST_TOOL = launchrequest.QUALIFIED
 PLAN = NewWorktree(

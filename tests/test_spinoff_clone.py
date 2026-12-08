@@ -74,6 +74,8 @@ from tests.test_spinoff_plan import (
     steward as steward,  # the fixture
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 RID = "ask"
 
 

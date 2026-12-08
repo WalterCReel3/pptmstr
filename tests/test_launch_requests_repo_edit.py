@@ -44,6 +44,8 @@ from tests.test_launch_requests_repo import (  # noqa: F401 - the fixtures are u
     steward,
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 SID = "sess-steward"
 NODE: NodeId = (SID, None)
 

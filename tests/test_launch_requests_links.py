@@ -49,6 +49,8 @@ from tests.test_launch_requests import (
     launch_as_released,
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 ME = ROOT[0]
 PEER = "sess-peer"
 STRANGER = "sess-stranger"

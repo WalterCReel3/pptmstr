@@ -32,6 +32,8 @@ from tests.test_launch_requests_hooks import (  # noqa: F401 - autouse: hermetic
     ran,
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 
 @pytest.fixture
 def marks(tmp_path: Path) -> Path:

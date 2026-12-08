@@ -24,6 +24,8 @@ from pptmstr import worktree
 from pptmstr.model import NewWorktree
 from pptmstr.ui import launcher
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 
 BRANCH = "req-branch"

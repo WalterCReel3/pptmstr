@@ -33,6 +33,8 @@ from pptmstr.launchrequest import Request, Requester
 from pptmstr.model import HoldKind, LaunchSpec, NewWorktree, NodeId, RequestHeld
 from pptmstr.ui import launcher
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 ROOT: NodeId = ("sess-asker", None)
 RID = "ask"

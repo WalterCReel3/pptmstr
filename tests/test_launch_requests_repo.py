@@ -201,6 +201,7 @@ def test_no_directory_and_no_repo_is_refused_naming_repo_and_a_repo_lifts_it() -
 # -- the park, against real repositories --------------------------------------------------
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_requester_outside_any_repository_with_no_repo_is_held_naming_repo(
     steward: Path,
 ) -> None:
@@ -212,6 +213,7 @@ def test_a_requester_outside_any_repository_with_no_repo_is_held_naming_repo(
     assert not state.request_reads
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_named_repo_from_a_directory_in_no_repository_is_placed_and_made(
     steward: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -234,6 +236,7 @@ def test_a_named_repo_from_a_directory_in_no_repository_is_placed_and_made(
     assert BRANCH in git(project, "branch", "--list", BRANCH)
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_the_row_shows_the_named_checkout_as_the_operators_to_judge(
     steward: Path, project: Path
 ) -> None:
@@ -276,6 +279,7 @@ def _no_git(directory: str) -> Any:
     raise AssertionError(f"git was run in {directory}")
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_repo_that_is_a_subdirectory_of_a_checkout_is_held(steward: Path, project: Path) -> None:
     (project / "sub").mkdir()
     said = held(park(_state(), steward, named(project / "sub")))
@@ -285,6 +289,7 @@ def test_a_repo_that_is_a_subdirectory_of_a_checkout_is_held(steward: Path, proj
     )
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_repo_in_no_repository_is_held(steward: Path, tmp_path: Path) -> None:
     plain = (tmp_path / "plain").resolve()
     plain.mkdir()
@@ -292,6 +297,7 @@ def test_a_repo_in_no_repository_is_held(steward: Path, tmp_path: Path) -> None:
     assert said == f"repo {plain} is not a git checkout's top level: git finds no repository there"
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_bare_repository_is_held(steward: Path, project: Path, tmp_path: Path) -> None:
     bare = (tmp_path / "bare.git").resolve()
     git(tmp_path, "clone", "-q", "--bare", str(project), str(bare))
@@ -300,6 +306,7 @@ def test_a_bare_repository_is_held(steward: Path, project: Path, tmp_path: Path)
     assert "not a working tree" in said
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_directory_inside_pptmstrs_worktrees_is_read_by_git_like_any_other(
     steward: Path, tmp_path: Path
 ) -> None:
@@ -325,6 +332,7 @@ def test_a_main_checkout_inside_pptmstrs_worktrees_is_not_held_for_where_it_is()
     assert _unusable_repo(read) is None
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_release_of_an_edited_repo_that_was_not_read_again_is_refused(
     steward: Path, project: Path, tmp_path: Path
 ) -> None:
@@ -346,6 +354,7 @@ def test_a_release_of_an_edited_repo_that_was_not_read_again_is_refused(
     assert not state.request_plans
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_release_dropping_repo_that_was_not_read_again_is_refused_too(
     steward: Path, project: Path
 ) -> None:
@@ -358,6 +367,7 @@ def test_a_release_dropping_repo_that_was_not_read_again_is_refused_too(
 # -- every hold meets a named repository as it meets the requester's own ---------------
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_named_repos_hooks_do_not_run_on_approve(
     steward: Path, project: Path, marks: Path
 ) -> None:
@@ -384,6 +394,7 @@ def test_a_named_repos_hooks_do_not_run_on_approve(
     assert ran(marks) == ["post-checkout", "reference-transaction"]
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_named_repos_committed_smudge_filter_does_not_run_and_refuses(
     steward: Path, project: Path, marks: Path
 ) -> None:
@@ -415,6 +426,7 @@ def test_a_named_repos_committed_smudge_filter_does_not_run_and_refuses(
     assert os.path.realpath(plan.path) in {os.path.realpath(e.path) for e in entries}
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_named_repos_own_include_is_held_at_park(
     steward: Path, project: Path, marks: Path
 ) -> None:
@@ -433,6 +445,7 @@ def test_a_named_repos_own_include_is_held_at_park(
     assert ran(marks) == [] and not state.request_reads
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_named_repos_committed_project_settings_hold_at_park(
     steward: Path, project: Path
 ) -> None:
@@ -452,10 +465,14 @@ def test_the_named_repos_git_runs_inside_untrusted(
     steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Every git child the park starts in the named checkout runs under the guard. The
-    hook probe the park asks (``app._limit_hold``) has answered before the count, so
-    its own children, in a scratch repository of its own, are not among them; ``git
-    --version``, its key, names no repository.
+    Every git child the park starts in the named checkout runs under the guard, on
+    whichever answer this host's git gives the hook probe the park asks first
+    (``app._limit_hold``). Where the probe passes, the park reads the checkout and plans;
+    the pass is kept before the count, so the probe's own children, in a scratch
+    repository of its own, are not among them, and ``git --version``, its key, names no
+    repository. Where it refuses (git 2.54 and later), the park is held in the press's
+    words before any git in the checkout; a refusal is not kept, so the probe runs again
+    at the park, in its scratch repository and nowhere else.
     """
     seen: list[tuple[str, bool]] = []
     real = worktree._run
@@ -467,11 +484,20 @@ def test_the_named_repos_git_runs_inside_untrusted(
             )
         return real(argv, env, timeout)
 
-    assert worktree.hooks_unconfirmed() is None, "this git runs no configured hook"
+    why = worktree.hooks_unconfirmed()
     monkeypatch.setattr(worktree, "_run", run)
-    assert isinstance(park(_state(), steward, named(project)), NewWorktree)
-    assert seen and all(guarded for _, guarded in seen), seen
-    assert {where for where, _ in seen} <= {str(project)}, seen
+    answer = park(_state(), steward, named(project))
+
+    if why is None:
+        assert isinstance(answer, NewWorktree), answer
+        assert seen and all(guarded for _, guarded in seen), seen
+        assert {where for where, _ in seen} <= {str(project)}, seen
+    else:
+        assert why == worktree._HOOKS_RUN, why
+        assert isinstance(answer, RequestHeld), answer
+        assert answer.reason == worktree.hooks_refusal(why), answer.reason
+        in_checkout = [where for where, _ in seen if Path(where).is_relative_to(project)]
+        assert in_checkout == [], f"the park ran git in the named checkout: {in_checkout}"
 
 
 # -- the handler: the checkout it plans from is the one released --------------------------

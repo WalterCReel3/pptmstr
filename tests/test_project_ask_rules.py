@@ -44,6 +44,8 @@ from tests.test_launch_requests_projsettings import (
 )
 from tests.test_launch_requests_projsettings import repo as repo  # the fixture
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 SETTINGS = ".claude/settings.json"
 LOCAL = ".claude/settings.local.json"
 ASKING = {"permissions": {"ask": ["Bash(git commit:*)"], "deny": ["Read(./.env)"]}}

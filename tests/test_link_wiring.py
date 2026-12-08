@@ -27,6 +27,8 @@ from pptmstr.ui.typeset import Kind, Part, gate, themes, views
 from tests.test_typeset_views import _inks
 from tests.test_typeset_views import frame as _drawn_in
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 ADDRESS = "https://example.com/a"
 LINKED = f"Read [the page]({ADDRESS}) first."
 

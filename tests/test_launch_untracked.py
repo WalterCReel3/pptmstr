@@ -23,6 +23,8 @@ from pptmstr.model import NewWorktree
 from pptmstr.ui import launcher
 from tests.test_launch_requests_repo import _state, approve, git, named, park, release
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 
 

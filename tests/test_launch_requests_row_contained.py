@@ -27,6 +27,8 @@ from tests.test_detail_request import _drawn, _fake
 from tests.test_detail_request import _parked as _parked_row
 from tests.test_launch_requests_row import ARGS, PLAN, ROOT, _Git, _state
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 RID = "ask"
 
 

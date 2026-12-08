@@ -35,6 +35,8 @@ from tests.test_launch_worktree import (
 )
 from tests.test_worktree import commit, git
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 ROOT: NodeId = ("sess-requester", None)
 TIMEOUT = 10.0
 

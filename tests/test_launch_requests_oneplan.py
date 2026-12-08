@@ -38,6 +38,8 @@ from tests.test_launch_requests import (
 )
 from tests.test_launch_requests_untrusted import _new_task_spec, _requested_spec, _started
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 
 @pytest.fixture()
 def bridge() -> Iterator[Bridge]:

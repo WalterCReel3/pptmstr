@@ -29,6 +29,8 @@ from pptmstr.model import LaunchSpec, NewWorktree
 from pptmstr.ui import launcher
 from tests.test_launch_requests import launch_as_released
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 
 # Every hook name git runs, as `githooks(5)` lists them for 2.39.

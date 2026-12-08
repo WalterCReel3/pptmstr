@@ -19,12 +19,16 @@ own where the mechanism is.
 
 The two children that run without the limit, ``worktree add --no-checkout`` and
 ``clone --no-checkout``, run only where ``worktree.hooks_unconfirmed`` saw no hook a
-repository's configuration defines run in an add. This host's git (2.39.5) has no such
-hooks, so the git that has them (2.54 and later) is a stand-in here: this host's git,
-with each ``worktree add`` first running the configured hooks ``hook.c`` would run, by
-each of three readings of it (``_hooks_run_on``). The park asks the same probe of a
-request that would make either (``app._limit_hold``), so the row holds where the press
-would refuse.
+repository's configuration defines run in an add. git before 2.54 has no such hooks, and
+on it the git that has them is a stand-in here: this host's git, with each ``worktree
+add`` first running the configured hooks ``hook.c`` would run, by each of three readings
+of it (``_hooks_run_on``). A stand-in adds hooks to what this host's git runs and takes
+none away, so where this host's git runs them itself, a test that asks the real probe
+asserts on the answer it gives. The park asks the same probe of a request that would
+make either (``app._limit_hold``), so the row holds where the press would refuse.
+
+A test here about something other than that hold takes ``git_runs_no_configured_hook``
+(``conftest``), so that on a git that has such hooks it still reaches what it is about.
 """
 
 # The fixtures are imported from test_spinoff_plan and taken by name.
@@ -48,8 +52,10 @@ from typing import Any
 import pytest
 
 from pptmstr import app, launchrequest, worktree
-from pptmstr.model import ByHand, HoldKind, InPlace, NewWorktree, RequestHeld
+from pptmstr.model import ByHand, HoldKind, InPlace, NewClone, NewWorktree, RequestHeld
 from pptmstr.ui import launcher
+from tests import test_spinoff_clone as clones
+from tests.test_spinoff_holds import own  # noqa: F401 - a fixture, used by name
 from tests.test_spinoff_plan import (  # noqa: F401 - fixtures, used by name or autouse
     ARGS,
     _hermetic_git,
@@ -176,6 +182,7 @@ def test_untrusted_runs_no_filter_a_config_rewritten_after_its_listing_names(
     assert not marker.exists(), f"the requester's clean filter ran as the operator: {children}"
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_parked_request_runs_no_filter_its_named_repos_config_gains_after_the_listing(
     steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,6 +203,7 @@ def test_a_parked_request_runs_no_filter_its_named_repos_config_gains_after_the_
     assert not marker.exists(), f"the park ran the requester's clean filter: {children}"
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_worktree_made_under_untrusted_runs_no_smudge_its_config_gains_after_the_listing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -266,31 +274,50 @@ def test_every_untrusted_child_but_the_two_that_start_git_runs_behind_the_limit(
     A park and the worktree it plans, made as the press makes it: every child, the
     listings included, starts behind ``_NO_CHILDREN`` but ``worktree add
     --no-checkout``, which checks nothing out, and the clone's ``clone --no-checkout``.
-    The hook probe has answered before the count, so its own children, in a scratch
-    repository of its own, are not among them; ``git --version``, its key, names no
-    repository.
+    Those two start only where this host's git passes the hook probe. Where it refuses
+    (git 2.54 and later), the park is held, the add and the clone are refused unrun, and
+    so every child of the press starts behind the limit.
+
+    Counted are the children that name this test's own directories. The probe starts
+    its own in a scratch repository of its own, and ``git --version``, its key, names no
+    repository. A pass is kept before the count; a refusal is not, so where the probe
+    refuses it runs again at the park and at each of the two.
     """
     decoy, _, _ = _decoy(tmp_path)
-    assert worktree.hooks_unconfirmed() is None, "this git runs no configured hook"
+    why = worktree.hooks_unconfirmed()
     ran = _counted_run(monkeypatch)
     prefix = list(worktree._NO_CHILDREN)
 
     plan = park(_state(), steward, named(decoy))
-    assert isinstance(plan, NewWorktree), plan
-    placement = worktree.Placement(
-        run_in=plan.run_in, main_root=plan.main_root, branch=plan.branch, path=plan.path
-    )
+    if why is None:
+        assert isinstance(plan, NewWorktree), plan
+        placement = worktree.Placement(
+            run_in=plan.run_in, main_root=plan.main_root, branch=plan.branch, path=plan.path
+        )
+        base = plan.base
+    else:
+        assert why == worktree._HOOKS_RUN, why
+        assert isinstance(plan, RequestHeld), plan
+        assert plan.reason == worktree.hooks_refusal(why), plan.reason
+        placement, base = _placement(decoy, "b", tmp_path / "wt"), "HEAD"
     with worktree.untrusted():
-        made = worktree.create(placement, plan.base)
-        cloned = worktree.clone_checkout(str(decoy), "c", plan.base, str(tmp_path / "clone"))
+        made = worktree.create(placement, base)
+        cloned = worktree.clone_checkout(str(decoy), "c", base, str(tmp_path / "clone"))
 
-    assert isinstance(made, worktree.Created), made
-    assert isinstance(cloned, worktree.Cloned), cloned
-    ran = [argv for argv in ran if argv != ["git", "--version"]]
+    ran = [argv for argv in ran if any(str(tmp_path) in part for part in argv)]
     unlimited = [argv for argv in ran if argv[: len(prefix)] != prefix]
-    assert [_subcommand(argv) for argv in unlimited] == ["worktree", "clone"], unlimited
-    assert "--no-checkout" in unlimited[0] and "--no-checkout" in unlimited[1], unlimited
-    assert {_subcommand(argv) for argv in ran} >= {"config", "status", "reset", "checkout"}
+    if why is None:
+        assert isinstance(made, worktree.Created), made
+        assert isinstance(cloned, worktree.Cloned), cloned
+        assert [_subcommand(argv) for argv in unlimited] == ["worktree", "clone"], unlimited
+        assert "--no-checkout" in unlimited[0] and "--no-checkout" in unlimited[1], unlimited
+        assert {_subcommand(argv) for argv in ran} >= {"config", "status", "reset", "checkout"}
+    else:
+        refusal = worktree.hooks_refusal(why)
+        assert made == worktree.AddFailed(placement.path, "b", None, refusal), made
+        assert cloned == worktree.CloneFailed(str(tmp_path / "clone"), None, refusal, False)
+        assert unlimited == [], unlimited
+        assert {_subcommand(argv) for argv in ran} >= {"config", "branch", "update-ref"}
 
 
 # -- git's own threads, which the limit refuses as it refuses a process -------------------
@@ -342,6 +369,7 @@ def test_status_of_a_large_index_answers_under_untrusted(
     assert dirty is False, dirty
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_worktree_of_many_files_is_made_under_untrusted_with_parallel_checkout_asked_for(
     tmp_path: Path,
 ) -> None:
@@ -536,6 +564,7 @@ def _registered_at(plan: NewWorktree) -> bool:
     )
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_checkout_that_fails_for_no_filter_says_the_checkout_failed_and_names_what_is_left(
     tmp_path: Path,
 ) -> None:
@@ -557,6 +586,7 @@ def test_a_checkout_that_fails_for_no_filter_says_the_checkout_failed_and_names_
     assert _registered_at(plan), "what the refusal names is there"
 
 
+@pytest.mark.usefixtures("git_runs_no_configured_hook")
 def test_a_checkout_stopped_at_its_limit_says_so_and_names_what_is_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -837,7 +867,14 @@ def test_a_hook_named_for_its_event_makes_the_event_switch_its_own_and_the_probe
     ``_NO_PROGRAMS`` gives holds against a hook on the event, and a repository that also
     names a hook for the event makes it that hook's switch, and its hook on the event
     runs. The stand-in shows both before the probe is asked. The probe plants the second,
-    so it refuses, and the worktree and the clone are each refused, unrun.
+    so it refuses, the clone is refused, unrun, and the decoy's hook never runs.
+
+    What stops the worktree depends on the git that runs it. ``create`` starts with a
+    ``git branch`` behind ``_NO_CHILDREN``, which writes a ref and so runs
+    ``reference-transaction``. Before 2.54 git runs no hook a configuration defines, so
+    the branch is made and the add is refused, unrun. From 2.54 that ``git branch``
+    meets the decoy's hook itself; behind the limit it cannot start it, so it aborts the
+    ref transaction, and ``create`` fails at its first step in git's words.
     """
     overrides = list(worktree._NO_PROGRAMS)
     plain = [("hook.evil.event", "reference-transaction"), ("hook.evil.command", "x")]
@@ -858,7 +895,11 @@ def test_a_hook_named_for_its_event_makes_the_event_switch_its_own_and_the_probe
 
     refusal = worktree.hooks_refusal(worktree._HOOKS_RUN)
     assert not marker.exists(), f"the decoy's configured hook ran as the operator: {made!r}"
-    assert isinstance(made, worktree.AddFailed) and made.detail == refusal, made
+    if _git_version() >= (2, 54):
+        assert isinstance(made, worktree.GitFailed) and made.step == "branch", made
+        assert "reference-transaction hook" in made.detail, made
+    else:
+        assert isinstance(made, worktree.AddFailed) and made.detail == refusal, made
     assert cloned == worktree.CloneFailed(str(tmp_path / "clone"), None, refusal, False)
     assert not (tmp_path / "clone").exists()
     assert worktree._HOOKS_HELD == set()
@@ -874,18 +915,26 @@ def test_where_the_event_switch_holds_the_probe_passes_and_the_worktree_is_made(
     a decoy's hook on ``event``, with a hook named for the event, does not run when the
     worktree is made. Without the switches in ``_NO_PROGRAMS`` the same git is refused,
     so the pass is the switches' and not the stand-in's.
+
+    The stand-in cannot switch off what this host's git runs itself. A git that runs the
+    planted hooks whatever the switches say (git 2.54 and later, read as master reads
+    them) answers the probe instead: it refuses and keeps nothing, and without the
+    switches it is refused as well.
     """
     decoy, program, marker = _decoy(tmp_path)
     _hooked(decoy, program, event, named_for_event=True)
     _git_with_configured_hooks(monkeypatch, "held", event)
 
-    assert worktree.hooks_unconfirmed() is None
-    assert len(worktree._HOOKS_HELD) == 1
-    with worktree.untrusted():
-        made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), "HEAD")
-
-    assert isinstance(made, worktree.Created), made
-    assert not marker.exists(), "the decoy's configured hook ran as the operator"
+    why = worktree.hooks_unconfirmed()
+    if why is None:
+        assert len(worktree._HOOKS_HELD) == 1
+        with worktree.untrusted():
+            made = worktree.create(_placement(decoy, "b", tmp_path / "wt"), "HEAD")
+        assert isinstance(made, worktree.Created), made
+        assert not marker.exists(), "the decoy's configured hook ran as the operator"
+    else:
+        assert why == worktree._HOOKS_RUN, why
+        assert worktree._HOOKS_HELD == set(), "a refusal is not kept"
 
     monkeypatch.setattr(
         worktree,
@@ -904,8 +953,9 @@ def test_on_a_git_with_no_configured_hooks_the_probe_passes_once_for_its_version
     --version`` printed: the next call starts that child alone, and a git that prints
     another version, as one upgraded under a running pptmstr would, is probed again.
     """
-    if _git_version() >= (2, 54):
-        pytest.skip("this git has hooks a configuration defines; the stand-ins pin those")
+    major, minor = _git_version()
+    if (major, minor) >= (2, 54):
+        pytest.skip(f"git {major}.{minor} has hooks a configuration defines; stand-ins pin those")
     ran = _counted_run(monkeypatch)
 
     assert worktree.hooks_unconfirmed() is None
@@ -1023,15 +1073,25 @@ def test_where_the_switch_holds_a_park_is_planned_and_the_probes_pass_kept(
 ) -> None:
     """
     The park's hold is the probe's answer, not the stand-in's: on the git whose event
-    switch holds, the same park is planned, and the pass it asked for is kept.
+    switch holds, the same park is planned, and the pass it asked for is kept. Where this
+    host's git runs the planted hooks itself, whatever the stand-in does, the probe
+    refuses, keeps nothing, and the park is held in its words.
     """
     decoy, _, _ = _decoy(tmp_path)
     _git_with_configured_hooks(monkeypatch, "held")
 
     plan = park(_state(), steward, named(decoy))
+    kept = set(worktree._HOOKS_HELD)
 
-    assert isinstance(plan, NewWorktree), plan
-    assert len(worktree._HOOKS_HELD) == 1
+    why = worktree.hooks_unconfirmed()
+    if why is None:
+        assert isinstance(plan, NewWorktree), plan
+        assert len(kept) == 1
+    else:
+        assert why == worktree._HOOKS_RUN, why
+        assert isinstance(plan, RequestHeld), plan
+        assert plan.reason == worktree.hooks_refusal(why), plan.reason
+        assert kept == set()
 
 
 def test_a_session_in_place_makes_no_worktree_or_clone_so_the_probe_does_not_hold_it(
@@ -1052,6 +1112,67 @@ def test_a_session_in_place_makes_no_worktree_or_clone_so_the_probe_does_not_hol
     assert ["git", "--version"] not in ran, "a session in place asked the hook probe"
     if worktree.hooks_unconfirmed() != worktree._HOOKS_RUN:
         pytest.fail("setup: the probe does not refuse on this stand-in")
+
+
+@pytest.mark.parametrize("shape", ["a new worktree", "a separate clone"])
+def test_a_request_planned_before_the_probe_refused_is_refused_at_the_press_in_its_words(
+    shape: str,
+    own: Path,
+    steward: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    The press asks the probe again rather than trusting the park's answer. A request
+    planned on a git that runs no hook a configuration defines, and pressed once the
+    answer is the refusal (a git upgraded under a running pptmstr), is refused at the
+    press in ``hooks_refusal``'s words, unrun, and nothing is made where it would be.
+    """
+    probe = worktree.hooks_unconfirmed
+    # The park's git: one that runs no hook a configuration defines.
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", lambda: None)
+    plan: NewWorktree | NewClone
+    if shape == "a new worktree":
+        decoy, _, _ = _decoy(tmp_path)
+        plan = park(_state(), steward, named(decoy))
+    else:
+        plan, _ = clones.made(own, steward, monkeypatch, tmp_path)
+    assert isinstance(plan, (NewWorktree, NewClone)), plan
+    # The press's git: one whose add runs the hooks its configuration defines.
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", probe)
+    _git_with_configured_hooks(monkeypatch, "2.54")
+
+    refused = app._make_requested(plan)
+
+    assert isinstance(refused, launcher.WorktreeRefused), refused
+    assert worktree.hooks_refusal(worktree._HOOKS_RUN) in refused.reason, refused.reason
+    assert not os.path.lexists(plan.path), plan.path
+    assert worktree._HOOKS_HELD == set()
+
+
+def test_new_tasks_worktree_is_made_where_the_probe_refuses_and_never_asks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    New Task's worktree is made outside ``untrusted`` (``app._start_launch`` hands a
+    spec not from a request to ``launcher.make_worktree``), as one ``worktree add`` that
+    checks out, so it starts neither child the probe is for: on a git where the probe
+    refuses, it is read, planned and made, and the probe is not asked.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    _git_with_configured_hooks(monkeypatch, "2.54")
+    if worktree.hooks_unconfirmed() != worktree._HOOKS_RUN:
+        pytest.fail("setup: the probe does not refuse on this stand-in")
+    ran = _counted_run(monkeypatch)
+
+    plan = launcher.plan_worktree(launcher.read_checkout(str(decoy)), "b", {})
+    assert isinstance(plan, NewWorktree), plan
+    made = launcher.make_worktree(plan)
+
+    assert made is None, made
+    assert (Path(plan.path) / "a.txt").exists()
+    assert ["git", "--version"] not in ran, "New Task asked the hook probe"
 
 
 # -- a real writer, timed by inotify ------------------------------------------------------

@@ -38,6 +38,8 @@ from pptmstr.model import (
 )
 from pptmstr.ui import inbox, launcher
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 ROOT: NodeId = ("sess-steward", None)
 BRANCH = "req-branch"

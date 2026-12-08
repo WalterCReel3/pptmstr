@@ -30,6 +30,8 @@ from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import HoldKind, NewWorktree, RequestHeld
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 _HERE = Path(__file__).resolve().parent.parent
 BASE = "0123456789abcdef0123456789abcdef01234567"
 RUN_IN = "/src/the-base-checkout"

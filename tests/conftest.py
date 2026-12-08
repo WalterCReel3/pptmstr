@@ -64,6 +64,7 @@ from pptmstr import (
     settings,
     theme,
     version,
+    worktree,
 )
 from pptmstr.channels import log as channel_log
 from pptmstr.ui import typeset
@@ -698,6 +699,33 @@ def _no_probe_with_the_real_credential(
     yield
     for worker in workers:
         worker.join(timeout=10)
+
+
+# -- a git that runs no hook a configuration defines ---------------------------------------
+
+
+@pytest.fixture
+def git_runs_no_configured_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    ``worktree.hooks_unconfirmed`` answering None, "this git runs no hook a configuration
+    defines", for a test whose subject is not the hold that answer decides. Taken by
+    name, per file (``pytestmark``) or per test, and never autouse, so that it cannot
+    reach the hold's own tests, most of them in ``test_untrusted_limit``, which run the
+    real probe, on this host's git or on a stand-in for one that has such hooks.
+
+    From git 2.54 the probe refuses, and every request whose plan is a new worktree or a
+    clone is then held at park before its first git in the checkout (``app._limit_hold``)
+    and refused at the press. That hold comes before every later park hold and press
+    refusal, so on such a git a test of any of those would meet the hooks hold instead.
+
+    It pins the answer, not the git: ``worktree add --no-checkout`` and ``clone
+    --no-checkout`` then run without the process limit on whatever git is here. So a test
+    that takes it defines no hook in any configuration; a hook in a hooks directory is
+    switched off on every git by ``core.hooksPath`` (``worktree._NO_PROGRAMS``). Every
+    caller reaches the probe as an attribute of ``worktree`` (``app`` through the module,
+    ``worktree`` by its global name), which is what lets one ``setattr`` reach them all.
+    """
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", lambda: None)
 
 
 # -- the CLI's argv, as the SDK lays it out ----------------------------------------------

@@ -60,6 +60,8 @@ from tests.test_spinoff_plan import (  # noqa: F401 - an autouse fixture, used b
     park,
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 TASK = "Build X.\nAll it needs."
 ARGS: dict[str, Any] = {"task": TASK, "reason": "r"}
 

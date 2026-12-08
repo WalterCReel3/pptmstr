@@ -71,6 +71,8 @@ from tests.test_spinoff_plan import (
     steward as steward,  # the fixture
 )
 
+pytestmark = pytest.mark.usefixtures("git_runs_no_configured_hook")
+
 OWN_WORDS = "which is pptmstr's own repository, or which cannot be resolved at all"
 
 
