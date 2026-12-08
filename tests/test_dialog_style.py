@@ -426,7 +426,9 @@ def _launcher(
     draw_through(monkeypatch, noting)
     _note_the_box(monkeypatch, noting)
     _note_the_links(monkeypatch, noting)
-    state = LauncherState(task="do the thing\nand why", cwd=str(tmp_path), policy=policy)
+    state = LauncherState(
+        task="do the thing\nand why", cwd=str(tmp_path), policy=policy, grants_enabled=True
+    )
     worker = state.version_gate.request(prober=_meets)
     assert worker is not None
     worker.join(timeout=5.0)

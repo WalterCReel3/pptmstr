@@ -1,7 +1,9 @@
 # Modules are named for what they require, not for the noun they share
 
-**Dated:** 2026-11-06 · **Status:** research complete and scrubbed by execution. Nothing is
-built yet; the three build rounds are set out under "Build rounds", and the operator approved them.
+**Dated:** 2026-11-06 · **Status:** research complete and scrubbed by execution. Round 2
+is built (its outcomes are under "Round 2 outcomes"), and the channels, board, store and gate
+packages landed in `513f947`, `5ee8517`, `870423b`, `5a547fb` and `e2cbf78`; the three build rounds are
+set out under "Build rounds", and the operator approved them.
 Decisions D-a, D-b and D-c are decided. · **Asked by:** the operator: "a lot of modules with
 shared prefixes ... a hint of a need to refactor", read through Stepanov's algorithmic taxonomy and
 Norvig's compression. · **Evidence:** a seven-task read-only investigation (doctrine, four cluster
@@ -69,14 +71,17 @@ Scoring tests for a layout, each checked against existing doctrine:
 | T4 | A closed set of variants is a union checked with `match` + `assert_never`. An open set of models is a Protocol. Never a base class. | STYLE.md:18-32 | Do not replace Intent/Effect with a Protocol. The closed match is the safety argument. |
 | T5 | Where behaviour is a table, the table is the source. | `t-bus-auto-reasons` (2026-09-21:104-108) | Stops where the data would be its own oracle: `t-pin-corpus-drift` (:109-111) keeps the test corpus hand-written on purpose. |
 | T6 | A new reader finds a domain's few functions from its package `__init__` alone. | STYLE "derive; do not store" | None |
-| T7 | A pure module reads no clock and does no IO. Check by grep. | STYLE.md:41-53, q1-fit P11 | None |
+| T7 | A pure module reads no clock and does no IO. Check by grep. | STYLE.md:41-53, P11 in the two-leads record's Evidence Q1 (`planning/2026-10-17-two-leads-in-one-window-share-a-channel.md`) | None |
 | T8 | A move does not orphan file:line citations. | orchestrator-design invariants I1-I8 are cited by number | **No recorded rule.** Needs a decision; see below. |
 
 ## What the graph says (run), and what it does not
 
 `planning/2026-11-06-refactor-graph/graph.py` is stdlib-only and runs in about 11 s from the repo
-root. `tables.md` and the CSV/JSON files beside it are its output. The narrative its author wrote
-is on the board task `graph`. Its `findings.md` was not written because the harness refused it.
+root. `tables.md` and the CSV/JSON files beside it are its output; the files no record cites
+(the per-module import and reference tables and the per-monolith edge lists) were deleted later
+and are in git history. A re-run of `graph.py` writes into its own directory from the live tree, so
+it would overwrite the cited `tables.md`, CSV and JSON files with the tree's current numbers. The
+narrative its author wrote is on the board task `graph`. Its `findings.md` was not written because the harness refused it.
 This section stands in for it.
 
 - 97 modules and 103,758 lines. Eager imports have **no cycles**. Function-local imports close
@@ -174,7 +179,7 @@ on the property that matters:
 A Protocol over all four would type-check all four and enforce none of the safety argument
 `boardfacts.py:13-19` makes. **The concept is "an exhaustive Intent→facts map plus a writer", not
 "the journal triple".** The triple is already recorded in
-`planning/2026-10-17-sqlite-inspection/q1-fit.md` §5 (axioms P1-P14).
+`planning/2026-10-17-two-leads-in-one-window-share-a-channel.md`, Q1 of the sqlite-inspection evidence (axioms P1-P14).
 
 ## Proposals, ranked by verdict
 
@@ -405,7 +410,7 @@ A4 is built: one `_allowance` tail is shared by decision and command refusals. I
 |---|---|---|---|
 | B1 | [the board log is one journal of two](2026-11-07-the-board-log-is-one-journal-of-two.md) | build | `readback.py` part 6 must include a malformed board-kind record in a channel directory. The read, `judge` and `owes_close` must match HEAD, or the sweep would write a `LinkClosed` where HEAD writes nothing. Its measurement so far: 42 checks, all equal. |
 | B2 | [an atomic write is create-once or replace](2026-11-07-an-atomic-write-is-create-once-or-replace.md) | build | P5 cannot work as written: `test_layers._aliases` skips relative imports. |
-| B3 | [two journals share one serial worker](2026-11-07-two-journals-share-one-serial-worker.md) | build | Drop the false reason (B1 proposes no third writer). |
+| B3 | [two journals share one serial worker](archive/2026-11-07-two-journals-share-one-serial-worker.md) | build | Drop the false reason (B1 proposes no third writer). |
 | B4 | [commands say what they record](2026-11-07-commands-say-what-they-record-like-the-other-journals.md) | build | Correct the intent count to 57. |
 | B5 | [board and gate packages](2026-11-07-board-and-gate-packages.md) | build | The two `gate/` steps go last. |
 | B6 | [channels and ids have one owner each](2026-11-07-channels-and-ids-have-one-owner-each.md) | revise | Its "channel reducer" reaches `approval.summary_of`, so it is not channel-only. Its reducer step moves into B9. Turning Snapshot methods into functions (~250 sites) waits for H+ → P. |
@@ -524,7 +529,15 @@ These are not refactor scope. Round 1 takes the first four.
     was found by reading, not reproduced. No single-instance lock exists: `sessionfile.py:47` says
     "Nothing locks". The cross-window lock is still owed by
     `2026-10-13-a-fleet-that-survives-the-window.md`.
-- **Symlinks are followed on record reads** (run, p05).
+- **Symlinks are followed on record reads** (run, p05; library and CLI versions not recorded).
+  A record was appended to a directory outside the log, a symlink to it was placed under
+  ordinal 0's name, and each reader was called on the link. Its output is in
+  `planning/2026-11-06-refactor-graph/probes/results.txt`. The script is removed, because it
+  imported the since-cut `requests`; it is in git history at `6fd7798`, as
+  `planning/2026-11-06-refactor-graph/probes/p05_symlinks.py`.
+  - Measured: `boardlog._file_bytes(link)` returned 91 bytes; `channels._cannot_be_read(link)`
+    returned False (a dangling link returned True); `commandfile._file_bytes`,
+    `sessionfile._file_bytes` and `requests._contents` each raised `OSError` ELOOP.
   - `boardlog.read` returns a record planted through a symlink as entry 0. commandfile,
     sessionfile and requests refuse the same setup.
   - Channel reads go through `boardlog.read`, so they are affected too.
@@ -554,12 +567,13 @@ These are not refactor scope. Round 1 takes the first four.
   `feat/packaging` branch removed that read on 2026-10-17 on terms-of-use grounds. This was
   flagged by the scrub review (read). It is not refactor scope; whether to cherry-pick the removal
   ahead of the branch is the operator's call.
-- **`lies_inside` disagreement** (run, p11).
+- **`lies_inside` disagreement** (run, p11, at the time of the run; since closed).
   - `tree.lies_inside_checkout` reaches its except branch on a symlink loop, a NUL or an unknown
     `~user`, and answers "inside" by design: it fails closed.
-  - `worktree._lies_inside` reaches its except branch only on a NUL, which its one caller (paths
-    from git stdout) cannot produce.
-  - The disagreement is real but unreachable in practice.
+  - `worktree._lies_inside` reached its except branch only on a NUL, which its one caller (paths
+    from git stdout) cannot produce, and answered "not inside" there.
+  - `worktree._lies_inside` now answers "inside" on `OSError`, `RuntimeError` and `ValueError`, so
+    both fail closed.
 
 ## Planning scrub
 
@@ -601,7 +615,7 @@ carries it until that file is archived, and after that it needs a new file.
   not reproduce it.
 - feat/packaging. When it merges, it partly supersedes
   `2026-10-11-a-mac-install-is-a-lock-before-it-is-a-bundle.md` and finishes
-  `2026-09-25-the-model-list-outlives-the-build-that-verified-it.md`.
+  `archive/2026-09-25-the-model-list-outlives-the-build-that-verified-it.md`.
 
 ## What was not run
 

@@ -6927,6 +6927,7 @@ def _grants_state(tmp_path: Path, **kw: object) -> LauncherState:
         cwd=str(tmp_path),
         policy=Policy.AUTONOMOUS,
         grants="/usr/bin/echo hello {name}\n",
+        grants_enabled=True,
         **kw,  # type: ignore[arg-type]
     )
 
@@ -6966,6 +6967,54 @@ def test_a_refused_grant_holds_the_launch(tmp_path: Path) -> None:
         state.spec()
 
 
+# -- the setting: off, grants are not offered and no launch arms one ----------------------
+
+
+def _grants_off(tmp_path: Path) -> LauncherState:
+    """
+    The default: a contained draft holding a typed grant and a ticked preset.
+    """
+    return LauncherState(
+        task=A_PREMISE,
+        cwd=str(tmp_path),
+        policy=Policy.AUTONOMOUS,
+        grants="/usr/bin/echo hello {name}\n",
+        presets=frozenset({_CHECK}),
+    )
+
+
+def test_grants_are_off_unless_the_shell_says_otherwise(tmp_path: Path) -> None:
+    state = _grants_off(tmp_path)
+    assert state.grants_enabled is False
+    assert state.shown_grants() is None
+    assert state.preset_rows() == ()
+    assert state.spec().grants == ()
+
+
+def test_with_grants_off_a_refused_grant_does_not_hold_the_launch(tmp_path: Path) -> None:
+    state = _grants_off(tmp_path)
+    state.grants = "echo {x}"
+    assert state.grants_hold() is None
+    assert state.spec().grants == ()
+
+
+def test_with_grants_off_a_press_arms_nothing_and_still_launches(tmp_path: Path) -> None:
+    state = _grants_off(tmp_path)
+    pressed = state.press()
+    assert pressed is not None and pressed.containment is not None
+    assert pressed.grants == ()
+
+
+def test_with_grants_off_neither_section_is_drawn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lines, launched = _drawn(monkeypatch, _grants_off(tmp_path), click_launch=True)
+    assert launcher.GRANTS_CAPTION not in lines
+    assert launcher.PRESETS_CAPTION not in lines
+    assert not any(preset.label in line for line in lines for preset in grantpresets.PRESETS)
+    assert [spec.grants for spec in launched] == [()]
+
+
 def test_grants_are_not_offered_below_the_contained_rung(tmp_path: Path) -> None:
     state = _grants_state(tmp_path)
     state.policy = Policy.STRICT
@@ -6980,6 +7029,7 @@ def test_grants_are_not_offered_in_a_directory_the_mode_is_refused_for() -> None
         cwd=INSIDE_THE_CHECKOUT,
         policy=Policy.AUTONOMOUS,
         grants="/usr/bin/echo hello {name}",
+        grants_enabled=True,
     )
     assert state.shown_grants() is None
     assert state.spec().grants == ()
@@ -7049,7 +7099,13 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _presets_state(tmp_path: Path, **kw: object) -> LauncherState:
-    return LauncherState(task=A_PREMISE, cwd=str(tmp_path), policy=Policy.AUTONOMOUS, **kw)  # type: ignore[arg-type]
+    return LauncherState(
+        task=A_PREMISE,
+        cwd=str(tmp_path),
+        policy=Policy.AUTONOMOUS,
+        grants_enabled=True,
+        **kw,  # type: ignore[arg-type]
+    )
 
 
 def test_no_preset_is_armed_that_was_not_ticked(tmp_path: Path, stand_in: None) -> None:

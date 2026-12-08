@@ -29,7 +29,7 @@ cited below as **[probe T1]**, **[probe M1]**, **[probe R1-hostile]** and
 **[probe R2]**: run by builders in this worktree's `.venv`, relayed here from
 their notes and not re-run by the writer of this revision. The decisions taken
 on them are the lead's, 2026-10-20. **[probe R3]** is
-`scripts/figure_render_probe.py r3` and the measurements beside it, run by the
+`scripts/figure_render_probe.py r3` (removed; in git history at 6d89070: `git show 6d89070:scripts/figure_render_probe.py`) and the measurements beside it, run by the
 `fig-fix` builder on 2026-10-20 against slice 1's sanitiser and render child on
 Linux x86-64; nothing marked R3 ran on macOS ·
 **Engages with:** `pptmstr/ui/typeset/views.py` (the module docstring's diff-fence
@@ -455,7 +455,7 @@ whole except for `pattern`, which was later dropped (step 2).
    CSS (decision 2026-10-20, fig-fix): with `<filter>` gone it can only name
    the wrong element or be a filter function, and resvg draws those;
    `filter="blur(200px)"` on 50 full-canvas rects took 44 s at 1600×1200
-   [probe R3, `scripts/figure_render_probe.py r3`].
+   [probe R3, `figure_render_probe.py r3`, removed; in git history at 6d89070].
    **Any other attribute whose value contains `url(`** (`fill`, `stroke`,
    `clip-path`, `mask`, `marker-*`, `filter`, `style`) is dropped unless every
    `url(` in it is `url(#id)`. Steps 3 and 4 as `svg-renderers.md` §D wrote
@@ -1027,7 +1027,7 @@ measurement names it. Each probe below names what it decides.
 | ~~M1~~ merman binding | **Run 2026-10-20** (`probe-m1-r2.md`) on five families: `resvg-safe` accepted as spelled, 0 foreignObject, no PNG capability, roots fit the natural-size rule; drop-shadow filters on every family; labels clipped in class/state/ER | settled (§3.3): merman stays, mmdr not needed on the binding question; §3.4 step 8 added; slice 2 overflow post-pass. Not run: merman's host-text-measurement service, macOS |
 | **R1** real diagrams | 20 Mermaid diagrams Claude actually wrote, all families it used, through resvg and novasvg after the sanitiser, timed and looked at. **The hostile half ran 2026-10-20** (`probe-m1-r2.md`): fan-out 7.2 s / 450 MB from 3.7 KB below usvg's limit; no open or connect through external `url()`; an unknown family falls back to `serif_family` | hostile half settled (§3.4): steps 3 (backstop, kept), 5 (needed as written) and 7 (decides the face) stand. **Still open:** the 20 real diagrams and novasvg, i.e. resvg vs novasvg on cost (§3.3) |
 | ~~R2~~ GIL | **Run 2026-10-20:** `svg_to_bytes` holds the GIL; 281 ms tick gap against 1.65 ms idle | settled (§3.6): a long-lived child process, not a thread |
-| ~~R3~~ cost inside the caps | **Run 2026-10-20** (`figure_render_probe.py r3`, fig-fix), Linux only: mask and clip chains hold a canvas pixmap a level; a pattern tile is allocated whole under its transforms (1 GB, 40 GB asked); layers, mid markers and fine dashes cost seconds from a few elements; `blur()` 0.9 s a canvas | settled (§3.4 steps 2 and 5): `<pattern>` dropped, layer chain cap 4, input element cap, `filter` property dropped, `RLIMIT_AS` 1 GiB on Linux, the timeout for time. **Open:** what is left of memory on macOS, where `RLIMIT_AS` is not enforced |
+| ~~R3~~ cost inside the caps | **Run 2026-10-20** (`figure_render_probe.py r3`, fig-fix; removed, in git history at 6d89070), Linux only: mask and clip chains hold a canvas pixmap a level; a pattern tile is allocated whole under its transforms (1 GB, 40 GB asked); layers, mid markers and fine dashes cost seconds from a few elements; `blur()` 0.9 s a canvas | settled (§3.4 steps 2 and 5): `<pattern>` dropped, layer chain cap 4, input element cap, `filter` property dropped, `RLIMIT_AS` 1 GiB on Linux, the timeout for time. **Open:** what is left of memory on macOS, where `RLIMIT_AS` is not enforced |
 | **F1** foreignObject rewrite | the §3.4 rewrite applied to merman `parity` output and to mermaidx output, drawn in resvg and compared with novasvg's native foreignObject | whether rewritten labels are acceptable or the text-only foreignObject subset is needed |
 | **P2** what Claude emits | about 20 "chart of…/diagram of…" prompts with and without the session's fence declaration; count fence languages [relayed design, `data-graphs.md`] | Vega-Lite subset vs CSV-with-info-string for plots; whether plots are worth slice 3 at all |
 | **P3** ImPlot in a page | `begin_plot` issued at a host's cursor mid-page: clipping, scroll, the wheel with `no_inputs` | whether slice 3's host can draw ImPlot inline or needs a child window |
@@ -2058,8 +2058,9 @@ nothing exercises is a second renderer to keep correct by hand.
   substitution.
 - `scripts/displaylist_proto.py`'s `run` mode compared native drawing with the
   raster widget and imported resvg_py and numpy through `scripts/figure_probe.py`.
-  It is marked historical: it says so and exits, its code kept as the record of
-  how §11's window numbers were taken. `selftest` and `dump` still run.
+  It was marked historical, then cut: `selftest` and `dump` still run, and the
+  mode is in git history (`git show 6d89070:scripts/displaylist_proto.py`) as the
+  record of how §11's window numbers were taken.
   `scripts/figure_probe.py` and `scripts/figure_render_probe.py` are the probes
   T1, M1, R1 and R2 this record cites; they import resvg_py, numpy and Pillow and
   are left as they are, historical, rerunnable only with those installed by hand.

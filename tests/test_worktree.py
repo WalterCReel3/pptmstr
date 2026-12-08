@@ -289,6 +289,49 @@ def test_detect_through_a_symlink_answers_with_the_real_root(repo: Path) -> None
     assert detect(str(repo.parent / "linked-link")) == LinkedWorktree(str(linked), str(repo))
 
 
+def _realpath_fails_for(
+    monkeypatch: pytest.MonkeyPatch, *, unreadable: str, error: type[Exception] = OSError
+) -> None:
+    real = os.path.realpath
+
+    def realpath(path: str) -> str:
+        if path == unreadable:
+            raise error("cannot resolve")
+        return real(path)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
+def test_a_containment_question_that_cannot_be_resolved_answers_inside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """
+    The answer that costs containment is a no, so a path that cannot be resolved is
+    treated as inside, as ``tree.lies_inside_checkout`` and ``app._inside_worktrees``
+    do.
+    """
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert not worktree._lies_inside(str(tmp_path / "a"), str(tmp_path / "b"))
+    _realpath_fails_for(monkeypatch, unreadable=str(tmp_path / "a"), error=error)
+
+    assert worktree._lies_inside(str(tmp_path / "a"), str(tmp_path / "b"))
+
+
+def test_a_main_checkout_that_cannot_be_resolved_is_not_placed_beside(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "feat", str(linked), "main")
+    _realpath_fails_for(monkeypatch, unreadable=str(repo))
+
+    got = detect(str(linked))
+
+    assert isinstance(got, Unclassified), got
+    assert "inside" in got.reason
+
+
 @pytest.mark.parametrize("around", ["nothing", "another-checkout"])
 def test_a_linked_worktree_whose_main_checkout_git_cannot_read_has_no_main_root(
     tmp_path: Path, around: str

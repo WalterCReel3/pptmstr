@@ -5,7 +5,7 @@ A3).
 
 A receipt records only what pptmstr saw. On CLI 2.1.300 a prompt handed during a
 running turn is attached beside the next tool result and gets no turn of its own,
-and the model may never act on it (``scripts/verify_mid_turn_query.last.txt``). So
+and the model may never act on it (planning/2026-11-29-a-session-never-fails-silently.md, A4). So
 a prompt handed that way reads as handed during a running turn and is never marked
 answered. Only a prompt that opened a turn of its own is marked answered, and only
 by the result that ends that turn.

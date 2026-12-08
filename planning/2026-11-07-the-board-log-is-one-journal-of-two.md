@@ -180,13 +180,13 @@ intents.py:33; and the eight test files that from-import it.
 - **`test_layers.py`:** delete the `boardlog` exception (:491). Add `boardlog` and `journal.codec`
   to `PURE`, and optionally make rule 2 transitive (above).
 - **Live planning files** citing `boardlog` get a rename table, per D-b. There are 20 outside
-  the archive (grep, run); `sqlite-inspection/q1-fit.md` has 41 hits.
+  the archive (grep, run); `planning/2026-10-17-sqlite-inspection/q1-fit.md` (since removed; in git history at `1513a23`) had 41 hits.
 
 **Order against the sibling designs.**
 - B2 (`2026-11-07-an-atomic-write-is-create-once-or-replace.md`, step 6) puts `boardlog.append`
   onto `ondisk.create_once` *before* B1. That order is fine. `append` moves with its body
   unchanged whatever that body is, and `golden.json` checks that its bytes did not change.
-- B3 (`2026-11-07-two-journals-share-one-serial-worker.md:173`) moves `MARKER_REASON_CHARS`
+- B3 (`archive/2026-11-07-two-journals-share-one-serial-worker.md:173`) moves `MARKER_REASON_CHARS`
   "beside `RecordingStopped`". After B1 that is `journal/codec`.
 - B1 itself is cold apart from its six app.py lines, so it can go early in the round.
 

@@ -1,7 +1,9 @@
 # A decision reaches the operator standing on its own
 
-**Dated:** 2026-11-30 · **Status:** design, nothing built. Every R below is the builder's proposal;
-nothing in it is the operator's ruling except what is quoted as theirs. · **Board task:**
+**Dated:** 2026-11-30 · **Status:** R1–R8 built in `e9502f8`; R9 (the approval journal) is not built
+(`runmetrics._NO_APPROVALS` says it is not approved for building) and R10 is a briefing change not checked
+against the tree. Every R below was the builder's proposal; nothing in it is the operator's ruling
+except what is quoted as theirs. · **Board task:**
 `des-decide` (this design record) · **Requested by:** the operator, relayed by the coordinator in
 message `c-5dfeceff91fe` (the request for this record) on the link `#coordinator-feature`; this
 builder could not open that message and works from the task's copy of it (**relayed**).
@@ -228,7 +230,7 @@ That is layer 1's to brief ("never a bare label: say the record and what it is")
 count (M14's reading table).
 
 **Planning-record names** are not glossed in the first build. In this tree a record's file name is
-already a sentence (`2026-11-30-where-the-silent-failures-came-from.md`), and a title read from disk
+already a sentence (`2026-11-29-a-session-never-fails-silently.md`), and a title read from disk
 on the frame path is the kind of IO `2026-11-09-ui-saves-leave-the-frame.md` moved off it. A record
 name in prose becomes openable (it opens the file), which is the half of the ask that needs no read.
 

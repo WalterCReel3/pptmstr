@@ -64,6 +64,11 @@ every rung that is not contained takes the confirmation away. A session resumed 
 New Task's session list is offered no grants (``launcher.LauncherState.shown_grants``
 offers them only to a new launch), so it resumes with none armed.
 
+**Where ``Settings.launch_grants`` is off none of this is drawn and none is armed**
+(``ResumeForm.grants_enabled``), but for one line saying how many were kept and are
+not offered (``grants_off_notice``): the kept grants stay on disk and are offered
+again, to confirm, when it is on.
+
 ``ResumeForms``, ``ResumeForm`` and ``press`` draw nothing and are tested without a
 window; imgui is imported for ``draw``.
 """
@@ -187,6 +192,10 @@ GRANTS_NOT_CONTAINED = (
 )
 GRANTS_UNREADABLE = "no kept grant is armed: the grants file could not be read ({reason})"
 GRANTS_NONE_ARMABLE = "no kept grant can be armed: each is refused for this directory now"
+GRANTS_OFF = (
+    "{count} kept grant{s} not offered while launch_grants is off in settings.json:"
+    " this resume arms none"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,6 +546,10 @@ class ResumeForm:
     # (``grantfile.read``), and which of them, by index, the operator dropped.
     kept: grantfile.Found = field(default_factory=grantfile.Absent)
     dropped: frozenset[int] = frozenset()
+    # Whether grants are offered at all (``Settings.launch_grants``), fed by the
+    # shell once a frame. Off, the kept grants are not shown and none is armed,
+    # confirmed or not; they stay on disk for a resume made with it on.
+    grants_enabled: bool = False
     # What ``shown_grants`` last read, and the entries and directories it read
     # it for, so the resolution is not redone every frame under an unchanged key.
     _grants_for: tuple[tuple[grantfile.Entry, ...], SessionWritable] | None = None
@@ -665,13 +678,18 @@ class ResumeForm:
         """
         The kept grants as the screen shows them, each resolved for the
         directory in ``reading``; or None where none are offered: nothing
-        readable was kept, the resume is not contained (``contained`` -- grants
-        are offered by containment, as ``bus.offered_tools`` serves
-        ``run_granted``), or the resume does not
+        readable was kept, ``grants_enabled`` is off, the resume is not
+        contained (``contained`` -- grants are offered by containment, as
+        ``bus.offered_tools`` serves ``run_granted``), or the resume does not
         start anywhere. Where none are offered nothing stays confirmed.
         """
         entries = self.kept_entries
-        if not entries or not self.contained or not _launches(reading.directory):
+        if (
+            not self.grants_enabled
+            or not entries
+            or not self.contained
+            or not _launches(reading.directory)
+        ):
             self._confirmed = None
             return None
         writable = launcher.session_writable(
@@ -798,6 +816,9 @@ class ResumeForms:
     # failure for the launcher's reason: the launch path reads the version itself,
     # and its refusal must not be offered again under an answer of "fine".
     version_gate: VersionGate = field(default_factory=VersionGate)
+    # ``ResumeForm.grants_enabled`` for every form, open or yet to be: a form is
+    # given it as it is made, and ``allow_grants`` gives it to the ones made.
+    grants_enabled: bool = False
     _open_requested: bool = False
     _focus: bool = False
     # How tall the buttons were on the last frame they were drawn, or zero before
@@ -805,6 +826,14 @@ class ResumeForms:
     _footer_height: float = 0.0
     # Where the form is put while it opens and after: the launcher's placement.
     _placement: launcher.ModalPlacement = field(default_factory=launcher.ModalPlacement)
+
+    def allow_grants(self, on: bool) -> None:
+        """
+        Offer the kept grants in every resume form, or in none.
+        """
+        self.grants_enabled = on
+        for form in self.forms.values():
+            form.grants_enabled = on
 
     def open_for(
         self,
@@ -885,6 +914,7 @@ class ResumeForms:
         # grant is armed only by a confirmation given in the window it starts
         # from.
         form.kept = grantfile.read(session_id)
+        form.grants_enabled = self.grants_enabled
         form.dropped = frozenset()
         form._grants_for = None
         form._confirmed = None
@@ -1004,7 +1034,7 @@ def press(
     # when the session starts.
     confirmed = form._confirmed
     entries = form.kept_entries
-    if confirmed is not None and entries and spec.containment is not None:
+    if form.grants_enabled and confirmed is not None and entries and spec.containment is not None:
         writable = launcher.launch_writable(spec.cwd)
         now = review_now(entries, writable)
         if now != confirmed:
@@ -1191,12 +1221,31 @@ def kept_notice(kept: grantfile.Found, shown: Review | None) -> Notice | None:
             assert_never(kept)
 
 
+def grants_off_notice(kept: grantfile.Found) -> Notice | None:
+    """
+    The one line said of the kept grants while ``launch_grants`` is off: how many
+    there are and that this resume arms none. None where nothing readable was
+    kept, so an operator who never used grants sees nothing.
+    """
+    if not isinstance(kept, grantfile.Kept) or not kept.entries:
+        return None
+    count = len(kept.entries)
+    return Notice(GRANTS_OFF.format(count=count, s=" is" if count == 1 else "s are"), Tone.WARN)
+
+
 def _grants_section(form: ResumeForm, reading: Reading) -> None:
     """
     The kept grants, under the gate that decides whether they are offered: each
     resolved now, a drop box beside each one that can be armed, and the one
     confirmation that arms what is left for this resume.
     """
+    if not form.grants_enabled:
+        form.confirm_grants(None)
+        off = grants_off_notice(form.kept)
+        if off is not None:
+            widgets.dialog_caption()
+            widgets.notice(off)
+        return
     shown = form.shown_grants(reading)
     said = kept_notice(form.kept, shown)
     if shown is None and said is None:

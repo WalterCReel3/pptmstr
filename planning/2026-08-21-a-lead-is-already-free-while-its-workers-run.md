@@ -6,8 +6,10 @@
 **Scope: can a lead take a turn while it is purely waiting on sub-agents?**
 Nothing else. What this ran into and did not pursue is listed at the bottom.
 
-**Yes, measured.** Two runs of
-[`scripts/verify_lead_turn_during_subagents.py`](../scripts/verify_lead_turn_during_subagents.py).
+**Yes, measured.** Two runs of `scripts/verify_lead_turn_during_subagents.py`
+(removed; in git history at `76f2667`; the CLI version, 2.1.226, is
+stated only in the closing note's flags, with no run output behind it; model
+`claude-sonnet-5`).
 The capability needs no code change. The reason it looked absent is that
 `THINKING` is what the code displays either way, so the thing the operator was
 looking at could not have shown the answer.
@@ -76,8 +78,8 @@ that was asked, which is answered.
 
 ## Verification boundary
 
-**Executed:** `scripts/verify_lead_turn_during_subagents.py`, twice, timelines
-above. `make check` — ruff and mypy clean; one splash test failed, in splash work
+**Executed:** `scripts/verify_lead_turn_during_subagents.py` (removed; in git history at
+`76f2667`), twice, timelines above. `make check` — ruff and mypy clean; one splash test failed, in splash work
 already dirty in the tree before this and untouched by it.
 
 *Correction, 2026-08-31:* the test named here was

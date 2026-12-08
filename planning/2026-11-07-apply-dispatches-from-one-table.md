@@ -321,9 +321,13 @@ peers. Nothing imports `__init__` except the outside world.
 
 **H+ is built at HEAD.** `Concern` carries `channel`/`link`/`re`/`quiet`, `PeerSent` exists, and
 `peer-posted` is a kind in `boardlog`, `boardfacts`, `intents` and `model`. **P is not scheduled
-anywhere.** The only mentions are 2026-10-17:219 and m2-judgement.md:257 ("H+ → P: a store
+anywhere.** The only mentions are 2026-10-17:219 and M2 (e) of [the peer-message-shape evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-peer-message-shape-research-m1-m3) ("H+ to P: a store
 refactor only"). So the collision to plan for is the shape, not a concurrent branch. P (P2)
-touches the store at these points (m2-judgement §(e)):
+touches the store at these points. M2 (e) in that evidence lists P2's roughly 45 existing sites
+(a type, two intents with arms in `_apply`/`outcomes`/`fleetsync`, record kinds, a `Board` field,
+the `_restored` placement and its `_timeless` twin, a digest slot, `_newest` and the approval/tool
+surfaces). The first three bullets below are in that list or follow from its "a map of their own"
+(M2's definition of P2). The last two are this record's own reading of HEAD, not M2 (e)'s:
 
 - two new intents, each with an arm in `_apply`;
 - a `Snapshot.peers` map;
@@ -333,7 +337,7 @@ touches the store at these points (m2-judgement §(e)):
 
 Against M+:
 
-- **New intents: no conflict, and that is the argument for M+ over T.** m2-judgement §(b) counts
+- **New intents: no conflict, and that is the argument for M+ over T.** M2 (b) in that evidence counts
   P's new arms in `_apply`, `outcomes` and `fleetsync` as *forced*, meaning mypy points at them.
   Under M+ they stay forced. Under T, `_apply`'s would become a test failure, not a type error.
   That quietly changes a premise of the recorded H+/P count. **This is the one real conflict, and
@@ -418,8 +422,8 @@ Each pin is mutation-tested against the current line, as STYLE §2 asks.
      and `tests/test_peer_wakes.py:1562`.
    - **commands**, then **decisions** (after A4).
    - **approvals/peers.**
-   - **tasks** last: 40+ citations, `scripts/verify_declaration_units.py:50` imports
-     `_auto_depends`, and `board.py`/`bus.py`/`approval.py` cite its helpers.
+   - **tasks** last: 40+ citations, `scripts/verify_declaration_units.py:50` imported
+     `_auto_depends` (script since removed), and `board.py`/`bus.py`/`approval.py` cite its helpers.
 
    Each commit rewrites that cluster's citations, which P4 enforces.
 4. **Stage 2 (to M+): add `Draft`/`Step`, then move arm bodies in the same order.** Translate
@@ -431,7 +435,7 @@ Each pin is mutation-tested against the current line, as STYLE §2 asks.
 ### Patch sites (run: grep at HEAD, 99 `store._name` references outside `store.py`)
 
 - **Code imports of moved names** (6):
-  - `scripts/verify_declaration_units.py:50` (`_auto_depends`);
+  - `scripts/verify_declaration_units.py:50` (`_auto_depends`; script since removed);
   - `tests/test_needs_you.py:707` (`_FATE_TEXT`);
   - `tests/test_peer_tools.py:62` and `tests/test_peer_wakes.py:70` (`_concern_wake`);
   - `tests/test_peer_wakes.py:1562` (`_wakeable`);

@@ -96,8 +96,13 @@ def _ran_marked(cwd: Path) -> None:
 
 
 def _form(cwd: Path | str, own: str, rung: Policy) -> tuple[ResumeForms, ResumeForm]:
-    """The form opened on ``SESSION`` with ``rung`` on the dial, after one frame's reading."""
+    """
+    The form opened on ``SESSION`` with ``rung`` on the dial, after one frame's reading,
+    with grants offered: a check that no kept grant is shown means nothing where the
+    setting that hides them all is off.
+    """
     forms = ResumeForms()
+    forms.allow_grants(True)
     form = forms.open_for(
         session_id=SESSION,
         cwd=str(cwd),
@@ -289,7 +294,9 @@ def test_details_says_the_recalled_mark_is_of_the_last_run() -> None:
 def _picked(
     cwd: Path | str, rung: Policy, gate: launcher.VersionGate | None = None
 ) -> LauncherState:
-    """New Task with ``SESSION`` picked from its list, ``rung`` on the dial."""
+    """
+    New Task with ``SESSION`` picked from its list, ``rung`` on the dial, grants offered.
+    """
     row = SessionRow(
         session_id=SESSION,
         cwd=str(cwd),
@@ -300,7 +307,7 @@ def _picked(
         last_modified=0,
         tag=None,
     )
-    state = LauncherState(task="carry on", cwd=str(cwd), policy=rung)
+    state = LauncherState(task="carry on", cwd=str(cwd), policy=rung, grants_enabled=True)
     state.picker = _loaded(row)
     state.picker.pick(row, state.cwd)
     if gate is not None:
@@ -413,6 +420,23 @@ def test_a_picked_never_contained_strict_resume_is_unchanged(work: Path) -> None
     assert state.shown_grants() is None
     pressed = state.press()
     assert pressed is not None and pressed.containment is None
+
+
+def test_a_picked_session_is_offered_no_grants_even_where_they_are_on_and_typed(
+    work: Path,
+) -> None:
+    """
+    New Task offers grants to a new launch only: with a session picked, the box's
+    lines and the ticked presets are not read, though the setting is on and the
+    rung is contained. Without the pick the same state offers them.
+    """
+    _ran(Policy.AUTONOMOUS, contained=True, cwd=work)
+    state = _picked(work, Policy.AUTONOMOUS, _answered())
+    state.grants = f"{ECHO}\n"
+    assert state.grants_enabled and state.dangerous_engaged
+    assert state.shown_grants() is None
+    state.picker.picked = None
+    assert state.shown_grants() is not None
 
 
 def test_a_picked_never_contained_session_in_the_checkout_still_resumes_lower() -> None:

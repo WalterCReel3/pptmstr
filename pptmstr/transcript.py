@@ -86,8 +86,8 @@ is open, it joins that turn and opens none of its own (``Transcript._prompt_lock
 Joining is where it starts, not always where it ends. On CLI 2.1.300 a prompt
 handed mid-turn joins that turn only if a tool result follows it: handed during
 the turn's last reply, it runs next as a turn of its own (measured 2026-11-30,
-``scripts/verify_mid_turn_query.py --mode order`` and ``--mode last-reply``, logs
-in ``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``). The driver
+``scripts/verify_mid_turn_query.py --mode order`` and ``--mode last-reply``,
+quoted in planning/2026-11-29-a-session-never-fails-silently.md, A4). The driver
 settles which at the turn's result (``driver.Outbox``, rule D): one that runs as
 its own is taken out of the ending turn (``Transcript.hold_prompt``) and opens
 its turn at that turn's first message, its ``init`` (``Transcript.hand_prompt``),
@@ -103,10 +103,10 @@ class Receipt(enum.Enum):
 
     A prompt handed while a turn of the session's was open is ``MID_TURN``
     until the stream shows where it went (rule D, ``driver.Outbox``; measured on
-    CLI 2.1.300, ``scripts/verify_mid_turn_query.{order,last-reply}.last.txt``).
+    CLI 2.1.300, quoted in planning/2026-11-29-a-session-never-fails-silently.md, A4).
     A tool result read after it makes it ``JOINED``: the CLI put it beside that
     result in the running turn, and the model may never act on it
-    (``scripts/verify_mid_turn_query.last.txt``). The turn ending is no evidence
+    (planning/2026-11-29-a-session-never-fails-silently.md, A4). The turn ending is no evidence
     that it was read, so it is never marked ``ANSWERED``. The turn's result with
     no tool result between makes it ``HANDED``: it runs next as a turn of its
     own, as a prompt handed between turns does. Only a ``HANDED`` prompt is

@@ -15,9 +15,9 @@ chrome's font unless its caller asks for the library and the library is
 measured to keep its columns there (``views.literal_unfit``,
 ``gate.literal_columns``); the library sets markdown. A fenced block inside a
 markdown part goes with its document. By pptmstr's measurement on 2026-10-13
-(``scripts/measure_typeset_advances.py --pptmstr``, a window under Xvfb,
-imscribe ``0.2.0b1`` on the imtypeset ``0.4.1.192900`` wheel, load average 1.6,
-vertices read; ``HANDOFF-advtext.md``, A2 and request P21), with pptmstr's
+(``measure_typeset_advances.py --pptmstr``, in git history at ``66af79e``, a window
+under Xvfb, imscribe ``0.2.0b1`` on the imtypeset ``0.4.1.192900`` wheel, load
+average 1.6, vertices read; ``HANDOFF-advtext.md``, A2 and request P21), with pptmstr's
 fonts and role themes at every body size the settings offer and every step,
 so at every pixel height from 12 to 24: a fence in a Roboto document, a fence
 and prose in an all-monospace one, and a host's own code block in the

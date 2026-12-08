@@ -1,7 +1,11 @@
 # An approval parked overnight is not a wedged host
 
-**Dated:** 2026-08-22 · **Status:** two operator decisions recorded; probes named;
-nothing built ·
+**Dated:** 2026-08-22 · **Status:** two operator decisions recorded; probes named. Decision 1 is built:
+`driver.APPROVAL_TIMEOUT_S` is `72 * 60 * 60` (`e9502f8`, 2026-11-30), `SUBAGENT_CALL_VETO_S` is decoupled from it, and a park
+that runs out becomes an acknowledged row (`intents.ParkAbandoned`). Decision 2's `SUPERVISING`
+state has surfaces in `ui/compose.py`, `ui/rail.py` and `ui/health.py` (read, not checked against
+the list below). The CLI accepting 259200 s unclamped is still unmeasured (P4). The text below is as
+written on 2026-08-22, when none of it was built ·
 **Follows:** [`2026-08-21-a-dead-session-costs-more-than-its-approvals.md`](2026-08-21-a-dead-session-costs-more-than-its-approvals.md),
 [`2026-08-21-a-lead-is-already-free-while-its-workers-run.md`](2026-08-21-a-lead-is-already-free-while-its-workers-run.md)
 
@@ -9,7 +13,7 @@ Two operator decisions, stated 2026-08-22, recorded here with the analysis that
 has to constrain their build.
 
 **Decision 1: a parked approval survives the operator's absence — overnight, and
-over a weekend.** `APPROVAL_TIMEOUT_S = 6h` (`driver.py:90`) was set as "a
+over a weekend.** `APPROVAL_TIMEOUT_S = 6h` (`driver.py:90` on 2026-08-22) was set as "a
 backstop against a wedged UI, not a review deadline... far beyond any plausible
 human latency." The operator's stated usage falsifies that premise: leaving an
 interactive session parked for 60–72h is normal use, not an anomaly the backstop
