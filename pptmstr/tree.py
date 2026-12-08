@@ -17,9 +17,66 @@ moved, and a session's units would change underneath a comparison already made.
 
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 
-__all__ = ["lies_inside_checkout", "session_base", "source_tree_of"]
+__all__ = ["lies_inside_checkout", "placed", "session_base", "source_tree_of"]
+
+
+def _loops(path: Path | str) -> bool:
+    """
+    Whether the kernel gives up on ``path`` for following too many symlinks.
+
+    Only ELOOP counts. A missing component (ENOENT, ENOTDIR) is a location nothing
+    is at yet, and a refused one (EACCES) is not a loop either; both are left to
+    the caller to meet as it always has. ``ValueError`` for a NUL propagates for the
+    same reason.
+    """
+    try:
+        os.stat(path)
+    except OSError as error:
+        return error.errno == errno.ELOOP
+    return False
+
+
+def placed(written: Path) -> Path | None:
+    """
+    ``written`` as one absolute path with its symlinks followed, or None when it runs
+    into a symlink loop. ``written`` is absolute or measured from this process's
+    directory, already joined to its base and ``~``-expanded.
+
+    **One answer for every Python.** ``Path.resolve()`` stopped saying that a loop is
+    a loop. Through 3.12 it stats the result and raises ``RuntimeError`` (or, on some
+    builds, ``OSError`` with ELOOP); from 3.13 it is ``os.path.realpath`` and returns
+    the link in the cycle with the rest of the path applied lexically, ``..``
+    included, and raises nothing. Every caller that treated the raise as "cannot be
+    placed" therefore treated a looped path as placed. The loop is asked of the
+    filesystem directly instead of read from what ``resolve()`` happens to do.
+
+    **Both spellings are stat'ed.** ``a/../x`` through a loop ``a`` resolves from 3.13
+    to a path that no longer names ``a`` at all, so only the spelling as written
+    reaches the loop; where ``..`` is folded after a loop link the other way round,
+    the link stays in the result and only the result reaches it. Either one failing
+    with ELOOP is a loop.
+
+    Strictness is not used: ``resolve(strict=True)`` refuses every path that does not
+    exist yet, and a new write target, its missing parents and a directory not yet
+    created are paths this has to place. A missing path is stat'ed to ENOENT, which
+    is not a loop, and resolves as it always has. Any other ``OSError`` from
+    ``resolve`` and the ``ValueError`` for a NUL are the caller's, unchanged.
+    """
+    if _loops(written):
+        return None
+    try:
+        resolved = written.resolve()
+    except RuntimeError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return None
+        raise
+    return None if _loops(resolved) else resolved
 
 
 def _resolved(raw: str) -> Path | None:
@@ -39,7 +96,7 @@ def _resolved(raw: str) -> Path | None:
     worth, and they do not agree.
     """
     try:
-        return Path(raw).expanduser().resolve()
+        return placed(Path(raw).expanduser())
     except (OSError, RuntimeError, ValueError):
         # ValueError: a NUL in the path, which no directory can be named.
         return None

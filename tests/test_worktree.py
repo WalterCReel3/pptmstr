@@ -779,8 +779,15 @@ def test_detect_does_not_call_a_broken_pointer_no_repository(tmp_path: Path) -> 
     broken = tmp_path / "broken"
     broken.mkdir()
     (broken / ".git").write_text("gitdir: /nonexistent/x\n")
+    said = git(broken, "rev-parse", "--git-dir", check=False)
+    assert said.returncode == 128 and said.stderr.strip()
+
     got = detect(str(broken))
-    assert isinstance(got, Unclassified) and "/nonexistent/x" in got.reason
+
+    # git's own sentence, whatever it names: its wording differs between versions.
+    assert isinstance(got, Unclassified)
+    assert got.reason and got.reason in said.stderr
+    assert not got.reason.startswith(worktree._NO_REPOSITORY)
 
 
 @pytest.mark.parametrize("damage", ["head", "emptied"])
@@ -1992,6 +1999,19 @@ def _hooks_in(linked: Path, log: Path) -> None:
         hook.chmod(0o755)
 
 
+def _hooks_that_ran(
+    steps: list[tuple[str, list[str]]], linked: Path
+) -> list[tuple[str, list[str]]]:
+    """
+    The steps that ran a hook, without the ``reference-transaction preparing`` phase.
+    Newer git calls the hook for that phase as well; 2.39.5 does not. The phases that
+    every version runs, and the directory each ran in, are left for the test to state.
+    """
+    preparing = f"reference-transaction preparing {linked}"
+    kept = [(name, [line for line in lines if line != preparing]) for name, lines in steps]
+    return [step for step in kept if step[1]]
+
+
 def _logged_by_step(monkeypatch: pytest.MonkeyPatch, log: Path) -> list[tuple[str, list[str]]]:
     """
     Each git subcommand the module runs from here on, with the lines ``log`` gained
@@ -2029,16 +2049,20 @@ def test_git_runs_hooks_from_the_launching_worktree_under_a_relative_hooks_path(
 
     assert isinstance(create(where, "main"), Created)
 
-    assert [step for step in steps if step[1]] == [
-        (
-            "branch",
-            [
-                f"reference-transaction prepared {linked}",
-                f"reference-transaction committed {linked}",
-            ],
-        ),
-        ("worktree", [f"post-checkout {'0' * 40} {where.path}"]),
+    ran = _hooks_that_ran(steps, linked)
+    assert [name for name, _ in ran] == ["branch", "worktree"]
+    assert ran[0][1] == [
+        f"reference-transaction prepared {linked}",
+        f"reference-transaction committed {linked}",
     ]
+    # Newer git also runs ``reference-transaction`` for the add's own ref, before the
+    # checkout; the checkout's hook is the last thing the add runs.
+    added = ran[1][1]
+    assert added[-1] == f"post-checkout {'0' * 40} {where.path}"
+    assert set(added[:-1]) <= {
+        f"reference-transaction prepared {linked}",
+        f"reference-transaction committed {linked}",
+    }
     # From the main checkout the same setting names a directory that is not there.
     log.unlink()
     assert isinstance(create(placed(repo, "from-main"), "main"), Created)
@@ -2051,8 +2075,9 @@ def test_git_runs_the_launching_worktrees_hook_for_the_cleanup_of_a_failed_add(
     """
     git's behaviour, under the same relative ``core.hooksPath``: the ``update-ref -d``
     that removes the branch after a failed add runs the linked worktree's
-    ``reference-transaction`` hook too, three times, and the failed add itself runs
-    nothing. The add fails as the ``stuck`` fixture's does, on an unwritable parent.
+    ``reference-transaction`` hook too, three times (four with the ``preparing`` phase
+    newer git adds), and the failed add itself runs nothing. The add fails as
+    the ``stuck`` fixture's does, on an unwritable parent.
     """
     if os.geteuid() == 0:
         pytest.skip("root writes through directory permissions")
@@ -2073,7 +2098,7 @@ def test_git_runs_the_launching_worktrees_hook_for_the_cleanup_of_a_failed_add(
         parent.chmod(stat.S_IRWXU)
 
     assert isinstance(got, AddFailed), got
-    assert [step for step in steps if step[1]] == [
+    assert _hooks_that_ran(steps, linked) == [
         (
             "branch",
             [

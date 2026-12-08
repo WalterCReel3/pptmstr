@@ -439,7 +439,14 @@ _UNREADABLE: dict[str, bytes] = {
     "another id": b'{"session_id": "somebody-else", "task": "t"}',
     "format as text": b'{"format": "1", "task": "t"}',
     "format zero": b'{"format": 0}',
-    "deeply nested": b'{"x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+    # Whether text nested this deep parses depends on the interpreter (3.11
+    # raises RecursionError; 3.14 sizes the guard by the real stack and parses
+    # it), so each is unreadable for another reason too: read as unreadable
+    # whichever way the parser answers.
+    "deeply nested, then a null in_fleet": (
+        b'{"x": ' + b"[" * 100_000 + b"]" * 100_000 + b', "in_fleet": null}'
+    ),
+    "deeply nested, unterminated": b'{"x": ' + b"[" * 100_000,
 }
 
 
@@ -455,6 +462,25 @@ def test_a_file_that_cannot_be_read_is_not_replaced(tmp_path: Path, case: str) -
 
     assert path.read_bytes() == _UNREADABLE[case]
     assert _names(path.parent) == ["session.json"]
+
+
+def test_a_file_nested_past_the_parser_s_limit_is_unreadable_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The RecursionError route held on every interpreter: ``json.loads`` is made to
+    raise it, as 3.11 does on the deeply nested cases above, though 3.14 would not.
+    """
+    content = b'{"x": [[[1]]], "task": "t"}'
+    path = _put(tmp_path, SID, content)
+
+    def too_deep(*args: object, **kwargs: object) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", too_deep)
+    assert isinstance(sessionfile.read(SID, tmp_path), Unreadable)
+    assert isinstance(sessionfile.update(SID, {"in_fleet": True}, tmp_path), Unwritten)
+    assert path.read_bytes() == content
 
 
 def test_a_file_a_newer_build_wrote_is_shown_and_not_replaced(tmp_path: Path) -> None:

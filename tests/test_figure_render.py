@@ -194,6 +194,9 @@ def test_a_killed_child_is_replaced() -> None:
         renderer.shutdown()
 
 
+# Serial: the bounds are 20 ms of wall-clock time, which a worker per core can take
+# from a thread that is merely waiting its turn.
+@pytest.mark.serial
 def test_lay_out_and_poll_return_at_once_while_a_child_starts_and_works() -> None:
     renderer = scripted()
     try:

@@ -131,11 +131,16 @@ def test_no_brief_directory_is_denied_to_a_sandboxed_read() -> None:
             assert expanded not in briefs.parents
 
 
-def test_every_credential_entry_is_a_denial() -> None:
+def test_every_credential_entry_is_a_denial(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     ``mode`` is per-entry, so an entry with any other mode would sit in a list named
     for denials while granting one.
+
+    The two records entries are spelled from ``XDG_CONFIG_HOME`` when it is absolute,
+    so the literal ``~/.config`` spelling below holds only with it unset, as a CI
+    runner's image does not leave it. The other fifteen paths are fixed.
     """
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     files = _sandbox()["credentials"]["files"]
     assert len(files) == 17
     assert all(entry["mode"] == "deny" for entry in files)
