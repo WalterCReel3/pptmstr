@@ -1,6 +1,6 @@
 # A mode change is a restart
 
-**Dated:** 2026-11-25 · **Status:** design, nothing built, nothing boarded. · **Found by:** board
+**Dated:** 2026-11-25 · **Status:** built. B1 and B2 in `4f7155a` (`launcher.restart_spec`, the launch with no opening), B3 in `53e2d13` (`app._restart_as`), B4 in `e1d6716`, B5 in `2d14012`, the B7 probe in `2d11f8c` and its measurement in `27f07bb`. The evidence below is as of 2026-11-25, before any of it was built. · **Found by:** board
 task `op-mode-restart-design`. · **Decision it serves (relayed from the task text, not heard):** the
 operator, 2026-11-25, "mode changes should always flow through a full restart." · **Evidence:**
 HEAD `a28f951`, with a working tree that carries other agents' uncommitted builds, among them
@@ -258,10 +258,10 @@ containment input. So resuming such a session through the resume form or the pic
 **uncontained**, which breaks S19 on every resume. R4b's rule, applied in `resume_spec` to a
 recorded-contained session, would fix it there too. Sent to lead as a concern.
 
-## 5. Build plan (proposed, not boarded)
+## 5. Build plan (as proposed on 2026-11-25; every step has since landed, see Status)
 
-Ordered. Each step names its files, its tests and the property it must not break. All new test
-files are named here; none exists.
+Ordered. Each step names its files, its tests and the property it must not break. When this plan
+was written none of the new test files it names existed; they all do now.
 
 **B1 — `launcher.restart_spec`.** Files: `pptmstr/ui/launcher.py`, `tests/test_restart_spec.py`.
 A pure function from a session's facts and a target rung to a `LaunchSpec` (R1). `containment` =
@@ -319,8 +319,8 @@ B1 and B2 are independent. B3 needs both. B4 and B5 need B3. B7 needs B3 and can
 ## B7 measured (run)
 
 The operator ran `scripts/verify_mode_restart.py --arm both` on 2026-11-30
-(cmd-20261130T050701Z-23f4983da4ba, exit 0, about 4 min, CLI 2.1.300). The output is in
-`scripts/verify_mode_restart.last.txt`. Nothing can park under `AUTONOMOUS`, so the probe has
+(cmd-20261130T050701Z-23f4983da4ba, exit 0, about 4 min, CLI 2.1.300). The output was left in the
+untracked `scripts/verify_mode_restart.last.txt` and not committed; what it showed is quoted below. Nothing can park under `AUTONOMOUS`, so the probe has
 two arms, as builder-222 corrected:
 - **contained** (AUTONOMOUS, sandboxed) with a `sleep` call in flight and a worker, narrowed to STRICT;
 - **parked** (PERMISSIVE) with a `Write` parked at the gate and a worker, narrowed to STRICT.

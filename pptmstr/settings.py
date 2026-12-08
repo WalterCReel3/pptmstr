@@ -208,6 +208,32 @@ class Settings:
     # default. Read when a question is handed over, or measured again after a
     # restart, so a change reaches the questions handed over after it.
     peer_answer_age_s: float = 900.0
+    # Whether New Task offers grants (``grant``): the grants box, the built-in
+    # presets, and, in the resume forms, the grants a session was launched with
+    # to confirm again. Off, none of those is drawn, ``LauncherState.grants_hold``
+    # never holds Launch, and no launch arms a grant: ``LauncherState.spec``
+    # builds ``grants=()``, ``resume_form.press`` arms none of the kept ones, and
+    # ``app._start_launch`` refuses a spec that carries any.
+    #
+    # **Grants kept by a session launched with this on are not armed by its resume
+    # while this is off.** The choice is to fail closed: a resume is a launch, and
+    # a grant arms ``run_granted`` for the session it is armed on
+    # (``commandbus.RUN_GRANTED``), which an operator who has this off has not
+    # chosen to offer. Nothing is lost: the file stays (``grantfile``) and the
+    # resume form shows the grants again, to confirm, once this is on. A session
+    # already running keeps the grants it was launched with; this is read at a
+    # launch and by nothing in the gate.
+    #
+    # **The file is the authority for this key, not the copy read at start-up.**
+    # ``launch_grants_now`` asks again once a frame (``app._feed_grants``) and
+    # at a launch (``app._start_launch``), and reads the file whenever it has
+    # changed, so a hand edit counts from the next frame, in either direction, and
+    # ``save`` takes the key from the file it is about to replace, so a save of
+    # another setting writes back what the file says.
+    # Read like every key but ``board_log``: a value that is not a JSON ``true``
+    # or ``false`` is the default, and nothing is refused over it; a file that
+    # cannot be read says off.
+    launch_grants: bool = False
 
     def merged(self, **changes: Any) -> Settings:
         return replace(self, **changes)
@@ -356,6 +382,25 @@ def _misspells_board_log(key: str) -> bool:
     return key != "board_log" and "".join(c for c in key.lower() if c.isalnum()) == "boardlog"
 
 
+# The most a settings file may be. A real one is a few hundred bytes.
+_MAX_BYTES = 1 << 20
+
+
+def _read_text(target: Path) -> str:
+    """
+    The text of the settings file, read the way every other record is
+    (``ondisk.read_regular``): a FIFO, a directory or an over-long file is an
+    ``OSError`` and never a wait. ``OSError`` or ``ValueError`` for anything
+    unreadable.
+
+    A link at ``target`` is followed, as it always was, by naming where it leads:
+    a settings file kept in a dotfiles directory still reads. What it leads to is
+    still opened without following a further link, so a swap between the two steps
+    reads as unreadable.
+    """
+    return ondisk.read_regular(Path(os.path.realpath(target)), _MAX_BYTES).decode("utf-8")
+
+
 @dataclass(frozen=True, slots=True)
 class Loaded:
     """
@@ -403,7 +448,7 @@ def read(path: Path | None = None) -> Loaded:
     target = path or settings_path()
     off = Settings(board_log=False)
     try:
-        text = target.read_text(encoding="utf-8")
+        text = _read_text(target)
     except (FileNotFoundError, NotADirectoryError):
         # Nothing is there, which is what a first launch finds.
         return Loaded(Settings())
@@ -507,6 +552,52 @@ def encoded(settings: Settings) -> dict[str, Any]:
     return out
 
 
+_grants_seen: dict[Path, tuple[tuple[int, ...] | None, bool]] = {}
+"""
+For each settings path, the ``os.stat`` signature ``launch_grants_now`` last read
+it at and what it found there. One tuple is stored per path, so a reader on a
+worker and one on the UI thread never see a signature of one read with the value
+of another.
+"""
+
+
+def launch_grants_now(path: Path | None = None) -> bool:
+    """
+    Whether the settings file says ``launch_grants`` is on as it stands now. A file
+    that is missing, cannot be read or does not say ``true`` is off: the key is
+    the one that widens what a launch may arm, so every doubt is the narrow answer.
+
+    Called once a frame, so the file is read only when ``os.stat`` of it shows it
+    changed: its modification and change times, size and inode, and a missing file
+    is a state of its own. A file that is not a regular one (a FIFO, a directory)
+    has a signature too, and reads as off without the open waiting on it. An edit
+    that keeps the size and lands inside one timestamp tick of the read before it
+    is not seen until the file changes again. A ``stat`` that fails for any reason
+    but absence is off and is tried again next call.
+    """
+    target = path or settings_path()
+    try:
+        status = os.stat(target)
+    except (FileNotFoundError, NotADirectoryError):
+        signature = None
+    except OSError:
+        return False
+    else:
+        signature = (
+            status.st_mtime_ns,
+            status.st_ctime_ns,
+            status.st_size,
+            status.st_ino,
+            status.st_dev,
+        )
+    seen = _grants_seen.get(target)
+    if seen is not None and seen[0] == signature:
+        return seen[1]
+    on = read(target).settings.launch_grants
+    _grants_seen[target] = (signature, on)
+    return on
+
+
 def load(path: Path | None = None) -> Settings:
     """
     ``read`` without the reason, for a caller that only needs the values.
@@ -570,6 +661,11 @@ def save(
       that is not a bool, since the run started; either is somebody's text this
       would replace with a file that parses and says something else.
 
+    **``launch_grants`` is written as the file there now says it**, whatever
+    ``settings`` holds: the key is edited by hand and by nothing else, and the copy
+    in memory is as old as the last frame that fed it, so a save of the theme must
+    not put an older value over the operator's edit in either direction.
+
     A refusal for the first reason lasts the run: repairing the file does not
     make the values in memory the operator's.
 
@@ -577,12 +673,14 @@ def save(
     on a theme change, and a read-only config directory must not take down a frame.
     """
     target = path or settings_path()
-    why = unread or read(target).board_log_unread
+    now = read(target)
+    why = unread or now.board_log_unread
     if why is not None:
         return Unsaved(target, why)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = (json.dumps(encoded(settings), indent=2, sort_keys=True) + "\n").encode("utf-8")
+        kept = replace(settings, launch_grants=now.settings.launch_grants)
+        data = (json.dumps(encoded(kept), indent=2, sort_keys=True) + "\n").encode("utf-8")
         # Durable: a lost settings file is silent. The cost is a stall on a busy disk
         # while this is on the UI thread.
         ondisk.replace(target, data, durable=True)

@@ -35,7 +35,6 @@ from pptmstr.model import (
     Decision,
     DecisionOption,
     NodeId,
-    OptionsRead,
     Snapshot,
     Standing,
     Task,
@@ -229,29 +228,90 @@ def test_options_sent_as_json_text_are_read_as_the_list() -> None:
 _TOO_DEEP = "[" * 100_000 + "]" * 100_000
 
 
+_REAL = json.loads
+
+
+def _nested(depth: int) -> list[Any]:
+    deep: list[Any] = []
+    for _ in range(depth):
+        deep = [deep]
+    return deep
+
+
+def _parser_answers(monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """
+    Fix what ``json.loads`` makes of ``_TOO_DEEP``, which the interpreter decides:
+    3.11 raises RecursionError and 3.14, whose guard follows the real stack,
+    parses it. ``"raises"`` and ``"parses"`` force either answer so both are
+    held wherever the tests run; ``"as the interpreter does"`` leaves it.
+    """
+    if how == "as the interpreter does":
+        return
+
+    def loads(text: Any, *args: Any, **kwargs: Any) -> Any:
+        if text != _TOO_DEEP:
+            return _REAL(text, *args, **kwargs)
+        if how == "raises":
+            raise RecursionError
+        return _nested(50)
+
+    monkeypatch.setattr(json, "loads", loads)
+
+
+_HOW = ["as the interpreter does", "raises", "parses"]
+
+
+@pytest.mark.parametrize("how", _HOW)
 @pytest.mark.parametrize(
     ("name", "says"),
-    [("options", "options is a list of"), ("sources", "an entry of sources is 200000 characters")],
+    [
+        ("options", ("options is a list of",)),
+        (
+            "sources",
+            (
+                "an entry of sources is 200000 characters",  # text that does not parse: one entry
+                "an entry of sources is not text",  # text that parses: a list of one list
+            ),
+        ),
+    ],
 )
-def test_json_text_nested_too_deep_to_parse_is_refused_by_name(name: str, says: str) -> None:
+def test_json_text_nested_too_deep_is_refused_by_name_whether_or_not_it_parses(
+    monkeypatch: pytest.MonkeyPatch, name: str, says: tuple[str, ...], how: str
+) -> None:
     """
     ``json.loads`` raises RecursionError, not ValueError, on text nested past
     the interpreter's limit: the handler refuses it like any other unreadable
     text rather than raising. Sources text that does not parse is one bare
-    entry, so it is refused as one too long to be an id or a path.
+    entry, so it is refused as one too long to be an id or a path. Where the
+    interpreter parses it, it is a list holding a list, which is no option and
+    no source, and is refused as that.
     """
-    with pytest.raises(RecursionError):
-        json.loads(_TOO_DEEP)
+    _parser_answers(monkeypatch, how)
     store = Store()
     _team(store)
     given: dict[str, Any] = {name: _TOO_DEEP}
     said = _raise(store, **given)
-    _refused(said, store, says)
+    assert said.startswith("The decision was NOT raised."), said
+    assert any(one in said for one in says), said
+    assert store.snapshot().decisions == {}
 
 
-def test_options_read_reads_text_nested_too_deep_as_not_a_list() -> None:
-    """The gate reads options by the same function, so it cannot raise there either."""
-    assert options_read(_TOO_DEEP) == OptionsRead(given=True, offered=None)
+@pytest.mark.parametrize("how", _HOW)
+def test_options_read_refuses_text_nested_too_deep_whether_or_not_it_parses(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """
+    The gate reads options by the same function, so it cannot raise there either.
+    Text that does not parse is not a list (``offered`` is None); text that does
+    is a list whose one entry is no option (``texts`` is None), and the options
+    as filed are None either way.
+    """
+    _parser_answers(monkeypatch, how)
+    read = options_read(_TOO_DEEP)
+    assert read.given and read.options is None
+    if read.offered is not None:
+        assert how != "raises"
+        assert [entry.texts for entry in read.offered] == [None]
 
 
 def test_a_bare_string_source_is_one_id() -> None:

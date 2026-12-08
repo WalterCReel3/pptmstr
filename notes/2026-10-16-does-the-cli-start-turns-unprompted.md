@@ -1,7 +1,9 @@
 # Does the CLI start root turns that nobody sent?
 
 2026-10-16. Task `unprompted-turn-probe`, which was raised by rv-tool-block-fix finding 2.
-Script: `scripts/probe_unprompted_turn.py`. Test: `tests/test_probe_unprompted_turn.py`.
+Script and test: `scripts/probe_unprompted_turn.py` and `tests/test_probe_unprompted_turn.py`. The
+test is the drift guard for the script's parsing and runs with the suite. Command lines below
+name the script by its path.
 
 **Status.** The operator deferred the live runs to a session with more safeguards, in
 these words: "Don't do that again. Make notes of adversarial testing you wish to do and

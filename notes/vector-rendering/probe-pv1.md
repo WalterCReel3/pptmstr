@@ -14,7 +14,10 @@ denied `ToolSearch` (see "Run 2").
 
 ## How it is run
 
-Script: `scripts/probe_pv1_image_tool.py`. The tool is built the way
+Script: `scripts/probe_pv1_image_tool.py`, **removed from the tree; in git history at
+`5a547fb`** (`git show 5a547fb:scripts/probe_pv1_image_tool.py`). The runs below are
+what it printed, with their command ids, and are the record; the answer is run 3's.
+The tool is built the way
 `bus.build_server` builds pptmstr's: an `@tool` handler in
 `create_sdk_mcp_server("pptmstr", "1.0.0", ...)`, passed as `mcp_servers`, with
 pptmstr's session shape (`permission_mode="dontAsk"`, `strict_mcp_config=True`, a

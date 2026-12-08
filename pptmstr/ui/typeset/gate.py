@@ -1356,9 +1356,9 @@ def face_font(face: str) -> Any:
     answer falls back to the UI font. Asked every time: the library's fonts
     move on the atlas when it loads them again. Never raises.
 
-    Measured on ASCII in Inconsolata (``scripts/measure_typeset_advances.py``,
-    the control): text ImGui draws from this entry lands where the chrome's own
-    font puts it.
+    Measured on ASCII in Inconsolata (``measure_typeset_advances.py``, the control;
+    recorded in ``HANDOFF-advtext.md``, the script in git history at ``66af79e``):
+    text ImGui draws from this entry lands where the chrome's own font puts it.
     """
     if not can_draw():
         return None
@@ -1819,10 +1819,11 @@ def literal_columns(theme: Any, style: Any) -> Columns:
     view and the block literal text is drawn with, and no diff view. Never
     raises; kept as ``columns`` keeps its answers.
 
-    Measured in pptmstr on 2026-10-13 (``scripts/measure_typeset_advances.py
-    --pptmstr``): at every pixel height from 12 to 24 the row's steps are
-    ImGui's baked advance, rows agree at every column, pens are on the
-    chrome's, and every glyph is on its rectangle.
+    Measured in pptmstr on 2026-10-13 (``measure_typeset_advances.py --pptmstr``,
+    recorded in ``HANDOFF-advtext.md``, the script in git history at ``66af79e``):
+    at every pixel height from 12 to 24 the row's steps are ImGui's baked advance,
+    rows agree at every column, pens are on the chrome's, and every glyph is on its
+    rectangle.
     """
     try:
         key = ("literal", style.font, style.leading, theme.px_per_inch, _density())

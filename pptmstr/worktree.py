@@ -1228,12 +1228,15 @@ def _same_entry(one: str, other: str) -> bool:
 
 
 def _lies_inside(path: str, directory: str) -> bool:
-    """Whether ``path`` is ``directory`` or below it, both resolved."""
+    """
+    Whether ``path`` is ``directory`` or below it, both resolved. A path that cannot be
+    resolved is inside: a no is the answer that costs containment.
+    """
     try:
         inner, outer = os.path.realpath(path), os.path.realpath(directory)
         return os.path.commonpath([inner, outer]) == outer
-    except (OSError, ValueError):
-        return False
+    except (OSError, RuntimeError, ValueError):
+        return True
 
 
 def detect(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> Checkout:
@@ -1296,8 +1299,9 @@ def detect(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> Checkout:
     if isinstance(answer, LinkedWorktree):
         if _lies_inside(answer.main_root, answer.root):
             return Unclassified(
-                f"{answer.root} is a worktree of {answer.main_root}, which lies inside it: "
-                "a worktree placed beside that checkout would be inside this one"
+                f"{answer.root} is a worktree of {answer.main_root}, which lies inside it "
+                "or cannot be resolved: a worktree placed beside that checkout could be "
+                "inside this one"
             )
         # The third line of the answer `classify_checkout` has just accepted.
         admin = ran.stdout.split("\n")[2]

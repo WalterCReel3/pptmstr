@@ -15,6 +15,20 @@ measured is said with who measured it; the user's direction is quoted.
 - **imtypeset** — https://github.com/WalterCReel3/imtypeset. pptmstr does not
   ask it directly; a need of the typesetting core is a `P` request here.
 
+**Scripts cited below that are no longer in the tree.** Five were removed in the
+`chore/lean-cleanup` branch; each measurement they supported is restated here where
+it is cited, with its versions, and the script is in git history at the last commit
+that touched it (`git show <sha>:scripts/<name>`). The commits named at the
+citations (`99b8129`, `02dfb06`, `aa7b25d`) are earlier states of the same files.
+
+| script | last commit | what its output is, in this file |
+|---|---|---|
+| `measure_typeset_advances.py` | `66af79e` | the R1 to R6 pages of 2026-10-12 ("Measured on the new core, in a pptmstr-shaped window": advtext `38f5fac`, imtypeset `c9f8902` on stand-in headers, `imgui-bundle` 1.92.900, FreeType 2.13.3) and the `--pptmstr` run of 2026-10-13 (imscribe 0.2.0b1, imtypeset 0.4.1.192900, load 1.6); the same probe on 0.2.0 / 0.4.3 is in `planning/2026-10-11-a-mac-install-is-a-lock-before-it-is-a-bundle.md` |
+| `measure_typeset_diff.py` | `70f2c9b` | the diff view's rows: the 2026-10-12 run (load 4 to 5) and the P22 correction below it (`02dfb06`), and the 2026-10-13 run (load 3.5 to 4.2, imscribe 0.2.0b1, imtypeset 0.4.1.192900) quoted in `pptmstr/ui/typeset/diffs.py`; the 0.2.0 / 0.4.3 re-run is in the same mac-install record |
+| `measure_heading_glyphs.py` | `66af79e` | "Notice: a baked size can hold another size's glyphs" (7 of 16 glyphs hold another size's bitmap; Xvfb, llvmpipe, `imgui-bundle` 1.92.900, load 4 to 20) and P36 |
+| `profile_seam.py` | `5a547fb` | the table under "Costs measured in pptmstr" below (2026-10-12, load 0.4); the library version of that run is **not recorded** (the record it fed reads against advtext `38f5fac`, imtypeset `c9f8902`) |
+| `survey_fonts.py` | `2de2328` | `planning/2026-10-07-font-survey.md`; here it is cited only as a user of the seam's API |
+
 ## How the two sessions read each other (2026-10-15)
 
 The user has told imscribe's team about this file, and pptmstr's lead about
@@ -267,9 +281,12 @@ somebody runs it where the remote is reachable.
 **from reading**; nothing was re-run, and nothing below can be re-run:
 `scripts/compare_metrics.py` set text through advtext's `draw`, which is gone,
 and is deleted from this branch (its last state is commit `a98ba5b`;
-`scripts/measure_typeset_advances.py` is the instrument now), the
+`scripts/measure_typeset_advances.py` was the instrument then; it is removed too, in git
+history at `66af79e`), the
 `pen_rules.py --hinting` instrument exists only inside
-`planning/patches/advtext-hinting.patch` (against the deleted core), and the
+`planning/patches/advtext-hinting.patch` (against the deleted core; removed from the
+tree, in git history at `af8598e`, described in
+`planning/2026-10-08-an-advance-belongs-to-the-rasteriser.md` §12), and the
 pins in `tests/test_typeset.py` are among the errors above. All figures are on
 `imgui-bundle` 1.92.900, FreeType 2.13.3, density 1, no GPU.
 
@@ -448,12 +465,15 @@ list below was read off the package by grep at that commit.
   rules switched off and two of pptmstr's added on the process-wide parser,
   behind a probe that withdraws the library if text comes back short. It goes
   when pptmstr builds against a commit that has `ReaderOptions`.
-- In `scripts/measure_typeset_advances.py` only: `TypesetView.span_rects`,
+- In `scripts/measure_typeset_advances.py` (removed; `git show 66af79e:scripts/measure_typeset_advances.py`)
+  only: `TypesetView.span_rects`,
   `Theme.at_pixel_height`, `advtext.description.FACE_ROLES`.
-- In `scripts/measure_typeset_diff.py` only: `TypesetDiffView.native_documents`
+- In `scripts/measure_typeset_diff.py` (removed; `git show 70f2c9b:scripts/measure_typeset_diff.py`)
+  only: `TypesetDiffView.native_documents`
   and the native document's `hit_test`, `row_info`, `Faces.mono`,
   `advtext.description.FACE_ROLES`.
-- In `scripts/survey_fonts.py --render` only (candidate families set by the
+- In `scripts/survey_fonts.py --render` (removed; `git show 2de2328:scripts/survey_fonts.py`) only
+  (candidate families set by the
   library, outside the seam): `TypesetView(source, theme=, palette=)`,
   `view.stats` (`vertices`, `whole`), `Theme.at_pixel_height(faces=, align=)`,
   `Faces(code=, code_bold=, monospace=)`, `Faces.mono`,

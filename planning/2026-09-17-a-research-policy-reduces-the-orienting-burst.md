@@ -541,9 +541,16 @@ exactly as 08-11 did.** It is the one thing from §6 that survives the ruling in
 - The admit-rate table above, by running `/tmp/measure_candidates.py` — reproduced rather
   than quoted. ~~The script is not in the tree; moving it to `scripts/` is queued
   separately, and until it is there this table is not re-runnable by a later reader,
-  which is a real weakness of citing it here.~~ **Retired 2026-09-22:** the script is
-  `scripts/measure_bash_burst.py` and the table is re-runnable. The stated weakness was
-  real and it was worse than stated — see the 09-22 amendment.
+  which is a real weakness of citing it here.~~ **Retired 2026-09-22:** the script was
+  `scripts/measure_bash_burst.py` and the table was re-runnable. The stated weakness was
+  real and it was worse than stated — see the 09-22 amendment. **The script is now
+  removed** (in git history at `f82af9e`: `git show f82af9e:scripts/measure_bash_burst.py`),
+  so the table is again not re-runnable from the tree. It read every
+  `~/.claude/projects/**/*.jsonl` transcript on the machine, so a re-run would not have
+  reproduced the absolute counts or the all-calls rate (the corpus moved between runs minutes
+  apart, below: 41.1% -> 41.5%); the session figure, 586/1538 = 38.1%, was the same in both. The figures
+  of the 09-22 run, its commit (`c47bd0e`) and its counts are the record.
+  Claude Code version: not recorded.
 - `ACT_SHAPED`, `_NOT_ACT_SHAPED` and their five members, and that `Read`/`Grep`/`Glob` sit
   in `_AUTO` — `pptmstr/approval.py`.
 - That the revoke is guarded by `at_root and tool_name in ACT_SHAPED and disposition is not

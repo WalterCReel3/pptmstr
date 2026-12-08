@@ -15,6 +15,7 @@ import json
 import os
 import re
 import stat
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import fields
 from pathlib import Path
@@ -786,6 +787,172 @@ def test_ended_subagents_are_hidden_unless_the_file_says_otherwise(tmp_path: Pat
 
     save(Settings(hide_ended_subagents=False), path, unread=None)
     assert load(path).hide_ended_subagents is False
+
+
+def test_launch_grants_are_off_unless_the_file_says_true(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    assert Settings().launch_grants is False
+    assert load(path).launch_grants is False
+
+    path.write_text(json.dumps({"launch_grants": True}))
+    assert load(path).launch_grants is True
+
+    assert settings_mod.launch_grants_now(path) is True
+    path.write_text(json.dumps({"launch_grants": False}))
+    assert settings_mod.launch_grants_now(path) is False
+
+
+@pytest.mark.parametrize("text", [None, "{not json", "[]", '{"launch_grants": "true"}'])
+def test_launch_grants_now_says_off_for_a_file_that_is_absent_or_cannot_be_read(
+    tmp_path: Path, text: str | None
+) -> None:
+    path = tmp_path / "settings.json"
+    if text is not None:
+        path.write_text(text)
+    assert settings_mod.launch_grants_now(path) is False
+
+
+def _counting(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every settings file ``read`` opens from here on, in order."""
+    opened: list[Path] = []
+    real = settings_mod._read_text
+
+    def counted(target: Path) -> str:
+        opened.append(target)
+        return real(target)
+
+    monkeypatch.setattr(settings_mod, "_read_text", counted)
+    return opened
+
+
+def test_launch_grants_now_reads_the_file_again_only_when_it_has_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": True}))
+    opened = _counting(monkeypatch)
+
+    assert [settings_mod.launch_grants_now(path) for _ in range(5)] == [True] * 5
+    assert len(opened) == 1
+
+    # Same size, so only the times can say it changed.
+    path.write_text('{"launch_grants":false}')
+    assert path.stat().st_size == len('{"launch_grants": true}')
+    stamp = path.stat()
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000_000))
+    assert settings_mod.launch_grants_now(path) is False
+    assert len(opened) == 2
+    assert settings_mod.launch_grants_now(path) is False
+    assert len(opened) == 2
+
+
+def test_launch_grants_now_follows_an_edit_that_keeps_the_size_and_the_inode(
+    tmp_path: Path,
+) -> None:
+    """Only the modification time differs, which is what a hand edit in place leaves."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"launch_grants": true }')
+    assert settings_mod.launch_grants_now(path) is True
+    before = path.stat()
+    path.write_text('{"launch_grants": false}')
+    assert path.stat().st_size == before.st_size and path.stat().st_ino == before.st_ino
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+    assert settings_mod.launch_grants_now(path) is False
+
+
+def test_launch_grants_now_sees_a_file_appear_and_disappear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    opened = _counting(monkeypatch)
+    assert settings_mod.launch_grants_now(path) is False
+    assert settings_mod.launch_grants_now(path) is False
+    assert len(opened) == 1
+
+    path.write_text(json.dumps({"launch_grants": True}))
+    assert settings_mod.launch_grants_now(path) is True
+    path.unlink()
+    assert settings_mod.launch_grants_now(path) is False
+
+
+def _answers_within(seconds: float, path: Path) -> bool | None:
+    """
+    ``launch_grants_now(path)`` as a worker answers it, or None if it had not by
+    ``seconds``: a reader that blocks on the file must fail this test and not hang it.
+    """
+    answer: list[bool] = []
+    worker = threading.Thread(
+        target=lambda: answer.append(settings_mod.launch_grants_now(path)), daemon=True
+    )
+    worker.start()
+    worker.join(seconds)
+    return answer[0] if answer else None
+
+
+def test_a_fifo_at_the_settings_path_reads_as_off_and_does_not_block(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    os.mkfifo(path)
+    assert _answers_within(5, path) is False
+    assert _answers_within(5, path) is False
+    assert settings_mod.read(path).board_log_unread is not None
+
+
+def test_a_directory_at_the_settings_path_reads_as_off(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.mkdir()
+    assert _answers_within(5, path) is False
+
+
+def test_a_file_over_the_limit_reads_as_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": True}))
+    monkeypatch.setattr(settings_mod, "_MAX_BYTES", 8)
+    assert settings_mod.launch_grants_now(path) is False
+
+
+def test_a_settings_file_that_is_a_link_is_followed(tmp_path: Path) -> None:
+    """A file kept in a dotfiles directory reads as it did before the guarded open."""
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps({"launch_grants": True, "theme": "light"}))
+    link = tmp_path / "settings.json"
+    link.symlink_to(real)
+    assert settings_mod.launch_grants_now(link) is True
+    assert load(link).theme == "light"
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_a_save_leaves_launch_grants_as_the_file_says_it_whatever_the_copy_in_hand(
+    tmp_path: Path, on_disk: bool
+) -> None:
+    """
+    The copy in memory is as old as the last frame that fed it; the file is the
+    authority, so a save of the theme puts back neither direction of a hand edit.
+    """
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": on_disk, "theme": "light"}))
+    stale = Settings(launch_grants=not on_disk, theme="dark")
+
+    assert save(stale, path, unread=None) is None
+
+    loaded = load(path)
+    assert loaded.launch_grants is on_disk
+    assert loaded.theme == "dark"
+
+
+def test_a_save_with_no_file_writes_launch_grants_off(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    save(Settings(launch_grants=True), path, unread=None)
+    assert load(path).launch_grants is False
+
+
+@pytest.mark.parametrize("value", ["true", "yes", 1, None, [], {}])
+def test_a_malformed_launch_grants_is_off(tmp_path: Path, value: object) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"launch_grants": value}))
+    assert load(path).launch_grants is False
 
 
 @pytest.mark.parametrize("value", ["false", "no", 0, 1, None, [], {}])

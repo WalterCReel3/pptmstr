@@ -1,6 +1,7 @@
 # Commands can be granted in advance, say what they write, and carry an undo path
 
-**Dated:** 2026-11-20 · **Status:** design, not built, nothing boarded. Every **R** below is the
+**Dated:** 2026-11-20 · **Status:** built in `807c4e1` (`GRANTED_TOOLS` in `bus.py`); grants are off by default since `35fa272`
+(`Settings.launch_grants`, at the end). Every **R** below is the
 builder's proposal and is not agreed; the only operator words are under "What was said". ·
 **Found by:** board task `des-cmd`, items D2 and D3 of
 [`2026-11-20-the-coordinator-retrospective-against-the-tree.md`](2026-11-20-the-coordinator-retrospective-against-the-tree.md)
@@ -403,3 +404,22 @@ build wrote, arms nothing and the form says so. A resume from New Task's session
 Two open points: a session's own Write or Edit to its grants file is parked for the operator
 rather than refused (gate-grants makes it refused), and a built-in preset whose line doesn't
 re-parse is refused at every resume (cmd-G6p keeps presets by key).
+
+*Switched off by default (2026-12-03, `Settings.launch_grants`):* New Task's grants box and presets
+and the resume form's kept-grants section are drawn only where the setting is on, and it is off
+unless `settings.json` says `true`. Off, `LauncherState.shown_grants` offers none (so
+`grants_hold` never holds Launch), `LauncherState.spec` builds `grants=()`, `resume_form.press`
+arms no kept grant even where one was confirmed, and `app._start_launch` refuses a spec that carries any,
+before it makes a worktree or reads the CLI version.
+**A grant a session was launched with is not armed by its resume while the setting is off**: a
+resume is a launch, and arming one arms `run_granted` for a session the operator has not chosen
+to offer it to. Nothing is lost: `grants.json` stays and the resume form offers the grants again,
+to confirm, when the setting is on. A session already running keeps what it was launched with, and
+the gate reads none of this. All grant code, the presets and their tests stay.
+
+*The file is the authority for the key (2026-12-06):* `settings.launch_grants_now` reads
+`settings.json` once a frame (`app._feed_grants`) and at a launch (`app._start_launch`), so a hand
+edit counts from the next frame in either direction, and `settings.save` writes the key as the file
+says it, so saving the theme never puts a stale value back. A file that is missing or unreadable
+says off. The settings dialog's Read-only page shows the key and where to edit it, and a resume form
+where it is off says how many kept grants are not offered.

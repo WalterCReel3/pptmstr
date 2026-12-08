@@ -3208,6 +3208,7 @@ def begin_frame(state: AppState) -> None:
     _check_for_unstarted_runs(state)
     _read_survivor_checks(state)
     _feed_read_only(state)
+    _feed_grants(state)
     # Shortcuts are handled once per frame, before any panel draws, so they behave
     # the same whichever pane happens to have focus.
     _handle_keys(state)
@@ -3221,6 +3222,24 @@ def _feed_read_only(state: AppState) -> None:
     and an edit to them counts from the next frame.
     """
     state.review.read_only = frozenset(state.settings.read_only_connector_tools)
+
+
+def _feed_grants(state: AppState) -> None:
+    """
+    Hand New Task and the resume forms whether grants are offered, once a frame
+    before either is drawn or pressed.
+
+    **The settings file answers, not the copy read at start-up**
+    (``settings.launch_grants_now``): a hand edit to ``launch_grants`` reaches the
+    next frame in either direction, and ``state.settings`` is brought to it so
+    nothing else reads an older value. The one setting that changes outside
+    ``_apply_settings``, because nothing in the app can change it.
+    """
+    on = settings_mod.launch_grants_now()
+    if on != state.settings.launch_grants:
+        state.settings = state.settings.merged(launch_grants=on)
+    state.launcher.grants_enabled = on
+    state.resume.allow_grants(on)
 
 
 def _handle_keys(state: AppState) -> None:
@@ -4288,6 +4307,13 @@ async def _start_launch(
     if not os.path.isabs(spec.cwd):
         LOG.error("app", f"refused a {origin} with a relative directory {spec.cwd!r}")
         return LaunchRefused(RELATIVE_CWD.format(cwd=spec.cwd))
+    # Whatever built the spec: ``Settings.launch_grants`` is what lets a launch arm
+    # a grant, and this is the one place every launch passes. The file is asked,
+    # on a worker, and not the copy read at start-up. First, so a refused spec
+    # leaves no worktree and reads no CLI version behind it.
+    if spec.grants and not await asyncio.to_thread(settings_mod.launch_grants_now):
+        LOG.error("app", f"refused a {origin} with grants in {spec.cwd}: launch_grants is off")
+        return LaunchRefused("grants are switched off: launch_grants in settings.json")
     if spec.containment is not None:
         # Read on a worker, awaited here. ``check_installed_cli`` spawns
         # ``claude --version`` and waits up to ten seconds for it, so the two
@@ -7994,7 +8020,9 @@ def _apply_settings(state: AppState, new: settings_mod.Settings) -> None:
     """
     Make ``new`` the settings: save them, and carry out what the difference means.
 
-    **The one place a setting changes after start-up.** The menu and the settings
+    **The one place a setting changes after start-up,** but for ``launch_grants``,
+    which no control here can change and which the file answers for
+    (``_feed_grants``). The menu and the settings
     dialog both end here, so a setting cannot be saved by one of them and applied
     by the other. What has to happen is read off the difference between the two
     values rather than passed in by the caller: a caller that had to say "and tell

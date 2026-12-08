@@ -81,7 +81,7 @@ dated scope snapshots. Currently open, roughly in the order they cost something:
 
 | | |
 |---|---|
-| [`needs_you` sorts two clocks](planning/2026-08-12-needs-you-sorts-two-different-clocks.md) | the inbox is not oldest-first; approvals always sort last |
+| [A path declared two ways is not seen as one](planning/2026-09-04-two-mainline-defects-the-autonomous-mode-exposed.md) | `store._auto_depends` misses a collision when two tasks spell one path differently; no test pins it |
 | [The README shows nothing](planning/2026-08-13-the-readme-cannot-show-what-it-sells.md) | captures are not reproducible, so the screenshots above are placeholders |
 | [A halt does not reach queued work](planning/2026-08-14-a-halt-has-to-reach-work-that-has-not-started-yet.md) | closing a queued session starts it anyway, and it is then unreachable |
 
@@ -193,7 +193,7 @@ Everything else that persists is in one dialog: `Ctrl+,`, or **Text ▸ Settings
 proportional family, a face and a size for each role of typeset text with a sample
 of each, a switch per pane, where the context log starts, the theme, the caps. A
 change is applied and saved on the click that makes it; there is no Apply and no
-cancel. [planning/2026-10-08-settings-have-one-place.md](planning/2026-10-08-settings-have-one-place.md)
+cancel. [planning/archive/2026-10-08-settings-have-one-place.md](planning/archive/2026-10-08-settings-have-one-place.md)
 says what is a setting and what is deliberately a constant in code.
 
 **The three are one unit and are pinned exactly**: `imgui-bundle==1.92.900`,

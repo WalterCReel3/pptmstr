@@ -7,8 +7,8 @@ real temp directory): a dangling symlink, a non-existent path, a symlink loop, a
 relative path, a path with NUL, '~nosuchuser_probe/x', and ''.
 
 Whether the except branch ran is observed with sys.settrace on the handler's line
-(tree._resolved's `return None`, worktree._lies_inside's `return False` in the
-except), not inferred from the return value.
+(the body of the except in tree._resolved and in worktree._lies_inside), not
+inferred from the return value.
 """
 
 from __future__ import annotations

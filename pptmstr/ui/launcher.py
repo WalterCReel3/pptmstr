@@ -2684,6 +2684,11 @@ class LauncherState:
     # as the rung is: a permission outliving the session it was typed for is
     # one the next launch did not choose.
     grants: str = ""
+    # Whether grants are offered at all (``Settings.launch_grants``), fed by the
+    # shell once a frame. Off, neither section is drawn, ``shown_grants`` offers
+    # none, ``grants_hold`` never holds and ``spec`` arms none whatever the
+    # fields hold: the default is off so that a state nothing fed offers none.
+    grants_enabled: bool = False
     # The built-in presets ticked (``grantpresets.Preset.key``), and the
     # repository typed for the ``gh`` ones. Armed with the typed grants and
     # under the same rule, and cleared by a launch for the same reason.
@@ -3491,16 +3496,16 @@ class LauncherState:
 
     def shown_grants(self) -> tuple[grant.Grant, ...] | grant.Refused | None:
         """
-        The grants as the screen shows them: None where none are offered (a
-        session is picked, or the launch is not contained), and otherwise the
-        box and the ticked presets read for the launch directory, the box's
-        lines first.
+        The grants as the screen shows them: None where none are offered
+        (``grants_enabled`` is off, a session is picked, or the launch is not
+        contained), and otherwise the box and the ticked presets read for the
+        launch directory, the box's lines first.
 
         **For the screen**, memoised as ``containment_refusal`` is. What it
         returns is also what ``press`` holds the press's own reading to, so a
         grant is never armed in a form the operator was not shown.
         """
-        if self.picker.picked is not None or not self.dangerous_engaged:
+        if not self.grants_enabled or self.picker.picked is not None or not self.dangerous_engaged:
             self._grants_drawn = None
             self._preset_rows = ()
             return None
@@ -3584,7 +3589,7 @@ class LauncherState:
         # Read afresh, as the directory is, and only for a contained launch: a
         # session that is not contained is offered no granted run.
         grants: tuple[grant.Grant, ...] = ()
-        if engaged and (self.grants.strip() or self.presets):
+        if engaged and self.grants_enabled and (self.grants.strip() or self.presets):
             read, _ = read_launch_grants_now(
                 self.grants, self.presets, self.preset_repo, self._writable_for(resolved_cwd)
             )
@@ -5475,7 +5480,11 @@ def _grants_section(state: LauncherState, *, wrap: bool) -> None:
     containment, then the built-in presets to tick; every grant armed is shown
     back resolved under them.
     """
-    if state.picker.picked is not None or not requires_containment(state.policy):
+    if (
+        not state.grants_enabled
+        or state.picker.picked is not None
+        or not requires_containment(state.policy)
+    ):
         return
     widgets.dialog_field()
     _, state.grants = widgets.multiline_input(

@@ -140,7 +140,8 @@ def test_a_spelling_that_folds_onto_the_settings_file_through_a_link_is_refused(
     """
     ``<link>/../settings.json`` leads, with the link followed, beside where the link
     points; read with ``..`` folded, as the Write tool opens it, it is the settings
-    file. Both readings are measured.
+    file. Any reading that names it is a refusal (``reach._readings``), the rule
+    tests/test_symlink_loops.py holds for every check.
     """
     config = _config()
     config.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,7 @@
 # Containment took the operator's MCP tools with it
 
 **Dated:** 2026-09-27 ·
-**Status:** built; on branch `model-catalog-ingest` ·
+**Status:** built; on branch `model-catalog-ingest` as of 2026-09-27 ·
 **Origin:** the operator noticing that MCP tools had stopped working in every session ·
 **Repairs a consequence of:** `e3a5e7a` — *"A session can run unattended, bounded by the
 sandbox it may not start without"* ·
@@ -99,7 +99,8 @@ every session to catch a rare case.
 
 - **`scripts/verify_mcp_status.py` does not exist.** `settings.McpConnector`'s docstring
   tells the operator to run it after a rotated id. Either it is written or the reference
-  comes out; today it is a dangling instruction.
+  comes out; today it is a dangling instruction. *As of 2026-09-27; the script was added
+  in `3e8ea21` (2026-11-29).*
 - **No live session has been driven with an admitted connector.** The plumbing is covered
   by `tests/test_driver.py`, which is a different claim — see STYLE.md §2. What has not
   been observed is a real claude.ai connector's tools appearing in a real session and

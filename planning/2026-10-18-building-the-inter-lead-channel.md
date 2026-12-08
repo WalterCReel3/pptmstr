@@ -87,7 +87,7 @@ in sequence. The order puts the format decisions first.
      its restore arm, and `store._restored_concern` carries the field.
    - The three call sites that build a team concern pass `channel=None`.
    - **Acceptance, in this change:**
-     - the kind pin (m2-judgement.md, "H+: the pin for `_filed`");
+     - the kind pin (the peer-message-shape evidence in `2026-10-17-two-leads-in-one-window-share-a-channel.md`, "the pin for `_filed`");
      - the end-to-end round trip through `BoardRestored`, with `test_boardfacts`'s `_concern`
        generator setting `channel`;
      - the inbox split pin (disjoint, and covering every waiting concern).

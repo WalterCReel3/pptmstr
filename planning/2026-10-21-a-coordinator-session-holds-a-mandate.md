@@ -54,7 +54,7 @@ coordinator that could declare onto another lead's board would bypass both prove
 receiving rung.
 
 **The topology research priced this shape** as O2-star
-([r4-scenarios](2026-10-17-channel-topology/r4-scenarios.md)):
+([R4 in the topology evidence](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-channel-topology-research-r1-r5)):
 - **Costs:** a hop per exchange, extra approvals on a reviewed coordinator, and a single point of
   failure.
 - **Benefit:** no evidence in this setting. The "hubs contain errors" results come from hubs that
@@ -163,7 +163,7 @@ identically with no coordinator present.
 coordinator; its tags **[obs]**, **[lead]**, **[inf]**, **[op]** are kept below, and § numbers are
 its own), [the inventory against the tree](2026-11-20-the-coordinator-retrospective-against-the-tree.md)
 (item F6), [the first three-lead run](archive/2026-10-24-first-three-lead-run.md), and
-[the topology research](2026-10-17-channel-topology/r4-scenarios.md). Everything here is **read**
+[the topology research](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-channel-topology-research-r1-r5). Everything here is **read**
 from those records and the working tree on `a28f951`; nothing was run. The operator's rulings are
 **relayed** from the inventory and the link record: a builder session cannot read another
 session's decisions, so the decision ids were not opened.
@@ -174,7 +174,7 @@ session's decisions, so the decision ids were not opened.
   run) and a **hands lead** holding Slack, ticketing and `gh` (§1). Four days, about fifteen PRs
   across four repos, a production infrastructure apply.
 - One link per (coordinator, lead) pair, no lead-to-lead links. That is the O2-star of
-  [r4](2026-10-17-channel-topology/r4-scenarios.md), one level deep. The 2026-10-24 run's hub was
+  [R4](2026-10-17-two-leads-in-one-window-share-a-channel.md#evidence-from-the-channel-topology-research-r1-r5), one level deep. The 2026-10-24 run's hub was
   a lead the operator turned into one by linking; this time the operator launched a session to be
   the hub.
 - **No mandate existed.** The coordinator's powers were its own rung, its links, and whatever the

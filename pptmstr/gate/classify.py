@@ -25,12 +25,13 @@ from ..plugins import SKILLS as _SHIPPED_SKILLS
 from ..shellscan import is_read_only
 from .policy import Disposition, Policy
 from .reach import (
-    _place,
+    _readings,
     _spellings,
     channels_read,
     channels_written,
     grants_written,
     names_file,
+    protected_spellings,
     records_read,
     records_written,
     settings_written,
@@ -270,42 +271,44 @@ def trust_written(
     a write into pptmstr's configuration is not reading it as a trust decision.
     pptmstr's own ``trust.grant`` is not a tool call and never comes here.
 
-    The four write tools only. The target is placed from ``cwd``, ``~`` expanded,
-    both spellings of a padded one, twice: where it leads with symlinks followed,
-    and where it reads with ``..`` folded and nothing followed, since a ``..``
-    after a linked component leads one place and reads as another. Each is
-    measured against the store by ``reach.names_file``, which compares directories by
-    what they are, so the store reached through a linked configuration directory,
-    or spelled in another case that a case-folding filesystem would open as it,
-    is refused too. The store need not exist yet. Reads are not refused: nothing
-    in it is secret. ``Bash`` is bounded by the sandbox
+    The four write tools only. The target is read as ``reach.grants_written`` reads
+    it (``reach._readings``), ``~`` expanded, both spellings of a padded one: where it
+    leads with symlinks followed, and for a path through a symlink loop as far as the
+    filesystem goes; where it reads with ``..`` folded and nothing followed, since a
+    ``..`` after a linked component leads one place and reads as another; and where
+    it leads once folded and then followed. Any one landing on the store is enough.
+    Each is measured by ``reach.names_file``, which compares directories by what they
+    are, against the store as spelled and as it resolves (``reach.protected_spellings``),
+    so the store reached through a linked configuration directory, spelled where a
+    link to it leads, or spelled in another case that a case-folding filesystem would
+    open as it, is refused too. The store need not exist yet. Reads are not refused:
+    nothing in it is secret. ``Bash`` is bounded by the sandbox
     (``gate.sandbox.denied_trust``) and by no rung admitting a write on what a
     command says.
     """
     raw = written_path(tool_name, tool_input)
     if raw is None:
         return None
+    readings = _readings(cwd)
+    if readings is None:
+        return None
     try:
-        base = Path(os.path.abspath(Path(cwd or ".").expanduser()))
         store = Path(os.path.abspath(trust.store_path()))
     except (OSError, RuntimeError, ValueError):
         return None
-    for spelling in _spellings(raw):
-        try:
-            folded: Path | None = Path(os.path.abspath(base / Path(spelling).expanduser()))
-        except (OSError, RuntimeError, ValueError):
-            folded = None
-        for place in (_place(spelling, base), folded):
-            if place is not None and names_file(place, store):
-                return (
-                    f"{tool_name} writes {place}, pptmstr's directory trust store "
-                    f"({store}), which says which directories an unattended session "
-                    f"may work in: no session writes it, so none trusts a directory for "
-                    f"itself, and no approval of this call would make it one. Only the "
-                    f"operator trusts a directory, when pptmstr asks them. If this work "
-                    f"needs a directory trusted, say which and why to whoever started "
-                    f"you, and carry on with the rest of the work."
-                )
+    stores = protected_spellings(store)
+    for spelling, (base, locate) in ((s, r) for s in _spellings(raw) for r in readings):
+        place = locate(spelling, base)
+        if place is not None and any(names_file(place, each) for each in stores):
+            return (
+                f"{tool_name} writes {place}, pptmstr's directory trust store "
+                f"({store}), which says which directories an unattended session "
+                f"may work in: no session writes it, so none trusts a directory for "
+                f"itself, and no approval of this call would make it one. Only the "
+                f"operator trusts a directory, when pptmstr asks them. If this work "
+                f"needs a directory trusted, say which and why to whoever started "
+                f"you, and carry on with the rest of the work."
+            )
     return None
 
 

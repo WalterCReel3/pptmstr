@@ -70,6 +70,7 @@ from pptmstr.pool import SessionPool
 from pptmstr.store import Store
 from pptmstr.templates import Role, WorkTemplate
 from pptmstr.transcript import SegmentKind, Transcript
+from tests.conftest import flag_value, flag_values, has_flag, without_flag
 
 NODE: NodeId = ("sess-1", None)
 
@@ -4836,7 +4837,9 @@ def test_the_bus_reaches_the_argv_that_the_restriction_narrows_to() -> None:
     argv = transport._build_command()
 
     assert "--strict-mcp-config" in argv
-    carried = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    raw = flag_value(argv, "--mcp-config")
+    assert raw is not None
+    carried = json.loads(raw)["mcpServers"]
     assert list(carried) == [SERVER_NAME]
     # The live handler cannot cross a process boundary, so the SDK strips it and the
     # CLI reaches back over the control channel. A build that passed it would be
@@ -4872,7 +4875,9 @@ def test_an_admitted_connector_rides_the_restriction_instead_of_being_cut_by_it(
     transport = SubprocessCLITransport(prompt="x", options=options)
     transport._cli_path = cli_version.resolve_cli_path()
     argv = transport._build_command()
-    carried = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    raw = flag_value(argv, "--mcp-config")
+    assert raw is not None
+    carried = json.loads(raw)["mcpServers"]
 
     assert sorted(carried) == sorted([SERVER_NAME, "claude.ai Asana"])
     assert carried["claude.ai Asana"] == {
@@ -4973,9 +4978,9 @@ def test_an_empty_containment_string_is_no_containment() -> None:
         transport._cli_path = "claude"
         return transport._build_command()
 
-    assert "--settings" not in argv(None)
-    assert "--settings" not in argv("")
-    assert argv("{}")[argv("{}").index("--settings") + 1] == "{}"
+    assert not has_flag(argv(None), "--settings")
+    assert not has_flag(argv(""), "--settings")
+    assert flag_value(argv("{}"), "--settings") == "{}"
 
     launched = AgentSession(Bridge(), "t", policy=Policy.AUTONOMOUS, containment="")
     assert launched._uncontained_autonomy()
@@ -5006,7 +5011,7 @@ def test_a_containment_string_of_only_whitespace_is_no_containment(blank: str) -
     transport = SubprocessCLITransport(prompt="t", options=launched._options())
     transport._cli_path = "claude"
     command = transport._build_command()
-    assert command[command.index("--settings") + 1] == blank
+    assert flag_value(command, "--settings") == blank
 
     assert launched._unpaired(Policy.AUTONOMOUS) is True
     assert launched._uncontained_autonomy()
@@ -6579,7 +6584,7 @@ def test_the_git_status_switch_leaves_the_argv_as_it_was(launch: str) -> None:
 
     assert argv(options) == argv(dataclasses.replace(options, env={}))
     if "containment" not in kwargs:
-        assert "--settings" not in argv(options)
+        assert not has_flag(argv(options), "--settings")
 
 
 def test_the_git_status_switch_the_options_carry_is_a_copy() -> None:
@@ -6697,7 +6702,7 @@ def test_a_session_with_no_effort_builds_the_argv_it_always_did() -> None:
     argv = SubprocessCLITransport("", _with_cli(plain._options()))._build_command()
 
     assert plain._options().effort is None
-    assert "--effort" not in argv
+    assert not has_flag(argv, "--effort")
 
 
 @pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
@@ -6707,17 +6712,16 @@ def test_a_session_asks_the_cli_for_the_effort_it_was_launched_with(level: str) 
     asked = AgentSession(Bridge(), task="t", cwd="/w", effort=level)  # type: ignore[arg-type]
     argv = SubprocessCLITransport("", _with_cli(asked._options()))._build_command()
 
-    at = argv.index("--effort")
-    assert argv[at + 1] == level and argv.count("--effort") == 1
+    assert flag_values(argv, "--effort") == [level]
     plain = SubprocessCLITransport(
         "", _with_cli(AgentSession(Bridge(), task="t", cwd="/w")._options())
     )
 
     # The same argv but for the effort, the session's own minted id aside.
-    def same(args: list[str], drop: tuple[str, ...] = ()) -> list[str]:
-        return [a for a in args if a not in drop and not a.startswith("--session-id")]
+    def same(args: list[str]) -> list[str]:
+        return without_flag(args, "--session-id")
 
-    assert same(argv, ("--effort", level)) == same(plain._build_command())
+    assert same(without_flag(argv, "--effort")) == same(plain._build_command())
 
 
 def test_the_announce_carries_the_effort_and_the_record_keeps_it_for_a_relaunch() -> None:

@@ -213,6 +213,51 @@ def build_options(
     )
 
 
+def flag_values(argv: list[str], flag: str) -> list[str]:
+    """
+    Every value ``flag`` is given in ``argv``, in either form the SDK may build:
+    the element after a bare ``flag``, or the text after ``flag=``. The match is on
+    the whole flag name, so ``--plugin-dir-x=y`` is not ``--plugin-dir``. A bare
+    ``flag`` last in ``argv`` has no value and adds none.
+    """
+    found: list[str] = []
+    elements = iter(argv)
+    for element in elements:
+        if element == flag:
+            following = next(elements, None)
+            if following is not None:
+                found.append(following)
+        elif element.startswith(flag + "="):
+            found.append(element[len(flag) + 1 :])
+    return found
+
+
+def has_flag(argv: list[str], flag: str) -> bool:
+    """Whether ``flag`` is on ``argv`` at all, bare or as ``flag=value``."""
+    return any(element == flag or element.startswith(flag + "=") for element in argv)
+
+
+def argv_problems(argv: list[str], expected: set[str]) -> list[str]:
+    """
+    The containment property read off an argv: exactly one ``--mcp-config`` naming
+    exactly ``expected``, ``--strict-mcp-config`` present, and no ``--plugin-dir``,
+    each in either argv form. Returns the violations; empty is contained.
+    """
+    problems: list[str] = []
+    configs = flag_values(argv, "--mcp-config")
+    if len(configs) != 1:
+        problems.append(f"--mcp-config appears {len(configs)} times")
+    else:
+        named = set(json.loads(configs[0])["mcpServers"])
+        if named != expected:
+            problems.append(f"--mcp-config names {sorted(named)}, expected {sorted(expected)}")
+    if not has_flag(argv, "--strict-mcp-config"):
+        problems.append("--strict-mcp-config absent")
+    if has_flag(argv, "--plugin-dir"):
+        problems.append("--plugin-dir present")
+    return problems
+
+
 def check_contained(options: ClaudeAgentOptions, expected: set[str]) -> list[str]:
     """
     The must-not-break property, checked on the argv the transport would run.
@@ -223,19 +268,7 @@ def check_contained(options: ClaudeAgentOptions, expected: set[str]) -> list[str
     """
     transport = SubprocessCLITransport(prompt="", options=options)
     transport._cli_path = "claude"
-    argv = transport._build_command()
-    problems: list[str] = []
-    configs = [argv[i + 1] for i, a in enumerate(argv) if a == "--mcp-config"]
-    if len(configs) != 1:
-        problems.append(f"--mcp-config appears {len(configs)} times")
-    else:
-        named = set(json.loads(configs[0])["mcpServers"])
-        if named != expected:
-            problems.append(f"--mcp-config names {sorted(named)}, expected {sorted(expected)}")
-    if "--strict-mcp-config" not in argv:
-        problems.append("--strict-mcp-config absent")
-    if "--plugin-dir" in argv:
-        problems.append("--plugin-dir present")
+    problems = argv_problems(transport._build_command(), expected)
     if options.extra_args:
         problems.append(f"extra_args set: {options.extra_args}")
     return problems

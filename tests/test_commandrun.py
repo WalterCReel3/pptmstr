@@ -1388,7 +1388,17 @@ def test_a_command_handed_over_twice_runs_once_and_ends_once(h: Harness) -> None
 def test_a_failure_of_the_runner_itself_is_still_one_end(
     h: Harness, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
+    # ``_exited`` is first asked right after the process spawns, so a patch
+    # that raises from the start would break the runner before ``inner`` has
+    # printed: it breaks only once the test has seen the whole session start.
+    armed = threading.Event()
+    if where != "while it runs":
+        armed.set()
+    real_exited = commandrun._exited
+
     def broken(*args: Any, **kwargs: Any) -> Any:
+        if not armed.is_set():
+            return real_exited(*args, **kwargs)
         raise RuntimeError("broken on purpose")
 
     name = {
@@ -1398,6 +1408,10 @@ def test_a_failure_of_the_runner_itself_is_still_one_end(
     }
     monkeypatch.setattr(commandrun, name[where], broken)
     command = h.start(OWN_GROUP if where == "while it runs" else "echo ran")
+    pids: list[int] = []
+    if where == "while it runs":
+        pids = h.pids(command, "shell", "inner")
+        armed.set()
     ended = h.wait(command)
     time.sleep(0.2)
     assert len(h.ended) == 1
@@ -1410,7 +1424,7 @@ def test_a_failure_of_the_runner_itself_is_still_one_end(
         assert _outcome(ended) == EndUnknown()
         if where == "while it runs":
             # Its session, and not only the shell's group.
-            assert _gone(h.pids(command, "shell", "inner"))
+            assert _gone(pids)
     assert commandfile.read_command("s1", command.id, h.root) == ended.command
     monkeypatch.undo()
     assert _outcome(h.run("echo next")) == Exited(0)
@@ -2333,36 +2347,101 @@ def test_a_program_the_session_put_on_the_path_is_not_what_the_command_runs(h: H
     ) in ended.taken_out
 
 
+def _planted_tool(directory: Path) -> None:
+    (directory / "tool").write_text("#!/bin/sh\necho planted-tool-ran\n")
+    (directory / "tool").chmod(0o755)
+
+
+def _bash_runs_tool(directory: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", "-c", "tool"],
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"PATH": ""},
+        {},
+        {"PATH": "."},
+        {"PATH": ":"},
+        {"PATH": "/usr/bin::/bin"},
+        {"PATH": "/usr/bin:/bin:"},
+        {"PATH": ":/usr/bin:/bin"},
+        {"PATH": "/usr/bin:.:/bin"},
+        {"PATH": "bin:./bin"},
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("cwd", [None, "/nowhere/the/session/is"], ids=["no-cwd", "cwd"])
+def test_the_path_a_command_is_given_never_reaches_the_current_directory(
+    given: dict[str, str], cwd: str | None
+) -> None:
+    """
+    pptmstr's own guarantee, asserted on what ``environment`` returns and with no
+    bash in it: ``PATH`` is there, is not empty, and has no element that is empty
+    or ``.``. The bash-run tests below hold on a bash whose default ``PATH``
+    reaches the current directory; this one holds on any machine.
+    """
+    path = commandrun.environment(given, cwd)["PATH"]
+    assert path
+    elements = path.split(os.pathsep)
+    assert "" not in elements and "." not in elements, (given, path)
+    assert all(os.path.isabs(element) for element in elements), (given, path)
+
+
 def test_a_real_bash_reads_an_empty_path_as_the_current_directory(
-    h: Harness, tmp_path: Path
+    h: Harness,
 ) -> None:
     """
     Why a ``PATH`` with nothing left is neither left empty nor unset.
+
+    An empty ``PATH`` makes every bash look in the current directory, so that
+    hazard is asserted unconditionally. Whether an unset ``PATH`` does the same
+    depends on the bash: see the next test. What pptmstr guarantees holds for
+    all three shapes whichever bash runs.
     """
     if not os.access("/bin/bash", os.X_OK):
         pytest.skip("no /bin/bash")
-    (h.cwd / "tool").write_text("#!/bin/sh\necho planted-tool-ran\n")
-    (h.cwd / "tool").chmod(0o755)
-    for hazard in ({"PATH": ""}, {}):
-        seen = subprocess.run(
-            ["/bin/bash", "-c", "tool"],
-            cwd=h.cwd,
-            env=hazard,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert seen.stdout == "planted-tool-ran\n", f"the hazard is real: {hazard}"
+    _planted_tool(h.cwd)
+    seen = _bash_runs_tool(h.cwd, {"PATH": ""})
+    assert seen.stdout == "planted-tool-ran\n", "the hazard is real: empty PATH"
     for given in ({"PATH": "."}, {"PATH": ""}, {}):
-        kept = subprocess.run(
-            ["/bin/bash", "-c", "tool"],
-            cwd=h.cwd,
-            env=commandrun.environment(given, str(h.cwd)),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        kept = _bash_runs_tool(h.cwd, commandrun.environment(given, str(h.cwd)))
         assert kept.stdout == "" and kept.returncode == 127, given
+
+
+def test_a_real_bash_with_no_path_reads_its_default_as_the_current_directory(
+    h: Harness,
+) -> None:
+    """
+    An unset ``PATH`` makes bash fall back on the default compiled into it.
+
+    Upstream bash's default ends in ``.``, and Debian keeps it. Ubuntu's bash
+    drops it (Launchpad #1614080), so there an unset ``PATH`` does not reach the
+    current directory and there is no hazard to assert. The default is read from
+    the bash under test, and the hazard is asserted exactly when that default
+    has an empty or ``.`` element.
+    """
+    if not os.access("/bin/bash", os.X_OK):
+        pytest.skip("no /bin/bash")
+    default = subprocess.run(
+        ["/bin/bash", "-c", 'printf %s "$PATH"'],
+        env={},
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if not {"", "."} & set(default.split(":")):
+        pytest.skip(f"this bash's default PATH ({default!r}) excludes the current directory")
+    _planted_tool(h.cwd)
+    seen = _bash_runs_tool(h.cwd, {})
+    assert seen.stdout == "planted-tool-ran\n", f"the hazard is real: unset PATH ({default!r})"
 
 
 # -- the property: what is counted as logged is in the log -------------------------

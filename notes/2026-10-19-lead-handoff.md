@@ -15,8 +15,9 @@ starts with an empty board and can't read this one.
 - `planning/2026-10-18-building-the-inter-lead-channel.md`: rounds, status, "Decided during
   round two", and the carry lists **Into round three** and **Into round four**. The next round's
   scope comes from these.
-- Research behind the rulings: `planning/2026-10-17-channel-topology/`,
-  `planning/2026-10-17-sqlite-inspection/` and `planning/2026-10-18-peer-message-shape/`.
+- Research behind the rulings: the channel-topology, sqlite-inspection and
+  peer-message-shape bundles, removed from the tree (in git history at `1513a23`) and
+  summarised under "Evidence" in `planning/2026-10-17-two-leads-in-one-window-share-a-channel.md`.
 - `planning/2026-10-16-the-board-needs-graph-queries.md`: main's version, merged. Dry-run,
   `why_blocked` and `ready` are built. Lock-vs-edge, role-aware claims and touches enforcement
   are still open.

@@ -3,7 +3,8 @@ A resumed session is told when pptmstr's tools changed under it, and is given
 their current text in the notice (planning/2026-11-29-a-session-never-fails-silently.md, A6).
 
 CLI 2.1.300 replays the tool definitions a conversation recorded at its first load,
-and a ToolSearch reload does not refresh them (scripts/verify_tool_replay_on_resume.last.txt).
+and a ToolSearch reload does not refresh them (measured with
+scripts/verify_tool_replay_on_resume.py).
 So the notice cannot point the model at ToolSearch: it carries the current
 description and input schema of each changed tool itself.
 """

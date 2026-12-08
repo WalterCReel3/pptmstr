@@ -238,7 +238,10 @@ _NO_DIRECTORY = (
 # The keys an edit or an agent is most likely to add, each with why a request
 # does not carry it. Any other unknown key is refused with the general sentence.
 _NOT_CARRIED = {
-    "grants": "grants are typed by the operator in New Task, never carried by a request",
+    "grants": (
+        "grants are typed by the operator in New Task, where launch_grants is on in "
+        "settings.json, never carried by a request"
+    ),
     "containment": "containment follows from the requester and the rung, never an argument",
     "cwd": _NO_DIRECTORY,
     "path": _NO_DIRECTORY,

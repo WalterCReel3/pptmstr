@@ -1,7 +1,10 @@
 # Two mainline defects the autonomous-mode research exposed
 
-**Dated:** 2026-09-04 · **Status:** both established, neither fixed; each needs a decision rather
-than a measurement · **Origin:** found while researching
+**Dated:** 2026-09-04 · **Status:** both were established on 2026-09-04 and neither was fixed then. Defect 2
+(a nested spawn counted against the cap) is fixed in `74db9ab` and `96c9392`; defect 1's loud half
+(`relative_write` against the repository root) in `4c17bce`, as "Loud half: fixed" below says. Defect 1's
+silent half, `store._auto_depends` missing a collision between two spellings of one path, is **open and has
+no test**; it needs a decision rather than a measurement · **Origin:** found while researching
 [`2026-09-03-a-dangerously-autonomous-mode.md`](2026-09-03-a-dangerously-autonomous-mode.md),
 and filed separately because neither is about that mode
 
@@ -33,8 +36,9 @@ exists precisely because a cwd is not a repo root in general — it walks parent
 The assumption lives in a test fixture rather than in the code:
 `test_an_absolute_write_under_the_agents_cwd_is_recorded_relative` sets `cwd="/home/w/repo"`.
 
-**Measured, not inferred.** `scripts/verify_declaration_units.py`, run 2026-09-04. It exercises the
-pure functions directly, so the result is exact rather than observational.
+**Measured, not inferred.** `scripts/verify_declaration_units.py`, run 2026-09-04 (removed; in git
+history at `870423b`). It exercised the pure functions directly, so the result was exact rather
+than observational. Library and CLI versions: not applicable, no CLI or SDK call is made.
 
 | cwd | write | recorded as | matches `touches=["pptmstr/store.py"]` |
 |---|---|---|---|
@@ -124,8 +128,9 @@ whoever typed fastest. Both of these are one-line changes with recorded reasonin
 — `_auto_depends`' exclusion is undocumented, and the units fix picks between a conversion and a
 refusal that behave differently for the severe case. Each wants an owner, not a patch.
 
-What is done is the measurement: defect 1 is falsifiable by re-running
-`scripts/verify_declaration_units.py`, and defect 2 is falsifiable by reading the four symbols
+What is done is the measurement: defect 1 is falsifiable by re-running the probe
+(`scripts/verify_declaration_units.py`, removed; in git history at `870423b`; its result is
+restated under *Defect 1, re-run* below), and defect 2 is falsifiable by reading the four symbols
 named above.
 
 ---
@@ -261,6 +266,23 @@ predicate. The two halves of that record's reasoning come apart cleanly:
 between nested admissions and the `_pending_spawns` ledger under concurrency is unmeasured. And it
 observed the CLI, not pptmstr's gate — the events are what `AgentSession` would receive, but the
 run did not go through `_gate_tool_use`.
+
+## Defect 1, re-run on the lean-cleanup branch, 2026-12-02
+
+The probe was run once more before it was removed, on the tree at `6d89070` plus that branch's
+changes (the one `model.py` change is a comment, and `store/tasks.py` is unchanged). Both halves are as the 2026-09-05 amendment
+left them. No test pins the silent half, so the recipe is kept here.
+
+- **Loud half: fixed.** `relative_write(path, cwd, root)` takes the repository root
+  (`AgentRecord.repo_root`). With cwd `/home/w/repo/pptmstr`, root `/home/w/repo`, a write to
+  `/home/w/repo/pptmstr/store.py` and one to `store.py` both record as `pptmstr/store.py`, which
+  matches a declaration of `pptmstr/store.py`, and `wrote_outside_declaration()` is `()`. With
+  no root, the same write records as `store.py` and the method returns `('store.py',)`, as before.
+- **Silent half: still fires.** Given a task declaring `touches=("pptmstr/store.py",)` and
+  `declared_by=("probe-session", None)`, `store.tasks._auto_depends(tasks, new)` returns
+  `('t-first',)` for a new task declaring `pptmstr/store.py` and `()` for one declaring `store.py`.
+  Pure functions, so n=1 is exact. The one trap: a task without `declared_by` makes
+  `_auto_depends` return `()` at once, which looks like the defect and is not.
 
 ## Names moved out of approval.py
 

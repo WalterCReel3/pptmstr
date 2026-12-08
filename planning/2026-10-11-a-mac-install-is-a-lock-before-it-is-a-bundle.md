@@ -342,6 +342,14 @@ So the second row is **P44 met** by imtypeset's H27, measured in pptmstr; the
 third says the baked-size defect is Dear ImGui's and unchanged, and the guard
 still answers it.
 
+**The three measuring probes in that table are removed from the tree**
+(`run_typeset_panes.py` stays): `measure_typeset_diff.py` in git history at
+`70f2c9b`, `measure_typeset_advances.py` and `measure_heading_glyphs.py` at
+`66af79e` (`git show <sha>:scripts/<name>`). The table is the result of their last
+run on each pair, with the versions in its column heads; the flags in its first
+column are the recipe. Their earlier runs, on the pair this branch started from,
+are in `HANDOFF-advtext.md` (the table at its head says where).
+
 **How this differs from the lead's data point.** The normal `.venv` runs the
 0.4.3 *wheel* (the fork's headers, attested by imtypeset's CI, found as a
 distribution) under imscribe *0.2.0b1*, an environment no installer would

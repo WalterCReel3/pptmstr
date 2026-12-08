@@ -1,12 +1,13 @@
 # Everything that persists is on one screen, and what is not on it is a constant on purpose
 
 **Dated:** 2026-10-08 ·
-**Status:** built on `adv-text-experiment`, uncommitted at the time of writing ·
+**Status:** built on `adv-text-experiment`, uncommitted at the time of writing (2026-10-08;
+committed in `e9f5c99` that day) ·
 **Origin:** the operator, 2026-10-08 — *"I think we're now at a point where a
 comprehensive settings dialog is needed. Per pane setting for the font selections is
 what's driving me that direction."* Then, on scope: *"I don't want settings to get
 too fiddly."* ·
-**Read with:** `planning/2026-10-07-which-fonts-ship.md` §0, where the second sentence
+**Read with:** `planning/archive/2026-10-07-which-fonts-ship.md` §0, where the second sentence
 was first said — about line spacing, and it is the reason line spacing is not below —
 and `planning/archive/2026-08-10-launcher-as-a-modal.md`, whose mechanics this reuses and in
 two places departs from ·
@@ -31,7 +32,7 @@ added one setting (§3) and exposed no constant.
 
 **Amended 2026-10-15:** "one screen, no tabs" no longer holds. The sections are pages
 behind a left-side navigation list, at the operator's request
-([`2026-10-15-ui-rework.md`](2026-10-15-ui-rework.md), "Settings Dialog"). Everything
+([`2026-10-15-ui-rework.md`](../2026-10-15-ui-rework.md), "Settings Dialog"). Everything
 else in this record stands: no Apply, no cancel, apply and save on click, a defaults
 button per section, every field either a control or listed read-only. The same day,
 `context_mode` (below) stopped being a control, because the render mode is no longer chosen

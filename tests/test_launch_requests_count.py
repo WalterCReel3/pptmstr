@@ -288,8 +288,39 @@ def test_two_requests_released_at_once_cannot_both_take_the_last_place() -> None
 
     _on_disk("r-a", _launched("s-a"))
     _on_disk("r-b", _launched("s-b"))
-    bridge = AnsweringBridge(_store(running=("s-a", "s-b")).snapshot())
-    session = _Requesting()
+    store = _store(running=("s-a", "s-b"))
+    bridge = AnsweringBridge(store.snapshot())
+
+    class _Launching(_Requesting):
+        """
+        A shell that puts the session it starts in the store before it answers,
+        as the pool does (``test_a_session_launched_a_moment_ago_is_counted_by_the_next_request``),
+        so a count read after the outcome is on disk finds it running and not
+        absent, which the count takes for a session the operator removed.
+        """
+
+        @property
+        def launch_requested(self) -> Any:
+            async def launch(request: Request) -> launchrequest.Outcome:
+                self.asked.append(request)
+                node: NodeId = ("sess-new", None)
+                store.apply(
+                    AgentSpawned(
+                        node_id=node,
+                        parent=None,
+                        task="t",
+                        model="m",
+                        started_at=0.0,
+                    ),
+                    now=1.0,
+                )
+                store.apply(StateChanged(node, AgentState.THINKING), now=1.0)
+                bridge.snapshot = store.snapshot()
+                return self.outcome
+
+            return launch
+
+    session = _Launching()
 
     async def both() -> list[str]:
         return list(

@@ -20,6 +20,7 @@ from pptmstr.driver import AgentSession
 from pptmstr.figures import fences
 from pptmstr.gate.sandbox import containment_settings
 from pptmstr.templates import FEATURE
+from tests.conftest import flag_values, has_flag
 
 RESUMED = "11111111-2222-3333-4444-555555555555"
 
@@ -133,6 +134,6 @@ def test_the_argv_carries_the_plugin_and_no_setting_sources() -> None:
     transport = SubprocessCLITransport("", options)
     transport._cli_path = "claude"
     argv = transport._build_command()
-    assert argv[argv.index("--plugin-dir") + 1] == str(plugins.root())
-    assert not any(arg.startswith("--setting-sources") for arg in argv)
-    assert "--allowedTools" not in argv
+    assert flag_values(argv, "--plugin-dir") == [str(plugins.root())]
+    assert not has_flag(argv, "--setting-sources")
+    assert not has_flag(argv, "--allowedTools")
