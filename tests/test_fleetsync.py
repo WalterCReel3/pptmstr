@@ -913,7 +913,6 @@ def test_a_launch_carries_what_the_store_is_not_told() -> None:
         "subagent_cap": 4,
         "task": "build it",
         "tools": bus.tools_fingerprint(commandbus.TOOLS),
-        "tool_shapes": bus.tools_shapes(commandbus.TOOLS),
     }
     assert change.once == {"created_at": 50.0}
     assert not change.started
@@ -1219,7 +1218,6 @@ def test_everything_held_for_a_session_is_written_once_its_run_reaches_the_cli(
         "subagent_cap": 3,
         "effort": None,
         "tools": bus.tools_fingerprint(commandbus.TOOLS),
-        "tool_shapes": bus.tools_shapes(commandbus.TOOLS),
     }
     # The evidence is remembered: a later change needs none of its own.
     writer.submit(fleetsync.sent(A, "and then", 13.0))

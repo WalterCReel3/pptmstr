@@ -70,7 +70,6 @@ _PLANNED = (
     "cost_usd",
     "error",
     "tools",
-    "tool_shapes",
     "abandoned",
 )
 
@@ -97,14 +96,6 @@ _FULL: dict[str, Any] = {
     "cost_usd": 1.25,
     "error": "the CLI exited 1",
     "tools": {"read_inbox": "0" * 64},
-    "tool_shapes": {
-        "read_inbox": {
-            "description": "1" * 64,
-            "other": "4" * 64,
-            "required": ["to"],
-            "parameters": {"to": "2" * 64, "body": "3" * 64},
-        }
-    },
     "abandoned": [
         {
             "id": "p1",

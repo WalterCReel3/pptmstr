@@ -30,7 +30,6 @@ _BUS_PEER = f"mcp__{_BUS_SERVER}__send_to_peer"
 _BUS_DECIDE = f"mcp__{_BUS_SERVER}__raise_decision"
 _BUS_WITHDRAW = f"mcp__{_BUS_SERVER}__withdraw_task"
 _BUS_WITHDRAW_PEER = f"mcp__{_BUS_SERVER}__withdraw_peer_message"
-_BUS_STOP = f"mcp__{_BUS_SERVER}__stop_agent"
 _BUS_PUBLISH_CONTRACT = f"mcp__{_BUS_SERVER}__publish_contract"
 _BUS_FORWARD_CONTRACT = f"mcp__{_BUS_SERVER}__forward_contract"
 _BUS_PAUSE = f"mcp__{_BUS_SERVER}__pause_link"
@@ -397,23 +396,6 @@ AUTONOMOUS_AUTO = REVIEW
 # which would park the bare withdrawal too: that one carries no words, so it
 # stays auto on every rung and ends the question at once.
 #
-# **`stop_agent` is here so that it runs on every rung, `STRICT` and
-# `AUTONOMOUS` alike, and it is in this set and not in `REVIEW` on purpose.**
-# A stop only narrows: it refuses every later tool call of the agents it names
-# (`driver.AgentSession._gate_tool_use`, ahead of `classify` and of every rung)
-# and gives their claims back to the board, and nothing it does widens what any
-# agent may do. The case for it is a lead that has found its design wrong while
-# agents it started go on changing the environment, in a session nobody
-# watches, so parking it would hold the one call that ends the harm until an
-# operator who is not there answers; `REVIEW` is released whole under
-# `AUTONOMOUS`, which would give the same answer on that rung and a park on the
-# others. The handler is the lead's alone (`bus.stop_agent`): a sub-agent that
-# calls it is refused there, and the tool is not in `templates.BUS_TOOL_NAMES`.
-# It carries a reason the stopped agent is told and the board shows, written by
-# the lead, so it hands no text to another team's lead and none to an operator
-# unreviewed. It is **not** `SESSION_REQUEST_TOOL`'s opposite: that one starts
-# something and waits for the operator; this one only ends things.
-#
 # `why_blocked` and `ready` are `read_board` asked a narrower question, and change
 # nothing. About the caller's own board they hand back ids, titles, states and
 # holders a board read already shows. **They also say one thing a board read does
@@ -462,7 +444,6 @@ BUS_AUTO = frozenset(
         f"mcp__{_BUS_SERVER}__withdraw_command",
         f"mcp__{_BUS_SERVER}__review_command",
         f"mcp__{_BUS_SERVER}__run_granted",
-        _BUS_STOP,
     }
 )
 

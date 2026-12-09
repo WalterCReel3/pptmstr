@@ -171,7 +171,7 @@ def test_a_repo_that_is_not_text_is_refused() -> None:
     assert said == "repo must be text, or omitted."
 
 
-@pytest.mark.parametrize("key", ["cwd", "path"])
+@pytest.mark.parametrize("key", ["cwd", "path", "directory"])
 def test_naming_where_the_session_runs_is_still_refused_and_points_at_repo(key: str) -> None:
     said = launchrequest.stated({**ARGS, key: "/x"})
     assert isinstance(said, str)
@@ -255,11 +255,11 @@ def test_the_row_shows_the_named_checkout_as_the_operators_to_judge(
             resolved=plan,
         )
     )
-    assert said[0][1].startswith(f"will make {plan.path}, a worktree of {project}")
-    assert said[1] == (
+    assert said[0] == (
         inbox.WARN,
         f"made from the checkout the requester chose, yours to judge: {project}",
     )
+    assert (inbox.PANE, f"worktree: {plan.path}") in said
 
 
 def test_a_relative_repo_is_held_before_any_git(
@@ -298,29 +298,41 @@ def test_a_bare_repository_is_held(steward: Path, project: Path, tmp_path: Path)
     assert "not a working tree" in said
 
 
-def test_a_directory_inside_pptmstrs_worktrees_is_read_by_git_like_any_other(
-    steward: Path, tmp_path: Path
+def test_a_repo_inside_pptmstrs_worktrees_is_held_before_any_git(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """
-    Where a ``repo`` lies is no hold: git is asked, and answers for it as for any
-    directory (tests/test_spinoff_holds.py holds the worktree cases).
-    """
+    inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
+    inside.mkdir(parents=True)
+    monkeypatch.setattr(launcher, "read_checkout", _no_git)
+    said = held(park(_state(), steward, named(inside)))
+    assert said.startswith(f"repo {inside} is inside ")
+    assert "where pptmstr keeps the worktrees it makes for sessions" in said
+
+
+def test_a_link_into_pptmstrs_worktrees_is_held_as_where_it_leads(
+    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
     inside.mkdir(parents=True)
     link = tmp_path / "innocent"
     link.symlink_to(inside)
-    for named_as in (inside, link):
-        said = held(park(_state(), steward, named(named_as)))
-        assert "git finds no repository there" in said
-        assert "where pptmstr keeps" not in said
+    monkeypatch.setattr(launcher, "read_checkout", _no_git)
+    assert "where pptmstr keeps the worktrees" in held(park(_state(), steward, named(link)))
 
 
-def test_a_main_checkout_inside_pptmstrs_worktrees_is_not_held_for_where_it_is() -> None:
+def test_a_checkout_git_answers_for_inside_pptmstrs_worktrees_is_held(
+    tmp_path: Path,
+) -> None:
+    """
+    The path is judged again as git resolved it, so a link swapped between the first
+    look and the read still cannot make a request from one of pptmstr's worktrees.
+    """
     from pptmstr.app import _unusable_repo
 
-    inside = "/home/me/.pptmstr/worktrees/p/made"
+    inside = str(tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made")
     read = launcher.CheckoutRead("/elsewhere", worktree.MainCheckout(inside))
-    assert _unusable_repo(read) is None
+    said = _unusable_repo(read)
+    assert said is not None and "where pptmstr keeps the worktrees" in said
 
 
 def test_a_release_of_an_edited_repo_that_was_not_read_again_is_refused(
@@ -467,9 +479,7 @@ def test_the_handler_plans_and_records_from_the_named_repo() -> None:
 
     asked_for: list[str | None] = []
 
-    def planner(
-        request_id: str, cwd: str | None, branch: str, base: str | None, checkout: str | None
-    ) -> launchrequest.Planned:
+    def planner(request_id: str, cwd: str | None, branch: str) -> launchrequest.Planned:
         asked_for.append(cwd)
         return launchrequest.Planned(
             "/src/p", "/src/p", branch, "/h/.pptmstr/worktrees/p/" + branch

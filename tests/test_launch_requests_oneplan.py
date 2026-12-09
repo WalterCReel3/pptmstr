@@ -25,7 +25,7 @@ from pptmstr import bus, launchrequest, launchrequestfile, worktree
 from pptmstr.bridge import Bridge
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Planned, Refused, Request
-from pptmstr.model import HoldKind, NewWorktree, RequestHeld
+from pptmstr.model import NewWorktree, RequestHeld
 from pptmstr.ui import launcher
 from tests.test_launch_requests import (
     ASKED_ARGS,
@@ -192,9 +192,7 @@ def test_a_plan_the_launcher_holds_is_refused_in_its_words_and_recorded_nowhere(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        launcher,
-        "plan_worktree",
-        lambda read, branch, unfinished: launcher.WorktreeHeld("taken", HoldKind.IN_USE),
+        launcher, "plan_worktree", lambda read, branch, unfinished: launcher.WorktreeHeld("taken")
     )
     state = _app(bridge)
     _parked_read(state, "sess-req-toolu_01", str(tmp_path))
@@ -229,7 +227,9 @@ def test_a_launch_whose_plan_is_not_the_recorded_one_makes_nothing(
         requester=replace(base.requester, cwd=str(tmp_path)),
     )
     _parked_read(state, request.id, str(tmp_path))
-    planned = app._plan_requested(state, request.id, str(tmp_path), request.asked.branch)
+    planned: Planned | str = app._plan_requested(
+        state, request.id, str(tmp_path), request.asked.branch
+    )
     assert planned == Planned.of(PLAN)
     if recorded == "unplanned":
         state.request_plans.clear()
@@ -348,9 +348,7 @@ def test_a_checkout_git_cannot_classify_is_held_with_one_prefix(
 
     held = asyncio.run(app._measure_request(state, "ask", str(tmp_path), ASKED_ARGS))
 
-    assert held == RequestHeld(
-        f"no worktree can be made from your checkout: {reason}", HoldKind.NO_CHECKOUT
-    )
+    assert held == RequestHeld(f"no worktree can be made from your checkout: {reason}")
     assert isinstance(held, RequestHeld)
     assert held.reason.count("no worktree can be made") == 1
     # The same words at release, from the same rule.
@@ -363,15 +361,11 @@ def test_new_tasks_wording_is_unchanged() -> None:
     held = launcher.plan_worktree(
         launcher.CheckoutRead("/d", worktree.Unclassified("odd")), "feat-x"
     )
-    assert held == launcher.WorktreeHeld(
-        "no worktree can be made from this directory: odd", HoldKind.NO_CHECKOUT
-    )
+    assert held == launcher.WorktreeHeld("no worktree can be made from this directory: odd")
 
 
 def test_any_other_hold_is_said_from_your_checkout_once() -> None:
     from pptmstr import app
 
-    said = app._no_worktree(
-        launcher.WorktreeHeld("the checkout's HEAD is not a commit", HoldKind.NO_CHECKOUT)
-    )
+    said = app._no_worktree(launcher.WorktreeHeld("the checkout's HEAD is not a commit"))
     assert said == "no worktree can be made from your checkout: the checkout's HEAD is not a commit"

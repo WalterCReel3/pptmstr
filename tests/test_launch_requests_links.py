@@ -45,7 +45,6 @@ from tests.test_launch_requests import (
     _record,
     _released,
     _Requesting,
-    clear_park_checks,
     launch_as_released,
 )
 
@@ -438,7 +437,6 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(launcher, "read_checkout", read_checkout)
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
-    clear_park_checks(monkeypatch)
     return read
 
 

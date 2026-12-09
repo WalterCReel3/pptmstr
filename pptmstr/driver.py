@@ -73,7 +73,6 @@ from .bus import (
     qualified,
     served,
     tool_digest,
-    tool_shape,
     tools_fingerprint,
 )
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
@@ -106,16 +105,7 @@ from .intents import (
     TopicChanged,
     UsageAccrued,
 )
-from .launchrequest import (
-    ASKED_KEY,
-    REQUEST_KEY,
-    SEEN_AT_KEY,
-    Outcome,
-    Planned,
-    PlannedInPlace,
-    Request,
-    without_operator_arguments,
-)
+from .launchrequest import ASKED_KEY, REQUEST_KEY, SEEN_AT_KEY, Outcome, Planned, Request
 from .launchrequest import QUALIFIED as SESSION_REQUEST
 from .log import LOG
 from .model import (
@@ -131,10 +121,8 @@ from .model import (
     ConnectorReading,
     ContextSnapshot,
     Effort,
-    HoldKind,
     NodeId,
     PendingApproval,
-    ReadAgain,
     RequestHeld,
     RequestResolution,
     Restart,
@@ -651,22 +639,6 @@ class ToolsUnrecorded:
     """
 
 
-class RecordedTools(dict[str, str]):
-    """
-    The digests a session's file recorded, which is all an older build wrote,
-    and ``shapes`` -- ``sessionfile.SessionFile.tool_shapes`` -- when the file
-    has them. A ``dict`` so that every reader of the digests is unchanged, and
-    a plain ``dict`` of digests is the same record without shapes: each changed
-    tool is then sent whole (``tools_change_notice``).
-    """
-
-    def __init__(
-        self, digests: Mapping[str, str], shapes: Mapping[str, Mapping[str, Any]] | None = None
-    ) -> None:
-        super().__init__(digests)
-        self.shapes = shapes
-
-
 # What a resume is told of the tools its conversation loaded: their digests as
 # its file recorded them, ``ToolsUnrecorded``, or None for no file at all.
 ToolsRecorded = Mapping[str, str] | ToolsUnrecorded | None
@@ -682,9 +654,7 @@ def recorded_tools(recorded: SessionFile | None) -> ToolsRecorded:
     """
     if recorded is None:
         return None
-    if recorded.tools is None:
-        return ToolsUnrecorded()
-    return RecordedTools(recorded.tools, recorded.tool_shapes)
+    return ToolsUnrecorded() if recorded.tools is None else recorded.tools
 
 
 def tools_change_notice(
@@ -699,12 +669,7 @@ def tools_change_notice(
     (``bus.tools_fingerprint``). A tool offered whose digest is not the
     recorded one -- or that was not recorded -- is named with its current
     description and input schema; a recorded tool this build no longer defines
-    is named as removed. Where the file also recorded the tool's shape
-    (``RecordedTools.shapes``), the notice names the parameters that were added,
-    removed, changed or made required or optional and sends the schema of the
-    added and changed ones alone (``_parameter_changes``), with the description
-    only if it changed; a tool whose change that does not account for is sent
-    whole, as is every changed tool of a file with digests only.
+    is named as removed.
 
     **The text is the fix, not a pointer to one.** CLI 2.1.300 replays the
     definitions a conversation recorded when it first loaded them, and a
@@ -741,15 +706,8 @@ def tools_change_notice(
         "and loading them again with ToolSearch does not refresh them: what this "
         "message says of them is what holds.",
     ]
-    shapes = recorded.shapes if isinstance(recorded, RecordedTools) else None
     for spec in changed:
         now = "changed" if spec.name in recorded else "is new"
-        if shapes is not None and spec.name in shapes:
-            parts = _parameter_changes(spec, shapes[spec.name])
-            if parts:
-                lines.append(f"- `{qualified(spec.name)}` {now}.")
-                lines.extend(f"  {part}" for part in parts)
-                continue
         description = "\n".join(f"  {line}" for line in spec.description.splitlines())
         lines.extend(
             [
@@ -762,52 +720,6 @@ def tools_change_notice(
         f"- `{qualified(name)}` was removed: pptmstr no longer offers it." for name in removed
     )
     return "\n".join(lines)
-
-
-def _parameter_changes(spec: Tool[Any], was: Mapping[str, Any]) -> list[str]:
-    """
-    What differs between ``spec`` and the shape its file recorded of it
-    (``bus.tool_shape``), one line per kind, for ``tools_change_notice``: the
-    description when it changed, the parameters added or changed with their
-    schema now, those removed, and those that became required or optional.
-    Empty when no such part differs, and also when the rest of the schema
-    (``other``) does: the parts would then not account for the change, and the
-    caller sends the tool whole.
-    """
-    now = tool_shape(spec)
-    if was["other"] != now["other"]:
-        return []
-    properties = spec.schema.get("properties")
-    schema_of = properties if isinstance(properties, dict) else {}
-    before: Mapping[str, str] = was["parameters"]
-    after: Mapping[str, str] = now["parameters"]
-    added = [name for name in after if name not in before]
-    changed = [name for name in after if name in before and after[name] != before[name]]
-    removed = [name for name in before if name not in after]
-    required_before, required_after = set(was["required"]), set(now["required"])
-    lines: list[str] = []
-    if was["description"] != now["description"]:
-        description = "\n".join(f"    {line}" for line in spec.description.splitlines())
-        lines.extend(["Its description now reads:", description])
-    for label, names in (("Parameters added", added), ("Parameters changed", changed)):
-        if names:
-            lines.append(f"{label}, each with its schema now:")
-            lines.extend(f"    `{n}`: {json.dumps(schema_of[n], sort_keys=True)}" for n in names)
-    if removed:
-        lines.append("Parameters removed: " + ", ".join(f"`{n}`" for n in removed) + ".")
-    if required_after - required_before:
-        lines.append(
-            "Now required: "
-            + ", ".join(f"`{n}`" for n in sorted(required_after - required_before))
-            + "."
-        )
-    if required_before - required_after:
-        lines.append(
-            "No longer required: "
-            + ", ".join(f"`{n}`" for n in sorted(required_before - required_after))
-            + "."
-        )
-    return lines
 
 
 def _arrangement(policy: Policy, contained: bool, region: str | None = None) -> str:
@@ -1006,7 +918,6 @@ _DENIAL = (
 DENIED_BY_OPERATOR = "the human operator reviewing this session"
 DENIED_BY_POLICY = "this session's tool policy, with no human asked"
 DENIED_BY_HOST = "this session's approval gate, on behalf of a host that has stopped"
-DENIED_BY_LEAD = "the lead of this session, which has stopped you"
 
 
 def _deny(tool_name: str, reason: str, *, source: str = DENIED_BY_POLICY) -> HookJSONOutput:
@@ -1050,15 +961,6 @@ def _is_allow(decision: HookJSONOutput | None) -> bool:
     if not isinstance(specific, dict):
         return False
     return specific.get("permissionDecision") == "allow"
-
-
-def _updated_input(decision: HookJSONOutput) -> Mapping[str, Any] | None:
-    """The arguments an allow replaced the agent's with, or None when it kept them."""
-    specific = decision.get("hookSpecificOutput")
-    if not isinstance(specific, dict):
-        return None
-    edited = specific.get("updatedInput")
-    return edited if isinstance(edited, dict) else None
 
 
 def _located(raw: str, base: Path | None = None) -> Path | None:
@@ -1917,37 +1819,6 @@ def _usage_from(usage: Mapping[str, Any]) -> UsageRollup:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class StoppedAgent:
-    """
-    One sub-agent a stop reached, and the files its calls had declared writing.
-
-    ``wrote`` is what the gate allowed a ``WRITING_TOOLS`` call to name, in first-
-    written order and as spelled (``model.written_path``). **It is not a list of what
-    changed on disk:** ``Bash`` names no path and can write anything, an allowed
-    call may have failed, and an agent that ran a command has written nothing this
-    can show. ``via`` says why the agent is in the report: ``"selected"`` for one the
-    selector named, ``"spawned by a stopped agent"`` for one it was found under.
-    """
-
-    address: str
-    agent_id: str
-    via: str
-    wrote: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class StopReport:
-    """
-    What ``AgentSession.stop_subagents`` did: who is now stopped, and what each
-    selector part it refused was refused for. Both may be empty at once, which
-    is a selector that matched nothing and says so in ``refused``.
-    """
-
-    stopped: tuple[StoppedAgent, ...]
-    refused: tuple[str, ...]
-
-
 class AgentSession:
     """
     One connected session: one CLI subprocess, one root node in the tree.
@@ -2091,15 +1962,9 @@ class AgentSession:
         # The worktree that launch makes, planned once by the same shell before
         # the request is recorded, so ``request.json`` names the plan the launch
         # is handed: given the request's id, this session's directory and the
-        # branch, base and checkout as released, the plan or why there is none (``bus.Team``,
+        # branch as released, the plan or why there is none (``bus.Team``,
         # ``app._plan_requested``). Set and left None beside ``launch_requested``.
-        self.plan_requested: (
-            Callable[
-                [str, str | None, str | None, str | None, str | None],
-                Planned | PlannedInPlace | str,
-            ]
-            | None
-        ) = None
+        self.plan_requested: Callable[[str, str | None, str], Planned | str] | None = None
         # Why this session may not request one at all, or None. Set by the same
         # shell, in place of ``launch_requested``, on a session a request started
         # (``LaunchSpec.from_request``): the gate refuses the call with it before
@@ -2269,34 +2134,6 @@ class AgentSession:
         # no longer counts it. The end of the run is the one moment that is
         # settled either way, and it reads this to say so.
         self._given_up: dict[str, str] = {}
-        # agent_id -> the reason the lead stopped it (``stop_subagents``). A stopped
-        # agent's every tool call is refused at the head of ``_gate_tool_use``, ahead
-        # of ``classify``, so no rung -- and no wake, which restarts an agent under
-        # the id it had -- can widen what it may do. Nothing here removes an entry:
-        # a stop ends with the session's run, and a resumed session is a new object.
-        #
-        # Holds only the agents a stop *selected*. Whether an agent is stopped is
-        # ``_is_stopped``, which also walks ``_spawned_by``, so an agent a stopped
-        # agent started is stopped without a second entry that could disagree.
-        #
-        # Written by ``stop_subagents`` and read by the gate, both on the asyncio
-        # thread, so no lock: ``stop_subagents`` awaits nothing.
-        self._stopped: dict[str, str] = {}
-        # child agent_id -> the sub-agent that started it, for the nested starts the
-        # session could attribute (``_take_nested_parent``). Unattributed starts have
-        # no entry and are children of nobody here, so a stop does not reach them by
-        # descent; ``subagent_cap`` and the lead's own list are what bound those.
-        self._spawned_by: dict[str, str] = {}
-        # subagent_type -> the sub-agents whose own Agent call the gate has allowed in
-        # that role and no SubagentStart has claimed, oldest first. The root's
-        # ``_pending_spawns`` has no room for these, for the reason
-        # ``_gate_tool_use`` gives the ``spawn`` flag, and the start hook carries no
-        # parent, so this is the only evidence of who a nested agent belongs to.
-        self._nested_spawns: dict[str, list[str]] = {}
-        # agent_id -> the paths its allowed write-tool calls named, first-written
-        # order, one entry per path (a dict as an ordered set). Kept past the agent's
-        # stop so a report can be made after it.
-        self._writes: dict[str, dict[str, None]] = {}
         # agent_id -> when that sub-agent last gave a sign of life, and how many of
         # its tool calls are still outstanding. Both are per agent because liveness
         # is: one sub-agent thinking says nothing about whether its sibling has died,
@@ -2791,28 +2628,13 @@ class AgentSession:
         # that outlives a stop can recognise it.
         resumed = agent_id in self._seen_subagents
         self._seen_subagents.add(agent_id)
-        if not resumed:
-            parent = self._take_nested_parent(agent_type)
-            if parent is not None:
-                self._spawned_by[agent_id] = parent
-        # A stopped agent is never counted live, so no run waits on it and the
-        # silence clock cannot settle it FAILED over the CANCELLED a stop emitted.
-        # The exception is a child that is *new*: it has no record yet, and
-        # AgentSpawned below makes one for the stop to end.
-        stopped = self._is_stopped(agent_id)
-        if not stopped or not resumed:
-            self._live_subagents.add(agent_id)
-            self._given_up.pop(agent_id, None)
-            self._note_subagent_activity(agent_id)
+        self._live_subagents.add(agent_id)
+        self._given_up.pop(agent_id, None)
+        self._note_subagent_activity(agent_id)
         self._roles[self._address_for(agent_id, agent_type)] = agent_id
 
         if resumed:
-            # A stopped agent woken is not running again as far as the store is
-            # concerned: its gate refuses everything and it ends on its own.
-            if not stopped:
-                self.bridge.emit(
-                    AgentResumed(node_id=(self.session_id, agent_id), at=time.monotonic())
-                )
+            self.bridge.emit(AgentResumed(node_id=(self.session_id, agent_id), at=time.monotonic()))
             return {}
 
         # Below the resume return: a wake is not a spawn and no Agent call was
@@ -2837,8 +2659,6 @@ class AgentSession:
                 transcript=transcript,
             )
         )
-        if stopped:
-            self._cancel_subagent(agent_id)
         return {}
 
     async def _subagent_stop(
@@ -2871,15 +2691,7 @@ class AgentSession:
             # ever attributable to a sub-agent's own node.
             self.bridge.emit(SubagentProgress(node, answer.splitlines()[0][:80]))
             self.bridge.emit(SubagentDelivered(node, answer))
-        # CANCELLED for one the lead stopped, so the end it stopped on is not read as
-        # an answer it chose to give.
-        self.bridge.emit(
-            AgentFinished(
-                node,
-                AgentState.CANCELLED if self._is_stopped(agent_id) else AgentState.DONE,
-                time.monotonic(),
-            )
-        )
+        self.bridge.emit(AgentFinished(node, AgentState.DONE, time.monotonic()))
         self._live_subagents.discard(agent_id)
         self._given_up.pop(agent_id, None)
         # Liveness bookkeeping ends with the agent it describes. Left behind, a stale
@@ -2960,8 +2772,6 @@ class AgentSession:
         try:
             decision = await self._gate_tool_use(data, tool_use_id, context)
             self._note_refused(data, decision)
-            if _is_allow(decision):
-                self._note_allowed(agent_id, data, decision)
             return decision
         finally:
             # `decision` is None when the gate raised -- the timeout cancellation, or a
@@ -3264,11 +3074,6 @@ class AgentSession:
         # discriminator that cannot vary.
         tool_name = str(data.get("tool_name", ""))
         tool_input = data.get("tool_input") or {}
-        if tool_name == SESSION_REQUEST:
-            # An argument only the operator sets is not one a requester can: it is out of
-            # the call before anything reads it, so that what the operator's press adds
-            # is an edit, and is stamped as one (``_stamp_bus_call``).
-            tool_input = without_operator_arguments(tool_input)
         # Recorded because it is the authoritative session log; ours is a view (§9).
         self.transcript_path = data.get("transcript_path") or self.transcript_path
 
@@ -3287,14 +3092,6 @@ class AgentSession:
         is_spawn_call = tool_name in ("Agent", "Task")
         spawn = is_spawn_call and not agent_id
         tool_use_id = str(data.get("tool_use_id", ""))
-
-        # First of everything, and so ahead of the cap and of classify: a stop is only
-        # ever a narrowing, and the one place a rung cannot widen it is a check no
-        # rung is consulted for. Every tool, the bus's and Agent included -- the
-        # lead releases a stopped agent's claims itself, and a stopped agent that
-        # could still start another would be undoing the stop.
-        if isinstance(agent_id, str) and self._is_stopped(agent_id):
-            return _deny(tool_name, self._stopped_reason(agent_id), source=DENIED_BY_LEAD)
 
         # Ahead of classify, because a spawn that cannot be admitted must not reach
         # the operator: parking it would ask a human to approve a call this session
@@ -3622,168 +3419,6 @@ class AgentSession:
             del self._pending_spawns[role]
         return tool_use_id
 
-    def _note_allowed(
-        self, agent_id: str, data: PreToolUseHookInput, decision: HookJSONOutput
-    ) -> None:
-        """
-        Record what an allowed call of a sub-agent's did that a stop later needs:
-        the path a write tool named, for the report, and an Agent call, for the
-        start it will cause to be attributed to this agent.
-
-        From the arguments that will run -- an operator's edit is in the allow's
-        ``updatedInput`` -- and on an allow only, whichever branch of the gate
-        made it, so a denied or refused write is never counted as written.
-        """
-        tool_name = str(data.get("tool_name", ""))
-        args: Mapping[str, Any] = data.get("tool_input") or {}
-        edited = _updated_input(decision)
-        if edited is not None:
-            args = edited
-        if tool_name in ("Agent", "Task"):
-            role = _spawn_key(str(args.get("subagent_type") or ""))
-            self._nested_spawns.setdefault(role, []).append(agent_id)
-            return
-        path = written_path(tool_name, args)
-        if path is not None:
-            self._writes.setdefault(agent_id, {})[path] = None
-
-    def _take_nested_parent(self, agent_type: str) -> str | None:
-        """
-        The sub-agent whose own Agent call a starting agent most likely belongs to.
-
-        The start hook names no parent, so this is inference from the order calls
-        were allowed in, per role, like ``_take_spawn_tool_use``. Where the root has
-        an admitted call in the same role the start may be the root's instead, and
-        then the entry is read without being consumed and the start is attributed
-        to the nested parent anyway: the cost of a wrong guess is a root-started
-        agent stopped along with a stopped agent's, and the cost of the other
-        guess is an agent that keeps working after the lead stopped its parent.
-        A stop only narrows, so the first is the error to prefer.
-        """
-        role = _spawn_key(agent_type)
-        queue = self._nested_spawns.get(role)
-        if not queue:
-            return None
-        if self._pending_spawns.get(role):
-            return queue[0]
-        parent = queue.pop(0)
-        if not queue:
-            del self._nested_spawns[role]
-        return parent
-
-    def _stop_of(self, agent_id: str) -> tuple[str, str] | None:
-        """
-        The stopped agent this one is stopped under and why, or None. The agent's own
-        entry first, then its ancestors' by ``_spawned_by``; the walk is bounded by
-        the table's size so a loop in it cannot hold the gate.
-        """
-        node: str | None = agent_id
-        for _ in range(len(self._spawned_by) + 1):
-            if node is None:
-                return None
-            if node in self._stopped:
-                return node, self._stopped[node]
-            node = self._spawned_by.get(node)
-        return None
-
-    def _is_stopped(self, agent_id: str) -> bool:
-        return self._stop_of(agent_id) is not None
-
-    def _stopped_reason(self, agent_id: str) -> str:
-        stop = self._stop_of(agent_id)
-        why = stop[1] if stop is not None else "no reason was recorded"
-        return (
-            f"The lead has stopped you: {why}. Make no more tool calls -- every one is "
-            f"refused, including claiming or releasing tasks and starting agents. Reply "
-            f"now with a short report of what you did and what you had changed, so the "
-            f"lead can see where things stand."
-        )
-
-    def stop_subagents(self, selector: str, reason: str) -> StopReport:
-        """
-        Stop sub-agents: from now every tool call of theirs is refused at the gate,
-        on whatever rung this session runs, and each one still running is ended
-        CANCELLED in the store.
-
-        ``selector`` is ``"all"``, ``"role:<name>"`` for every agent in a role, or
-        one agent's address (``builder-2``). The role is spelled out because an
-        address and a role are not told apart by their shape: the first builder is
-        ``builder``, and so is the role. The lead is not selectable -- a stop is for
-        the agents it started -- and an agent already stopped is refused as a
-        duplicate rather than stopped again under another reason.
-
-        What a stop reaches, in order: the agent's next tool call, which is denied
-        in words telling it to stop and report (an agent mid-call finishes that
-        call; this does not cancel the CLI's task); a call of its that was parked
-        for the operator and is answered later, which is denied on the answer; and
-        any agent it started, found by ``_spawned_by``. ``SendMessage`` waking a
-        stopped agent does not lift it. Nothing lifts it.
-
-        Runs on the asyncio thread and awaits nothing, so no call of an agent
-        interleaves with it. The agents' claimed tasks are not touched here: they
-        are the board's, and the caller releases them with the report in hand.
-        """
-        why = reason.strip() or "the lead decided this work must stop"
-        key = selector.strip().lower()
-        if key in ROOT_ADDRESSES:
-            return StopReport((), (f"{selector!r} is the lead, which is not a sub-agent to stop.",))
-        if key == "all":
-            addresses = tuple(sorted(self._roles))
-        elif key.startswith("role:"):
-            addresses = self._addresses_in_role(key.removeprefix("role:").strip())
-        else:
-            addresses = (key,) if key in self._roles else ()
-        if not addresses:
-            return StopReport((), (self.role_status(key.removeprefix("role:").strip()),))
-
-        refused: list[str] = []
-        selected: list[tuple[str, str]] = []
-        for address in addresses:
-            agent_id = self._roles[address]
-            if agent_id in self._stopped:
-                refused.append(f"{address} is already stopped: {self._stopped[agent_id]}")
-            else:
-                selected.append((address, agent_id))
-        for _address, agent_id in selected:
-            self._stopped[agent_id] = why
-        chosen = {agent_id for _address, agent_id in selected}
-        found = [
-            (self.role_of((self.session_id, agent_id)) or agent_id, agent_id, "selected")
-            for _address, agent_id in selected
-        ]
-        found += [
-            (self.role_of((self.session_id, agent_id)) or agent_id, agent_id, via)
-            for agent_id, via in self._descendants_of(chosen)
-        ]
-        for _address, agent_id, _via in found:
-            if agent_id in self._live_subagents or agent_id in self._given_up:
-                LOG.warn("agent", f"sub-agent {agent_id} stopped by the lead: {why}")
-                self._cancel_subagent(agent_id)
-                self._given_up.pop(agent_id, None)
-        return StopReport(
-            tuple(
-                StoppedAgent(address, agent_id, via, tuple(self._writes.get(agent_id, ())))
-                for address, agent_id, via in found
-            ),
-            tuple(refused),
-        )
-
-    def _descendants_of(self, roots: set[str]) -> list[tuple[str, str]]:
-        """
-        Every agent started under any of ``roots``, at any depth, that is not one of
-        them, as ``(agent_id, "spawned by a stopped agent")`` in a stable order.
-        """
-        found: dict[str, None] = {}
-        frontier = set(roots)
-        while frontier:
-            frontier = {
-                child
-                for child, parent in sorted(self._spawned_by.items())
-                if parent in frontier and child not in roots and child not in found
-            }
-            found.update(dict.fromkeys(sorted(frontier)))
-        return [(agent_id, "spawned by a stopped agent") for agent_id in found]
-
     def _outstanding_subagents(self) -> int:
         """
         How many sub-agents are running or have been committed to.
@@ -3935,9 +3570,7 @@ class AgentSession:
                 resolved = await self.measure_request(pending_id, self.cwd, dict(tool_input), node)
             except Exception as exc:  # noqa: BLE001 - a hold, so the row still parks
                 LOG.error("gate", f"a session request could not be resolved: {exc!r}")
-                resolved = RequestHeld(
-                    f"the request could not be resolved: {exc}", HoldKind.UNREAD, ReadAgain()
-                )
+                resolved = RequestHeld(f"the request could not be resolved: {exc}")
         pending = PendingApproval(
             id=pending_id,
             node=node,
@@ -4019,12 +3652,6 @@ class AgentSession:
                 seen_at=decision.seen_at,
             )
         )
-        if decision.approved and node[1] is not None and self._is_stopped(node[1]):
-            # Parked before the stop and answered after it: the gate's check ran
-            # ahead of the wait, and an approval is not a reason to run what the
-            # lead has since ruled out.
-            LOG.warn("gate", f"approved but its agent was stopped meanwhile: {pending.summary}")
-            return _deny(tool_name, self._stopped_reason(node[1]), source=DENIED_BY_LEAD)
         if decision.approved:
             LOG.info("gate", f"approved {pending.summary}")
             # updatedInput is why edit-then-approve exists: a wrong path or a
@@ -5736,7 +5363,10 @@ class AgentSession:
         for agent_id, why in unstopped.items():
             if self.teardown_requested:
                 LOG.info("agent", f"sub-agent {agent_id} ended with its session")
-                self._cancel_subagent(agent_id, now)
+                self.bridge.emit(
+                    AgentFinished((self.session_id, agent_id), AgentState.CANCELLED, now)
+                )
+                self._forget_subagent_liveness(agent_id)
             elif session_failed and agent_id in self._live_subagents:
                 LOG.info("agent", f"sub-agent {agent_id} ended with its session: {why}")
                 node = (self.session_id, agent_id)
@@ -5746,20 +5376,6 @@ class AgentSession:
             else:
                 self._settle_subagent(agent_id, why, now)
         self._given_up.clear()
-
-    def _cancel_subagent(self, agent_id: str, ended_at: float | None = None) -> None:
-        """
-        End one sub-agent CANCELLED, because somebody ended it rather than it
-        finishing or going quiet: the session's teardown, or a stop by the lead.
-        """
-        self.bridge.emit(
-            AgentFinished(
-                (self.session_id, agent_id),
-                AgentState.CANCELLED,
-                time.monotonic() if ended_at is None else ended_at,
-            )
-        )
-        self._forget_subagent_liveness(agent_id)
 
     def _forget_subagent_liveness(self, agent_id: str) -> None:
         self._live_subagents.discard(agent_id)
@@ -5804,7 +5420,6 @@ class AgentSession:
         alternative is that it joins some *other* call's id.
         """
         self._pending_spawns.clear()
-        self._nested_spawns.clear()
 
     async def _poll_context(self) -> None:
         """

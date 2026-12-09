@@ -497,8 +497,6 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     # A run under a grant the operator typed at launch, which is their read of it;
     # the store starts it only against a grant armed for the asker's session.
     ("mcp__pptmstr__run_granted", {"grant": "1", "values": {}}, Disposition.AUTO_APPROVE),
-    # A stop only narrows, so no rung asks: its handler is the lead's alone.
-    ("mcp__pptmstr__stop_agent", {"agent": "all", "reason": "x"}, Disposition.AUTO_APPROVE),
     # Mutating.
     ("Write", {"file_path": "/tmp/a", "content": "x"}, Disposition.REQUIRE_APPROVAL),
     ("Edit", {"file_path": "/tmp/a"}, Disposition.REQUIRE_APPROVAL),

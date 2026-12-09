@@ -419,11 +419,6 @@ def _ownership_refusal(
         if t.withdrawn:
             return TaskRefusal.WITHDRAWN
         return TaskRefusal.ALREADY_COMPLETE
-    if t.claimed_by != node_id and any(mark.holder == node_id for mark in t.stopped):
-        # Ahead of NOT_CLAIMED and NOT_YOURS, which this agent would read as
-        # "claim it" or "ask the holder": it was stopped, and what it sends is
-        # not kept whoever holds the task now.
-        return TaskRefusal.STOPPED_BY_LEAD
     if t.state is not TaskState.CLAIMED:
         return TaskRefusal.NOT_CLAIMED
     if t.claimed_by != node_id:
@@ -556,38 +551,7 @@ def _may_reclaim(snap: Snapshot, intent: TaskReleased) -> bool:
     built as the lead recommended there.
     """
     task = snap.tasks.get(intent.task_id)
-    if task is None:
-        return False
-    return _may_take_claim(snap, task, intent.node_id) or _may_stop_claim(
-        task, intent.node_id, intent.stop_note
-    )
-
-
-def _may_stop_claim(task: Task, asker: NodeId, stop_note: str | None) -> bool:
-    """
-    Whether ``asker`` may end ``task``'s claim because it has stopped the holder
-    (``intents.TaskReleased.stop_note``): the root of the task's session, for a
-    claim held by a sub-agent of that session.
-
-    **Not asked of the holder's record.** A stopped agent that finished its turn
-    is DONE and holds the task across a wait, and one that was running is
-    CANCELLED; the store sees both as agents that may be woken, and the stop
-    that makes a wake harmless is the driver's (``_gate_tool_use``). So the
-    emitter's word is what is taken, from the one party that can stop an agent
-    at all, and for no holder that is the root or another session's. It is not
-    ``_may_take_claim``'s rule widened, which the board row copies
-    (``board.rows._holder_left_behind``): a plain ``release_task`` from the
-    lead on a live holder is still refused.
-    """
-    holder = task.claimed_by
-    return (
-        stop_note is not None
-        and task.state is TaskState.CLAIMED
-        and holder is not None
-        and holder[1] is not None
-        and holder[0] == asker[0]
-        and _root_of_its_session(task, asker)
-    )
+    return task is not None and _may_take_claim(snap, task, intent.node_id)
 
 
 def _may_take_claim(snap: Snapshot, task: Task, asker: NodeId) -> bool:

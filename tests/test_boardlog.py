@@ -2359,13 +2359,7 @@ _DECISION_FACTS: dict[str, tuple[str, object]] = {
 # that is here and also restored is an error, since one of the two statements is
 # then false.
 _NOT_PERSISTED: dict[type, dict[str, str]] = {
-    Task: {
-        "stopped": (
-            "the claims the lead ended by stopping their holders, kept in the run only: "
-            "it exists to refuse a stopped agent's call still in flight, and a restart "
-            "leaves its holders agents of an earlier run with no call left to refuse"
-        ),
-    },
+    Task: {},
     Concern: {
         "withdrawn_reason": (
             "the withdrawer's words to a lead that read the message, kept in the "
