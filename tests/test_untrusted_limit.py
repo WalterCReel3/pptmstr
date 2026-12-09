@@ -25,7 +25,11 @@ add`` first running the configured hooks ``hook.c`` would run, by each of three 
 of it (``_hooks_run_on``). A stand-in adds hooks to what this host's git runs and takes
 none away, so where this host's git runs them itself, a test that asks the real probe
 asserts on the answer it gives. The park asks the same probe of a request that would
-make either (``app._limit_hold``), so the row holds where the press would refuse.
+make either (``app._hooks_hold``), so the row holds where the press would refuse; it
+asks it last, once every hold that reads the checkout, behind the limit, has answered,
+so on such a git each of those holds still says its own reason. Where a test needs only
+the probe's refusal, the simulated git is this host's with the probe's planted hook
+taken to have run (``_probe_refuses``).
 
 A test here about something other than that hold takes ``git_runs_no_configured_hook``
 (``conftest``), so that on a git that has such hooks it still reaches what it is about.
@@ -46,24 +50,47 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pptmstr import app, launchrequest, worktree
-from pptmstr.model import ByHand, HoldKind, InPlace, NewClone, NewWorktree, RequestHeld
-from pptmstr.ui import launcher
+from pptmstr.model import (
+    ByHand,
+    Edit,
+    HoldKind,
+    InPlace,
+    NewClone,
+    NewWorktree,
+    ReadAgain,
+    RequestHeld,
+    TrustDirectory,
+)
+from pptmstr.ui import launcher, review
 from tests import test_spinoff_clone as clones
-from tests.test_spinoff_holds import own  # noqa: F401 - a fixture, used by name
+from tests.test_spinoff_holds import (  # noqa: F401 - own is a fixture
+    OWN_WORDS,
+    _aimed_at_a_decoy,
+    hold,
+    own,
+    parked,
+    says_why,
+)
 from tests.test_spinoff_plan import (  # noqa: F401 - fixtures, used by name or autouse
     ARGS,
+    BRANCH,
     _hermetic_git,
     _state,
+    approve,
     commit,
     git,
     named,
     park,
+    placed,
+    project,
+    release,
     steward,
 )
 
@@ -1030,9 +1057,10 @@ def test_on_this_git_a_decoys_configured_hook_never_runs_when_a_request_makes_it
 
 @pytest.mark.parametrize("git_is", ["2.54", "master"])
 @pytest.mark.parametrize("shape", ["named repo", "the requester's checkout", "a separate clone"])
-def test_a_park_whose_press_the_probe_would_refuse_is_held_before_any_git_in_the_checkout(
+def test_a_park_whose_press_the_probe_would_refuse_is_held_once_the_reads_have_answered(
     shape: str,
     git_is: str,
+    own: Path,
     steward: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1040,21 +1068,24 @@ def test_a_park_whose_press_the_probe_would_refuse_is_held_before_any_git_in_the
 ) -> None:
     """
     Where the probe refuses, the press refuses the add and the clone (above), so the park
-    asks it too, once the limit is confirmed and before any git in the requester's
-    checkout: the row holds in the press's words, with New Task as the way through,
-    before the operator presses anything. On both stand-ins that refuse, and in every
-    shape whose press starts one of the two.
+    asks it too: last, once every hold that reads the checkout has answered, and only of a
+    request that would otherwise be planned. The row holds in the press's words, with New
+    Task as the way through, before the operator presses anything, and keeps no reading.
+    On both stand-ins that refuse, and in every shape whose press starts one of the two;
+    the clone is of pptmstr's own repository, the one repository a clone is planned of.
+    The reads before it ran in the checkout, every one of them behind the limit.
     """
     decoy, _, _ = _decoy(tmp_path)
     _git_with_configured_hooks(monkeypatch, git_is)
     ran = _counted_run(monkeypatch)
-    cwd, args = {
-        "named repo": (steward, named(decoy)),
-        "the requester's checkout": (decoy, ARGS),
-        "a separate clone": (steward, named(decoy, checkout=launchrequest.CLONE)),
+    cwd, args, checkout = {
+        "named repo": (steward, named(decoy), decoy),
+        "the requester's checkout": (decoy, ARGS, decoy),
+        "a separate clone": (steward, clones.clone_args(own), own),
     }[shape]
+    state = _state()
 
-    answer = park(_state(), cwd, args)
+    answer = park(state, cwd, args)
 
     assert isinstance(answer, RequestHeld), answer
     assert answer.reason == worktree.hooks_refusal(worktree._HOOKS_RUN), answer.reason
@@ -1063,8 +1094,10 @@ def test_a_park_whose_press_the_probe_would_refuse_is_held_before_any_git_in_the
     line = answer.line
     assert line is not None and worktree._HOOKS_RUN in line and "\n" not in line, line
     assert ["git", "--version"] in ran, "setup: the park did not ask the probe"
-    in_checkout = [argv for argv in ran if any(str(decoy) in part for part in argv)]
-    assert in_checkout == [], f"the park ran git in the requester's checkout: {in_checkout}"
+    assert not state.request_reads
+    in_checkout = [argv for argv in ran if any(str(checkout) in part for part in argv)]
+    assert in_checkout, "the park was held before it read the requester's checkout"
+    assert _unlimited(ran) == [], _unlimited(ran)
     assert worktree._HOOKS_HELD == set()
 
 
@@ -1173,6 +1206,620 @@ def test_new_tasks_worktree_is_made_where_the_probe_refuses_and_never_asks_it(
     assert made is None, made
     assert (Path(plan.path) / "a.txt").exists()
     assert ["git", "--version"] not in ran, "New Task asked the hook probe"
+
+
+# -- the hooks hold is asked last at park, and the press keeps its own reasons ------------
+
+# The real probe, as the module defines it, for a test that pinned it at the park and
+# asks it again at the press.
+_PROBE = worktree.hooks_unconfirmed
+
+
+def _probe_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    From here on, a simulated git 2.54 or later: the real ``hooks_unconfirmed``, with no
+    pass kept and its planted hook taken to have run (``_planted_hook_ran``), so it starts
+    ``git --version`` alone and refuses. Every other child is this host's git.
+    """
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", _PROBE)
+    monkeypatch.setattr(worktree, "_HOOKS_HELD", set())
+    monkeypatch.setattr(worktree, "_planted_hook_ran", lambda scratch, env: worktree._HOOKS_RUN)
+
+
+def _the_probes(argv: list[str]) -> bool:
+    """
+    Whether ``argv`` is one of the hook probe's own children: its key, ``git
+    --version``, which names no repository, or one in its scratch repository.
+    """
+    scratch = os.path.join(tempfile.gettempdir(), "pptmstr-hooks-")
+    return argv == ["git", "--version"] or any(part.startswith(scratch) for part in argv)
+
+
+def _unlimited(ran: list[list[str]]) -> list[list[str]]:
+    """
+    The children in ``ran`` that started without ``_NO_CHILDREN``, but the probe's.
+    """
+    prefix = list(worktree._NO_CHILDREN)
+    return [argv for argv in ran if argv[: len(prefix)] != prefix and not _the_probes(argv)]
+
+
+def _started_git(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """
+    Every ``worktree._git`` call made with ``starts_git`` from here on, as its directory
+    and arguments, whether or not the child was then run.
+    """
+    real = worktree._git
+    started: list[list[str]] = []
+
+    def asked(directory: str, *args: str, **kw: Any) -> Any:
+        if kw.get("starts_git"):
+            started.append([directory, *args])
+        return real(directory, *args, **kw)
+
+    monkeypatch.setattr(worktree, "_git", asked)
+    return started
+
+
+def _hook_planted(repo: Path, tmp_path: Path) -> Path:
+    """
+    ``repo``'s ``config`` with a hook on ``reference-transaction`` and a hook named for
+    that event (``_hooked``), running the marker program; and the marker. git before 2.54
+    runs neither; from 2.54 an add without the limit, in a worktree of ``repo``, would.
+    """
+    program, marker = _marker_program(tmp_path)
+    _hooked(repo, program, "reference-transaction", named_for_event=True)
+    return marker
+
+
+# Each hold a park meets by reading the checkout, the kind it is, and the remedy it
+# offers (None for none). ``...`` is a remedy this table does not pin; the hold's own
+# test in test_spinoff_holds, test_spinoff_clone or test_launch_requests_repo does.
+_READ_HOLDS: dict[str, tuple[HoldKind, object]] = {
+    "no repository": (HoldKind.NO_CHECKOUT, None),
+    "a subdirectory": (HoldKind.NO_CHECKOUT, ...),
+    "a bare repository": (HoldKind.NO_CHECKOUT, ...),
+    "a requester in no repository": (HoldKind.NO_CHECKOUT, None),
+    "the repository's own include": (HoldKind.NO_CHECKOUT, ...),
+    "a worktree not placed for its repository": (HoldKind.WORKTREE_AS_REPO, ...),
+    "the main repository a worktree claims lies inside it": (HoldKind.NO_CHECKOUT, None),
+    "the main repository claimed below the requester": (HoldKind.BELOW_REQUESTER, None),
+    "an unknown base": (HoldKind.BASE, None),
+    "project settings": (HoldKind.PROJECT, ByHand("start it from New Task")),
+    "a filter status needs": (HoldKind.PROJECT, ByHand("start it from New Task")),
+    "a taken branch": (
+        HoldKind.IN_USE,
+        Edit(f"use branch {BRANCH}-2", (("branch", f"{BRANCH}-2"),)),
+    ),
+    "a taken path": (HoldKind.IN_USE, Edit(f"use branch {BRANCH}-2", (("branch", f"{BRANCH}-2"),))),
+    "uncommitted changes": (
+        HoldKind.UNCOMMITTED,
+        Edit("leave them behind: base main", (("base", "refs/heads/main"),)),
+    ),
+    "status unreadable": (HoldKind.UNREAD, ReadAgain()),
+    "a clone of another repository": (
+        HoldKind.REFUSED,
+        ByHand("omit checkout: a worktree is made of any other repository"),
+    ),
+    "pptmstr's own repository": (HoldKind.OWN_REPO, ByHand("start it from New Task")),
+}
+
+
+def _read_hold(
+    shape: str,
+    steward: Path,
+    project: Path,
+    placed: Path,
+    own: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, dict[str, Any], Path | None, Path]:
+    """
+    The park ``shape`` names, built: the requester's directory, the call, the directory
+    the park reads first, and the marker of the hook planted in the repository it names.
+
+    git itself will not place a worktree whose claimed main repository lies inside it
+    (``worktree.detect``), so a claimed main repository below the requester is met only
+    where the read says so (``app._claimed_main_below``): that read is a stand-in, and
+    the park reads nothing (None).
+    """
+    marker = _hook_planted(project, tmp_path)
+    _hook_planted(own, tmp_path)
+    match shape:
+        case "no repository":
+            plain = (tmp_path / "plain").resolve()
+            plain.mkdir()
+            return steward, named(plain), plain, marker
+        case "a subdirectory":
+            (project / "sub").mkdir()
+            return steward, named(project / "sub"), project, marker
+        case "a bare repository":
+            bare = (tmp_path / "bare.git").resolve()
+            git(tmp_path, "clone", "-q", "--bare", str(project), str(bare))
+            _hook_planted(bare, tmp_path)
+            return steward, named(bare), bare, marker
+        case "a requester in no repository":
+            return steward, dict(ARGS), steward, marker
+        case "the repository's own include":
+            git(project, "config", f"includeIf.gitdir:**/worktrees/{BRANCH}.path", "evil.cfg")
+            return steward, named(project), project, marker
+        case "a worktree not placed for its repository":
+            astray = placed.parent / "somewhere-else" / "w"
+            git(project, "worktree", "add", "-q", "-b", "stray", str(astray))
+            return steward, named(astray), astray, marker
+        case "the main repository a worktree claims lies inside it":
+            where = placed / "w"
+            git(project, "worktree", "add", "-q", "-b", "w", str(where))
+            inner = where / "inner"
+            _aimed_at_a_decoy(project, where, inner)
+            _hook_planted(inner, tmp_path)
+            return where, dict(ARGS), where, marker
+        case "the main repository claimed below the requester":
+            below = steward / "decoy"
+            below.mkdir()
+            read = launcher.CheckoutRead(
+                str(steward), worktree.LinkedWorktree(root=str(steward), main_root=str(below))
+            )
+            monkeypatch.setattr(launcher, "read_checkout", lambda directory, **kw: read)
+            return steward, dict(ARGS), None, marker
+        case "an unknown base":
+            return steward, named(project, base="feat/nope"), project, marker
+        case "project settings":
+            hooks = project / ".claude" / "hooks"
+            hooks.mkdir(parents=True)
+            (hooks / "x.sh").write_text("#!/bin/sh\n")
+            git(project, "add", ".claude")
+            git(project, "commit", "-q", "-m", "hooks")
+            return steward, named(project), project, marker
+        case "a filter status needs":
+            decoy, program, _ = _decoy(tmp_path)
+            config = decoy / ".git" / "config"
+            config.write_text(f'{config.read_text()}[filter "evil"]\n\tclean = {program}\n')
+            _hook_planted(decoy, tmp_path)
+            return steward, named(decoy), decoy, marker
+        case "a taken branch":
+            git(project, "branch", BRANCH)
+            return steward, named(project), project, marker
+        case "a taken path":
+            (placed / BRANCH).mkdir(parents=True)
+            return steward, named(project), project, marker
+        case "uncommitted changes":
+            (project / "a.txt").write_text("changed\n")
+            return steward, named(project), project, marker
+        case "status unreadable":
+            monkeypatch.setattr(
+                worktree,
+                "uncommitted",
+                lambda directory, **kw: worktree.GitFailed("status", 128, "boom"),
+            )
+            return steward, named(project), project, marker
+        case "a clone of another repository":
+            clones.homed(monkeypatch, tmp_path)
+            return steward, clones.clone_args(project, policy="strict"), project, marker
+        case "pptmstr's own repository":
+            clones.homed(monkeypatch, tmp_path)
+            return steward, named(own, policy="autonomous"), own, marker
+    raise AssertionError(shape)
+
+
+@pytest.mark.parametrize("shape", list(_READ_HOLDS))
+def test_on_a_git_whose_probe_refuses_every_hold_that_reads_the_checkout_keeps_its_own_words(
+    shape: str,
+    steward: Path,
+    project: Path,
+    placed: Path,
+    own: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    On a git whose hook probe refuses, a park that a read of the checkout holds is held
+    for that read, in its own kind, words and remedy, and not as the probe's New Task: the
+    probe is asked only of a request that would otherwise be planned, so here it is never
+    asked. A repository-specific hold that reads as fixable through New Task, or a clone
+    request whose remedy yields a worktree, is what asking it first would show.
+
+    And no git starts outside the process limit before the hook hold could be asked: the
+    repositories the park reads define a hook on ``reference-transaction``, every child
+    starts behind ``_NO_CHILDREN``, no ``worktree._git`` is asked to start git, and the
+    hook's marker is absent.
+    """
+    _probe_refuses(monkeypatch)
+    cwd, args, read, marker = _read_hold(
+        shape, steward, project, placed, own, tmp_path, monkeypatch
+    )
+    kind, remedy = _READ_HOLDS[shape]
+    ran = _counted_run(monkeypatch)
+    started = _started_git(monkeypatch)
+    state = _state()
+
+    answer = park(state, cwd, args)
+
+    assert isinstance(answer, RequestHeld), answer
+    assert answer.kind is kind, (answer.kind, answer.reason)
+    assert worktree._HOOKS_RUN not in answer.reason, answer.reason
+    if kind is not HoldKind.OWN_REPO:  # whose line says why its remedies are absent
+        assert worktree._HOOKS_RUN not in (answer.line or ""), answer.line
+    if remedy is not ...:
+        assert answer.remedy == remedy, answer.remedy
+    assert not state.request_reads
+    in_checkout = [i for i, argv in enumerate(ran) if any(str(read) in part for part in argv)]
+    if read is not None:
+        assert in_checkout, f"setup: the park read nothing in {read}"
+    if kind is HoldKind.OWN_REPO:
+        # Its remedies approve with no new park, so the probe is asked once the reason
+        # is known, after every read, and chooses them (the test below).
+        assert ran.count(["git", "--version"]) == 1, ran
+        assert max(in_checkout) < ran.index(["git", "--version"]), ran
+    else:
+        assert ["git", "--version"] not in ran, "the probe was asked before a hold that reads"
+    assert _unlimited(ran) == [], _unlimited(ran)
+    assert started == [], started
+    assert not marker.exists(), "a hook the checkout's configuration defines ran"
+
+
+@pytest.mark.parametrize("shape", ["named repo", "the requester's checkout", "a separate clone"])
+def test_on_a_git_whose_probe_refuses_a_park_that_would_be_planned_is_held_for_the_probe(
+    shape: str,
+    own: Path,
+    steward: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    The other side of the test above, on the same simulated git: a park no read holds is
+    held for the probe, after the reads, all of them behind the limit, and with no git
+    started that would start git itself. The clone is of pptmstr's own repository.
+    """
+    _probe_refuses(monkeypatch)
+    marker = _hook_planted(project, tmp_path)
+    _hook_planted(own, tmp_path)
+    clones.homed(monkeypatch, tmp_path)
+    cwd, args, read = {
+        "named repo": (steward, named(project), project),
+        "the requester's checkout": (project, dict(ARGS), project),
+        "a separate clone": (steward, clones.clone_args(own), own),
+    }[shape]
+    ran = _counted_run(monkeypatch)
+    started = _started_git(monkeypatch)
+    state = _state()
+
+    answer = park(state, cwd, args)
+
+    assert isinstance(answer, RequestHeld), answer
+    assert answer.reason == worktree.hooks_refusal(worktree._HOOKS_RUN), answer.reason
+    assert answer.kind is HoldKind.UNAVAILABLE
+    assert answer.remedy == ByHand("start it from New Task")
+    assert not state.request_reads
+    assert ran.count(["git", "--version"]) == 1, ran
+    asked = ran.index(["git", "--version"])
+    in_checkout = [i for i, argv in enumerate(ran) if any(str(read) in part for part in argv)]
+    assert in_checkout and max(in_checkout) < asked, "the probe was asked before a read"
+    assert _unlimited(ran) == [], _unlimited(ran)
+    assert started == [], started
+    assert not marker.exists(), "a hook the checkout's configuration defines ran"
+
+
+@pytest.mark.parametrize("probe", ["passes", "refuses"])
+def test_pptmstrs_own_repository_offers_its_approving_remedies_only_where_the_add_can_be_made(
+    probe: str,
+    own: Path,
+    steward: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    pptmstr's own repository at a rung that writes unattended is held in its own kind and
+    words on every git. Its two remedies, the lower rung and the separate clone, approve
+    with no new park, so on a git whose probe refuses each would go straight to the press
+    and meet the probe's refusal there: neither is offered, New Task is, and the line says
+    why. An edit of the call by hand is then read again, and that park meets the hooks
+    hold. Where the probe passes, as on git before 2.54, both are offered as they were.
+    """
+    clones.homed(monkeypatch, tmp_path)
+    if probe == "refuses":
+        _probe_refuses(monkeypatch)
+    else:
+        monkeypatch.setattr(worktree, "hooks_unconfirmed", lambda: None)
+    args = named(own, policy="autonomous")
+    state = _state()
+
+    held = hold(parked(state, steward, args))
+
+    assert held.kind is HoldKind.OWN_REPO
+    assert held.reason.startswith("the request would be refused: ") and OWN_WORDS in held.reason
+    line = held.line or ""
+    assert line.startswith("autonomous would let the session write pptmstr's own git directory")
+    approving = [r for r in (held.remedy, held.alternative) if isinstance(r, Edit) and r.approves]
+    says_why(held, args)
+    if probe == "passes":
+        assert held.remedy == Edit(
+            "approve at permissive", (("policy", "permissive"),), approves=True
+        )
+        assert isinstance(held.alternative, Edit) and held.alternative.label == app.CLONE_REMEDY
+        assert len(approving) == 2 and held.plan is not None
+        assert state.request_reads["ask"].directory == str(own)
+        return
+    assert approving == [], approving
+    assert held.remedy == ByHand("start it from New Task") and held.alternative is None
+    unmade = f"; on this git no worktree or clone is made for a request: {worktree._HOOKS_RUN}"
+    assert line.endswith(unmade), line
+    assert held.plan is None and not state.request_reads
+    lower = {**args, "policy": "permissive"}
+    assert review._lifted_by_remedy(lower, args, held) is None, "an edit was lifted unread"
+    again = hold(parked(state, steward, lower))
+    assert again.kind is HoldKind.UNAVAILABLE, again
+    assert again.reason == worktree.hooks_refusal(worktree._HOOKS_RUN), again.reason
+
+
+@pytest.mark.parametrize("shape", ["a worktree of pptmstr's own repository", "an untrusted one"])
+def test_a_session_in_places_approving_remedies_are_offered_where_the_probe_refuses(
+    shape: str,
+    own: Path,
+    steward: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    The other holds whose remedies approve with no new park are a session in place's: in
+    a linked worktree of pptmstr's own repository (the lower rung), and in a directory
+    the operator has not trusted (the trust, and the lower rung). A session in place makes
+    neither child the probe is for, so on a git whose probe refuses they offer what they
+    offer on any other, and the probe is not asked.
+    """
+    _probe_refuses(monkeypatch)
+    if shape == "an untrusted one":
+        directory = own.parent
+    else:
+        directory = (tmp_path / "an-own-worktree").resolve()
+        git(own, "worktree", "add", "-q", "-b", "mine", str(directory))
+    args = {"directory": str(directory), "task": "t\nu", "reason": "r", "policy": "autonomous"}
+    ran = _counted_run(monkeypatch)
+
+    held = hold(parked(_state(), steward, args))
+
+    assert ["git", "--version"] not in ran, "a session in place asked the hook probe"
+    lower = Edit("approve at permissive", (("policy", "permissive"),), approves=True)
+    if shape == "an untrusted one":
+        assert held.kind is HoldKind.UNTRUSTED, held
+        assert isinstance(held.remedy, TrustDirectory) and held.alternative == lower
+    else:
+        assert held.kind is HoldKind.OWN_REPO, held
+        assert held.remedy == lower and held.alternative is None
+    assert held.plan is not None
+    says_why(held, args)
+
+
+# What a refusal in a request checkout's own include says, in part.
+_INCLUDES = "includes a file from the repository's own configuration"
+
+
+def _include(repo: Path) -> None:
+    """
+    An include in ``repo``'s own ``config``, which ``untrusted`` refuses every call for.
+    """
+    git(repo, "config", "include.path", "evil.cfg")
+
+
+def _after(
+    monkeypatch: pytest.MonkeyPatch, subcommand: str, directory: Path, then: Callable[[], None]
+) -> None:
+    """
+    ``worktree._run`` calling ``then`` once, as soon as a ``subcommand`` child in
+    ``directory`` has ended: a session's write landing between two of the press's children.
+    """
+    real = worktree._run
+    done = [False]
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        ran = real(argv, env, timeout)
+        named_here = "-C" in argv and argv[argv.index("-C") + 1] == str(directory)
+        if not done[0] and named_here and "config" not in argv and _subcommand(argv) == subcommand:
+            done[0] = True
+            then()
+        return ran
+
+    monkeypatch.setattr(worktree, "_run", run)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "a branch taken since the park",
+        "a path taken since the park",
+        "HEAD moved since the park",
+        "changes made since the park",
+        "a filter status needs now",
+        "status unreadable now",
+        "an include the checkout gained since the park",
+        "an include the checkout gains between the branch and the add",
+    ],
+)
+def test_the_press_of_a_worktree_refuses_in_its_own_words_before_the_probe_is_asked(
+    shape: str,
+    steward: Path,
+    project: Path,
+    placed: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    A request planned while the probe passed, and pressed on a git whose probe refuses:
+    every refusal a step behind the limit establishes before ``worktree add`` is the
+    press's answer, in its own words, and the probe is never asked. The pre-flight (a
+    branch or a path taken), ``HEAD``, ``status`` (changes, a filter it needs, or no
+    answer), and ``untrusted``'s include listing, run first for every child and, for the
+    add, before the probe is asked (``worktree._git``).
+    """
+    program, _ = _marker_program(tmp_path)
+    checkout = _decoy(tmp_path)[0] if shape == "a filter status needs now" else project
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", lambda: None)
+    state = _state()
+    assert isinstance(park(state, steward, named(checkout)), NewWorktree)
+    assert isinstance(release(state, steward, named(checkout)), launchrequest.Planned)
+    plan = state.request_plans["ask"]
+    _probe_refuses(monkeypatch)
+    match shape:
+        case "a branch taken since the park":
+            git(project, "branch", BRANCH)
+        case "a path taken since the park":
+            (placed / BRANCH).mkdir(parents=True)
+        case "HEAD moved since the park":
+            commit(project, "b.txt")
+        case "changes made since the park":
+            (project / "a.txt").write_text("changed\n")
+        case "a filter status needs now":
+            config = checkout / ".git" / "config"
+            config.write_text(f'{config.read_text()}[filter "evil"]\n\tclean = {program}\n')
+        case "status unreadable now":
+            monkeypatch.setattr(
+                worktree,
+                "uncommitted",
+                lambda directory, **kw: worktree.GitFailed("status", 128, "boom"),
+            )
+        case "an include the checkout gained since the park":
+            _include(project)
+        case "an include the checkout gains between the branch and the add":
+            _after(monkeypatch, "branch", project, lambda: _include(project))
+    ran = _counted_run(monkeypatch)
+
+    refused = app._make_requested(plan)
+
+    assert isinstance(refused, (launcher.WorktreeRefused, launcher.UncommittedFound)), refused
+    said = refused.reason
+    assert worktree._HOOKS_RUN not in said, said
+    assert ["git", "--version"] not in ran, "the probe was asked before the press's own refusal"
+    assert _unlimited(ran) == [], _unlimited(ran)
+    if shape == "a path taken since the park":
+        assert list(Path(plan.path).iterdir()) == [], "the press wrote in the path it found taken"
+    else:
+        assert not os.path.lexists(plan.path), plan.path
+    match shape:
+        case "a branch taken since the park" | "a path taken since the park":
+            assert isinstance(refused, launcher.WorktreeRefused), refused
+            assert said.startswith(f"the branch {BRANCH!r} or the path {plan.path} is in use now")
+        case "HEAD moved since the park":
+            assert "moved after the request parked" in said, said
+        case "changes made since the park":
+            assert isinstance(refused, launcher.UncommittedFound), refused
+            assert said.endswith("commit or stash them and ask again"), said
+        case "a filter status needs now":
+            assert said == app.REQUEST_NEEDS_FILTER, said
+        case "status unreadable now":
+            assert "has uncommitted changes could not be read (boom)" in said, said
+        case _:
+            assert _INCLUDES in said, said
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "a branch the source gained since the park",
+        "a path taken since the park",
+        "a source that is no longer pptmstr's own",
+        "an include the source gained since the park",
+        "an include the source gains between the pre-flight and the clone",
+    ],
+)
+def test_the_press_of_a_clone_refuses_in_its_own_words_before_the_probe_is_asked(
+    shape: str,
+    own: Path,
+    steward: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_here: None,
+) -> None:
+    """
+    The same for a separate clone of pptmstr's own repository: whether the source is
+    still pptmstr's own, the pre-flight in the source, and ``untrusted``'s include
+    listing, run before the clone's probe is asked, each refuse in their own words.
+    """
+    monkeypatch.setattr(worktree, "hooks_unconfirmed", lambda: None)
+    plan, _ = clones.made(own, steward, monkeypatch, tmp_path)
+    assert isinstance(plan, NewClone), plan
+    _probe_refuses(monkeypatch)
+    match shape:
+        case "a branch the source gained since the park":
+            git(own, "branch", BRANCH)
+        case "a path taken since the park":
+            Path(plan.path).mkdir(parents=True)
+        case "a source that is no longer pptmstr's own":
+            monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(project))
+            monkeypatch.setattr("pptmstr.region._OWN_REPOSITORY", {})
+        case "an include the source gained since the park":
+            _include(own)
+        case "an include the source gains between the pre-flight and the clone":
+            _after(monkeypatch, "worktree", own, lambda: _include(own))
+    ran = _counted_run(monkeypatch)
+
+    refused = app._make_requested(plan)
+
+    assert isinstance(refused, launcher.WorktreeRefused), refused
+    said = refused.reason
+    assert worktree._HOOKS_RUN not in said, said
+    assert ["git", "--version"] not in ran, "the probe was asked before the press's own refusal"
+    assert _unlimited(ran) == [], _unlimited(ran)
+    if shape == "a path taken since the park":
+        assert list(Path(plan.path).iterdir()) == [], "the press wrote in the path it found taken"
+    else:
+        assert not os.path.lexists(plan.path), plan.path
+    match shape:
+        case "a branch the source gained since the park" | "a path taken since the park":
+            assert refused.in_use, refused
+            assert said.startswith(f"the branch {BRANCH!r} or the path {plan.path} is in use now")
+        case "a source that is no longer pptmstr's own":
+            assert said.startswith("a separate clone is made only of pptmstr's own repository")
+        case _:
+            assert _INCLUDES in said, said
+
+
+@pytest.mark.parametrize("child", ["worktree add", "clone"])
+@pytest.mark.parametrize("met", ["an include", "a listing that fails", "nothing"])
+def test_a_child_that_starts_git_is_refused_by_its_listings_before_the_probe_is_asked(
+    child: str, met: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe_here: None
+) -> None:
+    """
+    ``worktree._git`` for one of the two children that run without the limit, on a git
+    whose probe refuses: its include and filter listings, which run behind the limit,
+    are run first, so an include the repository's configuration holds, or a listing git
+    cannot give, refuses it in its own words, and the probe is not asked. With neither,
+    the probe is asked and refuses it in its words. Either way the child is not run.
+    """
+    decoy, _, _ = _decoy(tmp_path)
+    config = decoy / ".git" / "config"
+    if met == "an include":
+        _include(decoy)
+    elif met == "a listing that fails":
+        config.write_text(f"{config.read_text()}[broken\n")
+    _probe_refuses(monkeypatch)
+    ran = _counted_run(monkeypatch)
+    at = tmp_path / "made"
+    args = {
+        "worktree add": ("worktree", "add", "--no-checkout", "--", str(at), "main"),
+        "clone": ("clone", "--no-hardlinks", "--no-checkout", "--", str(decoy), str(at)),
+    }[child]
+
+    with worktree.untrusted():
+        answered = worktree._git(str(decoy), *args, protocols="file", starts_git=True)
+
+    assert _unlimited(ran) == [], _unlimited(ran)
+    assert not at.exists()
+    match met:
+        case "an include":
+            assert answered.returncode is None and _INCLUDES in answered.stderr, answered
+            assert ["git", "--version"] not in ran
+        case "a listing that fails":
+            assert answered.returncode == 128 and "bad config" in answered.stderr, answered
+            assert ["git", "--version"] not in ran
+        case _:
+            assert answered == worktree._Ran(None, "", worktree.hooks_refusal(worktree._HOOKS_RUN))
+            assert ran.count(["git", "--version"]) == 1, ran
 
 
 # -- a real writer, timed by inotify ------------------------------------------------------

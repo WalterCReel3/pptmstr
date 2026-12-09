@@ -4683,41 +4683,52 @@ REQUEST_NEEDS_FILTER = (
 )
 
 
-def _limit_hold(*, starts_git: bool = False) -> RequestHeld | None:
+def _limit_hold() -> RequestHeld | None:
     """
     The hold for a host where the process limit untrusted git runs under could not be
     confirmed (``worktree.limit_unconfirmed``), or None. **Blocking**: the probe, until
-    it answers yes once in this process. Asked before a park's first git, so that the
-    row says why no git ran: a read that was never made comes back as
-    ``worktree.Unclassified``, which the row would word as a directory git does not
-    place.
-
-    ``starts_git`` is for a request whose plan is a new worktree or a clone, which the
-    press makes with one of the two children ``untrusted`` starts without the limit
-    (``worktree add --no-checkout``, ``clone --no-checkout``). Once the limit is
-    confirmed, it also holds where ``worktree.hooks_unconfirmed`` has not confirmed that
-    those children run no hook a repository's configuration defines: the press would
-    refuse it for that (``worktree.hooks_refusal``), and the row says so before the
-    operator presses anything. A session in place makes neither, so is not asked.
-    **Blocking** too: ``git --version`` once a pass is kept, and the probe until then.
+    it answers yes once in this process. Asked before a park's first git, since every
+    read at park relies on the limit, and so that the row says why no git ran: a read
+    that was never made comes back as ``worktree.Unclassified``, which the row would
+    word as a directory git does not place.
     """
     why = worktree.limit_unconfirmed()
-    if why is not None:
-        return RequestHeld(
-            worktree.limit_refusal(why),
-            HoldKind.UNAVAILABLE,
-            ByHand(_FROM_NEW_TASK),
-            line="no git was run: the process limit a request's git needs could not be "
-            f"confirmed ({why})",
-        )
-    hooks = worktree.hooks_unconfirmed() if starts_git else None
-    if hooks is None:
+    if why is None:
         return None
     return RequestHeld(
-        worktree.hooks_refusal(hooks),
+        worktree.limit_refusal(why),
         HoldKind.UNAVAILABLE,
         ByHand(_FROM_NEW_TASK),
-        line=f"no worktree or clone is made for a request on this git: {hooks}",
+        line="no git was run: the process limit a request's git needs could not be "
+        f"confirmed ({why})",
+    )
+
+
+def _hooks_hold() -> RequestHeld | None:
+    """
+    The hold for a request whose plan is a new worktree or a clone, where
+    ``worktree.hooks_unconfirmed`` has not confirmed that the child the press makes it
+    with runs no hook a repository's configuration defines, or None. That child is one
+    of the two ``untrusted`` starts without the limit (``worktree add --no-checkout``,
+    ``clone --no-checkout``), so the press would refuse it (``worktree.hooks_refusal``),
+    and the row says so before the operator presses anything. **Blocking**: ``git
+    --version`` once a pass is kept, and the probe until then.
+
+    Asked at park only once every hold that reads the checkout has answered, just
+    before a plan is kept (``_measure_request``). Those reads run behind the limit
+    (``_limit_hold``) and so start nothing a configuration names, whatever this answer
+    is; asked after them, each of their holds keeps its own reason and its own way
+    forward on a git whose probe refuses, where this hold's New Task would lift no
+    refusal and make no clone. A session in place makes neither child, so is not asked.
+    """
+    why = worktree.hooks_unconfirmed()
+    if why is None:
+        return None
+    return RequestHeld(
+        worktree.hooks_refusal(why),
+        HoldKind.UNAVAILABLE,
+        ByHand(_FROM_NEW_TASK),
+        line=f"no worktree or clone is made for a request on this git: {why}",
     )
 
 
@@ -5201,10 +5212,7 @@ async def _measure_request(
 
     **The git it runs**, on a worker and inside ``worktree.untrusted``
     (``_untrusted``), in that checkout, once the process limit that git runs under is
-    confirmed and, since every plan here is a worktree or a clone, once
-    ``worktree.hooks_unconfirmed`` has confirmed that the add or the clone the press
-    starts without that limit runs no hook a configuration defines (``_limit_hold``,
-    which holds the request, naming why, where either is not):
+    confirmed (``_limit_hold``, which holds the request, naming why, where it is not):
 
     - ``launcher.read_checkout``: ``rev-parse`` (``worktree.detect``, run
       again in ``main_root`` for a linked worktree), ``rev-parse`` of ``HEAD``
@@ -5228,7 +5236,22 @@ async def _measure_request(
     line the row draws beside the disabled approve, and the way forward where one
     exists (``Edit``, ``ReadAgain``, ``ByHand``). Pptmstr's own repository at a
     rung that writes unattended is the one a pure edit of the call lifts, so it is
-    judged last and keeps its plan (``_own_hold``).
+    judged after every other hold that reads the checkout and keeps its plan
+    (``_own_hold``).
+
+    **Whether the press may start its add or its clone is asked last**
+    (``_hooks_hold``), once every hold that reads the checkout has answered: the
+    unusable ``repo``, the claimed main repository below ``cwd``,
+    ``launcher.plan_worktree``'s holds, the project settings, ``_park_holds``, a clone
+    of a repository that is not pptmstr's own, and pptmstr's own repository. A plan
+    that is a clone is asked it as a worktree is. So on a git where
+    ``worktree.hooks_unconfirmed`` refuses, every one of those holds keeps its own kind
+    and words, and only a request that would otherwise be planned is held for the
+    probe, with New Task as the way. Each keeps its remedy too, but for a remedy that
+    approves with no new park, which would go straight to the press and meet the
+    probe's refusal there: pptmstr's own repository's two, which on such a git give way
+    to New Task (``_own_hold``). Every other edit is read again, and that park meets
+    this hold.
 
     **A named** ``base`` is resolved in the main repository the checkout belongs
     to (``launcher.read_checkout``) and pinned there as a commit: every git call
@@ -5305,7 +5328,7 @@ async def _measure_request(
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
         return RequestHeld(_in_requester(asked.repo, cwd), HoldKind.BELOW_REQUESTER)
-    unconfirmed = await asyncio.to_thread(_limit_hold, starts_git=True)
+    unconfirmed = await asyncio.to_thread(_limit_hold)
     if unconfirmed is not None:
         return unconfirmed
     reader = (
@@ -5338,7 +5361,6 @@ async def _measure_request(
     parked = await asyncio.to_thread(_park_holds, (read, plan))
     if parked is not None:
         return parked
-    state.request_reads[request_id] = read
     resolved: NewWorktree = plan
     if now is not None:
         resolved = RequestedWorktree(
@@ -5359,7 +5381,6 @@ async def _measure_request(
         # the session then writes its own ``.git`` and not the running copy's.
         source = await asyncio.to_thread(_clone_source, plan.main_root)
         if source is None:
-            state.request_reads.pop(request_id, None)
             return RequestHeld(
                 f"checkout={asked.checkout} makes a separate clone of pptmstr's own "
                 f"repository, as pptmstr locates it, and {plan.main_root} is not that "
@@ -5368,14 +5389,29 @@ async def _measure_request(
                 ByHand("omit checkout: a worktree is made of any other repository"),
                 line="a separate clone is made only of pptmstr's own repository",
             )
+        hooks = await asyncio.to_thread(_hooks_hold)
+        if hooks is not None:
+            return hooks
+        state.request_reads[request_id] = read
         return _clone_of(resolved, source)
-    # Last, so that a request held for something that has no way forward on the row
-    # is not shown one that leads nowhere: the plan it keeps is one that is whole.
+    # After every other hold that reads the checkout, so that a request held for
+    # something that has no way forward on the row is not shown one that leads nowhere:
+    # the plan it keeps is one that is whole.
     own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
+        # Its remedies approve with no new park, so the probe is asked before they are
+        # chosen, once the reason is known.
+        unmade = await asyncio.to_thread(worktree.hooks_unconfirmed)
+        if unmade is not None:
+            return _own_hold(asked.policy, own, resolved, unmade=unmade)
         source = await asyncio.to_thread(_clone_source, plan.main_root)
         clone = None if source is None else _clone_of(resolved, source)
+        state.request_reads[request_id] = read
         return _own_hold(asked.policy, own, resolved, clone=clone)
+    hooks = await asyncio.to_thread(_hooks_hold)
+    if hooks is not None:
+        return hooks
+    state.request_reads[request_id] = read
     return resolved
 
 
@@ -6102,6 +6138,7 @@ def _own_hold(
     *,
     in_place: bool = False,
     clone: NewClone | None = None,
+    unmade: str | None = None,
 ) -> RequestHeld:
     """
     The hold for pptmstr's own repository at ``policy``, which keeps ``plan``: the
@@ -6121,6 +6158,13 @@ def _own_hold(
     session can replace a clone's own ``.git`` (M1 of
     planning/2026-12-03-spinning-off-a-session-is-one-approval.md) is unmeasured, and
     the hold says so beside the button.
+
+    **Neither is offered where the press would make no worktree or clone**: ``unmade``
+    is ``worktree.hooks_unconfirmed``'s refusal (``_hooks_hold``). Both remedies
+    approve with no new park, so each press would go straight to the press and meet
+    ``worktree.hooks_refusal`` there. The hold keeps its kind and its reason, offers
+    New Task as the way through, and says on its line why the two are absent. It keeps
+    no plan, since only a remedy that approves reads one (``review._lifted_by_remedy``).
     """
     rung = launchrequest.highest_allowed(policy, True)
     reaches = (
@@ -6128,6 +6172,13 @@ def _own_hold(
     )
     reason = f"the request would be refused: {refusal}"
     line = f"{policy.value} would let the session {reaches}"
+    if unmade is not None:
+        return RequestHeld(
+            reason,
+            HoldKind.OWN_REPO,
+            ByHand(_FROM_NEW_TASK),
+            line=f"{line}; on this git no worktree or clone is made for a request: {unmade}",
+        )
     alternative = None
     if clone is not None:
         alternative = Edit(

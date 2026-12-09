@@ -713,10 +713,12 @@ def git_runs_no_configured_hook(monkeypatch: pytest.MonkeyPatch) -> None:
     reach the hold's own tests, most of them in ``test_untrusted_limit``, which run the
     real probe, on this host's git or on a stand-in for one that has such hooks.
 
-    From git 2.54 the probe refuses, and every request whose plan is a new worktree or a
-    clone is then held at park before its first git in the checkout (``app._limit_hold``)
-    and refused at the press. That hold comes before every later park hold and press
-    refusal, so on such a git a test of any of those would meet the hooks hold instead.
+    From git 2.54 the probe refuses. A request whose plan is a new worktree or a clone is
+    then held at park once every hold that reads the checkout has answered
+    (``app._hooks_hold``), and the add or the clone is refused at the press once every
+    step before it has. So on such a git a test of a park that plans, of a hold that
+    keeps a plan for its remedy to approve, or of anything the add or the clone does at
+    the press would meet the hooks hold or refusal instead.
 
     It pins the answer, not the git: ``worktree add --no-checkout`` and ``clone
     --no-checkout`` then run without the process limit on whatever git is here. So a test

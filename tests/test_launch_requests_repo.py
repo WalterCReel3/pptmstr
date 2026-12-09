@@ -465,22 +465,27 @@ def test_the_named_repos_git_runs_inside_untrusted(
     steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Every git child the park starts in the named checkout runs under the guard, on
-    whichever answer this host's git gives the hook probe the park asks first
-    (``app._limit_hold``). Where the probe passes, the park reads the checkout and plans;
-    the pass is kept before the count, so the probe's own children, in a scratch
-    repository of its own, are not among them, and ``git --version``, its key, names no
-    repository. Where it refuses (git 2.54 and later), the park is held in the press's
-    words before any git in the checkout; a refusal is not kept, so the probe runs again
-    at the park, in its scratch repository and nowhere else.
+    Every git child the park starts in the named checkout runs under the guard, its
+    overrides and its process limit, on whichever answer this host's git gives the hook
+    probe the park asks last (``app._hooks_hold``). The park reads the checkout either
+    way. Where the probe passes it plans; the pass is kept before the count, so the
+    probe's own children, in a scratch repository of its own, are not among them, and
+    ``git --version``, its key, names no repository. Where it refuses (git 2.54 and
+    later), the park is then held in the press's words; a refusal is not kept, so the
+    probe runs again at the park, in its scratch repository, which is not counted here.
     """
-    seen: list[tuple[str, bool]] = []
+    seen: list[tuple[str, bool, bool]] = []
     real = worktree._run
+    prefix = list(worktree._NO_CHILDREN)
 
     def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
         if argv != ["git", "--version"]:
             seen.append(
-                (argv[argv.index("-C") + 1] if "-C" in argv else "?", "GIT_CONFIG_COUNT" in env)
+                (
+                    argv[argv.index("-C") + 1] if "-C" in argv else "?",
+                    "GIT_CONFIG_COUNT" in env,
+                    argv[: len(prefix)] == prefix,
+                )
             )
         return real(argv, env, timeout)
 
@@ -488,16 +493,16 @@ def test_the_named_repos_git_runs_inside_untrusted(
     monkeypatch.setattr(worktree, "_run", run)
     answer = park(_state(), steward, named(project))
 
+    in_checkout = [child for child in seen if Path(child[0]).is_relative_to(project)]
+    assert in_checkout, seen
+    assert all(guarded and limited for _, guarded, limited in in_checkout), in_checkout
     if why is None:
         assert isinstance(answer, NewWorktree), answer
-        assert seen and all(guarded for _, guarded in seen), seen
-        assert {where for where, _ in seen} <= {str(project)}, seen
+        assert in_checkout == seen, seen
     else:
         assert why == worktree._HOOKS_RUN, why
         assert isinstance(answer, RequestHeld), answer
         assert answer.reason == worktree.hooks_refusal(why), answer.reason
-        in_checkout = [where for where, _ in seen if Path(where).is_relative_to(project)]
-        assert in_checkout == [], f"the park ran git in the named checkout: {in_checkout}"
 
 
 # -- the handler: the checkout it plans from is the one released --------------------------

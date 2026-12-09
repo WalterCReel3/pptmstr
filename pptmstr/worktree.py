@@ -616,9 +616,9 @@ def hooks_refusal(why: str) -> str:
     ``untrusted``, unrun, where ``hooks_unconfirmed`` answered ``why``: that they run
     without the process limit and so only where no configured hook can run in them,
     and where the operator can start the session instead. The park asks the same
-    question of a request that would make either and holds it in these words
-    (``app._limit_hold``), so the press meets this only where the answer changed
-    since. Pure.
+    question of a request that would make either, once every hold that reads the
+    checkout has answered, and holds it in these words (``app._hooks_hold``), so the
+    press meets this only where the answer changed since the park. Pure.
     """
     return (
         "git for a request's new worktree or clone has to start git itself, so it runs "
@@ -901,7 +901,9 @@ def _git(
     ``starts_git`` runs this one child without ``_NO_CHILDREN``, for the two that
     must start git themselves and check nothing out (``untrusted``), and only where
     ``hooks_unconfirmed`` found nothing; elsewhere the call answers
-    ``hooks_refusal``, unrun. Its listings are still limited.
+    ``hooks_refusal``, unrun. Its listings are still limited, and are run before the
+    probe is asked, so an include the repository's configuration holds, or a listing
+    that fails, refuses the call in its own words and not the probe's.
     """
     env = _child_env()
     if protocols:
@@ -911,15 +913,15 @@ def _git(
     if _UNTRUSTED.get():
         if not _limit_holds():
             return _Ran(None, "", _LIMIT_DOES_NOT_HOLD)
-        if starts_git:
-            why = hooks_unconfirmed()
-            if why is not None:
-                return _Ran(None, "", hooks_refusal(why))
         guarded = _without_programs(directory, env)
         if isinstance(guarded, _Ran):
             return guarded
         env, drivers = guarded
-        if not starts_git:
+        if starts_git:
+            why = hooks_unconfirmed()
+            if why is not None:
+                return _Ran(None, "", hooks_refusal(why))
+        else:
             prefix = _NO_CHILDREN
     ran = _run([*prefix, "git", "-C", directory, *args], env, timeout)
     record = _RECORD.get()
