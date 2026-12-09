@@ -311,20 +311,106 @@ The calls, and what they rest on:
     stand-in runs no hook, the real probe answered "this git runs hooks from config that
     pptmstr cannot switch off" for all three events. `_planted_hook_ran` returns that
     answer only when the planted hook's marker exists (**read**).
-  - The park asks the probe too (`app._limit_hold`), so a request whose plan is a new
-    worktree or a clone is held on its row before the operator can press approve
-    (principle 4). A session in place makes neither, so the probe does not hold it
-    (**run**, on the stand-ins).
-  - The park asks it before any git read (`app.py:5308`, after the argument, ceiling, links,
-    branch and below-requester checks), so on such a git it pre-empts every later, more
-    specific hold. A `repo` that is no repository gets the hooks refusal, not "no repository
-    there" (**read**; **run** by CI,
-    `test_launch_requests_repo.py::test_a_repo_in_no_repository_is_held`).
+  - The park asks the probe too (`app._hooks_hold`, after every read-based hold), so a
+    request whose plan is a new worktree or a clone is held on its row before the operator
+    can press approve (principle 4). A session in place makes neither, so the probe does
+    not hold it (**relayed**: **run** by claude-57 at `a105032` on git 2.39.5, on ci1b's
+    stand-ins: simulated >= 2.54).
+  - The park asks it last, not first (`_measure_request` at `a105032`: `_hooks_hold` at
+    `app.py:5392` for a clone and `:5411` for a worktree, and `worktree.hooks_unconfirmed`
+    directly at `:5404` for a worktree of pptmstr's own repository, once its reason is
+    known), after the argument, ceiling, links, branch, below-requester and process-limit
+    checks and every read-based hold. So on such a git it pre-empts none of them: a `repo`
+    that is no repository keeps "no repository there", not the hooks refusal (**read**:
+    `_unusable_repo`'s `NO_CHECKOUT` hold, `app.py:6297`, is returned at `:5345`, before
+    `_hooks_hold` is asked; **relayed**: **run** by claude-57 on a pinned refusing probe,
+    simulated >= 2.54, case "no repository" of
+    `test_untrusted_limit.py::test_on_a_git_whose_probe_refuses_every_hold_that_reads_the_checkout_keeps_its_own_words`,
+    which asserts the kind and the absence of the hooks words, not the sentence). The next
+    bullet gives the order.
   - Reversing this means trusting the switch on 2.55 and later, which 2.56.1's source says,
     and its run shows, a repository can defeat.
+- **Where the hooks question is asked.** What follows is read from `app.py` (`_limit_hold`,
+  `_hooks_hold`, `_measure_request`) and `worktree.py` (`_git`) in the fix worktree on
+  2026-12-08, with commit `a105032` (parent
+  `3e67597`, not pushed) and its tests as ci3's result gives them (**relayed**: **run**
+  by claude-57 on git 2.39.5, **read** here).
+  - **The order at park** (**read**). `_limit_hold` is the process-limit check alone and
+    stays before any read, since the reads rely on the limit. `_hooks_hold`, which asks
+    `worktree.hooks_unconfirmed`, comes after every hold that reads the checkout, just
+    before a plan is kept, for a clone as for a worktree. The third ask is
+    `worktree.hooks_unconfirmed` at `app.py:5404`, for a worktree of pptmstr's own repository,
+    once the OWN_REPO reason is known. So on a git whose probe refuses, each read-based hold
+    keeps its own kind, reason and remedy, except OWN_REPO, which keeps its kind and reason
+    while its two approving Edits give way to New Task (see OWN_REPO below).
+    - Why: principle 4. Asked first, the hooks hold made a permanent `REFUSED` read as
+      fixable through New Task, and never offered the clone remedy (ci1b's findings
+      4 and 11, **relayed**).
+    - The ruling is the coordinator's (**relayed**, c-5b0d12014f66: "(a): fix the hold
+      order in this PR", on two conditions). The reorder is reversible (the lead's reading; the old order is ci3's "hooks-first"
+      mutant, which the tests reject).
+  - **Condition 1: no git child in the requester's checkout runs without the process
+    limit before the hooks question is asked.** Held by ci3's spy on `worktree._run` and
+    its mutants in `tests/test_untrusted_limit.py` (**run** by claude-57, on a pinned
+    probe: **simulated >= 2.54**, not a real one). With a config hook planted in the
+    checkout, each of 17 read-based holds keeps its own kind and, in 13, its pinned remedy,
+    and none carries the hooks refusal's words in its reason (OWN_REPO's line carries them,
+    by design: it says why its Edits are absent; their own sentences are pinned by each
+    hold's own test, on a probe that passes); every child but the probe's own carries
+    `_NO_CHILDREN`, and no `starts_git` child is asked for. Three mutants (the first read
+    unlimited, `detect` run with `starts_git=True`, and the old order put back) fail 28,
+    32 and 27 tests (**relayed**: run by claude-57).
+  - **Condition 2, at the press** (**read**, with the tests **run** by claude-57).
+    `_git` runs a `starts_git` child's own include and filter listings, both limited,
+    before it asks `hooks_unconfirmed`. So an include, or a listing that fails, met at the
+    add or the clone keeps its own words. A mutant that asks the probe first fails 6 tests.
+    - **Three refusals cannot be kept**, because each arises only after the unlimited add
+      or clone, which a refusing probe never runs:
+      - a filter needed at the checkout, of the worktree the add makes or of the clone;
+      - a failed or stopped checkout (`AddFailedWorktreeLeft`, `AddTimedOut`, `CloneLeft`);
+      - a failed clone (`CloneFailed`, the unlimited child's own exit).
+      The hooks refusal is the first real obstacle there, and no limited read predicts
+      them: guessing from the base's `.gitattributes` and the driver listing would not be
+      git's failure. Nothing is built for them. claude-57 posted the concern before
+      building and the lead agreed (**relayed**).
+    - **The press's hooks refusal still reads** "git worktree add failed (no exit status):
+      …", or "git could not clone … (no exit status): …" (**read**, and ci1b's finding 13,
+      **relayed**). Wording it as itself is not built. The worktree refusal reaches
+      `_make_requested` only as `ui/launcher.py`'s sentence, and what was left (branch
+      dropped or kept) is on no field `app` sees. Parsing the sentence would break
+      `_make_requested`'s choose-by-fields rule, and doing the clone alone would make the
+      two shapes inconsistent (ci3's reason, **relayed**).
+  - **OWN_REPO** (the lead's call, reversible, under principle 4 and `app.py`'s comment in
+    `_measure_request` that a request is "not shown one that leads nowhere"). Its two
+    approving Edit remedies, "approve at <rung>" and "approve as a separate clone", are read
+    purely by the row, with no new park, so each goes straight to the press and meets the
+    hooks refusal there (**read** in `_own_hold`'s and `_measure_request`'s docstrings,
+    which say both approve with no new park; ci3's note to the lead, **relayed**; the tests
+    that name them `..._read_purely` were not re-run here).
+    - Where the probe refuses, `_measure_request` asks `worktree.hooks_unconfirmed` before
+      choosing remedies, and `_own_hold(..., unmade=why)` keeps the `OWN_REPO` kind and
+      reason, offers New Task, offers neither Edit, keeps no reading, and adds "on this git
+      no worktree or clone is made for a request" to its line (**read**; **run** by
+      claude-57 in `..._offers_its_approving_remedies_only_where_the_add_can_be_made[refuses]`).
+    - With the probe passing, both Edits are offered as before (**run** by claude-57, the
+      `[passes]` case).
+    - No other hold has such a remedy on a plan that starts git (**relayed**: claude-57's
+      inventory by grep and code, ci3's result; `_measure_request`'s docstring says the
+      same, **read**). The in-place holds, `OWN_REPO` in place and `UNTRUSTED`,
+      ask no probe and keep their approving remedies (**run** by claude-57,
+      `..._approving_remedies_are_offered_where_the_probe_refuses`: the probe is not asked).
+      Every other remedy is `ReadAgain`, `ByHand`, or an Edit that is read again by a new
+      park, which meets the hooks hold.
+  - **Everything about >= 2.54 here is simulated**: a pinned probe on git 2.39.5, and
+    ci1b's stand-ins. CI's 2.56.1 has not run `a105032`, because nothing was pushed. On a
+    real 2.56.1 these are unrun: the planted config hook's "marker absent" check, which is
+    vacuous on 2.39.5 (it runs no config hooks); whether the park's limited reads ever meet
+    a config-defined hook there (**relayed**: claude-57's reading that they write no refs;
+    `worktree.uncommitted`'s `status` passes `--no-optional-locks`, **read**); and the exclusion of the probe's scratch children by
+    directory. The composed `OWN_REPO` hold was not drawn in a window.
 - **A process-limited ref write fails closed where a hook defeats the switch** (**run** by
   CI, **read** here). In `test_a_hook_named_for_its_event_makes_the_event_switch_its_own_and_the_probe_refuses`,
-  `create`'s limited `git branch` (`worktree.py:2210`), in a decoy with a
+  `create`'s limited `git branch` (`worktree.py:2212` at `a105032`), in a decoy with a
   `reference-transaction` hook and a hook named for the event, failed with "cannot fork()
   for …evil.sh: Resource temporarily unavailable" and "in 'preparing' phase, update aborted
   by the reference-transaction hook": `GitFailed` at `'branch'`, exit 128. The hook never
@@ -361,12 +447,17 @@ The calls, and what they rest on:
       pptmstr's limited `git branch`, `update-ref -d` and `reset --hard`, and the add, would
       then write refs and reflogs there as the operator, outside the sandbox. `RLIMIT_NPROC`
       does not stop file writes.
-    - The payload route is closed today only by the park's hold. Wherever the probe sees its
-      planted hook run, the park holds the request before the press (`app.py:5308`), so no ref write is
-      reached: by source on every git that has the payload (2.54 and later), and by run on
-      2.56.1. The press alone would not close it: `create`'s limited `git branch`
-      (`worktree.py:2210`) runs before the add asks the probe (`worktree._git`,
-      `starts_git`) (**read**).
+    - The payload route is closed today only by the park: `app._hooks_hold`, asked at
+      `app.py:5392` for a clone and `:5411` for a worktree, and for pptmstr's own repository
+      the probe asked at `:5404`, whose `_own_hold(unmade=...)` keeps no plan and offers no
+      approving remedy (`a105032`). Wherever the probe sees its planted hook run, the park
+      holds every worktree or clone request before a plan is kept, so no press, and no ref
+      write, is reached. That holds with the hold after the read-based holds, since each of
+      those is itself a hold and keeps no plan (**read**). By source on every git that has the payload
+      (2.54 and later); by run on 2.56.1 only at `3c09c76`, under the old order, and not at
+      `a105032` (see the simulation bullet above). The press alone would not close it: `create`'s limited `git branch`
+      (`worktree.py:2212` at `a105032`) runs before the add asks the probe
+      (`worktree._git`, `starts_git`) (**read**).
     - Inferred: it would also open on any future git that closes the bypass the probe
       plants, because the probe would then pass and the hold lift.
     - Inferred by ci2-r2 from `gitrepository-layout.adoc`, not read in git's source and not
@@ -394,7 +485,7 @@ The calls, and what they rest on:
     - On 2.55 and later the operator's ordinary hooks are event-disabled, so those requests
       succeed, which is better than today's hold of every request.
     - Where a repository's hook defeats the switch, the request fails at the limited
-      `git branch` (`GitFailed` at `'branch'`, `worktree.py:2214`) in git's words, and
+      `git branch` (`GitFailed` at `'branch'`, `worktree.py:2216` at `a105032`) in git's words, and
       nothing is left. CI shows that step (above).
     - A session that adds such a hook mid-request can leave a branch behind: `_drop_branch`'s
       `update-ref -d` would abort the same way (inferred), giving `AddFailedBranchLeft`. Or
