@@ -15,7 +15,6 @@ import os
 import re
 import time
 from collections.abc import Iterable, Iterator
-from typing import Any
 
 import pytest
 
@@ -25,7 +24,6 @@ from pptmstr.bridge import Bridge
 from pptmstr.bus import CALLED_AT_KEY, FROM_KEY, NOT_WIRED, build_server
 from pptmstr.channels.records import MAX_CHANNEL_CHARS, Charter
 from pptmstr.effects import BoardDelivered, ClaimSettled, InboxDelivered, TaskWriteSettled
-from pptmstr.gate.policy import Policy
 from pptmstr.intents import (
     AgentSpawned,
     BoardRead,
@@ -1149,7 +1147,6 @@ def test_the_gate_and_the_bus_agree_on_tool_names() -> None:
         BUS_TOOLS,
         COMMAND_TOOLS,
         GRANTED_TOOLS,
-        LEAD_TOOLS,
         PEER_TOOLS,
         SESSION_TOOLS,
         offered_tools,
@@ -1188,7 +1185,7 @@ def test_the_gate_and_the_bus_agree_on_tool_names() -> None:
     assert BUS_AUTO | reviewed == set(offered_tools(True, granted=True)) - SESSION_TOOLS
     assert SESSION_TOOLS == {qualified("request_session")}
     assert not SESSION_TOOLS & (BUS_AUTO | REVIEW)
-    assert BUS_AUTO - set(BUS_TOOLS) == set(COMMAND_TOOLS) | set(GRANTED_TOOLS) | LEAD_TOOLS | {
+    assert BUS_AUTO - set(BUS_TOOLS) == set(COMMAND_TOOLS) | set(GRANTED_TOOLS) | {
         qualified("read_peer_messages"),
         qualified("withdraw_peer_message"),
         qualified("read_peer_history"),
@@ -1223,19 +1220,12 @@ def test_every_tool_the_server_offers_is_one_the_gate_stamps(contained: bool) ->
     unstamped and raises on every call. Held for both kinds of session, since the
     two have different servers.
     """
-    from pptmstr.bus import (
-        BUS_TOOLS,
-        LEAD_TOOLS,
-        PEER_TOOLS,
-        SESSION_TOOLS,
-        offered_tools,
-        qualified,
-    )
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, offered_tools, qualified
 
     announced = {qualified(name) for name in _announced_schemas(contained)}
 
     assert announced == set(offered_tools(contained))
-    assert offered_tools(False) == BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS | LEAD_TOOLS
+    assert offered_tools(False) == BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
 
 
 def test_the_stamped_names_are_read_off_the_table_and_the_peer_names_are_on_it() -> None:
@@ -1246,15 +1236,14 @@ def test_the_stamped_names_are_read_off_the_table_and_the_peer_names_are_on_it()
     ``BUS_TOOLS`` and not these; a spelling that matched no record would subtract
     nothing and hand a worker the peer tools, so each one must name a record.
     """
-    from pptmstr.bus import BUS_TOOLS, LEAD_TOOLS, PEER_TOOLS, SESSION_TOOLS, TOOLS, qualified
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, TOOLS, qualified
 
     on_table = {qualified(spec.name) for spec in TOOLS}
 
     assert len(on_table) == len(TOOLS)
     assert PEER_TOOLS <= on_table
     assert SESSION_TOOLS <= on_table
-    assert LEAD_TOOLS == {qualified("stop_agent")} and LEAD_TOOLS <= on_table
-    assert BUS_TOOLS == on_table - PEER_TOOLS - SESSION_TOOLS - LEAD_TOOLS
+    assert BUS_TOOLS == on_table - PEER_TOOLS - SESSION_TOOLS
 
 
 def test_a_message_between_agents_is_reviewed() -> None:
@@ -1499,8 +1488,6 @@ DOCUMENTED_CALLS: dict[str, dict[str, object]] = {
     "release_task": {"task_id": "t1"},
     # "Required, and shown on the task in place of a result."
     "withdraw_task": {"task_id": "t1", "reason": "replaced by t9"},
-    # "Give this or role, not both" / "Required" -- one selector and the reason.
-    "stop_agent": {"agent": "builder-2", "reason": "the design it builds on was wrong"},
     # "Omit it if you have none" / "Omit it if you do not know" -- what is left is
     # the question and whose decision it is, which is never guessed.
     "raise_decision": {
@@ -1589,10 +1576,10 @@ def test_the_wire_lists_every_tool_the_gate_stamps() -> None:
     installed: what ``tools/list`` answers over the SDK's bridge is the set
     ``BUS_TOOLS`` names, so a helper that silently listed nothing could not pass.
     """
-    from pptmstr.bus import BUS_TOOLS, LEAD_TOOLS, PEER_TOOLS, SESSION_TOOLS, qualified
+    from pptmstr.bus import BUS_TOOLS, PEER_TOOLS, SESSION_TOOLS, qualified
 
     assert {qualified(name) for name in _announced_schemas()} == (
-        BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS | LEAD_TOOLS
+        BUS_TOOLS | PEER_TOOLS | SESSION_TOOLS
     )
 
 
@@ -1647,8 +1634,7 @@ def test_an_argument_a_tool_cannot_work_without_is_still_required() -> None:
         ("send_to_peer", "subject"),
         ("send_to_peer", "body"),
         ("withdraw_peer_message", "message_id"),
-        # Not "branch": a request names a branch or a directory, and a schema's top level
-        # cannot say "one of", so ``launchrequest.stated`` refuses a call with neither.
+        ("request_session", "branch"),
         ("request_session", "task"),
         ("request_session", "reason"),
     ):
@@ -8125,8 +8111,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "4cfb7f7b2f6a9741ba60363aa6fdcdd8daa97b71e9540e56f616a0750808c802",
-    True: "2ff97e6e868c573479110e59f6db022b79741a0213263363f4962c547999662b",
+    False: "b80e8a83d0a35d115650c0231e97cab10dd9f6487f4113621ed9350f4778f826",
+    True: "3fd8f0e52dcf44ea1e1cbc8b9ca32dcd8da0b837411fb65226caf2cc1d2906b4",
 }
 
 
@@ -8168,7 +8154,6 @@ def test_every_server_announces_the_tools_it_did_byte_for_byte(contained: bool) 
         "complete_task",
         "release_task",
         "withdraw_task",
-        "stop_agent",
         "raise_decision",
         "read_decisions",
         "withdraw_decision",
@@ -8273,7 +8258,6 @@ _ANNOUNCED_ORDER = [
     "complete_task",
     "release_task",
     "withdraw_task",
-    "stop_agent",
     "raise_decision",
     "read_decisions",
     "withdraw_decision",
@@ -8699,14 +8683,6 @@ def _reply_corpus() -> list[tuple[str, str]]:
         # is read of it: the only reply this round can reach without a shell.
         say("request_session.unseen", "request_session", DOCUMENTED_CALLS["request_session"], LEAD)
 
-        # The refusals a stop makes before it reaches the session, which this round's
-        # session cannot stop anything for: tests/test_stop_agent.py holds the rest.
-        stop = DOCUMENTED_CALLS["stop_agent"]
-        say("stop_agent.sub_agent", "stop_agent", stop, DEV)
-        say("stop_agent.both", "stop_agent", {**stop, "role": "builder"}, LEAD)
-        say("stop_agent.no_reason", "stop_agent", {"agent": "builder", "reason": " "}, LEAD)
-        say("stop_agent.self", "stop_agent", {**stop, "agent": "lead"}, LEAD)
-
         raise_ = "raise_decision"
         say("raise.bad_standing", raise_, {**asked, "standing": "sort of"}, DEV)
         say("raise.string_blocks", raise_, {**asked, "blocks": "a"}, DEV)
@@ -8988,10 +8964,6 @@ _REPLY_DIGESTS: dict[str, str] = {
     "finished.read_digest": "e58d7cd42ccb3a2e",
     "withdraw.held_live_by_another": "40445d9146275ec8",
     "request_session.unseen": "fc72bfd0eaee0f8a",
-    "stop_agent.sub_agent": "5817c9c37d3f371f",
-    "stop_agent.both": "93215b8840c1ea98",
-    "stop_agent.no_reason": "99663d37ebf5340e",
-    "stop_agent.self": "0648a643f439cc8a",
 }
 
 
@@ -10748,209 +10720,3 @@ def test_request_sessions_description_offers_only_what_its_refusals_allow() -> N
     assert "cannot request another session" in launchrequest.FROM_A_REQUESTED_SESSION
     task = tool.schema["properties"]["task"]["description"]
     assert "Lead with the work it is to put on its board" in task
-
-
-# -- stop_agent: the lead stops its sub-agents at any rung -------------------------
-
-
-class _StoppingSession(_Session):
-    """
-    ``_Session`` with the stop the driver makes (``Team.stop_subagents``), scripted:
-    what it was asked and what it answers, so the handler is held to its own part --
-    who may call it, what it passes on, what it does with the report.
-    """
-
-    def __init__(self, bridge: Bridge, stopped: dict[str, tuple[str, ...]]) -> None:
-        super().__init__(bridge)
-        self.stopped = stopped
-        self.asked: list[tuple[str, str]] = []
-        self.refused: tuple[str, ...] = ()
-
-    def stop_subagents(self, selector: str, reason: str) -> Any:
-        from pptmstr.driver import StoppedAgent, StopReport
-
-        self.asked.append((selector, reason))
-        ids_ = {"builder": "agent-dev", "reviewer": "agent-qa"}
-        return StopReport(
-            tuple(
-                StoppedAgent(address, ids_[address], "selected", wrote)
-                for address, wrote in self.stopped.items()
-            ),
-            self.refused,
-        )
-
-
-@contextlib.contextmanager
-def _stopping(stopped: dict[str, tuple[str, ...]]) -> Iterator[tuple[_Bus, _StoppingSession]]:
-    bridge = Bridge()
-    bridge.start()
-    try:
-        bus_ = _Bus(bridge)
-        session = _StoppingSession(bridge, stopped)
-        bus_.server = build_server(session, commandbus.TOOLS)["instance"]  # type: ignore[arg-type]
-        yield bus_, session
-    finally:
-        bridge.stop()
-
-
-def test_a_sub_agent_cannot_stop_anyone_and_the_session_is_not_asked() -> None:
-    store = Store()
-    _team(store)
-    with _stopping({"reviewer": ()}) as (live, session):
-        said = live.call(store, "stop_agent", {"agent": "reviewer", "reason": "mine"}, sender=DEV)
-
-    assert said.startswith("Nobody was stopped. Only the lead of a session can stop agents")
-    assert session.asked == []
-
-
-@pytest.mark.parametrize(
-    ("args", "words"),
-    [
-        ({"reason": "r"}, "Name exactly one of agent"),
-        ({"agent": "builder", "role": "builder", "reason": "r"}, "Name exactly one of agent"),
-        ({"agent": "builder", "reason": "  "}, "You gave no reason"),
-        ({"agent": "builder", "reason": "r" * 601}, "reason is 601 characters"),
-        ({"agent": "lead", "reason": "r"}, "is you, the lead"),
-    ],
-)
-def test_a_stop_that_names_the_wrong_thing_is_refused_before_the_session_is_asked(
-    args: dict[str, object], words: str
-) -> None:
-    store = Store()
-    _team(store)
-    with _stopping({"builder": ()}) as (live, session):
-        said = live.call(store, "stop_agent", args, sender=LEAD)
-
-    assert said.startswith("Nobody was stopped.") and words in said
-    assert session.asked == []
-
-
-def test_a_stop_passes_the_selector_and_the_reason_as_the_lead_gave_them() -> None:
-    store = Store()
-    _team(store)
-    with _stopping({"builder": ()}) as (live, session):
-        live.call(store, "stop_agent", {"agent": "builder", "reason": " wrong base "}, sender=LEAD)
-        live.call(store, "stop_agent", {"role": "builder", "reason": "r2"}, sender=LEAD)
-        live.call(store, "stop_agent", {"agent": "ALL", "reason": "r3"}, sender=LEAD)
-
-    assert session.asked == [("builder", "wrong base"), ("role:builder", "r2"), ("ALL", "r3")]
-
-
-def test_a_stop_gives_back_what_the_stopped_agent_held_marked_with_what_it_wrote() -> None:
-    from pptmstr.intents import TaskClaimRequested
-
-    store = Store()
-    _claimed(store, "t1")
-    store.apply(TaskDeclared(Task(id="t2", title="two"), node_id=LEAD))
-    store.apply(TaskClaimRequested(DEV, request_id="k-t2", task_id="t2"))
-    # QA's and the lead's own claims are not the stopped agent's.
-    store.apply(TaskDeclared(Task(id="t3", title="three"), node_id=LEAD))
-    store.apply(TaskClaimRequested(QA, request_id="k-t3", task_id="t3"))
-    store.apply(TaskDeclared(Task(id="t4", title="four"), node_id=LEAD))
-    store.apply(TaskClaimRequested(LEAD, request_id="k-t4", task_id="t4"))
-    with _stopping({"builder": ("src/a.py", "weird\nname.py")}) as (live, _session):
-        said = live.call(
-            store, "stop_agent", {"agent": "builder", "reason": "the base was wrong"}, sender=LEAD
-        )
-        tasks = store.snapshot().tasks
-
-        assert [tasks[t].state for t in ("t1", "t2", "t3", "t4")] == [
-            TaskState.PENDING,
-            TaskState.PENDING,
-            TaskState.CLAIMED,
-            TaskState.CLAIMED,
-        ]
-        assert tasks["t3"].claimed_by == QA and tasks["t4"].claimed_by == LEAD
-        (mark,) = tasks["t1"].stopped
-        assert mark.holder == DEV
-        assert mark.note == (
-            "the base was wrong -- builder: files its calls were allowed to write: "
-            'src/a.py, "weird name.py" (a Bash command\'s writes are not listed)'
-        )
-        assert "released: t1, t2" in said
-        assert "builder (selected) is stopped" in said
-        assert "weird" in said and "\nname.py" not in said
-        # What the board shows of it, and what a read of the row tells its reader.
-        row = live.call(store, "read_task", {"task_id": "t1"}, sender=LEAD)
-        assert "Stopped by the lead, and its claim given back: builder" in row
-        assert "the base was wrong" in row
-
-
-def test_a_stopped_agents_task_calls_are_refused_as_a_stopped_agents_in_both_orders() -> None:
-    """
-    The property the tool must not break, through the real handlers: after the
-    stop the holder's own complete_task and release_task are refused with the stop
-    notice and keep nothing, and a completion that landed before the stop stands
-    and is not undone by it.
-    """
-    store = Store()
-    _claimed(store, "t1")
-    store.apply(TaskDeclared(Task(id="t2", title="two"), node_id=LEAD))
-    from pptmstr.intents import TaskClaimRequested
-
-    store.apply(TaskClaimRequested(DEV, request_id="k-t2", task_id="t2"))
-    with _stopping({"builder": ()}) as (live, _session):
-        # DEV completes t2 before the stop: that stands.
-        live.call(store, "complete_task", {"task_id": "t2", "result": "done"}, sender=DEV)
-        said = live.call(store, "stop_agent", {"agent": "builder", "reason": "r"}, sender=LEAD)
-        assert "released: t1" in said and "t2" not in said.split("released:")[1].split("\n")[0]
-
-        late = live.call(store, "complete_task", {"task_id": "t1", "result": "sneaky"}, sender=DEV)
-        again = live.call(store, "release_task", {"task_id": "t1"}, sender=DEV)
-
-    for refused in (late, again):
-        assert "NOT" in refused and "The lead of this session stopped you" in refused
-    tasks = store.snapshot().tasks
-    assert tasks["t1"].state is TaskState.PENDING and tasks["t1"].result == ""
-    assert tasks["t2"].state is TaskState.COMPLETED and tasks["t2"].result == "done"
-
-
-def test_a_stop_that_reaches_no_one_says_why_and_releases_nothing() -> None:
-    store = Store()
-    _claimed(store, "t1")
-    with _stopping({}) as (live, session):
-        session.refused = ("No agent answers to 'builder-9'.",)
-        said = live.call(store, "stop_agent", {"agent": "builder-9", "reason": "r"}, sender=LEAD)
-
-    assert said == "Nobody was stopped. No agent answers to 'builder-9'."
-    assert store.snapshot().tasks["t1"].claimed_by == DEV
-
-
-def test_a_second_stop_of_one_agent_gives_back_a_claim_that_was_in_flight_at_the_first() -> None:
-    """
-    The session refuses to stop an agent twice, and a claim that was past the gate
-    when the first stop swept lands after it. Naming that agent again sweeps its
-    claims again, and only for one agent named by address.
-    """
-    from pptmstr.intents import TaskClaimRequested
-
-    store = Store()
-    _claimed(store, "t1")
-    with _stopping({}) as (live, session):
-        session.refused = ("builder is already stopped: the base was wrong",)
-        said = live.call(store, "stop_agent", {"agent": "builder", "reason": "again"}, sender=LEAD)
-        assert "was already stopped; its claims, given back again" in said
-        assert "released: t1" in said
-        assert store.snapshot().tasks["t1"].state is TaskState.PENDING
-
-        # By role the session's refusal stands alone: no list of who was stopped.
-        store.apply(TaskClaimRequested(DEV, request_id="late", task_id="t1"))
-        said = live.call(store, "stop_agent", {"role": "builder", "reason": "again"}, sender=LEAD)
-        assert said.startswith("Nobody was stopped.")
-        assert store.snapshot().tasks["t1"].claimed_by == DEV
-
-
-@pytest.mark.parametrize("policy", list(Policy))
-def test_stop_agent_is_released_on_every_rung_and_no_worker_is_offered_it(policy: Policy) -> None:
-    """
-    Stopping only narrows, so no rung parks it, ``AUTONOMOUS`` included; and the
-    tool is the lead's, so it is on no restricted role's list.
-    """
-    from pptmstr.bus import BUS_TOOLS, qualified
-    from pptmstr.gate.classify import classify
-    from pptmstr.gate.policy import Disposition
-    from pptmstr.templates import BUS_TOOL_NAMES
-
-    name = qualified("stop_agent")
-    assert classify(name, {"agent": "all", "reason": "r"}, policy) is Disposition.AUTO_APPROVE
-    assert name not in BUS_TOOLS and name not in BUS_TOOL_NAMES

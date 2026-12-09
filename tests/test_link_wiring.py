@@ -586,7 +586,7 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     from pptmstr.model import RequestHeld
     from pptmstr.ui import launcher
     from tests.test_app import _nothing, _Process
-    from tests.test_launch_requests import ASKED_ARGS, PLAN, clear_park_checks
+    from tests.test_launch_requests import ASKED_ARGS, PLAN
 
     monkeypatch.setattr(
         launcher,
@@ -595,7 +595,6 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     )
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
-    clear_park_checks(monkeypatch)
     monkeypatch.setattr(launcher, "make_worktree", lambda plan: None)
     peers: set[str] = set()
     with _Process(tmp_path, _says_once_started()) as process:

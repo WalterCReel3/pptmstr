@@ -24,7 +24,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, get_args
+from typing import Any, ClassVar, Literal, Protocol, get_args
 
 from . import drawable, ids
 from .channels.records import (
@@ -62,11 +62,6 @@ from .gate.policy import Policy
 from .gate.tools import PEER_MESSAGE_TOOL, peer_channel
 from .grant import Grant
 from .transcript import Transcript
-
-if TYPE_CHECKING:
-    # Types only: ``worktree`` reads the disk and the core imports no reader
-    # (tests/test_layers.py). ``InPlace`` names what git said of a directory.
-    from .worktree import BaseNotACommit, Checkout, GitFailed
 
 # (session_id, agent_id). Root sessions have agent_id None; sub-agents carry the
 # agent_id the SDK reports on their tool-lifecycle hooks. The SDK's own note is
@@ -1939,13 +1934,6 @@ class NewWorktree:
     launch's ``cwd``. ``uncommitted_accepted`` is True when an earlier press of this
     draft was held because ``run_in`` had uncommitted changes, and the operator
     pressed again: the worktree is then made without asking a second time.
-
-    ``base_ref`` is the branch or commit a request named as its base, or None when
-    the base is the checkout's ``HEAD``. Named, ``base`` is that name resolved to a
-    commit in the main repository when it was read, ``run_in`` is the main
-    repository (git runs nowhere a session may have written once the base is an
-    object id), and the launch asks nothing of any checkout's ``HEAD`` or working
-    tree: the base is an object, and no state of a checkout moves it.
     """
 
     run_in: str
@@ -1954,139 +1942,6 @@ class NewWorktree:
     path: str
     base: str
     uncommitted_accepted: bool = False
-    base_ref: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class NewClone:
-    """
-    A separate clone of pptmstr's own repository a launch makes before its session
-    exists, in place of a linked worktree: its own ``.git``, registered nowhere in
-    the original, and its objects copied rather than linked
-    (``worktree.clone_checkout``). Beside ``NewWorktree`` and not a flag on it, so
-    that a ``match`` over a plan is exhaustive and a site that knows only worktrees
-    is a type error and not a silent fallthrough.
-
-    ``source`` is the main checkout of the repository **as pptmstr located its own**
-    (``app._clone_source``), never a string a requester wrote; it is what is cloned
-    and the one git runs in. ``base`` is the commit pinned at park, an object in
-    ``source``, so no state of any checkout moves it. ``path`` is final text before
-    anything is on disk (``worktree.place``) and is the launch's ``cwd``, and the new
-    ``branch`` comes back to ``source`` by ``git fetch``.
-
-    ``base_ref`` is the branch or commit the request named as its base, or None
-    when it was the checkout's ``HEAD``, for the row.
-    """
-
-    source: str
-    branch: str
-    path: str
-    base: str
-    base_ref: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class InPlace:
-    """
-    A launch with no new branch and no new worktree: the session starts in the
-    existing directory ``directory`` and manages any worktrees itself. What New
-    Task does with an empty branch field and what a request with a ``directory``
-    and no ``branch`` asks for, planned by one function
-    (``ui.launcher.plan_in_place``), so the two are one value.
-
-    ``layout`` is what git said of the directory when it was read
-    (``worktree.detect``): the main checkout of a repository, a linked worktree
-    of one, no repository, or something git does not place. ``head`` is the
-    commit the checkout's ``HEAD`` named at that read, or why there is none, and
-    None for a directory in no repository. It is a fact shown, not a pin:
-    nothing is made from it, so no later state of the checkout refuses the launch.
-    """
-
-    directory: str
-    layout: Checkout
-    head: str | BaseNotACommit | GitFailed | None = None
-
-
-class HoldKind(enum.Enum):
-    """
-    What a ``RequestHeld`` is held for, so that a row, a test and a remedy can tell
-    holds apart by something other than their sentences.
-
-    - ``REFUSED``: the call as stated would be refused at release (its arguments,
-      its length, the requester's ceiling, its links) or names a directory that is no
-      place to start in; the requester states it again.
-    - ``NO_CHECKOUT``: git places no checkout to make a worktree from, or to start
-      in: no repository, not a top level, a submodule or a bare repository, a
-      repository with no commit.
-    - ``BELOW_REQUESTER``: the checkout lies below the requester's own directory,
-      whose files it can rewrite while the launch is made.
-    - ``WORKTREE_AS_REPO``: a linked worktree named as ``repo`` whose main
-      repository does not list it, or that was not placed for its repository.
-    - ``OWN_REPO``: pptmstr's own repository at a rung that writes unattended.
-    - ``IN_USE``: the branch or the placed path is taken.
-    - ``UNCOMMITTED``: the checkout a default base is read from has uncommitted
-      changes to tracked files that the worktree will not have.
-    - ``BASE``: the base a request names is no commit in the main repository.
-    - ``PROJECT``: the project settings, includes or filters a launch would load
-      (``launchrequest.project_hold``), or that cannot be read.
-    - ``UNREAD``: git could not answer, or the reading was never made.
-    - ``UNAVAILABLE``: nothing here can start or read a requested session.
-    """
-
-    REFUSED = "refused"
-    NO_CHECKOUT = "no_checkout"
-    BELOW_REQUESTER = "below_requester"
-    WORKTREE_AS_REPO = "worktree_as_repo"
-    OWN_REPO = "own_repo"
-    IN_USE = "in_use"
-    UNCOMMITTED = "uncommitted"
-    BASE = "base"
-    PROJECT = "project"
-    UNREAD = "unread"
-    UNAVAILABLE = "unavailable"
-
-
-@dataclass(frozen=True, slots=True)
-class Edit:
-    """
-    A remedy the row can apply: set the named arguments of the call to these values,
-    with ``label`` as the words of its button. ``approves`` is for the remedy that
-    changes only what the operator is asked to approve and nothing git was asked
-    about (``HoldKind.OWN_REPO``'s rung and its separate clone): the press is the edit
-    and the approve, since the edit needs no new reading. Every other edit is
-    followed by the reading it asks for, and approved separately.
-
-    ``plan`` is what the call resolves to once the edit is made, for such a remedy:
-    the hold's kept worktree for a rung, and for the clone a ``NewClone``, which is
-    a different kind of plan and not one field of the same (``review._lifted_by_remedy``
-    shows it, with the rung the edit leaves, and the release makes it only after
-    asking its own refusals again, ``app._launch_from_request``).
-    """
-
-    label: str
-    set: tuple[tuple[str, str], ...]
-    approves: bool = False
-    plan: NewWorktree | NewClone | InPlace | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ReadAgain:
-    """A remedy for a hold that git could not answer: read the same call again."""
-
-    label: str = "read again"
-
-
-@dataclass(frozen=True, slots=True)
-class ByHand:
-    """
-    A remedy nothing on the row can apply: ``how`` says what the operator does
-    elsewhere, such as starting the session from New Task.
-    """
-
-    how: str
-
-
-Remedy = Edit | ReadAgain | ByHand
 
 
 @dataclass(frozen=True, slots=True)
@@ -2094,27 +1949,12 @@ class RequestHeld:
     """
     Why no worktree can be planned for a parked ``request_session``, in the
     launcher's words (``launcher.WorktreeHeld``) or the request's own refusal:
-    the approve is held on it (``ui.review.withheld``).
-
-    ``kind`` is what it is held for and is given by every site that holds, none
-    leaving it to a default. ``line`` is the short form the row draws beside the
-    disabled approve button (``reason`` when None), ``remedy`` the way forward the
-    row offers beside it, or None where only the requester can change the call.
-
-    ``plan`` is the worktree or directory the request resolves to when only the
-    hold's own cause is set aside, kept by the holds a pure edit of the call lifts
-    (``HoldKind.OWN_REPO``): the reading is not asked for again, and the release
-    plans from the reading taken at park (``app._measure_request``).
-    ``alternative`` is a second way forward beside ``remedy``, drawn as a button of
-    its own: for pptmstr's own repository, a separate clone beside the lower rung.
+    the approve is held on it (``ui.review.withheld``). Not the uncommitted-
+    changes hold, which is asked only after the press (``launcher.read_checkout``
+    says why).
     """
 
     reason: str
-    kind: HoldKind
-    remedy: Remedy | None = None
-    line: str | None = None
-    plan: NewWorktree | InPlace | None = None
-    alternative: Remedy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2173,41 +2013,10 @@ class RequestedWorktree(NewWorktree):
     project_rules: ProjectRules = ProjectRules()
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RequestedClone(NewClone):
-    """
-    The clone a parked ``request_session`` would make, with the rung and containment
-    it would run under (``RequestRung``) and the permission rules its base commit's
-    project settings carry (``ProjectRules``): ``RequestedWorktree``'s counterpart
-    for a ``NewClone``, planned and made as one.
-    """
-
-    rung: RequestRung
-    project_rules: ProjectRules = ProjectRules()
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RequestedInPlace(InPlace):
-    """
-    The directory a parked ``request_session`` would start a session in, with
-    the rung and containment it would run under (``RequestRung``), the
-    permission rules the directory's own project settings carry
-    (``ProjectRules``), and the live sessions already running in it
-    (``live_here``, session ids): what ``app._measure_request`` resolves a
-    request with a ``directory`` to when it knows the requester. An ``InPlace``
-    in every other respect, and planned and launched as one.
-    """
-
-    rung: RequestRung
-    project_rules: ProjectRules = ProjectRules()
-    live_here: tuple[str, ...] = ()
-
-
 # What a parked ``request_session`` resolves to at park: the worktree it would
-# make or the directory it would start in, with its rung when the requester was
-# known (``RequestedWorktree``, ``RequestedInPlace``), or why none can be made
-# (``PendingApproval.resolved``).
-RequestResolution = NewWorktree | NewClone | InPlace | RequestHeld
+# make, with its rung when the requester was known (``RequestedWorktree``), or
+# why none can be made (``PendingApproval.resolved``).
+RequestResolution = NewWorktree | RequestHeld
 
 
 # How much reasoning a session asks the model for: the five levels the SDK's
@@ -2407,7 +2216,7 @@ class LaunchSpec:
     # (the 2026-10-07 worktree record's D7), and a spec that asked again would meet
     # its own branch and be refused. A resume is built from the recorded directory
     # and never carries one either.
-    worktree: NewWorktree | NewClone | None = None
+    worktree: NewWorktree | None = None
     # The session's reasoning effort, or None for the model's own default, which
     # puts no ``--effort`` on the CLI's argv at all (``Effort``). Carried by
     # ``from_record`` like ``model`` and not dropped like ``policy``: it is cost,
@@ -3619,12 +3428,6 @@ class TaskRefusal(enum.Enum):
     the declarer: here the declarer has stopped, and the recovery is the holder,
     which can release the task, or waiting until it has.
 
-    ``STOPPED_BY_LEAD`` is ``WITHDRAWN`` for a holder the session's lead stopped
-    (``Task.stopped``): its claim was given back by the lead's stop, so what it
-    sends afterwards is refused and not kept, whoever holds the task now. Apart
-    from ``NOT_CLAIMED`` and ``NOT_YOURS``, which it would otherwise read as,
-    because the agent is told to stop and not to claim or ask.
-
     ``RESERVED_ID`` is a declaration whose id is ``ALL_WRITERS``. That word in
     ``depends_on`` means "every writer on this board", so a task with it as its
     id could never be named as a dependency. The recovery is another id, not a
@@ -3660,7 +3463,6 @@ class TaskRefusal(enum.Enum):
     NO_WITHDRAWAL_REASON = "no_withdrawal_reason"
     WITHDRAWN = "withdrawn"
     WITHDRAW_HELD_LIVE = "withdraw_held_live"
-    STOPPED_BY_LEAD = "stopped_by_lead"
     RESERVED_ID = "reserved_id"
     ESCAPED_ID = "escaped_id"
     NOT_APPLIED = "not_applied"
@@ -4633,22 +4435,6 @@ class TaskVersion:
 
 
 @dataclass(frozen=True, slots=True)
-class StoppedClaim:
-    """
-    A claim on a task that the session's lead ended by stopping its holder
-    (``intents.TaskReleased.stop_note``), and what the lead said of it.
-
-    ``holder`` is the agent that held the task and is stopped. ``note`` is the
-    lead's account in one text: why, and the files the holder's calls had
-    declared writing (``driver.StoppedAgent.wrote``), which is not a list of what
-    changed on disk.
-    """
-
-    holder: NodeId
-    note: str
-
-
-@dataclass(frozen=True, slots=True)
 class Task:
     """
     A unit of work an agent can claim.
@@ -4866,18 +4652,6 @@ class Task:
     # declaration after this one, and that is the list a lead used to rewrite by
     # hand. Set by the declaration arm and never changed afterwards.
     after_all_writers: bool = False
-    # The claims on this task that the lead ended by stopping their holders,
-    # oldest first (``store.tasks._may_stop_claim``). Stored because nothing
-    # else says it: the release that ended the claim is the holder's own to
-    # nobody's eye -- ``claimed_by`` is cleared and ``released_by`` names the
-    # lead -- and a stopped agent's call that was already in flight when the
-    # claim ended has to be refused as a stopped agent's and not as one that
-    # never held the task (``TaskRefusal.STOPPED_BY_LEAD``). Appended once per
-    # holder, never cleared: nothing lifts a stop.
-    #
-    # Not written to the board log, so a restart forgets it; the holders are
-    # then agents of an earlier run, with no call left in flight to refuse.
-    stopped: tuple[StoppedClaim, ...] = ()
     # Of an after-all-writers task declared with the scoped word only
     # (``ALL_WRITERS_UNDER``): the normalised path prefixes its writers are
     # taken from. Empty is every writer on the board, which is also what a

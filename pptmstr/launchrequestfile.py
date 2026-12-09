@@ -65,7 +65,6 @@ from . import sessionfile, worktree
 from .launchrequest import (
     Outcome,
     Planned,
-    PlannedInPlace,
     Recorded,
     Request,
     denied_doc,
@@ -268,7 +267,7 @@ def _outcome(path: Path) -> Outcome | None:
         return None
 
 
-def _planned(path: Path) -> Planned | PlannedInPlace | None:
+def _planned(path: Path) -> Planned | None:
     try:
         return planned_of(json.loads(read_regular(path, MAX_JSON_BYTES)))
     except (OSError, ValueError):

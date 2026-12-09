@@ -17,14 +17,7 @@ of 2026-11-24 are **decided** and quoted as relayed by the coordinator (#coordin
 **proposed**: the team's, written in an unattended round, and not the operator's until read. ·
 **Revised 2026-11-29** (board task `mode-rec`, nothing run): S19's containment is now
 `requires_containment(level)`, for requests and resumes alike; S19 lists what that supersedes,
-and the tree does not yet build it. · **Revised 2026-12-04**, by
-[`2026-12-03-spinning-off-a-session-is-one-approval.md`](2026-12-03-spinning-off-a-session-is-one-approval.md)
-(built on `feat/easy-spinoff`): a request may name `base` and, in place of `branch`, a
-`directory`; a worktree named as `repo` is no longer refused outright; each hold is a value
-with a kind, a one-line reason and a remedy; pptmstr's own repository can be started as a
-separate clone. K3, K4, K5, S6 and S7 below carry those changes as dated notes, and Known gaps
-lists what is open. That record says what each was **run** against and what was not: no
-live approve, CLI launch or sandbox probe has run any of it. · **Board task:** `des-spawn` (specification v3). · **Builds on:**
+and the tree does not yet build it. · **Board task:** `des-spawn` (specification v3). · **Builds on:**
 [`2026-11-20-an-agent-makes-a-worktree-where-pptmstr-keeps-them.md`](2026-11-20-an-agent-makes-a-worktree-where-pptmstr-keeps-them.md)
 ("des-wt"). Its proposals stay deferred and are cited here; its D1 and O2 carry the operator's
 2026-11-25 worktree decision (S20's pointer). ·
@@ -477,15 +470,7 @@ a union that can grow a variant for the research mode without the operator's var
     above the requester's").
   - **Absent on purpose:** a directory or path (S1, R2), grants (S7), containment (S7), and a
     charter (S13). *Since cf-k3:* `repo` (optional) names the checkout the worktree is made
-    from, a source and never where the session runs (K3). *Since 2026-12-03:* `base`
-    (optional) names a branch or commit of that checkout's main repository, and `directory`
-    (optional, instead of `branch`) names an existing directory the session starts in, with
-    no worktree made; both are K3's. `branch` is no longer in the schema's `required`, since a
-    top-level "one of" is not available to it, and `launchrequest.stated` refuses a request
-    with neither (its message still begins "branch is required"), with both, or with
-    `directory` and `repo` or `base`. An operator-only `checkout` (`clone` or omitted) is
-    accepted by `stated` and carried to the release but is not in the schema, so a requester
-    is not told of it (K3).
+    from, a source and never where the session runs (K3).
   - *As built:* `links` (optional) is an argument, as S13's note describes (`sreq-4b`). A task
     longer than `bus.MAX_TEXT_CHARS` is refused in the words every bus text gets
     (`launchrequest.length_refusal`, which `bus` imports). A task whose first visible character
@@ -523,26 +508,14 @@ a union that can grow a variant for the research mode without the operator's var
     typed by the operator in New Task and re-reviewed at every resume (`dq-1de0e4d755c2` O1,
     "They need a re-review", **relayed** from the commands record); a request is neither.
   - **A count past its allowance** (slice 2): at most 3 sessions per requester that came from its
-    requests and are not at rest (*as built, below; "not final" is the 2026-11-24 wording*),
-    plus its parked requests, as `command.MAX_OPEN_PER_ASKER` is 3.
+    requests and are not final, plus its parked requests, as `command.MAX_OPEN_PER_ASKER` is 3.
     Derived from the records (S8) and the store's nodes, never stored as a counter.
   - *As built (sreq-2):* `launchrequest.MAX_OPEN = 3`. `bus._over_count` runs after every other
     refusal and before `write_request`, and the two run as one step under a per-requester
     `asyncio.Lock` (`bus._counting`), so two requests released at once cannot both take the last
     place. It reads the records on a worker first, then the snapshot (`board_world`).
     `launchrequest.open_requests` sorts each `request.json`:
-    - launched, with its node present and not final: counted. *Superseded by `d8046b7`
-      (2026-11-29), as are K5's "3 live" and S7's "not final" above: a launched session
-      counts only while it is not at rest (`launchrequest.at_rest`), and a final or idle
-      one does not.* **Idle** is `AWAITING_INPUT` with no sub-agent not final, no call
-      of it parked and no peer wake pending or held for it; every other state counts,
-      `RATE_LIMITED` and `FAILED` included. `FAILED` counts because it is terminal but not
-      final: the driver reports an error result as `FAILED` with its client still connected,
-      and a session that then answers is an ordinary session again (`model.FINAL_STATES`).
-      Not taking it out of the count is a decision (cap-schema, 2026-12-04), reversible in
-      `at_rest`; the operator's rule, "closed, or idle with its result delivered", does not
-      speak to it. `tests/test_launch_requests_cap_idle.py` pins it, and one case there
-      shows a `FAILED` root that recovers counting again.
+    - launched, with its node present and not final: counted.
     - launched, with no node in the store: not counted.
     - no readable `outcome.json`: counted always, as "may have launched".
     - refused or held: not counted.
@@ -560,12 +533,7 @@ a union that can grow a variant for the research mode without the operator's var
     at the planned place counts it again. A record with no plan, and a checkout git cannot read,
     keep counting. The refusal names each counted request's planned worktree. **Run** (the
     task's measurement): about 50 ms per orphan under `untrusted`, git 2.39.5; the disk is asked
-    only when the plain count would refuse. *A request in place with no outcome is never freed
-    this way* (`PlannedInPlace`): it makes nothing on disk for `launched_nothing` to look for,
-    and nothing else identifies the session it would have started, since the directory may
-    hold other sessions and the operator may have taken one off the fleet; an age-out could
-    uncount a session that did start. `count_refusal` names it as "<id> (in place in <dir>)".
-    It counts for ever (Known gaps).
+    only when the plain count would refuse.
 - *As built (sreq-fix1b), S7's ceilings:* `launchrequest.ceiling_refusal` refuses a request
   whose requester is running `AUTONOMOUS` at release, whatever its rung was at park, and refuses
   `policy: autonomous` asked by anyone, until a research mode admits one (S16); both say the
@@ -883,7 +851,7 @@ Each says what this design does until someone changes it.
     `bus.request_session` for `Team.plan_requested` at release. A requester with no `cwd` that
     names a `repo` is no longer refused by `ceiling_refusal`; one that names none is told to
     name one.
-  - *Refusals (the two clauses about `~/.pptmstr/worktrees` are superseded by the 2026-12-04 revision below):* a `repo` that is not one absolute path on one line (`stated`, at park and at
+  - *Refusals:* a `repo` that is not one absolute path on one line (`stated`, at park and at
     release); at park, before any git, one that resolves into `~/.pptmstr/worktrees`
     (`app._inside_worktrees`, links followed); after the read, one git does not answer for as a
     checkout's top level -- no repository, a bare repository, a subdirectory -- or whose
@@ -907,86 +875,10 @@ Each says what this design does until someone changes it.
     that edit). The edited checkout is re-read with the park's own holds before the approve, the
     row shows that reading, and `_plan_requested` plans only from it, so no git runs between the
     approve and `make_worktree` (S11).
-  - **Revised 2026-12-04** (`feat/easy-spinoff`; the reasons and what was run are in
-    [`2026-12-03-spinning-off-a-session-is-one-approval.md`](2026-12-03-spinning-off-a-session-is-one-approval.md)).
-    The refusals above are now these, and the text above them is what they replaced:
-    - *`repo` inside `~/.pptmstr/worktrees` is not refused.* `_inside_worktrees` is no
-      longer a hold at park or in `_unusable_repo`. A linked worktree, one pptmstr made
-      included, is a checkout like any other, and `app._worktree_as_repo_hold` judges its
-      `main_root` claim from both sides: the main repository git's common dir names must
-      list the worktree among its worktrees, and one under the root must stand at
-      `<root>/<basename of main_root>/` (where `worktree.place` puts a worktree of that
-      repository). Neither is evidence of the main repository, so no program runs on either
-      answer (`worktree.untrusted`) and the row still shows the repository as a claim; the
-      residual is Known gaps' R1. The remedy it offers is the stacking route: `repo` the
-      main repository, `base` the branch the worktree holds.
-    - *`base`* (optional) is a branch or commit of the main repository of the named
-      checkout: one name, at most 200 characters, no whitespace or control characters, no
-      leading dash. It is resolved with `rev-parse --verify --end-of-options <base>^{commit}`
-      (`worktree.resolve_base`, the check `preflight` makes) under `untrusted`, pinned as a SHA
-      at park and shown on the row. With a `base`, git runs in `main_root` (a pinned SHA does
-      not depend on the checkout's state), and neither the HEAD-moved check nor the
-      uncommitted-changes check is asked: they describe a checkout's HEAD, which was not the
-      base. That is what lets `repo=~/Source/imfeel, base=feat/foundation-and-demo` stack on a
-      branch the main checkout is not on. A released `base` that differs from the one read at
-      park is refused.
-    - *`directory`* (optional, instead of `branch`) starts the session in an existing directory
-      and makes nothing; it supersedes S1's and R2's "no path" for this mode (the operator's
-      2026-12-02 ruling) while `repo` stays a source and never a destination. It is an
-      absolute path spelled as its realpath (a link, `..` or a trailing slash is held and the
-      real path named), refused with `branch`, `repo` or `base`. Holds, in order: it exists
-      and is a directory; `_below_requester` of the directory, its checkout root and the main
-      repository it claims; the read under `untrusted` (`detect` and HEAD only, no worktree
-      list); a directory git does not place (`Unclassified`) is held; the own-repository
-      holds; the project-settings hold read from `lstat` and `O_NOFOLLOW` reads of
-      `<directory>/.claude`, again at the release since there is no snapshot. A live session
-      already in the directory is a warning on the row with the remedy "a worktree instead",
-      not a hold (the lead's default, reversible; one `RequestHeld` in `_measure_in_place`).
-      The row says what a contained session can write in a main checkout, which is the
-      record's reading and not measured.
-    - *One planner, one row line.* `launcher.plan_worktree` was already what New Task,
-      `_measure_request` and `_plan_requested` all call; it now takes the base from the read,
-      and `plan_launch(read, branch)` sends an empty branch to `InPlace`. Tests give the same
-      plan for the same inputs on both routes. The row's first line is `plan_said`: repository,
-      base SHA, placement path and policy (`inbox.request_said`). New Task has no `base` field
-      and shows no in-place line for an empty branch: each is new UI, the operator's call.
-    - *Holds are values.* `model.RequestHeld(reason, kind, remedy, line, plan)`, with
-      `HoldKind` (`REFUSED`, `NO_CHECKOUT`, `BELOW_REQUESTER`, `WORKTREE_AS_REPO`, `OWN_REPO`,
-      `IN_USE`, `UNCOMMITTED`, `BASE`, `PROJECT`, `UNREAD`, `UNAVAILABLE`) and a remedy that is
-      `Edit(label, set, approves)`, `ReadAgain` or `ByHand`; `kind` has no default, so each of
-      the call sites was reviewed. The row draws "held: <one line>" with the remedy as its own
-      button beside Approve. Branch or path taken and uncommitted tracked changes are now shown
-      at park (`app._park_holds`: `preflight` and `status`, both under `untrusted`; the
-      remedies are "use branch `<b>-N`", the next free slug up to eight tries, and `base`
-      naming the checkout's branch or SHA), and `_make_requested`'s "taken after the request
-      parked" no longer words a branch that existed before. Project-settings, include and
-      needs-filter holds keep no remedy but New Task (S22 stands).
-    - *Own repository, autonomous.* The hold keeps its plan, and its remedy is the pure edit
-      "approve at permissive" (`launchrequest.highest_allowed`, which reads the same predicate
-      as the refusal, `holds_own`): one press edits `policy` and approves, keeps S4's dwell, and
-      the release asks again. It is also offered, as a second button, "approve as a separate
-      clone: own .git, returns by fetch" (`checkout=clone`, an operator argument: the schema
-      does not carry it, a requester that guesses it gets a row showing the clone, and a clone
-      of anything but pptmstr's own repository, located from where pptmstr is and never from the
-      request's string, is a hold). `worktree.clone_checkout` runs under `untrusted`:
-      `preflight`, then `git clone --no-hardlinks --no-checkout -- <source> <path>` and
-      `git checkout -b <branch> <sha>`, placed where a worktree of that repository would be,
-      with only that child allowed the `file` transport. The clone is a `MainCheckout`, so the
-      session's sandbox gains no shared git directory. The requester's reply names
-      `git fetch <path> <branch>:<branch>`, run in the original by the operator or the
-      steward, never plain git in the clone. It is offered and not the default because M1 is
-      unmeasured (Known gaps).
 - **K4 — link defaults.** One link to the author when none is named (S13); the agent names peers
   only through its own links. Alternatives: no default link; the agent names any session it was
-  told of, with refusals the operator alone sees. *Unchanged by the 2026-12-04 revision:* a
-  request with `base`, in place, or as a clone resolves its links in the same
-  `launchrequest.resolve_links` and is checked at park and again at release, and the
-  requester is told the links of a `Launched`, `LaunchedClone` or `LaunchedInPlace` outcome
-  alike (`bus._launch_recorded`).
-- **K5 — the count.** 3 per requester that are not at rest (`launchrequest.MAX_OPEN`, S7's
-  as-built notes): a closed or detached session, a final one, and an idle one (`AWAITING_INPUT`
-  with nothing in flight) do not count; `FAILED` and `RATE_LIMITED` do. What the right
-  allowance is remains unmeasured.
+  told of, with refusals the operator alone sees.
+- **K5 — the count.** 3 live per requester (S7). Unmeasured.
 - **K6 — the dwell.** `ARM_DELAY_S`'s 0.6 s (S12).
 - **K7 — a park unanswered for six hours.** Aborted as any park is, and nothing is recorded
   (S8). Async
@@ -1176,53 +1068,3 @@ defect someone is fixing.
   other gate, launch and settings claim above is shown by unit tests, stubs and
   scratch-repository git. Whether the CLI drops a null-valued key is unmeasured and moot while
   the gate stamps False.
-- **`main_root` is a claim, and a worktree named as `repo` is judged on it (R1,
-  2026-12-04).** A linked worktree's `.git` pointer and its admin directory's `commondir` are
-  the only things saying which repository it belongs to. `app._worktree_as_repo_hold` asks the
-  claimed main repository whether it lists the worktree, and, under the worktrees root, whether
-  the worktree stands where `worktree.place` would have put one of it (a weak anchor: a decoy
-  only has to take the name). Neither is evidence, no program runs on either answer, and the
-  row shows the repository as the requester's claim; what is left is the operator's own later
-  git in a worktree made from a decoy. A contained session cannot write `W/.git` by the 11-24
-  record's measurement in the builder session's sandbox, which is not a session pptmstr
-  launched (M2, below, is whether `Bash` can on the CLI the SDK spawns). It is the residual of
-  naming a decoy main checkout as `repo`, which was never held. A request that runs git in
-  `main_root` for a requester sitting in a linked worktree and omitting `repo` is judged
-  `_below_requester` of the claimed main repository too (`_claimed_main_below`), but a real
-  repository does not reach that case, so it is tested and not exercised.
-- **The clone for pptmstr's own repository is offered, not the default, because M1 is
-  unmeasured.** M1: can a contained session replace `<clone>/.git` as a directory entry
-  (`mv`, `rm -rf`, `mkdir`, then plant `config` and `hooks/`)? If it can, the operator's later
-  `git fetch` or `git status` in the clone runs the session's config, and the clone buys
-  nothing against that channel; the clone's remedy (`app._own_hold`'s `clone`) is then removed
-  and the own-repository hold stays with its rung remedy. The probe is built
-  (`scripts/verify_worktree_containment.py --only clone --base <scratch>`, arm M, `m1`..`m6`)
-  and was never run: it needs a logged-in CLI and is the operator's. The row says so
-  wherever it offers or shows a clone. Also unmeasured: a real clone's cost (pptmstr's
-  `.git` is about 100 MB and the clone is `--no-hardlinks`, a copy, because a hardlinked clone
-  let an in-place write corrupt the original and `--shared` ties the clone to the original's
-  `gc`; the disk was at 97%), and M2, M3 (`status` under `untrusted` at park on a large
-  repository, against `_QUERY_TIMEOUT`) and M4 (which settings files the CLI loads from above
-  an in-place subdirectory: only `<directory>/.claude` is read).
-- **`FAILED` counts toward the cap, on purpose.** See K5 and S7's as-built notes: a failed
-  session's client may still answer, and the operator's rule ("closed, or idle with its result
-  delivered") does not cover it. A decision, recorded where `at_rest` is.
-- **A request in place that left no outcome counts for ever.** `PlannedInPlace` leaves nothing
-  on disk for `launched_nothing` to test, and nothing else identifies the session it would
-  have started (S7's orphan note). It is a leak of one place of three per such crash, left so
-  that no started session is ever uncounted.
-- **A held request's "HEAD moved" has no refresh remedy.** A default base is pinned at park and
-  a commit while the request waits refuses the launch, as before; the hold is seen only after
-  the press, so no remedy can sit on the row beforehand. Re-asking is the way; a `base`
-  names a commit and has no such window. Not built.
-- **New Task has no `base` field and shows no in-place line.** Both are new interface, and
-  the operator's to ask for; the plans are equal at the planner (`plan_launch`), so a request
-  and New Task cannot disagree about one, but the dialog does not offer either.
-- **A resumed requester is told which parameters changed; the live CLI was not re-measured.**
-  `driver.tools_change_notice` names the parameters added, removed, changed and made required
-  or optional, from `SessionFile.tool_shapes`, and sends only their schemas; a file with
-  digests only, a tool with no recorded shape, or a change outside the parameters gets the
-  full definition as before (A6). A6 measured on CLI 2.1.300 that a resume replays the
-  definitions the conversation loaded and a `ToolSearch` reload does not refresh them. Whether
-  the CLI re-advertises the new definitions on resume, and whether a model then calls the tool
-  by them, were not run, and no live resume was made for this change.
