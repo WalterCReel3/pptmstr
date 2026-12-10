@@ -40,7 +40,7 @@ from pptmstr.model import (
 )
 from pptmstr.store import Store
 from pptmstr.theme import STATE_GLYPH, STATE_LABEL
-from pptmstr.ui import board_pane, compose, digest_pane, health, transcript_pane, widgets
+from pptmstr.ui import board_pane, compose, health, transcript_pane, widgets
 from pptmstr.ui.focus import FocusState, Scope
 
 THREE_LINES = "Where are we at with this?\n\nBTW this session is also dogfooding"
@@ -389,7 +389,6 @@ def _every_pane(monkeypatch: pytest.MonkeyPatch, snap: Snapshot, node: NodeId) -
             lambda: board_pane.draw(snap, focus, board_pane.BoardState(), Bridge()),
             (board_pane,),
         ),
-        "digest": (lambda: digest_pane.draw(snap, focus, 0.0), (digest_pane, board_pane)),
         "transcript": (
             lambda: transcript_pane.draw(snap, transcript_pane.TranscriptState(), selected),
             (transcript_pane,),
@@ -423,8 +422,6 @@ _DEFAULTS_AS_FACTS = (
     "no tasks declared yet",
     "(nothing yet)",
     "can no longer be messaged",
-    "WAITING ON YOU",
-    "nothing taken without you",
 )
 
 
@@ -483,5 +480,4 @@ def test_the_same_panes_still_say_those_things_about_a_session_that_ran(
     assert panes["compose"].has("can no longer be messaged")
     assert panes["transcript"].has("(nothing yet)") and "small_button" in panes["transcript"].calls
     assert panes["board"].has("no tasks declared yet")
-    assert panes["digest"].has("nothing taken without you")
     assert not any(s.startswith("closed — ") for said in panes.values() for s in said.strings)

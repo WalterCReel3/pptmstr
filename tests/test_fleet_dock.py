@@ -79,8 +79,8 @@ def test_a_card_owing_three_kinds_fits_at_the_least_width() -> None:
 
 
 def _panels() -> dict[str, Any]:
-    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "DIGEST", "BRIEF")
-    return {name: (lambda: None) for name in (*names, "SESSION", "HEALTH", "LOG")}
+    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "OPEN WITH YOU", "BRIEF")
+    return {name: (lambda: None) for name in (*names, "SESSION", "HEALTH")}
 
 
 def _child(ini: str, layout: str, script: str) -> None:
@@ -183,7 +183,7 @@ def _child(ini: str, layout: str, script: str) -> None:
     def docks() -> None:
         seen["docks"] = {
             n: int(window(n).dock_id)
-            for n in ("FLEET", "NEEDS YOU", "DETAIL", "BOARD", "DIGEST", "SESSION", "HEALTH")
+            for n in ("FLEET", "NEEDS YOU", "DETAIL", "BOARD", "OPEN WITH YOU", "SESSION", "HEALTH")
             if window(n) is not None
         }
 

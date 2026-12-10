@@ -524,7 +524,7 @@ def draw(
 
     A session's closed decisions and ended commands are not drawn here: they
     have left the queue and are nothing in front of the operator, so they are
-    DIGEST's (``digest_pane.draw_history``).
+    OPEN WITH YOU's (``open_pane.draw_history``).
     """
     typeset_on = typeset.enabled(typeset.Pane.DETAIL)
     subjects = live_subjects(snap, focus)

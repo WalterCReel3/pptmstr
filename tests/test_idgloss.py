@@ -57,7 +57,7 @@ from pptmstr.model import (
     Task,
 )
 from pptmstr.store import Store
-from pptmstr.ui import board_pane, command_view, decision_view, digest_pane, fleet_find, widgets
+from pptmstr.ui import board_pane, command_view, decision_view, fleet_find, open_pane, widgets
 from pptmstr.ui.focus import FocusState, OnNode, OnObligation, Scope
 from tests.conftest import draw_through
 
@@ -546,7 +546,7 @@ def test_a_source_that_has_left_the_queue_opens_digest_and_its_history_entry_end
 
     fake.reset_mock()
     fake.tree_node_ex.return_value = True
-    digest_pane.draw_history(snap, "sess-1", 4.0, None, None)
+    open_pane.draw_history(snap, "sess-1", 4.0, None, None)
     # Two triangles opened -- the list, then the entry -- and one scroll, for
     # the one item chosen; the other history list is left as it was.
     assert fake.set_next_item_open.call_count == 2
@@ -555,14 +555,14 @@ def test_a_source_that_has_left_the_queue_opens_digest_and_its_history_entry_end
     assert fleet_find.to_reveal(kind) is None
 
     fake.set_next_item_open.reset_mock()
-    digest_pane.draw_history(snap, "sess-1", 4.0, None, None)
+    open_pane.draw_history(snap, "sess-1", 4.0, None, None)
     assert fake.set_next_item_open.call_count == 0
 
 
-def test_the_rail_is_handed_digest_as_what_an_ended_item_opens(
+def test_the_rail_is_handed_the_open_pane_as_what_an_ended_item_opens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The wiring: ``app`` passes ``rail.draw`` a ``history_opened`` that brings DIGEST in front."""
+    """The wiring: ``rail.draw`` is handed a ``history_opened`` that brings the pane in front."""
     from pptmstr import app
     from pptmstr.bridge import Bridge
     from pptmstr.settings import Settings
@@ -576,7 +576,7 @@ def test_the_rail_is_handed_digest_as_what_an_ended_item_opens(
     app._panels(state)["FLEET"]()
     handed["history_opened"]()
 
-    assert state.pending_pane == "DIGEST"
+    assert state.pending_pane == "OPEN WITH YOU"
 
 
 def test_a_source_still_in_the_queue_asks_for_no_history() -> None:
@@ -787,7 +787,7 @@ def test_every_caller_of_the_command_pane_hands_it_the_snapshot() -> None:
             ):
                 passed = any(k.arg == "snap" for k in node.keywords)
                 calls.append((str(path.relative_to(PKG)), node.lineno, passed))
-    assert {file for file, _, _ in calls} == {"ui/inbox.py", "ui/digest_pane.py"}
+    assert {file for file, _, _ in calls} == {"ui/inbox.py", "ui/open_pane.py"}
     assert all(passed for _, _, passed in calls), calls
 
 

@@ -52,7 +52,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-NEW = "DIGEST"
+NEW = "OPEN WITH YOU"
 BESIDE = "BOARD"
 _SAMPLE_FIRST = 10
 _SWITCH = 30
@@ -67,7 +67,7 @@ def _child(ini: Path, declare_new: bool) -> int:
     from pptmstr import app
 
     labels = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", NEW, "BRIEF", "SESSION", "HEALTH")
-    panels = {label: (lambda: None) for label in (*labels, "LOG")}
+    panels = {label: (lambda: None) for label in labels}
     layouts = [app._triage_layout(panels), app._focus_layout(panels)]
     declared = {w.label for layout in layouts for w in layout.dockable_windows}
     if NEW not in declared:

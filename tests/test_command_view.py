@@ -2494,7 +2494,7 @@ def test_the_panes_modules_are_the_ones_that_draw_a_dock() -> None:
         "transcript_pane",
         "detail",
         "board_pane",
-        "digest_pane",
+        "open_pane",
         "brief_pane",
         "health",
     )
@@ -2502,17 +2502,16 @@ def test_the_panes_modules_are_the_ones_that_draw_a_dock() -> None:
 
 # The imports from one pane's module of another's that are argued for: DETAIL acts
 # through the queue row's own functions in FOCUS (``inbox.approval_controls``,
-# ``editor``, ``draw_command``), and DIGEST's history draws the queue's command rows.
-# DIGEST also takes the board's row type, tones and absence rules (``Line``,
-# ``Tone``, ``absent_line``, ``shows_board``), so that the two tabs never disagree
-# about whether there is a board or how a line of it reads. Anything shared by two
+# ``editor``, ``draw_command``), and OPEN WITH YOU's history draws the queue's command
+# rows. It also takes the board's tones (``Tone``, ``tone_colour``), so that a quoted
+# line reads alike in both. Anything shared by two
 # panes otherwise lives in a module that is no pane's: the author bar every pane
 # draws beside quoted text is ``widgets.author``, and a command's clipboard text
 # lives in ``command_view``.
 PANE_IMPORTS = {
     ("detail", "inbox"),
-    ("digest_pane", "board_pane"),
-    ("digest_pane", "inbox"),
+    ("open_pane", "board_pane"),
+    ("open_pane", "inbox"),
 }
 
 
@@ -2543,9 +2542,9 @@ def _ui_imports(name: str) -> set[str]:
     return found
 
 
-def test_detail_and_digest_import_neither_each_other() -> None:
-    assert "digest_pane" not in _ui_imports("detail")
-    assert "detail" not in _ui_imports("digest_pane")
+def test_detail_and_open_with_you_import_neither_each_other() -> None:
+    assert "open_pane" not in _ui_imports("detail")
+    assert "detail" not in _ui_imports("open_pane")
 
 
 def test_a_pane_imports_another_panes_module_only_where_that_is_argued_for() -> None:

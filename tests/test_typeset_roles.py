@@ -175,6 +175,11 @@ def test_each_pane_asks_whether_it_is_switched_on_for_itself(pane: Pane) -> None
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "typeset.enabled"
     ]
+    if pane is Pane.OPEN:
+        # Its one typeset text is a command body, which ``command_view`` asks about
+        # for the pane it is handed.
+        assert "pane=typeset.Pane.OPEN" in source
+        return
     assert asked, module
     assert set(asked) == {f"typeset.enabled(typeset.Pane.{pane.name})"}, module
 
@@ -303,5 +308,5 @@ def test_each_typeset_switch_is_labelled_with_its_panes_title() -> None:
         "context": "CONTEXT",
         "board": "BOARD",
         "brief": "BRIEF",
-        "digest": "DIGEST",
+        "open": "OPEN WITH YOU",
     }

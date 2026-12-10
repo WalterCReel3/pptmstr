@@ -832,9 +832,13 @@ class Transcript:
         cap = self._published_len if limit is None else limit
         return self.read(0, cap)
 
-    def turn_prose(self) -> str:
+    def turn_prose(self, *, ended: bool = False) -> str:
         """
         What the agent has *said* this turn, with the machinery left out.
+
+        With ``ended``, the last turn that has ended instead: the reply as it
+        was finished, which a turn still being written does not replace. Empty
+        where no turn has ended.
 
         ``tail`` is a byte window over every kind, so a turn whose prose sits
         behind a large tool result renders the tool result instead -- under a
@@ -861,10 +865,21 @@ class Transcript:
             cap = self._published_len
             # Every turn has started by the published length.
             start = self._turn_starts[-1] if self._turn_starts else 0
+            if ended:
+                # A turn open at ``cap`` is not the one wanted; the one before it has ended.
+                index = self._turn_locked(cap) - self._turn_open_locked(cap)
+                if index < 0:
+                    return ""
+                end = self._turn_ends[index]
+                start, cap = self._turn_starts[index], cap if end is None else min(cap, end)
             chunks: list[bytes] = []
             last = -2
             for index, segment in enumerate(self._segments):
-                if segment.kind is not SegmentKind.OUTPUT or segment.end <= start:
+                if (
+                    segment.kind is not SegmentKind.OUTPUT
+                    or segment.end <= start
+                    or segment.start >= cap
+                ):
                     continue
                 # The driver appends each text block raw, so prose a tool call
                 # separates need not end on a newline: a paragraph break keeps

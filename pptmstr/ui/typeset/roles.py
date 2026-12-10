@@ -209,7 +209,7 @@ class Pane(enum.Enum):
     CONTEXT = "context"
     BOARD = "board"
     BRIEF = "brief"
-    DIGEST = "digest"
+    OPEN = "open"
 
 
 PANE_DOCKS: dict[Pane, panes.Dock] = {
@@ -218,7 +218,7 @@ PANE_DOCKS: dict[Pane, panes.Dock] = {
     Pane.CONTEXT: panes.CONTEXT,
     Pane.BOARD: panes.BOARD,
     Pane.BRIEF: panes.BRIEF,
-    Pane.DIGEST: panes.DIGEST,
+    Pane.OPEN: panes.OPEN,
 }
 """
 The dock each switch is named for. A switch is not a dock: only six docks have
@@ -458,11 +458,13 @@ def roles_from(entries: Iterable[tuple[str, str | None, int | None]]) -> dict[Ro
 def panes_from(entries: Iterable[tuple[str, bool]]) -> dict[Pane, bool]:
     """
     Pane switches from how settings keep them, by value; an unknown pane is left out.
+    A switch kept as ``digest``, the name of the pane OPEN WITH YOU replaced, is
+    OPEN's, and an ``open`` beside it is the later choice.
     """
     out: dict[Pane, bool] = {}
     for name, on in entries:
         try:
-            out[Pane(name)] = bool(on)
+            out[Pane("open" if name == "digest" else name)] = bool(on)
         except ValueError:
             continue
     return out
