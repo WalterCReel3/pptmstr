@@ -1946,6 +1946,8 @@ class NewWorktree:
     launch's ``cwd``. ``uncommitted_accepted`` is True when an earlier press of this
     draft was held because ``run_in`` had uncommitted changes, and the operator
     pressed again: the worktree is then made without asking a second time.
+    ``clone`` is True for a separate ``--no-hardlinks`` clone of ``main_root`` at
+    ``path``, with ``branch`` checked out at ``base``, instead of a linked worktree.
     """
 
     run_in: str
@@ -1954,6 +1956,7 @@ class NewWorktree:
     path: str
     base: str
     uncommitted_accepted: bool = False
+    clone: bool = False
 
 
 @dataclass(frozen=True, slots=True)

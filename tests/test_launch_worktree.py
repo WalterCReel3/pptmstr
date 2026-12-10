@@ -655,7 +655,7 @@ def test_an_add_stopped_in_post_checkout_is_held_while_its_hook_still_writes(
     """
     _post_checkout(repo, 'sleep 5; touch "$PWD/hook-done"')
     real = worktree.create
-    monkeypatch.setattr(launcher.worktree_mod, "create", lambda p, b: real(p, b, timeout=1.0))
+    monkeypatch.setattr(launcher.worktree_mod, "create", lambda p, b, **_: real(p, b, timeout=1.0))
     stale = _plan(repo)
     done = Path(stale.path) / "hook-done"
     try:
@@ -780,7 +780,9 @@ def test_the_branch_is_made_at_the_commit_read_and_not_at_head_when_made(
     bases: list[str] = []
     real = worktree.create
 
-    def recorded(placement: worktree.Placement, base: str) -> worktree.CreateOutcome:
+    def recorded(
+        placement: worktree.Placement, base: str, **_: typing.Any
+    ) -> worktree.CreateOutcome:
         bases.append(base)
         # A commit between the HEAD check and the add does not move the base.
         commit(repo, "late.txt")
@@ -1449,7 +1451,7 @@ def test_an_exception_out_of_create_says_the_state_is_not_known(
     """
     plan = _plan(repo)
 
-    def boom(placement: worktree.Placement, base: str) -> worktree.CreateOutcome:
+    def boom(placement: worktree.Placement, base: str, **_: typing.Any) -> worktree.CreateOutcome:
         raise RuntimeError("create went away")
 
     monkeypatch.setattr(launcher.worktree_mod, "create", boom)
@@ -1468,7 +1470,7 @@ def test_a_stopped_git_branch_says_no_worktree_was_added(
     """The path it was for does not exist, and the hold says so rather than naming a tree."""
     plan = _plan(repo)
     monkeypatch.setattr(
-        launcher.worktree_mod, "create", lambda p, b: worktree.BranchTimedOut(p.branch, 10.0)
+        launcher.worktree_mod, "create", lambda p, b, **_: worktree.BranchTimedOut(p.branch, 10.0)
     )
     said = _refused(plan)
     assert said is not None and "may exist now" in said
