@@ -89,6 +89,7 @@ from ..intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
@@ -1121,6 +1122,7 @@ def outcomes(
             | LinkPaused()
             | LinkPauseLifted()
             | LinkCheckInDue()
+            | LinkWaitDue()
             | ChannelsRestored()
             | LinkSwept()
             | ContractsRead()

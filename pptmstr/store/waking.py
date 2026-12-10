@@ -35,6 +35,7 @@ from ..intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     PeerInboxRead,
     PeerSent,
     PeerWakeSent,
@@ -486,6 +487,8 @@ def _peer_waking(
             )
         case LinkCheckInDue():
             woken.extend(_check_in_due(world, wakes, intent, now))
+        case LinkWaitDue():
+            woken.extend(_wait_due(world, wakes, intent, now))
         case _:
             pass
     for lid in _moved(before, intent, world, wakes):
@@ -846,6 +849,29 @@ def _check_in_due(
         check_in=CheckInTold(pause, now, to_operator=False),
     )
     return [SessionWoken(session_id=owner, reason=WakeReason.CHECK_IN, subject_id=lid)]
+
+
+def _wait_due(
+    world: Snapshot,
+    wakes: dict[ChannelId, PeerWakes],
+    intent: LinkWaitDue,
+    now: float,
+) -> list[SessionWoken]:
+    """
+    Wake the other lead once for the wait ``intent`` names and mark it
+    (``PeerWakes.waited``). Nothing for one marked or no longer in
+    ``Snapshot.lead_waits``. Not coalesced with mail, nor counted in the chain.
+    """
+    key = (intent.link_id, intent.message_id)
+    wait = next((w for w in world.lead_waits() if (w.link, w.message) == key), None)
+    owed = wakes.get(intent.link_id, PeerWakes())
+    if wait is None or wait.lead != intent.lead or owed.waited == wait.message:
+        return []
+    # A held wake is the operator's stop on a loop between the two; a wait is no way past it.
+    if owed.is_held(wait.other):
+        return []
+    wakes[wait.link] = dataclasses.replace(owed, waited=wait.message)
+    return [SessionWoken(wait.other, WakeReason.PEER_WAITING, wait.link, waited_s=now - wait.since)]
 
 
 def _heard(

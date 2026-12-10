@@ -79,6 +79,7 @@ from pptmstr.intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
@@ -400,6 +401,7 @@ _MAKERS: dict[type, Maker] = {
     ),
     LinkPauseLifted: lambda r, s, now: LinkPauseLifted(r.choice(("k1", "k2")), now),
     LinkCheckInDue: lambda r, s, now: LinkCheckInDue(r.choice(("k1", "k2")), now, now + 60.0),
+    LinkWaitDue: lambda r, s, now: LinkWaitDue(r.choice(("k1", "k2")), A, "c-none"),
     ChannelsRestored: lambda r, s, now: ChannelsRestored(()),
     # A relink's sweep closed an earlier link: nothing about a run.
     LinkSwept: lambda r, s, now: LinkSwept(

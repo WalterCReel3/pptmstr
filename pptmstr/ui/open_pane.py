@@ -15,6 +15,8 @@ has waited longest first and each session's items oldest first:
    (``open_ask``). Nothing is filed for it: the reply is the record, so closing
    one is the lead's next reply saying ``Open with you: nothing``, and the row
    follows it.
+4. *A linked lead's wait* the other end was woken for (``PeerWakes.waited``),
+   until it replies. A click is an ask's.
 
 Every item is a row of the list, so nothing is badged on a card or listed twice.
 A click on a decision or a command is a click on its row in NEEDS YOU
@@ -134,7 +136,7 @@ class Item:
 
     @property
     def key(self) -> str:
-        return f"ask:{self.session}" if self.opens is None else self.opens.key
+        return f"ask:{self.session}:{self.who}:{self.said}" if not self.opens else self.opens.key
 
     def parts(self, now: float) -> tuple[Part, ...]:
         """The line as drawn at ``now``."""
@@ -191,6 +193,12 @@ class OpenRows:
                 c = owed.command
                 who = f"command from {one_line(inbox.command_role(snap, c))}"
                 items.append(Item(c.session_id, owed.since, who, c.reason, owed))
+        for w in snap.lead_waits():
+            if (marked := snap.peer_wakes.get(w.link)) and marked.waited == w.message:
+                a, b = (one_line(role_name(snap, (s, None), s)) for s in (w.lead, w.other))
+                items.append(
+                    Item(w.lead, w.since, f"{a} has waited on {b}", snap.channels[w.link].name)
+                )
         asks: dict[str, _Ask] = {}
         for node in snap.order:
             if node[1] is not None:

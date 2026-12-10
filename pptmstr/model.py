@@ -3973,6 +3973,8 @@ class WakeReason(enum.Enum):
     # The subject is the link's id. Uncounted, and owed while the woken lead
     # is still to be told of it (``model.PeerWakes.stopped``).
     PEER_STOPPED = "peer stopped"
+    # A linked lead waited on this one's reply; the subject is the link's id.
+    PEER_WAITING = "peer waiting"
 
 
 @dataclass(frozen=True, slots=True)
@@ -4078,6 +4080,8 @@ class PeerWakes:
     and not repeated for a session already recorded stopped; the stopped
     session's own next ``SessionSettled`` lets it go. ``without`` leaves it:
     a lead owed a stop is owed it whether or not it was woken.
+
+    ``waited`` is the message of the ``LeadWait`` its other end was woken for.
     """
 
     chain: int = 0
@@ -4091,6 +4095,7 @@ class PeerWakes:
     closed_unknown: bool = False
     check_in: CheckInTold | None = None
     stopped: tuple[PeerStop, ...] = ()
+    waited: ConcernId | None = None
 
     @property
     def stopped_untold(self) -> frozenset[str]:
@@ -4120,6 +4125,17 @@ class PeerWakes:
             untold=tuple(u for u in self.untold if u[0] != session_id),
             owing=self.owing - {session_id},
         )
+
+
+@dataclass(frozen=True, slots=True)
+class LeadWait:
+    """``lead`` awaits input since ``since`` with ``message`` its last to ``other`` on ``link``."""
+
+    link: ChannelId
+    lead: str
+    other: str
+    message: ConcernId
+    since: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -5577,6 +5593,30 @@ class Snapshot:
             concerns=MappingProxyType({}),
             tasks=MappingProxyType({}),
         )
+
+    def lead_waits(self) -> tuple[LeadWait, ...]:
+        """
+        Each link whose last unwithdrawn message's sender awaits input, both ends
+        wakeable, and no pause in force: a pause is an agreed wait, with its own
+        check-in.
+        """
+        last: dict[ChannelId, Concern] = {}
+        for c in self.concerns.values():
+            if c.link is None or c.state is ConcernState.WITHDRAWN:
+                continue
+            if (held := last.get(c.link)) is None or c.posted_at >= held.posted_at:
+                last[c.link] = c
+        waits = []
+        for lid, c in last.items():
+            link, lead, other = self.channels.get(lid), c.sender[0], c.recipient[0]
+            # A quiet message asks for nothing, so its sender waits on nobody.
+            if c.quiet or not (link and link.joins(lead, other) and self.pause_on(lid) is None):
+                continue
+            if self.wakeable(lead) and self.wakeable(other):
+                root = self.nodes[(lead, None)]
+                if root.state is AgentState.AWAITING_INPUT:
+                    waits.append(LeadWait(lid, lead, other, c.id, root.state_since))
+        return tuple(waits)
 
     def pause_on(self, link: ChannelId) -> Pause | None:
         """

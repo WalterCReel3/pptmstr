@@ -214,6 +214,8 @@ def wake_line(snap: Snapshot, wake: SessionWoken) -> str:
             return check_in_wake_line(snap, wake)
         case WakeReason.PEER_STOPPED:
             return stopped_wake_line(snap, wake)
+        case WakeReason.PEER_WAITING:
+            return waiting_wake_line(snap, wake)
         case _:
             assert_never(wake.reason)
 
@@ -416,6 +418,20 @@ def stopped_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
         " ".join(said)
         + f"{_titled(peers)} A message you send it waits on the link until its session is "
         "resumed. read_peer_messages() marks you told."
+    )
+
+
+def waiting_wake_line(snap: Snapshot, wake: SessionWoken) -> str:
+    """
+    The wake a linked lead's wait orders (``store.waking._wait_due``): who waited
+    on the woken lead, how many minutes, and on which link.
+    """
+    link = snap.channels[wake.subject_id]
+    peer = peer_identity(snap, sorted(link.members - {wake.session_id} or link.members)[0])
+    return (
+        f"the lead of {peer_said(peer)}{_titled([peer])} has waited on you "
+        f"{round(wake.waited_s / 60)} min on #{_one_line(link.name)}. "
+        "read_peer_history() returns its last message."
     )
 
 

@@ -1377,3 +1377,9 @@ def test_the_dialog_lists_the_markings_and_edits_none() -> None:
         isinstance(row, dialog.Line) and row.text.startswith("no connector tool marked")
         for row in page.rows
     )
+
+
+def test_the_peer_wait_wake_is_thirty_minutes_and_round_trips(tmp_path: Path) -> None:
+    assert Settings().peer_wait_wake_s == 1800.0
+    save(Settings(peer_wait_wake_s=600.0), tmp_path / "s.json", unread=None)
+    assert load(tmp_path / "s.json").peer_wait_wake_s == 600.0

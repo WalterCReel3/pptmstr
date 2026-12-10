@@ -109,6 +109,7 @@ from .intents import (
     LinkCheckInDue,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     PeerQuestionAged,
     PeerWakeSent,
     SessionDetached,
@@ -665,6 +666,29 @@ def _check_for_due_check_ins(state: AppState, now: float | None = None) -> None:
     state.check_ins_said = due
 
 
+def _check_for_waiting_leads(state: AppState) -> None:
+    """
+    Say to the store that a linked lead has waited ``Settings.peer_wait_wake_s``
+    (``intents.LinkWaitDue``). Scans when ``Snapshot.seq`` moves; between moves
+    only compares the clock with the due times.
+    """
+    snap = state.frame_snap
+    if snap is None:
+        return
+    if snap.seq != state.wait_seq:
+        state.wait_seq = snap.seq
+        state.wait_due = {
+            (w.link, w.message): (w.lead, w.since + state.settings.peer_wait_wake_s)
+            for w in snap.lead_waits()
+            if (told := snap.peer_wakes.get(w.link)) is None or told.waited != w.message
+        }
+        state.waits_said &= state.wait_due.keys()
+    for key, (lead, due) in state.wait_due.items():
+        if due <= state.frame_now and key not in state.waits_said:
+            state.waits_said.add(key)
+            state.bridge.emit(LinkWaitDue(key[0], lead, key[1]))
+
+
 ABANDONED = (
     "Every process group found in its shell's session is being sent SIGKILL and its session"
     " here can be given another command; whether anything of it survived was not seen"
@@ -1010,6 +1034,11 @@ class AppState:
     # so a frame before the apply does not say it again. See
     # ``_check_for_due_check_ins``.
     check_ins_said: set[tuple[str, float, float]] = field(default_factory=set)
+    # Waits the store has not marked, (link, message) -> (lead, due on the monotonic
+    # clock), and those said before the apply. See ``_check_for_waiting_leads``.
+    wait_due: dict[tuple[str, str], tuple[str, float]] = field(default_factory=dict)
+    waits_said: set[tuple[str, str]] = field(default_factory=set)
+    wait_seq: int = -1
     # The approvals sent since the queue was last applied, to be looked for in
     # the next snapshot. See ``_check_for_unstarted_runs``.
     command_approving: set[CommandId] = field(default_factory=set)
@@ -1558,6 +1587,7 @@ _LINK_WAKES = frozenset(
         effects.WakeReason.PEER_MESSAGE,
         effects.WakeReason.PEER_STOPPED,
         effects.WakeReason.CHECK_IN,
+        effects.WakeReason.PEER_WAITING,
     }
 )
 
@@ -1688,6 +1718,8 @@ def _still_to_read(snap: Snapshot, wake: effects.SessionWoken) -> bool:
         # read, or the stopped session resuming, lets it go.
         owed = snap.peer_wakes.get(wake.subject_id)
         return owed is not None and bool(owed.stops_untold_to(wake.session_id))
+    if wake.reason is effects.WakeReason.PEER_WAITING:
+        return any(w.link == wake.subject_id for w in snap.lead_waits())
     if wake.reason is not effects.WakeReason.PEER_MESSAGE:
         return True
     link = snap.channels.get(wake.subject_id)
@@ -3190,6 +3222,7 @@ def begin_frame(state: AppState) -> None:
     state.focus.settle(state.frame_snap, keep_session=in_focus)
     _check_for_overdue_commands(state)
     _check_for_due_check_ins(state)
+    _check_for_waiting_leads(state)
     _check_for_unstarted_runs(state)
     _read_survivor_checks(state)
     _feed_read_only(state)

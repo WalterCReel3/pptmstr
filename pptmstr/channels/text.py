@@ -499,6 +499,7 @@ _WAKE_FOR_SAID = {
     WakeReason.PEER_MESSAGE: "for mail on this link",
     WakeReason.PEER_STOPPED: "to tell it a lead on this link stopped",
     WakeReason.CHECK_IN: "for the check-in of this link's pause",
+    WakeReason.PEER_WAITING: "to tell it a lead on this link waited on it",
 }
 
 

@@ -119,6 +119,7 @@ from .intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
@@ -312,6 +313,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             | LinkPaused()
             | LinkPauseLifted()
             | LinkCheckInDue()
+            | LinkWaitDue()
             | ChannelsRestored()
             | LinkSwept()
         ):

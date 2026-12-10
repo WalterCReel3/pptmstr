@@ -124,6 +124,7 @@ from ..intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
@@ -2249,6 +2250,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             | PeerWakeSent()
             | DecisionWakeSent()
             | LinkCheckInDue()
+            | LinkWaitDue()
         ):
             # Nothing of the world moves: what each does to waking is
             # ``_peer_waking``'s, below, and a due check-in's row is derived

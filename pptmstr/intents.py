@@ -1673,6 +1673,21 @@ class LinkCheckInDue:
 
 
 @dataclass(frozen=True, slots=True)
+class LinkWaitDue:
+    """
+    The shell's word that ``lead`` has waited ``Settings.peer_wait_wake_s`` with
+    ``message_id`` its last on ``link_id``; the reducer reads no clock
+    (``app._check_for_waiting_leads``). The other lead is woken once per message,
+    and not if it has answered since.
+    """
+
+    link_id: ChannelId
+    lead: str
+    message_id: ConcernId
+    node_id: NodeId | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelsRestored:
     """
     The links the channel logs held that restore as they were, read once at
@@ -2010,6 +2025,7 @@ Intent = (
     | LinkPaused
     | LinkPauseLifted
     | LinkCheckInDue
+    | LinkWaitDue
     | ChannelsRestored
     | LinkSwept
     | ContractsRead

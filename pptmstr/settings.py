@@ -208,6 +208,9 @@ class Settings:
     # default. Read when a question is handed over, or measured again after a
     # restart, so a change reaches the questions handed over after it.
     peer_answer_age_s: float = 900.0
+    # Seconds a linked lead waits for input, its message the last on the link,
+    # before the other lead is woken once (``intents.LinkWaitDue``).
+    peer_wait_wake_s: float = 1800.0
     # Whether New Task offers grants (``grant``): the grants box, the built-in
     # presets, and, in the resume forms, the grants a session was launched with
     # to confirm again. Off, none of those is drawn, ``LauncherState.grants_hold``
@@ -526,6 +529,7 @@ _DECODERS: dict[str, Any] = {
     "typeset_roles": _roles,
     "typeset_panes": _panes,
     "peer_answer_age_s": _positive_seconds,
+    "peer_wait_wake_s": _positive_seconds,
 }
 """
 The fields that are not a scalar in the file, or a scalar with a range, each
