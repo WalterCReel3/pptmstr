@@ -384,7 +384,7 @@ def test_the_park_holds_the_resolution_on_the_row_for_a_request_only() -> None:
     try:
         asked: list[tuple[str, str | None, dict[str, Any]]] = []
 
-        async def measure(pid: str, cwd: str | None, args: Any, node: Any) -> Any:
+        async def measure(pid: str, cwd: str | None, args: Any, node: Any, confirmed: bool) -> Any:
             asked.append((pid, cwd, dict(args)))
             return PLAN
 
@@ -407,7 +407,7 @@ def test_a_measurement_that_raises_parks_the_request_held() -> None:
     bridge.start()
     try:
 
-        async def measure(pid: str, cwd: str | None, args: Any, node: Any) -> Any:
+        async def measure(pid: str, cwd: str | None, args: Any, node: Any, confirmed: bool) -> Any:
             raise OSError("boom")
 
         session = AgentSession(bridge, task="lead", cwd="/w")

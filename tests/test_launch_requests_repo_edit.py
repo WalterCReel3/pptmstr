@@ -26,7 +26,7 @@ from typing import Any, cast
 
 import pytest
 
-from pptmstr import launchrequest
+from pptmstr import launchrequest, worktree
 from pptmstr.bridge import Bridge
 from pptmstr.bridge import Decision as GateDecision
 from pptmstr.gate.policy import Policy
@@ -38,9 +38,13 @@ from tests.test_launch_requests_repo import (  # noqa: F401 - the fixtures are u
     _hermetic_git,
     _state,
     git,
+    held,
     marks,
     named,
+    park,
+    program,
     project,
+    ran,
     steward,
 )
 
@@ -102,7 +106,7 @@ class _Rereads:
         from pptmstr.app import _reread
 
         pending, args, future = self.asked[index]
-        answer = asyncio.run(_reread(self.state, pending.id, pending.node, args))
+        answer = asyncio.run(_reread(self.state, pending.id, pending.node, args, confirmed=True))
         future.set_result(answer)
         return answer
 
@@ -121,7 +125,7 @@ def _parked(state: Any, cwd: Path, args: dict[str, Any], rid: str = "ask") -> Pe
     """A request parked as the gate parks one: measured, then put on its row."""
     from pptmstr.app import _measure_request
 
-    resolved = asyncio.run(_measure_request(state, rid, str(cwd), args, NODE))
+    resolved = asyncio.run(_measure_request(state, rid, str(cwd), args, NODE, confirmed=True))
     return PendingApproval(
         id=rid,
         node=NODE,
@@ -595,7 +599,7 @@ def test_the_shell_hook_answers_none_with_no_loop_and_a_hold_for_a_gone_session(
     state = _state()
     pending = _parked(state, steward, named(project))
     assert _reread_request(state, pending, named(project)) is None
-    gone = asyncio.run(_reread(state, pending.id, pending.node, named(project)))
+    gone = asyncio.run(_reread(state, pending.id, pending.node, named(project), confirmed=True))
     assert isinstance(gone, RequestHeld) and "not running here" in gone.reason
     assert "ask" not in state.request_reads
 
@@ -616,3 +620,50 @@ def test_the_shell_hook_reads_on_the_loop(steward: Path, project: Path, other: P
         state.bridge.stop()
     assert isinstance(answer, NewWorktree) and answer.run_in == str(other)
     assert state.request_reads["ask"].directory == str(other)
+
+
+def test_a_repo_an_agent_named_is_held_before_any_git_runs_in_it(
+    steward: Path, project: Path, marks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decoy = project.parent / "decoy"
+    git(project.parent, "clone", "-q", str(project), str(decoy))
+    git(decoy, "config", "core.fsmonitor", str(program(decoy / "fsmonitor", marks, "fsmonitor")))
+    argvs: list[list[str]] = []
+    real = worktree._run
+    monkeypatch.setattr(
+        worktree, "_run", lambda argv, *rest: argvs.append(argv) or real(argv, *rest)
+    )
+    state = _state()
+    held = park(state, steward, named(decoy), confirmed=False)
+    assert isinstance(held, RequestHeld) and "named by an agent" in held.reason
+    assert not argvs and not ran(marks) and "ask" not in state.request_reads
+    assert isinstance(park(state, steward, ARGS), RequestHeld)  # own directory: not a repository
+    assert argvs
+
+
+def test_another_spelling_of_the_requesters_own_directory_is_held(project: Path) -> None:
+    link = project.parent / "link"
+    link.symlink_to(project)
+    for spelling in (link, f"{project}/."):
+        assert "named by an agent" in held(
+            park(_state(), project, named(spelling), confirmed=False)
+        )
+    assert isinstance(park(_state(), project, named(project), confirmed=False), NewWorktree)
+
+
+def test_an_edit_of_repo_confirms_it_and_an_edit_of_another_field_does_not(
+    steward: Path, project: Path
+) -> None:
+    from pptmstr.app import _reread, _reread_request
+
+    state = _state()
+    _session(state, steward)
+    pending = _parked(state, steward, named(project))
+    confirmed = asyncio.run(_reread(state, "ask", NODE, named(project), confirmed=True))
+    assert isinstance(confirmed, NewWorktree)
+    state.bridge.start()
+    try:
+        task = _reread_request(state, pending, {**named(project), "task": "Another.\nTask."})
+        assert task is not None and "named by an agent" in str(task.result(timeout=30))
+    finally:
+        state.bridge.stop()

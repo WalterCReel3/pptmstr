@@ -116,11 +116,14 @@ def _state() -> Any:
     return AppState(store=Store(), bridge=Bridge(), settings=Settings())
 
 
-def park(state: Any, cwd: Path | None, args: dict[str, Any], rid: str = "ask") -> Any:
-    """``app._measure_request`` for a call from a requester in ``cwd``."""
+def park(
+    state: Any, cwd: Path | None, args: dict[str, Any], rid: str = "ask", confirmed: bool = True
+) -> Any:
+    """``app._measure_request`` for a call from a requester in ``cwd``, a named repo confirmed."""
     from pptmstr.app import _measure_request
 
-    return asyncio.run(_measure_request(state, rid, None if cwd is None else str(cwd), args))
+    cwd_ = None if cwd is None else str(cwd)
+    return asyncio.run(_measure_request(state, rid, cwd_, args, confirmed=confirmed))
 
 
 def release(state: Any, cwd: Path | None, args: dict[str, Any], rid: str = "ask") -> Any:
