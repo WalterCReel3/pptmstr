@@ -936,7 +936,7 @@ def bench_detail(harness: Harness, frames: int, diff_lines: Sequence[int]) -> li
             draw,
             frames,
         )
-        held = any(key[1] == "diff" for key in pane.views.keys())
+        held = any(isinstance(key, tuple) and key[1] == "diff" for key in pane.views.keys())
         rows.append(replace(row, size=f"{row.size}, {_diff_by(held)}"))
         _require_diff_drawn(harness, review_state, pending)
 
@@ -1014,7 +1014,7 @@ def bench_inbox(harness: Harness, frames: int, diff_lines: Sequence[int]) -> lis
             draw,
             frames,
         )
-        held = any(key[1] == "diff" for key in inbox._VIEWS.keys())
+        held = any(isinstance(key, tuple) and key[1] == "diff" for key in inbox._VIEWS.keys())
         rows.append(replace(row, size=f"{row.size}, {_diff_by(held)}"))
         _require_diff_drawn(harness, review_state, pending)
         inbox._VIEWS.clear()

@@ -108,7 +108,7 @@ CASES: dict[str, tuple[float, float | None]] = {
 
 
 async def run_case(name: str, block_s: float, timeout_s: float | None) -> dict[str, object]:
-    observed: dict[str, object] = {
+    observed: dict[str, Any] = {
         "case": name,
         "blocked_for": block_s,
         "timeout": timeout_s,
@@ -119,7 +119,7 @@ async def run_case(name: str, block_s: float, timeout_s: float | None) -> dict[s
         "text": "",
     }
 
-    async def gate(hook_input: dict, tool_use_id: str | None, context: dict) -> dict:
+    async def gate(hook_input: Any, tool_use_id: str | None, context: Any) -> Any:
         observed["hook_fired"] = True
         started = time.monotonic()
         try:

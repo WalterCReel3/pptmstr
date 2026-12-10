@@ -58,12 +58,18 @@ def at_root(snap: Snapshot) -> FocusState:
     return focus
 
 
-def drawn(monkeypatch, snap: Snapshot, pane: brief_pane.BriefState) -> list[str]:
+def drawn(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, pane: brief_pane.BriefState
+) -> list[str]:
     return drawn_with(monkeypatch, snap, pane)[2]
 
 
 def drawn_with(
-    monkeypatch, snap: Snapshot, pane: brief_pane.BriefState, *, seam_on: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    pane: brief_pane.BriefState,
+    *,
+    seam_on: bool = False,
 ) -> tuple[Any, Any, list[str]]:
     """
     The ``imgui`` double the pane drew into, the seam's double, and the text handed
@@ -94,12 +100,14 @@ def derived(tmp_path: Path) -> tuple[brief.DerivedEntry, ...]:
 # -- absence ----------------------------------------------------------------------
 
 
-def test_a_session_without_a_brief_says_so(monkeypatch) -> None:
+def test_a_session_without_a_brief_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = drawn(monkeypatch, snapshot(brief_path=None), brief_pane.BriefState())
     assert any("launched without a brief" in line for line in lines)
 
 
-def test_an_empty_brief_directory_invites_the_first_entry(monkeypatch, tmp_path: Path) -> None:
+def test_an_empty_brief_directory_invites_the_first_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """
     A brief that exists and is empty is a different state from no brief at all: one
     is an operator who has not written yet, the other is a session that has nowhere
@@ -110,7 +118,9 @@ def test_an_empty_brief_directory_invites_the_first_entry(monkeypatch, tmp_path:
     assert any("no premises written yet" in line for line in lines)
 
 
-def test_the_pane_names_the_directory_a_worker_is_told_to_read(monkeypatch, tmp_path: Path) -> None:
+def test_the_pane_names_the_directory_a_worker_is_told_to_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The operator has to be able to check the two are the same place."""
     lines = drawn(monkeypatch, snapshot(brief_path=str(tmp_path)), brief_pane.BriefState())
     assert any(str(tmp_path) in line for line in lines)
@@ -165,7 +175,9 @@ def test_an_overturned_entry_says_what_overturned_it(tmp_path: Path) -> None:
     assert brief_pane.entry_label(second) == "001 amendment · overturns 000"
 
 
-def test_the_overturned_entry_is_still_rendered(monkeypatch, tmp_path: Path) -> None:
+def test_the_overturned_entry_is_still_rendered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     brief.write_entry(tmp_path, "the board is per-session")
     brief.write_entry(tmp_path, "that was wrong", supersedes=(0,))
 
@@ -226,7 +238,9 @@ def test_a_failed_append_keeps_the_draft_and_says_so(tmp_path: Path) -> None:
 # -- the memo ---------------------------------------------------------------------
 
 
-def test_the_directory_is_not_re_read_when_nothing_changed(monkeypatch, tmp_path: Path) -> None:
+def test_the_directory_is_not_re_read_when_nothing_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """
     The frame loop's premise is that building a frame touches no IO. Re-reading per
     frame would put an iterdir and N read_text calls on the frame path at 60fps.
@@ -236,7 +250,12 @@ def test_the_directory_is_not_re_read_when_nothing_changed(monkeypatch, tmp_path
     pane.entries(tmp_path)
 
     calls: list[Path] = []
-    monkeypatch.setattr(brief, "read_entries", lambda d: calls.append(d) or ())
+
+    def read_entries(directory: Path) -> tuple[()]:
+        calls.append(directory)
+        return ()
+
+    monkeypatch.setattr(brief, "read_entries", read_entries)
     pane.entries(tmp_path)
     pane.entries(tmp_path)
 
@@ -540,7 +559,7 @@ def test_the_bound_is_announced_on_the_typeset_path(
 
 
 def test_a_closed_card_says_it_is_closed_and_its_brief_directory_is_never_listed(
-    monkeypatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
     A closed card holds the cursor for as long as the operator leaves it there,
@@ -560,7 +579,12 @@ def test_a_closed_card_says_it_is_closed_and_its_brief_directory_is_never_listed
     )
     pane = brief_pane.BriefState()
     listed: list[Path] = []
-    monkeypatch.setattr(pane, "entries", lambda directory: listed.append(directory) or ())
+
+    def entries(directory: Path) -> tuple[()]:
+        listed.append(directory)
+        return ()
+
+    monkeypatch.setattr(pane, "entries", entries)
 
     said = drawn(monkeypatch, snap, pane)
 

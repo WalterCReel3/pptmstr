@@ -378,7 +378,7 @@ def test_deriving_an_empty_brief_is_empty(tmp_path: Path) -> None:
 
 
 def test_a_racing_writer_does_not_destroy_the_entry_that_beat_it(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The collision loop guards a race, so a single-threaded call can never reach it:
@@ -511,7 +511,9 @@ def test_an_entry_is_on_the_device_before_it_has_a_name(
 # -- counting, for the claim reply ------------------------------------------------
 
 
-def test_counting_entries_reads_none_of_them(tmp_path: Path, monkeypatch) -> None:
+def test_counting_entries_reads_none_of_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The caller is the claim handler, which runs on every claim. Reading N files to
     report one integer would put the whole brief through an agent's reply path to
@@ -531,7 +533,9 @@ def test_counting_entries_reads_none_of_them(tmp_path: Path, monkeypatch) -> Non
     assert brief.count_entries(tmp_path) == 4
 
 
-def test_an_entry_that_cannot_be_read_is_still_counted(tmp_path: Path, monkeypatch) -> None:
+def test_an_entry_that_cannot_be_read_is_still_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     Not the same number as `len(read_entries(...))`, which skips what it cannot
     parse. A worker told "3 entries" that finds four files has been handed a

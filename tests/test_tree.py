@@ -283,7 +283,7 @@ def test_a_directory_that_does_not_exist_is_placed_by_where_it_would_be(
 
 
 def test_a_relative_path_resolves_against_this_process_directory(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     ``"."`` is the default and it is the whole hazard: it names the checkout without

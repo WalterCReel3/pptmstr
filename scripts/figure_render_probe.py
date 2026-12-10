@@ -504,7 +504,8 @@ def probe_r1b() -> None:
     print(f"  inotify events before probe: {ino.drain()}")
 
     def render(body: str) -> bytes:
-        return resvg_py.svg_to_bytes(svg_string=doc(body), **MAPPED, resources_dir=d)
+        rendered: bytes = resvg_py.svg_to_bytes(svg_string=doc(body), **MAPPED, resources_dir=d)
+        return rendered
 
     blank = render("")
     for aname, (tmpl, absent_attr) in attrs.items():
