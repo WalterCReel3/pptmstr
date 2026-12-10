@@ -33,9 +33,12 @@ class Kind(enum.Enum):
     """
     WRAPPED_EXACT = "wrapped-exact"
     """
-    Exactly as written, monospace, broken to the window at any column:
-    ``plain(wrap=True, exact=True)``. Every space, indent and blank line is kept, and
-    a copy is the text without the breaks the window made. For a command or a path.
+    Exactly as written, monospace, broken to the window at a space where the line
+    has one and at any column otherwise: ``plain(wrap=True, exact=True)``. Every
+    space, indent and blank line is kept, and a copy is the text without the
+    breaks the window made. For a command or a path. ImGui's wrap, or the
+    library's where the caller asks for literal text (``views.literal_unfit``),
+    which hangs a continuation 1.5 em and is selectable.
     """
 
 

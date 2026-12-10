@@ -24,7 +24,7 @@ from pptmstr import drawable, theme
 from pptmstr.ui import typeset
 from pptmstr.ui.typeset import Kind, Part, Role, RoleStyle, Slot, gate, roles, themes, views
 from tests.conftest import NO_COLUMN
-from tests.test_typeset_views import TALL_TREE, _inks, frame
+from tests.test_typeset_views import TALL_TREE, WINDOW, _inks, frame
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -270,7 +270,8 @@ UNFIT = [
     (Part("zero\u200bwidth", Kind.LITERAL), "control"),
     (Part("ends\n", Kind.LITERAL), "line break"),
     (Part("broken at spaces", Kind.WRAPPED), "broken"),
-    (Part("broken anywhere", Kind.WRAPPED_EXACT), "broken"),
+    (Part("a prompt", Kind.WRAPPED_EXACT, role=Role.PROSE), "proportional"),
+    (Part("broken\x1b[0m anywhere", Kind.WRAPPED_EXACT), "control"),
 ]
 
 
@@ -294,7 +295,7 @@ def test_literal_text_the_library_would_not_set_as_written_stays_imgui_s(
 def test_literal_text_is_imgui_s_where_the_measurement_says_no(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(gate, "literal_columns", lambda theme, style: NO_COLUMN)
+    monkeypatch.setattr(gate, "literal_columns", lambda theme, style, overflow="grow": NO_COLUMN)
     part = Part("columns\nare content", Kind.LITERAL)
     assert "7.626" in (views.literal_unfit(part) or "")
     cache = typeset.ViewCache()
@@ -308,9 +309,10 @@ def test_a_literal_line_longer_than_the_measured_reach_is_imgui_s(
     measured = gate.literal_columns(themes.document_theme(), themes.literal_style(Role.LITERAL))
     short = gate.Columns(True, measured.why, 8.0001, 8.0, 16.0, 156, 0, 0, True)
     assert short.reach == 5000
-    monkeypatch.setattr(gate, "literal_columns", lambda theme, style: short)
+    monkeypatch.setattr(gate, "literal_columns", lambda theme, style, overflow="grow": short)
     assert views.literal_unfit(Part("x" * 2500, Kind.LITERAL)) is None
     assert "longer" in (views.literal_unfit(Part("x" * 2501, Kind.LITERAL)) or "")
+    assert views.literal_unfit(Part("x" * 2501, Kind.WRAPPED_EXACT)) is None
 
 
 def test_literal_text_with_no_colour_is_the_text_ink_and_a_colour_is_its_own(seam: Any) -> None:
@@ -357,6 +359,45 @@ def test_a_literal_view_is_kept_while_its_text_is_and_given_new_text_in_place(se
     frame(seam, lambda: typeset.document(cache, "k", grown, literal=True))
     assert cache.views("k")[1] is first[1]
     assert cache.texts("k")[-1] == "one\ntwo\nthree"
+
+
+def test_a_wrapped_exact_part_is_a_wrap_view_copied_whole_and_found(seam: Any) -> None:
+    cache = typeset.ViewCache()
+    text = "Bash(" + "  ".join(f"--flag-{n:02d}=value" for n in range(60)) + ")"
+    frame(
+        seam, lambda: typeset.document(cache, "k", (Part(text, Kind.WRAPPED_EXACT),), literal=True)
+    )
+    (view,) = cache.views("k")
+    lines = view.set_lines(0, 1)
+    assert view.code_overflow == "wrap" and len(lines) > 1
+    assert view.content_width <= WINDOW[0]
+    view.select_all()
+    assert view.selected_text() == text
+    cut = lines[0].end
+    across = text[cut - 12 : cut + 12]
+    assert len(typeset.find_matches(cache, ["k"], across)) == 1
+
+
+def test_a_kept_literal_view_is_switched_to_wrap_and_back_with_its_part(seam: Any) -> None:
+    cache, seen = typeset.ViewCache(), []
+    for kind in (Kind.LITERAL, Kind.WRAPPED_EXACT, Kind.LITERAL):
+        parts = (Part("word " * 300, kind),)
+        frame(seam, lambda parts=parts: typeset.document(cache, "k", parts, literal=True))
+        (view,) = cache.views("k")
+        seen.append((view.code_overflow, view))
+    assert [mode for mode, _ in seen] == ["grow", "wrap", "grow"]
+    assert seen[0][1] is seen[1][1] is seen[2][1]
+
+
+def test_columns_are_measured_as_drawn(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+    real = gate.literal_view
+    monkeypatch.setattr(gate, "literal_view", lambda t, o="grow": made.append(o) or real(t, o))
+    monkeypatch.setattr(gate, "_COLUMNS", {})
+    theme, style = themes.document_theme(), themes.literal_style(Role.LITERAL)
+    gate.literal_columns(theme, style, "wrap")
+    gate.literal_columns(theme, style)
+    assert (made[0], made[-1]) == ("wrap", "grow") and real(theme, "wrap").code_overflow == "wrap"
 
 
 def test_a_literal_part_under_the_mouse_is_its_part_and_its_text(seam: Any) -> None:

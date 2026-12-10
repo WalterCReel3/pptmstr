@@ -1055,10 +1055,10 @@ def test_the_settled_report_is_one_document_and_the_open_run_and_shows_all_of_it
     assert feed.skipped == 0
     for key in feed.views.keys():
         assert feed.views.unbuilt(key) == 0, key
-    # Every markdown run is a view of its own; a run set as written is ImGui's.
+    # Every markdown run is a view of its own; a run set as written is a code block's.
     markdown = [run for run in held.runs if run.parts[0].kind is typeset.Kind.MARKDOWN]
-    assert markdown and len(feed.views.views(held.key)) == len(markdown)
-    assert not any(is_literal(view) for view in feed.views.views(held.key))
+    prose = [view for view in feed.views.views(held.key) if not is_literal(view)]
+    assert markdown and len(prose) == len(markdown)
     text = "\n".join(block_texts(feed))
     for needle in ("<lead>", "Optional<int>", "<!--", "<details>", LAST_LINE):
         assert needle in text, needle
@@ -1593,7 +1593,8 @@ def test_an_open_literal_run_is_set_as_it_arrives_and_keeps_its_unfinished_line(
         "row one, first half and second\nrow two, more",
         "row one, first half and second\nrow two, more\nrow 3",
     ]
-    assert not feed.views.views(("open", 1))
+    (written,) = feed.views.views(("open", 1))
+    assert is_literal(written) and written.code_overflow == "wrap"
     assert block_texts(feed) == ["Looking.", seen[-1]]
 
     transcript.append(SegmentKind.OUTPUT, "Done.")
@@ -2832,13 +2833,12 @@ def test_find_in_typeset_text_reaches_what_the_library_sets_and_not_a_prompt(
     seam: Any, pane: Any
 ) -> None:
     """
-    Closed runs and the open one, prose. A prompt, and a tool line no entry holds,
-    are ImGui's text in this mode and are not searched.
+    Closed runs and the open one, prose, and an error, which is a code block broken
+    to the measure. A prompt is ImGui's text in this mode and is not searched.
     """
     transcript = Transcript()
     transcript.append(SegmentKind.OUTPUT, "closed prose checksum here.\n")
-    transcript.append(SegmentKind.TOOL_CALL, "Bash(command=checksum)\n")
-    transcript.append(SegmentKind.TOOL_RESULT, "Bash -> checksum ok\n")
+    transcript.append(SegmentKind.ERROR, "ERROR  " + "x  " * 90 + "checksum failed\n")
     transcript.append(SegmentKind.SYSTEM, "\n> prompt with checksum\n")
     transcript.append(SegmentKind.OUTPUT, "open prose checksum.\n")
     view = pane(transcript, typeset_state())
@@ -2846,9 +2846,9 @@ def test_find_in_typeset_text_reaches_what_the_library_sets_and_not_a_prompt(
     view.state.find.show()
     view.state.find.needle = "checksum"
     view.frames(3)
-    assert view.state.find.count == 2
     found = transcript_pane._typeset_matches(view.state.feeds[ROOT], True, "checksum")
-    assert [key for key, _, _ in found] == [("closed", 1), ("open", 4)]
+    assert [key for key, _, _ in found] == [("closed", 1), ("closed", 1), ("open", 3)]
+    assert view.state.find.count == 3
 
 
 # -- following a log that does not overflow, a node switch, Escape in the field -------
