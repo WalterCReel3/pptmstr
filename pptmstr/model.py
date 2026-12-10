@@ -556,6 +556,11 @@ class QuestionPending:
         return _node_key(self.kind, self.node)
 
 
+# How a failure that was the API's rate limit begins: worded by ``driver``, read back by
+# ``SessionFailed.rate_limited``.
+RATE_LIMIT_REACHED = "rate limit reached"
+
+
 @dataclass(frozen=True, slots=True)
 class SessionFailed:
     """
@@ -574,6 +579,13 @@ class SessionFailed:
     @property
     def key(self) -> str:
         return _node_key(self.kind, self.node)
+
+    @property
+    def rate_limited(self) -> bool:
+        """
+        Whether the run died on the API's rate limit: one cause, for any number of sessions.
+        """
+        return (self.error or "").startswith(RATE_LIMIT_REACHED)
 
 
 # -- decisions awaiting the operator ----------------------------------------------
