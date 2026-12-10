@@ -563,12 +563,14 @@ def _decision_whole(
                 if mine
                 else f"The operator closed it without answering, {delivery}. No answer " f"exists."
             )
-        case Withdrawn():
+        case Withdrawn(reason=reason):
             lines.append(
                 "You withdrew it. No answer exists."
                 if mine
                 else f"{_sentence_opening(by)} withdrew it. No answer exists."
             )
+            if reason:
+                lines.append(f"Why: {reason}")
 
     lines.append(f"It {_blocks_said(decision.blocks)}, as {by} stated it.")
     # A decision with a body has no evidence or recommendation block (the body
@@ -655,12 +657,14 @@ def _decision_listed(decision: Decision, now: float, asker: str | None) -> list[
                 if mine
                 else "The operator closed it without answering. No answer exists."
             )
-        case Withdrawn():
+        case Withdrawn(reason=reason):
             lines.append(
                 "You withdrew it. No answer exists."
                 if mine
                 else f"{_sentence_opening(by)} withdrew it. No answer exists."
             )
+            if reason:
+                lines.append(f"Why: {reason}")
     return lines
 
 

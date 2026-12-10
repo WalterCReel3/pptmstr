@@ -6727,6 +6727,8 @@ def test_only_the_asker_withdraws_a_decision_and_only_while_it_is_open() -> None
     )
     assert again.startswith(f"Decision {made} was NOT withdrawn. It has already ended")
     assert f"Decision {made} [withdrawn]" in read and "You withdrew it. No answer exists." in read
+    assert "Why: its asker took it back" in read
+    assert store.snapshot().decisions[made].outcome.reason == "its asker took it back"  # type: ignore[union-attr]
     assert late.startswith(f"Decision {answered} was NOT withdrawn. It has already ended")
     assert store.snapshot().decisions[answered].answer == "yes"
     assert [o.kind.value for o in store.snapshot().needs_you] == []
@@ -8951,7 +8953,7 @@ _REPLY_DIGESTS: dict[str, str] = {
     "raise.again": "e92855900d0fde88",
     "withdraw_decision.not_yours": "6633b725a0bc586e",
     "withdraw_decision.ok": "364ce6b9424c595f",
-    "read_decisions.dev": "fbb05b3ec18112b6",
+    "read_decisions.dev": "01980441bd2cc90e",
     "send_to_peer.closed": "60bb2552f0f79a83",
     "read_peer.closed": "7fe9f00be4cb7abc",
     "read_digest.end": "920c2251e3d9d560",

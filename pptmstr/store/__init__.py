@@ -1775,7 +1775,9 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                     decisions,
                     dataclasses.replace(
                         decisions[intent.decision_id],
-                        outcome=Withdrawn(at=now if intent.at is None else intent.at),
+                        outcome=Withdrawn(
+                            at=now if intent.at is None else intent.at, reason=intent.reason
+                        ),
                     ),
                 )
             effects = _decision_settled(intent.request_id, kept)
@@ -1884,7 +1886,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             if kept_open is None:
                 taken_back = _closed(
                     commands[intent.command_id],
-                    End(outcome=CommandTakenBack(), at=intent.at),
+                    End(outcome=CommandTakenBack(intent.reason), at=intent.at),
                 )
                 if taken_back is None:
                     return snap, ()

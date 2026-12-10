@@ -85,6 +85,7 @@ _EITHER_ENDS = (End(NotStarted("no usable shell"), at=1011.0),)
 _NEVER_ENDS = (
     End(Refused("not on this machine"), at=1005.0),
     End(Withdrawn(), at=1005.0),
+    End(Withdrawn("its asker took it back"), at=1005.0),
     End(Lapsed(), at=1005.0),
 )
 
@@ -1200,6 +1201,16 @@ def test_an_outcome_this_build_does_not_know_is_not_read_as_one_it_does(
     _put(path, obj)
     found = cf.read_command(SID, CID, tmp_path)
     assert isinstance(found, Unreadable) and found.reason.startswith("end.json")
+
+
+def test_a_withdrawal_written_before_reasons_were_kept_reads_with_none(tmp_path: Path) -> None:
+    _record_all(_ended(_NEVER_ENDS[1], with_run=False), tmp_path)
+    path = _dir(tmp_path) / "end.json"
+    obj = json.loads(path.read_text())
+    assert obj["outcome"] == {"kind": "withdrawn", "reason": ""}
+    path.unlink()
+    _put(path, {**obj, "outcome": {"kind": "withdrawn"}})
+    assert _command(cf.read_command(SID, CID, tmp_path)).end == _NEVER_ENDS[1]
 
 
 def test_a_stop_time_of_the_wrong_type_is_unreadable_and_an_absent_one_is_none(

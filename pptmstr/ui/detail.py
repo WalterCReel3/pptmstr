@@ -159,7 +159,7 @@ from .clip import clip
 from .effort_text import effort_line as effort_line
 from .focus import FocusState, OnLink
 from .session_menu import whose_move_text
-from .widgets import author, author_document, clip_lines, format_elapsed
+from .widgets import author, author_document, clip_lines, format_elapsed, one_line
 
 # The typeset views of the write request's requester texts that DETAIL draws,
 # held here as the inbox row holds its own (``inbox._REQUESTERS``): they are two
@@ -945,8 +945,8 @@ def thread_decision_line(decision: Decision, now: float) -> str:
             state = "answered by you"
         case Dismissed():
             state = "dismissed by you"
-        case Withdrawn():
-            state = "withdrawn by its asker"
+        case Withdrawn(reason=reason):
+            state = f"withdrawn: {one_line(reason)}" if reason else "withdrawn by its asker"
         case _:
             assert_never(decision.outcome)
     return " · ".join(

@@ -709,8 +709,9 @@ def test_the_ways_a_command_ends_without_running_say_that_nothing_ran() -> None:
         "> | use pip",
         "This is the first time you are handed how it ended.",
     ]
-    assert told["taken"].split("\n")[-2:] == [
+    assert told["taken"].split("\n")[-3:] == [
         "You withdrew it before the operator acted. Nothing ran.",
+        "Why: its asker took it back",
         "This is the first time you are handed how it ended.",
     ]
     assert "builder withdrew it before the operator acted. Nothing ran." in lead_sees
@@ -985,9 +986,11 @@ def test_only_the_asker_withdraws_and_only_while_the_operator_has_not_run_it() -
         ended = desk.withdraw(ran)
         done = desk.withdraw(made)
         twice = desk.withdraw(made)
+        read = desk.read(DEV, made)
         held = desk.store.snapshot().commands
 
-    assert isinstance(held[made].end.outcome, Withdrawn)  # type: ignore[union-attr]
+    assert held[made].end.outcome == Withdrawn("its asker took it back")  # type: ignore[union-attr]
+    assert "Why: its asker took it back" in read
     assert isinstance(held[ran].end.outcome, Exited)  # type: ignore[union-attr]
     assert set(others) == {
         f"No command {made} is yours to withdraw. Only the agent that asked for a "

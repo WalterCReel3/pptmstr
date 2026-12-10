@@ -967,7 +967,11 @@ class Refused:
 
 @dataclass(frozen=True, slots=True)
 class Withdrawn:
-    """Its asker took it back before the operator acted."""
+    """
+    Its asker took it back before the operator acted. ``reason`` is why, or "" if unsaid.
+    """
+
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)

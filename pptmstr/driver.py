@@ -202,6 +202,9 @@ CONTEXT_POLL_S = 20.0
 # lead (``model.PeerStop``).
 _UNASKED_EXIT = "the Claude Code process ended the stream without being closed"
 
+# Why what a stopped sub-agent had open with the operator was withdrawn.
+_STOPPED = "its agent was stopped by the lead"
+
 # How often a session with admitted connectors reads their status
 # (planning/2026-11-20-connectors-report-their-health.md, R3). On its own task, so a
 # session waiting on the operator is still read: a connector goes down on its own
@@ -2860,7 +2863,7 @@ class AgentSession:
         runs where ``_post_tool_use`` would otherwise return.
 
         Only a *successful* stop of an agent this session holds counts: ``Task <id>
-        had already ended`` finished first. The withdrawn records carry no reason.
+        had already ended`` finished first. Each withdrawn record says why.
         """
         response = data.get("tool_response")
         if data.get("tool_name") != "TaskStop" or not isinstance(response, Mapping):
@@ -2882,10 +2885,10 @@ class AgentSession:
         node, snap = (self.session_id, agent_id), world[1]
         for command in snap.commands.values():
             if command.asker == node and command.state is CommandState.ASKED:
-                self.bridge.emit(CommandWithdrawn(node, command.id, None, time.time()))
+                self.bridge.emit(CommandWithdrawn(node, command.id, None, time.time(), _STOPPED))
         for decision in snap.decisions.values():
             if decision.asker == node and decision.is_open:
-                self.bridge.emit(DecisionWithdrawn(node, decision.id))
+                self.bridge.emit(DecisionWithdrawn(node, decision.id, reason=_STOPPED))
 
     def _note_effort(self, hook_input: Mapping[str, Any]) -> None:
         """

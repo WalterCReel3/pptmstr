@@ -1115,6 +1115,7 @@ class DecisionWithdrawn:
     decision_id: DecisionId
     request_id: str | None = None
     at: float | None = None
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1243,6 +1244,12 @@ class CommandWithdrawn:
     command_id: CommandId
     request_id: str | None
     at: float
+    reason: str = ""
+
+
+# The reason an agent's own withdrawal carries: ``withdraw_command`` and
+# ``withdraw_decision`` take no argument for one.
+ASKER_TOOK_BACK = "its asker took it back"
 
 
 @dataclass(frozen=True, slots=True)

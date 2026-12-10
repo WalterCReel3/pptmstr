@@ -1164,6 +1164,8 @@ def _how_ended(command: Command, end: End) -> Line:
             if not reason.strip():
                 return Line(NO_REASON_GIVEN)
             return Line(f"refused by you: {one_line(reason)}")
+        case Withdrawn(reason=reason) if reason:
+            return Line(f"withdrawn before you acted, nothing ran: {one_line(reason)}", Tone.DIM)
         case Withdrawn():
             return Line(WITHDRAWN, Tone.DIM)
         case Lapsed():

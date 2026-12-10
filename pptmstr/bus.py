@@ -192,6 +192,7 @@ from .gate.policy import Policy
 from .gate.reach import channels_read, published_secret, records_read, records_written
 from .grant import Grant
 from .intents import (
+    ASKER_TOOK_BACK,
     MAX_PAUSE_TEXT_CHARS,
     BoardRead,
     ConcernPosted,
@@ -3884,7 +3885,11 @@ async def withdraw_decision(session: Team, bridge: Bridge, me: NodeId, args: dic
     )
     bridge.emit(
         DecisionWithdrawn(
-            node_id=me, decision_id=decision_id, request_id=request_id, at=time.monotonic()
+            node_id=me,
+            decision_id=decision_id,
+            request_id=request_id,
+            at=time.monotonic(),
+            reason=ASKER_TOOK_BACK,
         )
     )
     settled = await future

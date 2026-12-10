@@ -508,6 +508,12 @@ def test_text_that_is_not_a_record_is_refused_with_a_reason(text: str) -> None:
     assert refused.reason
 
 
+def test_a_decision_withdrawal_logged_before_reasons_were_kept_has_none() -> None:
+    old = '{"kind": "decision-withdrawn", "at": 2, "decision_id": "d"}\n'
+
+    assert codec.decode(old, boardlog.KINDS) == Retracted(at=2.0, decision_id="d", reason="")
+
+
 def test_an_integer_time_is_a_time() -> None:
     """JSON does not distinguish ``2`` from ``2.0``, and another writer may not either."""
     record = codec.decode(
@@ -2137,8 +2143,9 @@ def _raised(decision_id: str = "d-1", **fields: object) -> Raised:
         (Answered(at=11.0, decision_id="d-1", answer=" yes \n"), model.Answered(" yes \n", 11.0)),
         (Dismissed(at=11.0, decision_id="d-1"), model.Dismissed(11.0)),
         (Retracted(at=11.0, decision_id="d-1"), model.Withdrawn(11.0)),
+        (Retracted(11.0, "d-1", "why"), model.Withdrawn(11.0, "why")),
     ],
-    ids=["answered", "dismissed", "withdrawn"],
+    ids=["answered", "dismissed", "withdrawn", "withdrawn with a reason"],
 )
 def test_a_decision_restores_as_its_ending_left_it(
     ending: Record, outcome: model.DecisionOutcome
