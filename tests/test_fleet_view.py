@@ -259,14 +259,17 @@ def test_a_message_between_leads_is_not_mail_waiting_for_a_sub_agent() -> None:
     assert fold(snap, ROOT, None, True).folded == (A, B)
 
 
-def test_an_ended_sub_agent_with_mail_waiting_is_drawn_until_it_reads_it() -> None:
+def test_mail_to_an_ended_sub_agent_does_not_keep_its_card_until_it_is_resumed() -> None:
     store = ended_pair()
     store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A)))
+    assert store.snapshot().concerns["c1"].state is ConcernState.POSTED
+    assert folded_of(store).folded == (A, B)
+
+    store.apply(AgentResumed(A, at=6.0))
     assert folded_of(store).drawn == (A,)
-    assert folded_of(store).folded == (B,), "mail it sent is not mail waiting for it"
 
     store.apply(InboxRead(A, "r", at=9.0))
-    assert store.snapshot().concerns["c1"].state is ConcernState.DELIVERED
+    store.apply(done(A))
     assert folded_of(store).folded == (A, B)
 
 
@@ -516,14 +519,12 @@ def test_every_reason_a_card_is_kept_is_said_on_it() -> None:
     for tid in ("t1", "t2"):
         store.apply(TaskDeclared(Task(id=tid, title=tid), node_id=ROOT))
         store.apply(TaskClaimRequested(A, request_id=f"k-{tid}", task_id=tid))
-    store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A)))
-    store.apply(ConcernPosted(ROOT, concern("c2", ROOT, A)))
     store.apply(DecisionRaised(B, decision("d-1", B)))
     store.apply(done(A))
     store.apply(done(B))
 
     view = folded_of(store)
-    assert view.kept_line(A) == "kept: holds tasks t1, t2; 2 messages waiting"
+    assert view.kept_line(A) == "kept: holds tasks t1, t2"
     assert view.kept_line(B) == "kept: decision open"
 
     store.apply(DecisionAnswered("d-1", "yes"))
@@ -578,14 +579,13 @@ def test_a_result_it_has_not_read_is_said_on_its_card() -> None:
 
 def test_no_kept_line_for_a_live_node_a_parent_of_a_kept_one_or_with_the_setting_off() -> None:
     store = nested()
-    store.apply(ConcernPosted(ROOT, concern("c1", ROOT, A1)))
-    store.apply(ConcernPosted(ROOT, concern("c2", ROOT, B)))
+    store.apply(DecisionRaised(A1, decision("d-1", A1)))
     store.apply(AgentResumed(B, at=9.0))
     assert not store.snapshot().nodes[B].state.is_terminal
 
     view = folded_of(store)
     assert set(view.drawn) == {A, A1, B}
-    assert view.kept == ((A1, "kept: 1 message waiting"),)
+    assert view.kept == ((A1, "kept: decision open"),)
     assert fold(store.snapshot(), ROOT, None, False).kept == ()
 
 
@@ -627,7 +627,8 @@ def _reason_drawn(snap: Snapshot, node: NodeId) -> str | None:
     """
     Which clause of the property keeps ``node`` out of the fold, on its own facts
     alone -- or None when none does. Asked of the snapshot's own readers
-    (``inbox_of``, ``decisions_of``) and not through anything the fold computes.
+    (``decisions_of``) and not through anything the fold computes. Mail posted to
+    the node is not a clause: an ended node reads none.
     """
     if not snap.nodes[node].state.is_terminal:
         return "not ended"
@@ -635,8 +636,6 @@ def _reason_drawn(snap: Snapshot, node: NodeId) -> str | None:
         return "owed"
     if any(t.claimed_by == node and t.state is TaskState.CLAIMED for t in snap.tasks.values()):
         return "holds a claim"
-    if snap.inbox_of(node):
-        return "mail waiting"
     if any(
         isinstance(d.outcome, Answered | Dismissed) and d.first_delivered_at is None
         for d in snap.decisions_of(node)
@@ -740,7 +739,6 @@ def test_no_generated_fold_breaks_a_clause_and_none_draws_without_a_reason() -> 
         "not ended",
         "owed",
         "holds a claim",
-        "mail waiting",
         "unread answer",
     }
 

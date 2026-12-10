@@ -469,6 +469,30 @@ def test_a_concern_the_board_marks_undeliverable_reaches_the_pane_marked(monkeyp
     assert not any("(waiting" in line for line in lines)
 
 
+def test_clearing_undeliverable_withdraws_those_concerns_and_nothing_else(monkeypatch) -> None:
+    ended: NodeId = ("s1", "builder-2")
+    gone = dataclasses.replace(record(ended), state=AgentState.DONE)
+    base = {"sender": ROOT, "subject": "s", "body": "b", "posted_at": 1.0, "channel": None}
+    cs = (
+        Concern(id="c1", recipient=ended, **base),
+        Concern(id="c2", recipient=ROOT, **base),
+        Concern(id="c3", recipient=ended, state=ConcernState.WITHDRAWN, **base),
+        Concern(id="c4", recipient=ended, **base),
+    )
+    snap = dataclasses.replace(
+        board_snapshot(concerns=cs),
+        nodes=MappingProxyType({ROOT: record(), ended: gone}),
+        order=(ROOT, ended),
+    )
+
+    assert _amend_run(monkeypatch, snap, board_pane.BoardState(), set()) == []
+    emitted = _amend_run(
+        monkeypatch, snap, board_pane.BoardState(), {"clear undeliverable (2)##clear-undeliverable"}
+    )
+
+    assert emitted == [board_pane.ConcernWithdrawn("c1"), board_pane.ConcernWithdrawn("c4")]
+
+
 def test_every_concern_state_has_a_label() -> None:
     for state in ConcernState:
         assert board_pane.concern_label(board_concern(state=state))

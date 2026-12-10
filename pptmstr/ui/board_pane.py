@@ -162,7 +162,7 @@ from ..board.rows import (
 from ..board.words import basis_label, incident_marker, not_run_label, property_label
 from ..bridge import Bridge
 from ..fleetsearch import Kind as HitKind
-from ..intents import TaskAmended, TaskClosed
+from ..intents import ConcernWithdrawn, TaskAmended, TaskClosed
 from ..model import (
     MAX_CLOSE_REASON_CHARS,
     MAX_PROPERTY_CHARS,
@@ -501,9 +501,22 @@ def draw(
         else:
             _tasks(visible, {c.id: c for c in concerns}, pane, bridge, opening, snap)
             _concerns(concerns, snap, noting)
+        _clear_undeliverable(concerns, bridge)
         _release(pane, snap, session_id)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+
+
+def _clear_undeliverable(rows: Sequence[BoardConcern], bridge: Bridge) -> None:
+    """
+    One button that withdraws, as the operator, every concern the board marks
+    ``undeliverable``, rows past the log's bound included. Drawn only while there is
+    one: ``ConcernWithdrawn`` stops a concern that is still waiting and nothing else.
+    """
+    stuck = [r.id for r in rows if r.undeliverable]
+    if stuck and widgets.small_button(f"clear undeliverable ({len(stuck)})##clear-undeliverable"):
+        for concern_id in stuck:
+            bridge.emit(ConcernWithdrawn(concern_id))
 
 
 def _asked_note(

@@ -551,7 +551,19 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             return (Fact(stopped.sender[0], boardlog.Withdrawn(now, stopped.id)),)
 
         case InboxRead():
-            return _delivered(before.inbox_of(intent.node_id), after, intent.at)
+            # The mail its reader sent that nothing reads, withdrawn by the same step.
+            lost = (
+                c
+                for c in after.concerns.values()
+                if c.state is ConcernState.WITHDRAWN
+                and not c.is_peer
+                and (held := before.concerns.get(c.id)) is not None
+                and held.state is ConcernState.POSTED
+            )
+            return (
+                *_delivered(before.inbox_of(intent.node_id), after, intent.at),
+                *(Fact(c.sender[0], boardlog.Withdrawn(intent.at, c.id)) for c in lost),
+            )
 
         case PeerSent() | PeerInboxRead() | ContractsRead():
             # A peer message and its delivery are its link's

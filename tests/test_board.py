@@ -22,6 +22,7 @@ from pptmstr.effects import ClaimSettled
 from pptmstr.intents import (
     AgentFinished,
     AgentRemoved,
+    AgentResumed,
     AgentSpawned,
     BoardRestored,
     ConcernPosted,
@@ -1216,7 +1217,7 @@ def test_mail_waiting_for_an_earlier_runs_agent_in_this_window_is_undeliverable(
     """
     The same row a restored board gives (below), reached with no restart: the
     recipient's run is over, so nothing reads that inbox. Mail to the new run's
-    builder, which only finished its turn, is ordinary waiting mail.
+    builder, which ended, is no more read; it is waiting mail again once resumed.
     """
     store = _started_again()
     for at, (cid, recipient) in enumerate((("c-old", DEV_1), ("c-new", QA_1))):
@@ -1234,8 +1235,10 @@ def test_mail_waiting_for_an_earlier_runs_agent_in_this_window_is_undeliverable(
     old, new = board_concerns(store.snapshot(), S1)
 
     assert (old.recipient, old.undeliverable) == ("builder, from an earlier run", True)
-    assert (new.recipient, new.undeliverable) == ("builder-2", False)
+    assert (new.recipient, new.undeliverable) == ("builder-2", True)
 
+    store.apply(AgentResumed(QA_1, at=30.0))
+    assert not board_concerns(store.snapshot(), S1)[1].undeliverable
     _announce(store, DEV_1, 12.0, "builder")
     assert not board_concerns(store.snapshot(), S1)[0].undeliverable
 
