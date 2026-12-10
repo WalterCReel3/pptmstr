@@ -1,6 +1,6 @@
 # Folder trust for unattended sessions, as a setting
 
-**Dated:** 2026-12-10 · **Status:** design, Lane R item 2 · **Decided:** audit decisions §3
+**Dated:** 2026-12-10 · **Status:** stopped over budget after T1's gate (below) · **Decided:** audit decisions §3
 (relayed): "use the convention of 'directory' trust in the way that claude code does. Keep the
 trust decisions in some persistence configuration." · **Closes:** A30, and the rebuild's (e).
 
@@ -28,17 +28,16 @@ planned this ("per-node trust lists later"); the scrapped fix's 271-line `trust.
 The match is exact on the real path, as the scrapped fix had it. Claude Code also trusts the
 folders below a trusted one, up to the git root; that wider rule was put to the operator on
 2026-12-07 and is unanswered. Exact matching never trusts more than the operator was shown,
-and adopting the wider rule later changes one function.
-
-Revoking: the settings dialog lists them, each with "forget" (about 20 lines).
+and adopting the wider rule later changes one function. Revoking is deleting the entry.
 
 ## What reads it
 
 1. **New Task** (A30). An AUTONOMOUS draft whose folder holds something, and isn't trusted,
    shows one WARN line naming what the session could write: "N repositories below, and
    their .git; pptmstr's own checkout". Its launch button reads "trust this folder and
-   launch". The press writes the setting, then launches. That replaces today's silent
-   seat-at-STRICT for a folder inside pptmstr's checkout (`granted_policy`), as §3 decided.
+   launch". The press writes the setting, then launches. A folder *inside* pptmstr's checkout
+   keeps its seat-at-STRICT, against §3's wording: the spawn refuses AUTONOMOUS there whatever
+   the trust (`driver._own_checkout_refusal`), because the session would write the gate.
 2. **Agent in-place requests**: `request_session` without `branch` asks for a session in a
    folder. It names that folder with `directory`, or omits it for the requester's own.
    - Allowed without trust: the requester's own folder, at a rung no higher than its own.
@@ -55,15 +54,21 @@ Revoking: the settings dialog lists them, each with "forget" (about 20 lines).
 `launch_facts.reach(folder) -> Reach | NotKnown`. A bounded `os.scandir` that follows no links,
 counts entries named `.git` strictly below the folder, never descends into one, and stops at
 100,000 entries or an unlistable directory. NotKnown needs trust too.
-New Task runs it on the worker that reads `git_layout`; a request at park and at release.
+New Task runs it in the checkout reading's worker call; a request at park and at release.
 The audit measured `~/Source` (196,742 entries) at 2.8 s on a worker. About 35 lines.
 
-## Budget and PRs
+## Stopped: what a complete T1 needs
 
-Two PRs, together code ≤250 and tests ≤120:
-- **T1**, the setting, the walk and New Task: about 120 code, 60 tests.
-- **T2**, agent in-place requests: the `directory` argument, the hold, the trust remedy, and
-  launching through `launcher.launch_directory`. About 120 code, 60 tests. Stacks on `rebuild/c-held`.
+T1 was built at code +142 (budget 250 for T1 and T2 together) and failed its gate (Opus,
+2026-12-10). Its patch is kept beside the worktrees (`patches-0910/folder-trust-T1-wip.patch`).
+The gate found:
+- New Task is one of five ways into an unattended session. Widening a running session to
+  AUTONOMOUS, resume, fork and relaunch never ask. Each needs the same check.
+- The folder is read once, as typed, and trust is checked on the resolved path. A link
+  re-pointed or a repository made after the read launches untrusted. Re-read at the press.
+- Two existing tests break on a one-frame "reading the folder" notice.
+Those five entry points and a re-read cost more than the 108 lines left, before T2 starts.
+So the item needs a budget of its own: about 220 code for T1 complete, then T2.
 
 ## Security properties, one test and one mutant each
 
