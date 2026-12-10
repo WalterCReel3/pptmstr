@@ -10593,11 +10593,21 @@ def test_read_connectors_says_both_signals_of_each_connector_apart() -> None:
     assert "Nothing was read live for this call" in said
 
 
-def test_read_connectors_reads_the_sessions_root_for_any_of_its_agents_and_no_other() -> None:
+def test_read_connectors_reads_the_sessions_root_for_any_of_its_agents_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Health is the CLI process's, so a sub-agent reads its lead's readings; a
     lead of another session reads its own, which here is none.
     """
+    from types import SimpleNamespace
+
+    from pptmstr import bus as bus_module
+
+    # The replies word each reading's age from ``time.monotonic()``; one frozen
+    # instant keeps a minute boundary from falling between the two calls.
+    frozen = SimpleNamespace(monotonic=lambda: 1000.0, time=time.time)
+    monkeypatch.setattr(bus_module, "time", frozen)
     store = Store()
     _team(store)
     store.apply(
