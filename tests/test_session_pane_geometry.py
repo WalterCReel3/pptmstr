@@ -585,7 +585,7 @@ def test_the_reasoning_setting_reaches_the_pane_from_both_places_it_is_drawn(
         transcript_pane, "draw", lambda *a, **kw: told.append(kw.get("show_reasoning"))
     )
     monkeypatch.setattr(compose, "draw_conversation", lambda *a, **kw: None)
-    for name in ("begin_child", "end_child", "separator"):
+    for name in ("begin_child", "end_child", "separator", "dummy"):
         monkeypatch.setattr(imgui, name, lambda *a, **kw: True)
     monkeypatch.setattr(imgui, "get_content_region_avail", lambda: imgui.ImVec2(1, 400))
     state = app_state(session(lines(3)))

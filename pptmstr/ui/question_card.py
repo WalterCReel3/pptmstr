@@ -37,6 +37,7 @@ question.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -49,8 +50,10 @@ from . import decision_view, typeset, widgets
 from .decision_view import Act, DecisionState, Surface
 
 # The body's height, in lines of text. A function of the font and not of the
-# question, so showing the next question does not move the composer under it.
+# question, so showing the next question does not move the composer under it. In a
+# window too short for that, as many lines as are left, and never fewer than the least.
 CARD_BODY_LINES = 12
+CARD_BODY_LEAST_LINES = 3
 # Characters of an option's words drawn on its button; the tooltip has the rest.
 LABEL_CHARS = 48
 
@@ -76,9 +79,13 @@ class Card:
 
 @dataclass
 class CardState:
-    """The decision each session's card showed last frame, held so it stays the card."""
+    """
+    The decision each session's card showed last frame, held so it stays the card, and
+    how tall its body was, which is what ``draw``'s ``spare`` is measured against.
+    """
 
     pinned: dict[str, DecisionId] = field(default_factory=dict)
+    body: float = 0.0
 
 
 def open_questions(snap: Snapshot, session_id: str) -> tuple[DecisionOwed, ...]:
@@ -178,6 +185,7 @@ def draw(
     now: float,
     *,
     wrap: bool = True,
+    spare: float = math.inf,
 ) -> None:
     """
     The card, if the session has an open question; nothing otherwise.
@@ -186,10 +194,17 @@ def draw(
     room (``app.AppState.composer_room``) includes it. The body is a child of fixed
     height that scrolls inside the card, sideways too, so nothing an agent wrote can
     move the log or the pane.
+
+    ``spare`` is how much taller than last frame's the card may be: what the window
+    holds beyond the log's floor and what the card and composer took last frame, so
+    negative where they did not fit. The body takes it up or gives it back, between
+    its least and ``CARD_BODY_LINES``. Last frame's height cannot move this one's, as
+    the composer's cannot move the log's (``app._scrollback_height``).
     """
     shown = card(snap, session_id, state.pinned.get(session_id))
     if shown is None:
         state.pinned.pop(session_id, None)
+        state.body = 0.0
         return
     state.pinned[session_id] = shown.id
     decisions.attend(snap, shown.id, Surface.CARD)
@@ -198,9 +213,12 @@ def draw(
     imgui.push_id(f"question-card:{shown.id}")
     imgui.text_colored(P.text_strong.vec4, header(snap, shown, now))
     line_h = imgui.get_text_line_height_with_spacing()
+    state.body = max(
+        CARD_BODY_LEAST_LINES * line_h, min(CARD_BODY_LINES * line_h, state.body + spare)
+    )
     if imgui.begin_child(
         "##body",
-        imgui.ImVec2(-8.0, CARD_BODY_LINES * line_h),
+        imgui.ImVec2(-8.0, state.body),
         imgui.ChildFlags_.borders,
         imgui.WindowFlags_.horizontal_scrollbar,
     ):

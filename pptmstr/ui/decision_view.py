@@ -1199,17 +1199,29 @@ def draw_answer_box(
         imgui.same_line()
         if imgui.button(DISMISS):
             state.arm(decision.id, Act.DISMISS, surface)
-        # Nothing under a sendable draft: that an answer is final is said once,
-        # at the second press. Under one that is not, why send is greyed.
+        # Nothing said under a sendable draft: that an answer is final is said once,
+        # at the second press. Under one that is not, why send is greyed. A line
+        # either way, the one the second press's text takes, so arming moves nothing.
         if not ready and draft.strip():
             imgui.text_colored(P.warn.vec4, too_long_hint(draft))
         elif not ready:
             imgui.text_disabled(EMPTY_HINT)
+        else:
+            imgui.dummy(imgui.ImVec2(0.0, imgui.get_text_line_height()))
     else:
         # Above the buttons and not beside them: the second press's button is
         # never where the first press's was, so a double click is one press.
-        for line in confirm_lines(pending, role, owed.asker, decision.asker):
-            _line(line)
+        # One line, whatever is said: the whole of it is the tooltip.
+        said = confirm_lines(pending, role, owed.asker, decision.asker)
+        warn = any(line.warn for line in said)
+        imgui.text_colored(
+            (P.warn if warn else P.text).vec4,
+            widgets.ellipsis(
+                " ".join(line.text for line in said), imgui.get_content_region_avail().x
+            ),
+        )
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("\n".join(line.text for line in said))
         if imgui.button(CONFIRM[pending]):
             # node_id stays None on both: that is what marks them as the
             # operator's, and the store applies neither from anybody else.

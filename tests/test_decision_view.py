@@ -885,6 +885,7 @@ class Screen:
         fake.small_button.side_effect = button
         fake.tree_node_ex.side_effect = node
         fake.is_key_pressed.return_value = False
+        fake.get_content_region_avail.return_value = MagicMock(x=10_000.0)
         fake.set_clipboard_text.side_effect = self.clipboard.append
         self.imgui = fake
         # Every module that draws, the author bar's ``widgets`` included.
@@ -1180,6 +1181,46 @@ def _warned(screen: Screen) -> list[str]:
     ]
 
 
+def test_the_second_press_takes_the_room_the_first_does_whatever_the_box_holds() -> None:
+    """The card and the composer below it do not move as the press is armed."""
+    store = team()
+    raised(store)
+    store.apply(AgentFinished(BUILDER, AgentState.DONE, ended_at=7.0), now=7.0)
+    snap = store.snapshot()
+    # A context of its own, as ``_Frames`` has: a module's shared one outlives this
+    # test and is current under the ones the tests after it make.
+    imgui = real_imgui
+    context = imgui.create_context()
+    io = imgui.get_io()
+    io.display_size, io.delta_time = imgui.ImVec2(1500.0, 900.0), 1.0 / 60.0
+    io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+    io.set_ini_filename("")
+
+    def height(draft: str, act: Act | None) -> float:
+        state = DecisionState(drafts={"d-1": draft})
+        state.attend(snap, "d-1")
+        if act is not None:
+            state.arm("d-1", act)
+        for _ in range(2):
+            imgui.new_frame()
+            imgui.set_next_window_size(imgui.ImVec2(1500.0, 400.0))
+            imgui.begin("##answer-box-test")
+            before = imgui.get_cursor_pos_y()
+            decision_view.draw_answer_box(snap, state, _Outbox(), owed(snap))  # type: ignore[arg-type]
+            used = imgui.get_cursor_pos_y() - before
+            imgui.end()
+            imgui.render()
+        return used
+
+    try:
+        resting = {height(draft, None) for draft in ("yes", "", "x" * 20_000)}
+        armed = {height("yes", Act.SEND), height("", Act.DISMISS)}
+    finally:
+        imgui.destroy_context(context)
+
+    assert len(resting) == 1 and armed == resting
+
+
 @pytest.mark.parametrize("act", list(Act))
 def test_the_second_press_of_a_running_asker_is_one_line_and_none_of_it_a_warning(
     monkeypatch: pytest.MonkeyPatch, act: Act
@@ -1201,7 +1242,7 @@ def test_the_second_press_of_a_running_asker_is_one_line_and_none_of_it_a_warnin
     assert _warned(screen) == []
 
 
-def test_the_second_press_of_a_stopped_asker_warns_of_that_alone(
+def test_the_second_press_of_a_stopped_asker_is_one_warning_line_with_both_in_a_tooltip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = team()
@@ -1213,8 +1254,13 @@ def test_the_second_press_of_a_stopped_asker_warns_of_that_alone(
 
     screen = _box(monkeypatch, snap, state, outbox)
 
-    assert _warned(screen) == [decision_view.fate_clause(AskerFate.STOPPED, "builder", BUILDER)]
-    assert [line.how for line in screen.said] == ["text", "text", "button", "button"]
+    ask, clause = (
+        line.text
+        for line in decision_view.confirm_lines(Act.SEND, "builder", AskerFate.STOPPED, BUILDER)
+    )
+    assert _warned(screen) == [f"{ask} {clause}"]
+    assert [line.how for line in screen.said] == ["text", "button", "button"]
+    screen.imgui.set_tooltip.assert_called_once_with(f"{ask}\n{clause}")
 
 
 def test_dismiss_is_two_presses_and_closes_it_with_no_answer(
