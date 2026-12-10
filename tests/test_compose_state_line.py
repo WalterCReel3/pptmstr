@@ -37,6 +37,7 @@ def test_every_state_line_is_one_short_line(state: AgentState, notice: bool) -> 
         (AgentState.SPAWNING, False, "not connected yet; a message comes back"),
         (AgentState.SUPERVISING, False, "supervising - a message is read now"),
         (AgentState.AWAITING_INPUT, False, "this session is waiting for you"),
+        (AgentState.RATE_LIMITED, False, "retrying by itself; a message now runs next"),
         (AgentState.DONE, False, "it can no longer be messaged"),
     ],
 )

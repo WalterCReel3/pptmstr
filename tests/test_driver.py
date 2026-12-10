@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import itertools
 import json
 import time
 from pathlib import Path
@@ -35,6 +36,7 @@ from claude_agent_sdk import (
 from pptmstr.bridge import Bridge
 from pptmstr.command import Command, CommandState
 from pptmstr.driver import (
+    LIMIT_RETRY_NOTICE,
     AgentSession,
     Sent,
     Translator,
@@ -3052,6 +3054,83 @@ def test_the_re_assert_keeps_the_moment_the_session_died(monkeypatch) -> None:
     at_failure = frames[0].nodes[frames[0].order[0]]
     assert at_failure.ended_at is not None
     assert _record(store).ended_at == at_failure.ended_at
+
+
+class _ReplyingClient(_FakeClient):
+    def __init__(self, first: list[object], replies: list[list[object]], sent: list[object]):
+        super().__init__(first)
+        self._replies, self._sent, self._opened = replies, sent, False
+
+    async def query(self, prompt: object, session_id: str = "default") -> None:
+        if self._opened:
+            self._sent.append(prompt)
+            self._messages.extend(self._replies.pop(0))
+        self._opened = True
+
+    async def interrupt(self) -> None: ...
+
+    async def receive_messages(self):
+        for seen in itertools.count():
+            while seen >= len(self._messages):
+                await asyncio.sleep(0)
+            yield self._messages[seen]
+
+
+def _limited(monkeypatch, reply=None, *, fire=True, interrupt=False, late=False):
+    limited = result(is_error=True, errors=[], api_error_status=429)
+    first = [rate("rejected", int(time.time()) + 600), limited]
+    sent: list[object] = []
+    waits: list[float] = []
+
+    async def stub(delay: float) -> None:
+        waits.append(delay)
+        await asyncio.sleep(0 if fire else 3600)
+
+    monkeypatch.setattr("pptmstr.driver._sleep", stub)
+    messages, replies = (first[::-1] if late else first), [reply or first]
+    monkeypatch.setattr(
+        "pptmstr.driver.ClaudeSDKClient", lambda **_: _ReplyingClient(messages, replies, sent)
+    )
+    bridge, store = Bridge(), Store()
+    session = AgentSession(bridge, task="do a thing")
+
+    async def go() -> None:
+        asyncio.create_task(session.run())
+        await _settle(30)
+        if interrupt:
+            await session.interrupt()
+        store.apply_all(bridge.drain())
+
+    asyncio.run(go())
+    return _record(store), sent, waits
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_rate_limit_with_a_reset_ahead_is_held_not_failed(monkeypatch, late) -> None:
+    rec, sent, waits = _limited(monkeypatch, fire=False, late=late)
+
+    assert (rec.state, sent, len(waits)) == (AgentState.RATE_LIMITED, [], 1)
+    assert "retrying at" in (rec.topic or "")
+
+
+def test_the_retry_wakes_the_session_once_and_a_good_result_ends_the_hold(monkeypatch) -> None:
+    rec, sent, waits = _limited(monkeypatch, [result(terminal_reason="completed")])
+
+    assert (rec.state, sent, len(waits)) == (AgentState.AWAITING_INPUT, [LIMIT_RETRY_NOTICE], 1)
+
+
+def test_a_retry_that_is_limited_again_fails_as_before(monkeypatch) -> None:
+    rec, sent, waits = _limited(monkeypatch)
+
+    assert (rec.state, len(sent), len(waits)) == (AgentState.FAILED, 1, 1)
+    assert "rate limit reached" in (rec.error or "")
+
+
+def test_an_interrupt_while_held_cancels_the_retry_and_fails_as_before(monkeypatch) -> None:
+    rec, sent, waits = _limited(monkeypatch, fire=False, interrupt=True)
+
+    assert (rec.state, sent, len(waits)) == (AgentState.FAILED, [], 1)
+    assert "rate limit reached" in (rec.error or "")
 
 
 def test_an_operator_close_reads_as_closed() -> None:

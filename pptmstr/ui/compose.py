@@ -312,6 +312,10 @@ def state_line(state: AgentState, *, notice_turn: bool) -> StateLine:
         )
     if state is AgentState.AWAITING_INPUT:
         return StateLine("this session is waiting for you", Tone.AWAITING)
+    if state is AgentState.RATE_LIMITED:
+        # Held by the driver and retried once at the reset, so nothing is running
+        # for a message to join: it is handed over as a turn of its own.
+        return StateLine("rate limited - retrying by itself; a message now runs next", Tone.QUIET)
     if state is AgentState.SUPERVISING:
         # The lead's own turn has ended, so a prompt sent now is handed between
         # turns: it is dispatched as its own turn and answered without waiting
