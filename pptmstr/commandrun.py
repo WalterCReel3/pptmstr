@@ -1903,11 +1903,13 @@ class Runner:
             job.released = True
         unconfirmed: str | None = None
         if not released:
-            _signal_session(process.pid, signal.SIGKILL)
+            unconfirmed = self._kill_until_empty(
+                job, process.pid, lambda: process.poll() is not None
+            )
             try:
                 process.wait(timeout=REAP_S)
             except subprocess.TimeoutExpired:
-                unconfirmed = self._not_seen_to_exit(job, process.pid, None)
+                unconfirmed = unconfirmed or self._not_seen_to_exit(job, process.pid, None)
         if job.output is not None:
             job.output.finish(self._drain_s)
         return unconfirmed
@@ -2113,6 +2115,16 @@ class Runner:
             if now >= kill_at:
                 break
             time.sleep(TICK_S)
+        return self._kill_until_empty(job, pid, lambda: _exited(pid))
+
+    def _kill_until_empty(self, job: _Job, pid: int, gone: Callable[[], bool]) -> str | None:
+        """
+        ``SIGKILL`` to every group of the session ``pid`` leads, again after
+        each look, until a look finds it empty, for at most ``REAP_S``. None
+        once it is seen to be empty, and otherwise why it was not. ``gone``
+        says whether the shell has exited, which is all that can be seen of a
+        session that cannot be counted. The shell must be unreaped.
+        """
         reap_by = time.monotonic() + REAP_S
         while True:
             # Each time round: a process may have made itself a group between
@@ -2123,7 +2135,7 @@ class Runner:
                 return None
             # Where the session cannot be counted the shell is what can be
             # seen, and its going is all that was seen.
-            if isinstance(members, str) and _exited(pid):
+            if isinstance(members, str) and gone():
                 return HOST_UNCOUNTED if members == NO_PROC else uncounted(members)
             if time.monotonic() >= reap_by:
                 left = None if isinstance(members, str) else len(members)

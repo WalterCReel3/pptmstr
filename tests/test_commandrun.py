@@ -4066,3 +4066,59 @@ def test_granted_cwd_is_under_the_sessions_records_and_none_for_a_bad_id(tmp_pat
     assert commandrun.granted_cwd("s1", cid, root) == root / "s1" / "granted" / cid
     assert commandrun.granted_cwd("s1", "../x", root) is None
     assert commandrun.granted_cwd("../s1", cid, root) is None
+
+
+# A process of the shell's group that makes itself a group only when told, so
+# that a test can put the move between a listing of the session and its signal.
+_MOVER = (
+    "echo shell $$; " + sys.executable + " -c '"
+    "import os, time\n"
+    'print("mover", os.getpid(), flush=True)\n'
+    'while not os.path.exists("go"): time.sleep(0.01)\n'
+    "os.setpgid(0, 0)\n"
+    "time.sleep(1000)'; echo after"
+)
+
+
+def _group(pid: int) -> int | None:
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[2])
+    except OSError:
+        return None
+
+
+def test_a_runner_that_fails_kills_a_group_made_after_it_listed_the_session(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    armed = threading.Event()
+    real_exited, real_groups = commandrun._exited, commandrun._session_groups
+    mover: list[int] = []
+    listed: list[list[int]] = []
+
+    def broken(pid: int) -> bool:
+        if armed.is_set():
+            raise RuntimeError("broken on purpose")
+        return real_exited(pid)
+
+    def then_moved(sid: int) -> list[int]:
+        groups = real_groups(sid)
+        if armed.is_set() and not listed:
+            listed.append(groups)
+            (h.cwd / "go").touch()
+            deadline = time.monotonic() + 10
+            while _group(mover[0]) != mover[0]:
+                assert time.monotonic() < deadline, "the mover never moved"
+                time.sleep(0.01)
+        return groups
+
+    monkeypatch.setattr(commandrun, "_exited", broken)
+    monkeypatch.setattr(commandrun, "_session_groups", then_moved)
+    command = h.start(_MOVER)
+    shell, moved = h.pids(command, "shell", "mover")
+    mover.append(moved)
+    armed.set()
+    ended = h.wait(command)
+    assert _outcome(ended) == EndUnknown() and ended.command.end.unconfirmed is None
+    # The first listing was taken before the move, so it cannot name the group.
+    assert listed and moved not in listed[0]
+    assert _gone([shell, moved])
