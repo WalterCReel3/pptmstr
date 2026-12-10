@@ -14,14 +14,17 @@ while the operator is over it and the capture guard does not see the chord comin
 
 from __future__ import annotations
 
+import dataclasses
+import time
 from collections.abc import Iterator
 
 import pytest
 from imgui_bundle import imgui
 
 from pptmstr.bridge import Decision
+from pptmstr.gate.tools import SESSION_REQUEST_TOOL
 from pptmstr.intents import AgentSpawned, ApprovalRequested
-from pptmstr.model import NodeId, PendingApproval, Snapshot
+from pptmstr.model import NodeId, PendingApproval, QuestionPending, Snapshot
 from pptmstr.store import Store
 from pptmstr.ui import review
 from pptmstr.ui.focus import FocusState, OnObligation
@@ -66,11 +69,11 @@ def frame() -> Iterator[None]:
         imgui.destroy_context(ctx)
 
 
-def pending(node: NodeId, pid: str, *, at: float) -> PendingApproval:
+def pending(node: NodeId, pid: str, *, at: float, tool: str = "Write") -> PendingApproval:
     return PendingApproval(
         id=pid,
         node=node,
-        tool_name="Write",
+        tool_name=tool,
         tool_use_id=f"tu-{pid}",
         raw_args={"path": pid},
         summary=f"Write {pid}",
@@ -78,7 +81,7 @@ def pending(node: NodeId, pid: str, *, at: float) -> PendingApproval:
     )
 
 
-def queue() -> Snapshot:
+def queue(tool: str = "Write") -> Snapshot:
     """
     Two approvals from ROOT and one from OTHER, oldest first: p1, p2, p3.
     """
@@ -95,7 +98,7 @@ def queue() -> Snapshot:
             ),
             now=0.0,
         )
-    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p1", at=1.0)), now=1.0)
+    store.apply(ApprovalRequested(ROOT, pending(ROOT, "p1", at=1.0, tool=tool)), now=1.0)
     store.apply(ApprovalRequested(ROOT, pending(ROOT, "p2", at=2.0)), now=2.0)
     store.apply(ApprovalRequested(OTHER, pending(OTHER, "p3", at=3.0)), now=3.0)
     return store.snapshot()
@@ -120,6 +123,7 @@ def press(
     *mods: imgui.Key,
     start: int = 0,
     state: review.ReviewState | None = None,
+    snap: Snapshot | None = None,
 ) -> tuple[RecordingBridge, FocusState, review.ReviewState]:
     """
     One frame with ``key`` pressed and ``mods`` held, the cursor on the
@@ -130,7 +134,7 @@ def press(
     pressed, and nothing has captured the keyboard. Without them a test that
     expects "nothing happened" would pass because no key arrived at all.
     """
-    snap = queue()
+    snap = queue() if snap is None else snap
     focus = FocusState()
     focus.to_obligation(snap.needs_you[start])
     state = read_whole() if state is None else state
@@ -490,3 +494,80 @@ def test_escape_takes_a_refusal_down_and_readings_leave_with_their_calls(frame: 
     state.prune({"p2"})
     assert state.bodies.keys() == {"p2"}
     assert state.refusal is None
+
+
+# -- n: approve, then the next approval ---------------------------------------
+
+
+def settled(*, age: float = 1.0, lag: int = 0) -> review.ReviewState:
+    """Every call drawn whole ``age`` seconds ago, last ``lag`` frames before a press now."""
+    state = review.ReviewState()
+    for pid in ("p1", "p2", "p3"):
+        state.body_shown(
+            review.INBOX, pid, 0, frame=imgui.get_frame_count() - lag, now=time.monotonic() - age
+        )
+    return state
+
+
+@pytest.mark.parametrize(("start", "sent", "at"), [(0, ["p1"], 2), (1, [], 1)])
+def test_n_approves_a_call_and_moves_past_a_question_and_does_nothing_on_one(
+    frame: None, start: int, sent: list[str], at: int
+) -> None:
+    first, *rest = queue().needs_you
+    snap = dataclasses.replace(queue(), needs_you=(first, QuestionPending(ROOT, 1.5, "q"), *rest))
+    bridge, focus, state = press(imgui.Key.n, start=start, state=settled(), snap=snap)
+
+    assert [pid for pid, _ in bridge.resolved] == sent and state.refusal is None
+    assert focus.obligation(snap) == snap.needs_you[at]
+
+
+@pytest.mark.parametrize(
+    ("tool", "age", "lag", "edited", "said"),
+    [
+        (SESSION_REQUEST_TOOL, 1.0, 0, False, "not sent - " + review.held_back(1, 1)),
+        ("mcp__slack__post", 1.0, 0, False, "not sent - " + review.held_back(1)),
+        ("mcp__slack__read", 1.0, 0, False, None),
+        ("Write", 0.0, 0, False, review.NEXT_WAIT),
+        ("Write", 1.0, 5, False, review.NEXT_WAIT),
+        ("Write", 1.0, 0, True, review.NEXT_EDITED),
+    ],
+    ids=["session", "connector", "marked-read-only", "too-soon", "stale-reading", "edited"],
+)
+def test_n_sends_only_what_it_may_and_moves_on_only_when_it_sent(
+    frame: None, tool: str, age: float, lag: int, edited: bool, said: str | None
+) -> None:
+    snap, state = queue(tool), settled(age=age, lag=lag)
+    state.read_only, state.edits = frozenset({"mcp__slack__read"}), ({"p1": "{}"} if edited else {})
+    bridge, focus, state = press(imgui.Key.n, state=state, snap=snap)
+
+    assert [pid for pid, _ in bridge.resolved] == ([] if said else ["p1"])
+    assert state.refusal == (review.Refusal(frozenset({"p1"}), said) if said else None)
+    assert focus.obligation(snap) == snap.needs_you[0 if said else 1]
+
+
+@pytest.mark.parametrize("on_screen", [False, True])
+def test_n_changes_session_only_with_the_queue_on_screen(frame: None, on_screen: bool) -> None:
+    snap, state = queue(), settled()
+    if on_screen:
+        state.pane_drew(review.INBOX, imgui.get_frame_count(), True)
+    bridge, focus, _ = press(imgui.Key.n, start=1, state=state, snap=snap)
+
+    assert [pid for pid, _ in bridge.resolved] == ["p2"]
+    assert focus.obligation(snap) == snap.needs_you[2 if on_screen else 1]
+
+
+@pytest.mark.parametrize("key", [imgui.Key.a, imgui.Key.n])
+def test_holding_an_act_key_across_the_repeat_delay_acts_once(frame: None, key: imgui.Key) -> None:
+    snap, focus, bridge = queue(), FocusState(), RecordingBridge()
+    focus.to_obligation(snap.needs_you[0])
+    imgui.get_io().delta_time = 0.1
+    imgui.get_io().add_key_event(key, True)
+    repeats = 0
+    for _ in range(8):
+        state = settled()
+        imgui.new_frame()
+        repeats += bool(imgui.is_key_pressed(key))
+        review.handle_keys(snap, focus, state, bridge)  # type: ignore[arg-type]
+        imgui.end_frame()
+
+    assert repeats > 1 and len(bridge.resolved) == 1

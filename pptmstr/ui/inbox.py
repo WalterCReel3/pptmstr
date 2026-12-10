@@ -1108,7 +1108,7 @@ def keys_hint(current: Obligation | None) -> str:
         case None:
             return "j/k move"
         case ApprovalNeeded():
-            return "j/k move · a approve · r reject · e edit"
+            return "j/k move · a approve · n approve, next · r reject · e edit"
         case QuestionPending():
             return "j/k move · reply in the box: Ctrl+Enter sends · no other key acts here"
         case SessionFailed():
@@ -2047,7 +2047,7 @@ def approval_controls(
         state.edits.setdefault(pending.id, review.pretty_args(pending))
     imgui.same_line()
     _small()
-    imgui.text_colored(P.text_dim.vec4, "a / r / e")
+    imgui.text_colored(P.text_dim.vec4, "a / n / r / e")
     _normal()
     if unset > 0:
         _warning(_NOT_ON_SCREEN)

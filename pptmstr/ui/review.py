@@ -32,6 +32,7 @@ from ..gate.tools import SESSION_REQUEST_TOOL, connector, markable
 from ..model import (
     ApprovalNeeded,
     NodeId,
+    Obligation,
     PendingApproval,
     RequestHeld,
     RequestResolution,
@@ -46,6 +47,7 @@ from .focus import FocusState
 SHORTCUTS: tuple[tuple[str, str], ...] = (
     ("j / k", "next / previous"),
     ("a", "approve"),
+    ("n", "approve, then the next approval"),
     ("r", "reject"),
     ("e", "edit arguments"),
     ("A", "approve all from this agent"),
@@ -94,6 +96,15 @@ TOO_SOON = (
     f"not sent - a session is started only once its request has been whole on screen "
     f"for {ARM_DELAY_S:g}s; ask again"
 )
+# Said of ``n`` (``approve_next``) over a call whose body has not been whole on screen,
+# in this frame or the one before, for ``ARM_DELAY_S``: the key lands on the next
+# call while the operator is still reading the last.
+NEXT_WAIT = (
+    f"not sent - approve and next waits until a call's body has been whole on screen "
+    f"for {ARM_DELAY_S:g}s; ask again"
+)
+# Said of ``n`` over a call the operator is editing or has edited.
+NEXT_EDITED = "not sent - an edited call is approved with its own approve, not approve and next"
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
 REQUEST_HELD = "not sent - this request starts nothing as it stands: "
@@ -641,15 +652,23 @@ def withheld(
     if unset > 0:
         return NOT_WHOLE
     if is_session_request(pending) and not unread:
-        run = state.whole_since.get(pending.id)
-        at = time.monotonic() if now is None else now
-        kept = state.rereads.get(pending.id)
-        since = None if run is None else run[0]
-        if since is not None and kept is not None and kept.seen_at is not None:
-            since = max(since, kept.seen_at)
-        if since is None or at - since < ARM_DELAY_S:
+        if not dwelt(state, pending, time.monotonic() if now is None else now):
             return TOO_SOON
     return None
+
+
+def dwelt(state: ReviewState, pending: PendingApproval, at: float) -> bool:
+    """
+    Whether ``pending``'s body has been whole on screen, unbroken, for ``ARM_DELAY_S``
+    as of ``at``; for a request an edit asked to be read again, since that reading
+    was first seen answered if later.
+    """
+    run = state.whole_since.get(pending.id)
+    kept = state.rereads.get(pending.id)
+    since = None if run is None else run[0]
+    if since is not None and kept is not None and kept.seen_at is not None:
+        since = max(since, kept.seen_at)
+    return since is not None and at - since >= ARM_DELAY_S
 
 
 def refusal_for(state: ReviewState, pending_id: str) -> str | None:
@@ -774,6 +793,63 @@ def _approve_batch(bridge: Bridge, state: ReviewState, batch: list[PendingApprov
             f"{sent} sent; {held_back(len(held), requests_in(held))}",
         )
     return sent
+
+
+def next_approval(snap: Snapshot, current: Obligation, queue_shown: bool) -> Obligation | None:
+    """
+    The first approval below ``current`` in the queue, or ``None`` where there is none
+    to move to. Within ``current``'s session unless the queue is on screen
+    (``queue_on_screen``): where DETAIL is the place to act, the cursor changing
+    session would swap what DETAIL shows without the operator having asked.
+    """
+    keys = [o.key for o in snap.needs_you]
+    return next(
+        (
+            o
+            for o in snap.needs_you[keys.index(current.key) + 1 :]
+            if isinstance(o, ApprovalNeeded) and (queue_shown or o.node[0] == current.node[0])
+        ),
+        None,
+    )
+
+
+def approve_next(
+    bridge: Bridge,
+    snap: Snapshot,
+    focus: FocusState,
+    state: ReviewState,
+    current: ApprovalNeeded,
+    frame: int,
+) -> None:
+    """
+    Approve the cursor's call and move to the next approval: ``n``, for a queue of calls
+    approved one row at a time. Never a batch, and never what a batch holds back
+    (``batch_split``): a connector call (unless marked read-only) or a request for a
+    session is approved by ``a`` or its button, with its row open.
+
+    Asks more of a call than ``a`` does, because the next press lands on a different
+    call: its body must have been whole for ``ARM_DELAY_S`` and be on screen as of the
+    frame before this one (``ReviewState.whole_since``; ``withheld`` accepts a reading
+    from an earlier visit). The cursor moves only once the decision was sent.
+    """
+    pending = current.approval
+    _, held = batch_split([pending], state.read_only)
+    run = state.whole_since.get(pending.id)
+    if held:
+        reason = "not sent - " + held_back(len(held), requests_in(held))
+    elif pending.id in state.edits:
+        reason = NEXT_EDITED
+    elif run is None or run[1] < frame - 1 or not dwelt(state, pending, time.monotonic()):
+        reason = NEXT_WAIT
+    else:
+        reason = None
+    if reason is not None:
+        state.refusal = Refusal(frozenset({pending.id}), reason)
+        return
+    if resolve(bridge, state, pending, approved=True):
+        following = next_approval(snap, current, queue_on_screen(state, frame))
+        if following is not None:
+            focus.to_obligation(following)
 
 
 def approve_all_for_node(bridge: Bridge, snap: Snapshot, state: ReviewState, node: NodeId) -> int:
@@ -923,14 +999,14 @@ def handle_keys(
         return
     chord = io.key_ctrl or io.key_alt or io.key_super
 
-    def letter(key: imgui.Key) -> bool:
-        return not chord and imgui.is_key_pressed(key)
+    def letter(key: imgui.Key, repeat: bool = False) -> bool:
+        return not chord and imgui.is_key_pressed(key, repeat)
 
     escape = not escape_spent and bool(imgui.is_key_pressed(imgui.Key.escape))
 
-    if letter(imgui.Key.j):
+    if letter(imgui.Key.j, repeat=True):
         focus.move(snap, 1)
-    if letter(imgui.Key.k):
+    if letter(imgui.Key.k, repeat=True):
         focus.move(snap, -1)
 
     if escape:
@@ -971,6 +1047,8 @@ def handle_keys(
             approve_all_for_node(bridge, snap, state, pending.node)
         else:
             resolve(bridge, state, pending, approved=True)
+    elif letter(imgui.Key.n) and not io.key_shift:
+        approve_next(bridge, snap, focus, state, current, int(imgui.get_frame_count()))
     if escape:
         state.edits.pop(pending.id, None)
 
