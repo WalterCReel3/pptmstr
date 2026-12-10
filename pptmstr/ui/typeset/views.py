@@ -195,9 +195,8 @@ keys are still paid. Measured in pptmstr on 2026-10-12 (``scripts/bench_panes.py
 views in one window, a pane's worth of them in sight, are 11 to 17 ms a frame
 with nothing new, 0.03 to 0.04 ms a view. A pane of a few views does not notice.
 The log is a view for every markdown run, so
-``document(rests=True)`` leaves a document that is out of the window and as it
-was last drawn alone, and claims the room it took (``_rest``): the same 400
-views are then 0.9 to 1.6 ms.
+``widgets.virtual_rows`` draws only the documents in its window, and a find reads
+the rest (``ViewCache.read``).
 """
 
 from __future__ import annotations
@@ -422,11 +421,6 @@ class _Entry:
     # Under a cap: how tall the content was when it was last drawn inside its
     # child, and the measure that was at. ``None`` until it has been drawn.
     natural: tuple[float, float] | None = None
-    # What the parts were last drawn at: the measure, how far right they ran
-    # from the cursor, and pptmstr's theme. ``None`` until they have been.
-    shown: tuple[float, float, object] | None = None
-    # Whether the last draw left the parts alone, out of the window (``_rest``).
-    resting: bool = False
     # Whether each markdown part has a view of its own (``document``).
     apart: bool = False
     # Whether a literal part may be set by the library (``document``).
@@ -502,6 +496,20 @@ class ViewCache:
 
     def clear(self) -> None:
         self._entries.clear()
+
+    def read(
+        self, key: Hashable, parts: tuple[Part, ...], *, apart: bool = False, literal: bool = False
+    ) -> None:
+        """
+        Make the views of ``document`` for ``parts`` under ``key`` and draw nothing, for
+        a find to read before the first draw. A key already holding them is left as it is.
+        """
+        from imscribe import TypesetUnavailable
+
+        try:
+            _take(self._held(key, "document"), parts, None, apart, literal, False)
+        except TypesetUnavailable as stopped:
+            gate.stopped(stopped)
 
     def view(self, key: Hashable) -> Any:
         """
@@ -591,7 +599,7 @@ class ViewCache:
         from imscribe import TypesetUnavailable
 
         entry = self._entries.get(key)
-        if entry is None or entry.resting or entry.missing:
+        if entry is None or entry.missing:
             return None
         im = _imgui()
         if entry.frame != im.get_frame_count():
@@ -1451,7 +1459,6 @@ def _as_written(entry: _Entry, why: str) -> None:
     entry.read = {}
     entry.pending = []
     entry.natural = None
-    entry.shown = None
     entry.fits = entry.scales = ()
 
 
@@ -2172,9 +2179,7 @@ def _show(
     Draw every part at the cursor. Returns where the last of them ended, in
     pixels down the screen: the foot of the text, with no spacing under it.
     """
-    at = im.get_cursor_screen_pos()
-    foot = float(at.y)
-    right = 0.0
+    foot = float(im.get_cursor_screen_pos().y)
     for segment in entry.segments:
         top = float(im.get_cursor_screen_pos().y)
         if segment.view is None:
@@ -2187,49 +2192,12 @@ def _show(
             if not drew:
                 _native(im, part, wide)
             foot = float(im.get_item_rect_max().y)
-            right = max(right, float(im.get_item_rect_max().x - at.x))
         else:
             foot = _show_view(im, segment, wide, palette, on_link)
-            right = max(right, wide, segment.reach[2] if segment.reach else 0.0)
             if segment.literal and entry.parts[segment.parts[0]].tight:
                 im.set_cursor_pos_y(im.get_cursor_pos_y() - im.get_style().item_spacing.y)
         segment.band = (top, foot)
-    entry.shown = (wide, right, ui_theme.current())
-    entry.resting = False
     return foot
-
-
-def _rest(im: Any, entry: _Entry, wide: float) -> bool:
-    """
-    Claim the room the parts took when they were last drawn, and draw nothing,
-    if they are out of the window and would be drawn as they were: the same
-    parts, measure and theme. False where they have to be drawn.
-
-    The room is the last draw's own measurement, so a document that rests
-    moves nothing under it. A view that holds the selection in force is drawn
-    wherever it is: the keys that copy it are read in its draw. A document the
-    library stopped under is never asked: the way back is a load of the fonts,
-    which moves the epoch, and its entry is made again.
-    """
-    if entry.height is None or entry.shown is None or not entry.segments:
-        return False
-    was, right, theme = entry.shown
-    if was != wide or theme is not ui_theme.current():
-        return False
-    if im.is_rect_visible(im.ImVec2(max(right, 1.0), entry.height)):
-        return False
-    for segment in entry.segments:
-        view = segment.view
-        if view is None:
-            continue
-        with _ASKING:
-            selecting = view.owns_selection and view.selection is not None
-        if selecting:
-            return False
-    # An item's spacing follows the dummy as it followed the last part.
-    im.dummy(im.ImVec2(right, max(0.0, entry.height - float(im.get_style().item_spacing.y))))
-    entry.resting = True
-    return True
 
 
 def _show_view(
@@ -2419,6 +2387,23 @@ def _capped(
         im.end_child()
 
 
+_Link = Callable[[str], None] | None
+
+
+def _take(
+    entry: _Entry, parts: Sequence[Part], on_link: _Link, apart: bool, literal: bool, bare: bool
+) -> None:
+    """
+    Hold ``parts`` in ``entry``, made into views (``_open``) unless they are what it holds.
+    """
+    if entry.token is not parts or entry.bare is not bare:
+        given = parts if isinstance(parts, tuple) else tuple(parts)
+        if given != entry.parts or entry.bare is not bare:
+            entry.apart, entry.literal, entry.bare = apart, literal, bare
+            _open(entry, given, on_link)
+        entry.token = given
+
+
 def _draw(
     cache: ViewCache,
     key: Hashable,
@@ -2429,7 +2414,6 @@ def _draw(
     height_cap: float | None,
     ink: Color | None = None,
     on_link: Callable[[str], None] | None = None,
-    rests: bool = False,
     apart: bool = False,
     literal: bool = False,
     host: Host | None = None,
@@ -2449,20 +2433,9 @@ def _draw(
     top = im.get_cursor_pos().y
     try:
         wide = _width(im, width)
-        same = isinstance(parts, tuple) and entry.token is parts
-        if rests and same and height_cap is None and _rest(im, entry, wide):
-            return float(entry.height or 0.0)
         noted = gate.noted()
-        bare = ink is not None
         entry.measure = wide if height_cap is None else _inner(im, wide)
-        if not same or entry.bare is not bare:
-            given = parts if isinstance(parts, tuple) else tuple(parts)
-            if given != entry.parts or entry.bare is not bare:
-                entry.apart = apart
-                entry.literal = literal
-                entry.bare = bare
-                _open(entry, given, on_link)
-            entry.token = given
+        _take(entry, parts, on_link, apart, literal, ink is not None)
         if entry.fits and _scales(entry.fits, entry.measure) != entry.scales:
             # A formula's scale changed with the measure: its views are handed
             # their blocks again, read as they were, and lay out only what changed.
@@ -2547,7 +2520,6 @@ def document(
     width: float | None = None,
     height_cap: float | None = None,
     on_link: Callable[[str], None] | None = None,
-    rests: bool = False,
     apart: bool = False,
     literal: bool = False,
     host: Host | None = None,
@@ -2568,12 +2540,6 @@ def document(
     A table inside a coloured markdown part takes the part's ink in its cells.
     ``height_cap`` is ``markdown``'s.
 
-    ``rests`` is for a pane that holds many documents in one window: one that
-    is out of the window, and is handed the tuple, measure and theme it was
-    last drawn with, claims the room it took then and is not drawn (the module
-    docstring has what that saves). Nothing of a resting document is under the
-    mouse (``ViewCache.pointed``).
-
     ``apart`` gives every markdown part a view of its own, for a pane whose
     parts arrive one at a time and were each on screen before they were parts
     (the log's runs). Joined, a part is set a block's gap under the markdown
@@ -2591,9 +2557,8 @@ def document(
     read, as ``apart`` is.
 
     ``host`` draws each ``Hosted`` part where it falls (``Host``). It is asked
-    in every draw that is not a rest, so what it draws can change from frame to
-    frame with the parts unchanged; a resting document claims the room the
-    host's drawing took when it was last drawn.
+    in every draw, so what it draws can change from frame to frame with the
+    parts unchanged.
     """
     return _draw(
         cache,
@@ -2603,7 +2568,6 @@ def document(
         width=width,
         height_cap=height_cap,
         on_link=on_link,
-        rests=rests,
         apart=apart,
         literal=literal,
         host=host,

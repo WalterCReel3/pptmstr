@@ -743,7 +743,7 @@ def test_the_oldest_generation_is_dropped_past_the_bound_and_its_lines_counted(
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 12)
     feed, _, _ = fed(*alternating(13))
     oldest = feed.generations[0]
-    oldest.extent = 77.0
+    feed.heights.measured[oldest.key] = 77.0
     # One a call, and not below the bound.
     assert transcript_pane._trim(feed) == 77.0
     assert feed.skipped == 6 and feed.held == 12
@@ -764,11 +764,11 @@ def test_a_generation_on_screen_is_kept_until_the_feed_holds_twice_the_bound(
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 8)
     feed, _, _ = fed(*alternating(9))
     assert feed.held == 12
-    feed.generations[0].in_sight = True
+    feed.drawn = [feed.generations[0].key]
     assert transcript_pane._trim(feed) == 0.0 and feed.skipped == 0
 
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 5)
-    feed.generations[0].extent = 40.0
+    feed.heights.measured[feed.generations[0].key] = 40.0
     assert transcript_pane._trim(feed) == 40.0 and feed.skipped == 6
 
 
@@ -1747,7 +1747,7 @@ def test_runs_closing_every_frame_leave_one_view_of_their_own_and_their_room(
         draw(seam, snap, state)
         (held,) = feed.generations
         own.append(len(feed.views) - len(feed.generations))
-        extents.append(held.extent)
+        extents.append(feed.heights.measured[held.key])
     assert max(own) == 1
     assert all(later > earlier for earlier, later in zip(extents, extents[1:], strict=False))
 
@@ -1824,13 +1824,13 @@ def test_a_transcript_watched_while_it_streams_stays_bounded_and_says_what_it_dr
     assert numbers == list(range(numbers[0], 200, 2)) and len(numbers) >= 8
 
 
-def test_generations_out_of_the_window_are_not_drawn_and_take_the_room_they_took(
+def test_the_log_draws_the_generations_in_its_window_and_is_as_tall_as_all_of_them(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The scrollback is most of a log and a generation is a view for every markdown
-    run in it. One that is out of the window and as it was is left alone, and the
-    pane is as tall as if every one had been drawn.
+    run in it. Only those in the window are drawn (``widgets.virtual_rows``), and
+    the pane is as tall as if every one had been.
     """
     monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
     tall: list[float] = []
@@ -1848,20 +1848,44 @@ def test_generations_out_of_the_window_are_not_drawn_and_take_the_room_they_took
 
     drawn = library_views_drawn(monkeypatch)
     draw(seam, snap, state)
-    resting = [each for each in feed.generations if not each.in_sight]
-    assert len(resting) >= 2, "everything is in the pane: nothing would be tested"
-    assert len(drawn) == held - sum(len(feed.views.views(each.key)) for each in resting)
+    left = [each for each in feed.generations if each.key not in feed.drawn]
+    assert len(left) >= 2, "everything is in the pane: nothing would be tested"
+    assert len(drawn) == held - sum(len(feed.views.views(each.key)) for each in left)
     rested = tall[-1]
 
-    # Every document drawn, as a pane that did not let them rest would.
-    document = typeset.document
-    monkeypatch.setattr(
-        typeset, "document", lambda *args, **given: document(*args, **{**given, "rests": False})
-    )
+    # Every generation drawn.
+    monkeypatch.setattr(widgets, "visible", lambda tops, top, bottom: range(len(tops) - 1))
     drawn.clear()
     draw(seam, snap, state)
     assert len(drawn) == held
     assert tall[-1] == rested
+
+
+def test_a_run_closing_into_the_generation_across_the_top_moves_nothing_on_screen(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Scrolled up inside the newest generation, the operator reads it as runs close
+    into it below: it grows at its foot, so what is in the window stays put.
+    """
+    state = typeset_state()
+    snap, transcript = watched(seam, state, 81)
+    (held,) = state.feeds[ROOT].generations
+    up = lambda _: seam.set_scroll_y(seam.get_scroll_max_y() - 300.0)  # noqa: E731
+    monkeypatch.setattr(transcript_pane, "_handle_scroll", up)
+    draw(seam, snap, state)
+    tops: list[float] = []
+    views = state.feeds[ROOT].views
+    monkeypatch.setattr(
+        transcript_pane, "_handle_scroll", lambda _: tops.append(views.views(held.key)[0].origin[1])
+    )
+    draw(seam, snap, state)
+    lines = held.lines
+    transcript.append(SegmentKind.OUTPUT, paragraphs(4, "the added run"))
+    transcript.append(SegmentKind.TOOL_CALL, "Read(after.py)\n")
+    for _ in range(3):
+        draw(seam, snap, state)
+    assert tops[0] < 0.0 and held.lines > lines and tops == [tops[0]] * 4
 
 
 @pytest.mark.parametrize("following", [True, False])
@@ -1893,7 +1917,7 @@ def test_dropping_a_generation_moves_nothing_on_screen(
         for _ in range(2):
             draw(seam, snap, state)
         assert state.follow_tail is False
-        assert not feed.generations[0].in_sight
+        assert feed.generations[0].key not in feed.drawn
 
     tops = run_tops(monkeypatch, seam)
     for _ in range(2):
@@ -2849,6 +2873,69 @@ def test_find_in_typeset_text_reaches_what_the_library_sets_and_not_a_prompt(
     assert view.state.find.count == 2
     found = transcript_pane._typeset_matches(view.state.feeds[ROOT], True, "checksum")
     assert [key for key, _, _ in found] == [("closed", 1), ("open", 4)]
+
+
+def test_find_reaches_a_generation_never_drawn_and_draws_it_to_show_the_match(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The log draws the generations in its window, so one above it may never have
+    been drawn: the find reads it all the same, and going to its match draws it.
+    """
+    monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
+    transcript = Transcript()
+    for kind, text in alternating(61):
+        transcript.append(kind, text)
+    state = typeset_state()
+    snap = session(transcript)
+    for _ in range(3):
+        draw(seam, snap, state)
+    feed = state.feeds[ROOT]
+    unseen = next(held for held in feed.generations if held.key not in feed.views)
+
+    state.find.show()
+    state.find.needle = f"paragraph {unseen.runs[0].run},"
+    draw(seam, snap, state)
+    assert state.find.count == 1 and unseen.key in feed.drawn
+    (marked,) = state.find.marked.values()
+    assert marked[0] is feed.views.views(unseen.key)[0]
+    for _ in range(3):
+        draw(seam, snap, state)
+    assert unseen.key in feed.drawn and not state.follow_tail
+
+
+def test_ctrl_c_copies_a_selection_scrolled_out_of_the_window(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A view reads Ctrl+C in its own draw, and a generation out of the window has none.
+    """
+    monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
+    transcript, copied, io = Transcript(), [], seam.get_io()
+    for kind, text in alternating(61):
+        transcript.append(kind, text)
+    state, snap = typeset_state(), session(transcript)
+    monkeypatch.setattr(seam, "set_clipboard_text", copied.append)
+    for _ in range(3):
+        draw(seam, snap, state)
+    feed = state.feeds[ROOT]
+    key = feed.drawn[-1]
+    selecting = feed.views.views(key)[0]
+    selecting.select_all()
+    monkeypatch.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(0.0))
+    try:
+        for _ in range(3):
+            draw(seam, snap, state)
+        assert key not in feed.drawn
+        io.add_key_event(seam.Key.mod_ctrl, True)
+        io.add_key_event(seam.Key.c, True)
+        draw(seam, snap, state)
+        assert copied == [selecting.selected_text()] != [""]
+    finally:
+        io.add_key_event(seam.Key.c, False)
+        io.add_key_event(seam.Key.mod_ctrl, False)
+        selecting.clear_selection()
+        rig.frame(seam, lambda: None)
 
 
 # -- following a log that does not overflow, a node switch, Escape in the field -------
