@@ -258,14 +258,17 @@ OUT   ?= shots/shot.png
 shot-xvfb: venv-check         ## the same on a private Xvfb: FOCUS=BOARD OUT=shots/x.png
 	scripts/xvfb_shot.sh --out $(OUT) $(if $(FOCUS),--focus $(FOCUS)) $(SHOT_ARGS)
 
-# Two passes, and both always run: everything not marked `serial` across one worker
-# per core (pytest-xdist, worksteal), then the `serial` tests in one process with
+# Two passes, and both always run: everything not marked `serial` across
+# PYTEST_WORKERS (pytest-xdist, worksteal), then the `serial` tests in one process with
 # the machine to themselves. The target fails with the first pass's status if it
 # failed, else the second's. Exit 5 is pytest's "no tests collected", which the
 # second pass gives whenever nothing is marked serial, so it counts as a pass there
 # and only there. `test-serial` is the whole suite in one process.
+# Four, not one per core: some tests start a pytest of their own, and one per core
+# took a shared host to load 34 on 16 cores. PYTEST_WORKERS=auto is one per core.
+PYTEST_WORKERS ?= 4
 test: venv-check   ## pytest in parallel, then the serial-marked tests; IMSCRIBE_NO_TYPESET=1 runs it without the typesetting library
-	$(PY) -m pytest -q -n auto --dist worksteal -m "not serial"; parallel=$$?; \
+	$(PY) -m pytest -q -n $(PYTEST_WORKERS) --dist worksteal -m "not serial"; parallel=$$?; \
 	$(PY) -m pytest -q -m serial; serial=$$?; \
 	if [ $$serial -eq 5 ]; then serial=0; fi; \
 	if [ $$parallel -ne 0 ]; then exit $$parallel; fi; \
