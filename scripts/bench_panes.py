@@ -66,10 +66,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import gc
 import itertools
 import json
 import os
+import random
 import statistics
 import sys
 import time
@@ -95,8 +97,14 @@ from pptmstr.intents import (  # noqa: E402
     AgentFinished,
     AgentSpawned,
     ApprovalRequested,
+    ConcernPosted,
+    InboxRead,
     SubagentDelivered,
+    TaskClaimRequested,
+    TaskClosed,
+    TaskCompleted,
     TaskDeclared,
+    TaskWithdrawn,
 )
 from pptmstr.model import (  # noqa: E402
     AgentState,
@@ -106,6 +114,7 @@ from pptmstr.model import (  # noqa: E402
     SessionFailed,
     Snapshot,
     Task,
+    TaskState,
 )
 from pptmstr.store import Store  # noqa: E402
 from pptmstr.transcript import SegmentKind, Transcript  # noqa: E402
@@ -1130,6 +1139,108 @@ def stress_snapshot() -> Snapshot:
     )
 
 
+LEAD_BOARD_NODE: NodeId = ("board-lead", None)
+_FILES = tuple(f"pptmstr/{d}/{m}.py" for d in "ui board store bus".split() for m in "abcdef")
+_STEP = "Change `fn_{0}` in `{1}` to take the row, not the snapshot, so a frame derives nothing. "
+
+
+def lead_board_snapshot(
+    tasks: int, concerns: int = 100, explorers: int = 0, seed: int = 7
+) -> Snapshot:
+    """
+    A lead's board through the store: chains over overlapping files, mixed states,
+    claimed tasks, finished Explore sub-agents, concerns between agents.
+    """
+    rng, lead, clock = random.Random(seed), LEAD_BOARD_NODE, itertools.count(10)
+    store = Store()
+
+    def apply(intent: Any) -> None:
+        store.apply(intent, now=float(next(clock)))
+
+    def spawn(node: NodeId, parent: NodeId | None, kind: str | None) -> None:
+        apply(AgentSpawned(node, parent, "work", "m", 1.0, kind, template="feature", cwd="/x"))
+        if kind == "Explore":
+            apply(AgentFinished(node, AgentState.DONE, ended_at=2.0))
+
+    def ready(tid: str) -> bool:
+        return store.snapshot().tasks[tid].is_claimable(store.snapshot().tasks)
+
+    spawn(lead, None, None)
+    for n in range(explorers):
+        spawn((lead[0], f"agent-explore-{n}"), lead, "Explore")
+    agents = [(lead[0], f"agent-{role}-{n}") for role in ("builder", "reviewer") for n in range(4)]
+    for node in agents:
+        spawn(node, lead, node[1].split("-")[1])
+
+    def claim(tid: str, who: NodeId) -> None:
+        apply(TaskClaimRequested(who, f"r-{tid}", tid))
+
+    workers = itertools.cycle(agents)
+    finished = held = 0
+
+    def work(declared: list[str]) -> None:
+        # The team works while the lead plans, so the store's file edges are added
+        # against a board with finished tasks on it, as in a run.
+        nonlocal finished, held
+        for tid in declared:
+            if held < 12 and ready(tid) and rng.random() < 0.85:
+                who = next(workers)
+                claim(tid, who)
+                if finished < 0.45 * tasks:
+                    result = (
+                        f"Done: {tid}.\n"
+                        + "- moved the derivation behind the snapshot.\n" * rng.randint(2, 6)
+                    )
+                    not_run = rng.choice((None, "", "the live run"))
+                    apply(TaskCompleted(who, tid, 0.0, result=result, not_run=not_run))
+                    finished += 1
+                else:
+                    held += 1
+
+    ids = [f"t-{n:03d}" for n in range(tasks)]
+    for n, tid in enumerate(ids):
+        area = n // 8 * 5
+        touches = {_FILES[(area + rng.randint(0, 2)) % len(_FILES)]}
+        touches |= {"pptmstr/store/tasks.py"} if rng.random() < 0.2 else set()
+        steps = (_STEP.format(n, f) * 2 for f in rng.choices(_FILES, k=rng.randint(3, 9)))
+        task = Task(
+            id=tid,
+            title=f"Move derivation {n} off the frame",
+            detail=f"## Task {n}\n\n" + "\n\n".join(steps),
+            depends_on=(ids[n - 1],) if n % 8 else (),
+            touches=tuple(sorted(touches)),
+            declared_at=float(n),
+            property=f"no row of task {n} reads the store",
+        )
+        apply(TaskDeclared(task, lead))
+        if n % 8 == 7:
+            work(ids[: n + 1])
+
+    pending = [t for t in ids if store.snapshot().tasks[t].state is TaskState.PENDING]
+    rng.shuffle(pending)
+    for tid in pending[: tasks // 25]:
+        apply(TaskWithdrawn(lead, tid, "superseded"))
+    for tid in pending[tasks // 25 : tasks // 25 + tasks // 33]:
+        apply(TaskClosed(tid, "covered by the cache"))
+    for node in agents[-2:]:
+        apply(AgentFinished(node, AgentState.DONE, ended_at=3.0))
+
+    people = [lead, *agents]
+    for n in range(concerns):
+        sender, recipient = rng.sample(people, 2)
+        about = rng.choice(ids) if rng.random() < 0.7 else None
+        body = f"On `{_FILES[n % len(_FILES)]}` (message {n}): the row reads the snapshot again. "
+        text = body * rng.randint(2, 30)
+        concern = Concern(
+            f"c-{n:012x}", sender, recipient, f"case {n}", text, 5.0, task_id=about, channel=None
+        )
+        apply(ConcernPosted(sender, concern))
+        if n == concerns // 2:
+            for node in people:
+                apply(InboxRead(node, f"i-{node[1]}", 6.0))
+    return store.snapshot()
+
+
 def bench_stress(harness: Harness, frames: int) -> list[Row]:
     """The stress fixture's board and thread, each drawn where it opens."""
     snap, lead = stress_snapshot(), ("stress-1", None)
@@ -1143,6 +1254,21 @@ def bench_stress(harness: Harness, frames: int) -> list[Row]:
         measure(harness, "board_pane.draw", "stress board", size, board_draw, frames),
         measure(harness, "detail.thread", "stress thread", size, thread_draw, frames),
     ]
+
+
+def bench_lead_board(
+    harness: Harness, frames: int, tasks: Sequence[int], explorers: Sequence[int]
+) -> list[Row]:
+    """A lead's board, the lead focused, at each size and count of finished Explore agents."""
+    rows: list[Row] = []
+    for count, idle in itertools.product(tasks, explorers):
+        snap = lead_board_snapshot(count, explorers=idle)
+        focus, board, bridge = FocusState(), board_pane.BoardState(), Bridge()
+        focus.to_node(snap, LEAD_BOARD_NODE, scope=Scope.SESSION)
+        draw = functools.partial(board_pane.draw, snap, focus, board, bridge)
+        size = f"{count} tasks, {idle} explorers"
+        rows.append(measure(harness, "board_pane.draw", "lead board", size, draw, frames))
+    return rows
 
 
 def bench_settings(harness: Harness, frames: int) -> list[Row]:
@@ -1280,6 +1406,8 @@ def main() -> int:
         default=list(GROUPS),
         help="which groups to run",
     )
+    ap.add_argument("--board-tasks", type=int, nargs="+", default=[100, 300])
+    ap.add_argument("--explorers", type=int, nargs="+", default=[0, 60])
     ap.add_argument("--json", type=Path, default=None, help="also write the rows here")
     ap.add_argument(
         "--diff-lines",
@@ -1361,6 +1489,7 @@ def main() -> int:
             fleet = fake_fleet()
             if "board" in args.only:
                 rows += bench_board(harness, args.frames, fleet)
+                rows += bench_lead_board(harness, args.frames, args.board_tasks, args.explorers)
             if "brief" in args.only:
                 rows += bench_brief(harness, args.frames, fleet)
         if "stress" in args.only:

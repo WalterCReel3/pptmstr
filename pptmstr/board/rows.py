@@ -29,7 +29,7 @@ from __future__ import annotations
 import builtins
 from dataclasses import dataclass
 
-from ..addresses import OPERATOR, role_name
+from ..addresses import OPERATOR, once_per_snapshot, role_name
 from ..model import (
     CLOSED_BY_OPERATOR,
     Basis,
@@ -426,6 +426,7 @@ def has_board(snap: Snapshot, session_id: str) -> bool:
     return record.template is not None and record.template != SOLO.name
 
 
+@once_per_snapshot
 def board_tasks(snap: Snapshot, session_id: str) -> tuple[BoardTask, ...]:
     """
     The tasks declared by one session, oldest first.
@@ -565,6 +566,7 @@ def _open_concerns_by_task(snap: Snapshot, session_id: str) -> dict[TaskId, tupl
     return {tid: tuple(ids) for tid, ids in index.items()}
 
 
+@once_per_snapshot
 def board_concerns(snap: Snapshot, session_id: str) -> tuple[BoardConcern, ...]:
     """
     Every concern between agents of one session, oldest first.
