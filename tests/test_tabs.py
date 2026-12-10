@@ -597,8 +597,8 @@ def _child(ini: str, relabel: bool, move: bool, layout: str) -> None:
     if layout == app.FOCUS:
         layouts.reverse()
     if relabel:
-        for layout in layouts:
-            for window in layout.dockable_windows:
+        for each in layouts:
+            for window in each.dockable_windows:
                 window.label = f"{window.label.lower()}###{window.label}"
     name = (lambda n: f"{n.lower()}###{n}") if relabel else (lambda n: n)
     runner = hello_imgui.RunnerParams()

@@ -20,6 +20,7 @@ import asyncio
 import concurrent.futures
 import functools
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -91,10 +92,12 @@ class _Rereads:
 
     def __init__(self, state: Any) -> None:
         self.state = state
-        self.asked: list[tuple[PendingApproval, dict[str, object], concurrent.futures.Future]] = []
+        self.asked: list[
+            tuple[PendingApproval, dict[str, object], concurrent.futures.Future[Any]]
+        ] = []
 
     def __call__(self, pending: PendingApproval, args: dict[str, object]) -> Any:
-        future: concurrent.futures.Future = concurrent.futures.Future()
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
         self.asked.append((pending, dict(args), future))
         return future
 
@@ -149,7 +152,7 @@ def _edit(rs: review.ReviewState, pending: PendingApproval, args: dict[str, Any]
     rs.edits[pending.id] = json.dumps(args)
 
 
-def _release(state: Any, cwd: Path, sent: dict[str, object], rid: str = "ask") -> Any:
+def _release(state: Any, cwd: Path, sent: Mapping[str, object], rid: str = "ask") -> Any:
     """``app._plan_requested`` as ``bus.request_session`` calls it, for what was sent."""
     from pptmstr.app import _plan_requested
 

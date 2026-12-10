@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from pptmstr import tree
+from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession, _located
 from pptmstr.gate import reach as gate_reach
 from pptmstr.gate.classify import classify
@@ -1109,7 +1110,7 @@ def test_a_grants_file_named_by_its_letters_and_then_followed_is_refused_though_
     assert gate_reach.grants_written("Write", {"file_path": raw}, cwd=str(loop)) is not None
 
 
-def _bridge():
+def _bridge() -> Bridge:
     from pptmstr.bridge import Bridge
 
     return Bridge()

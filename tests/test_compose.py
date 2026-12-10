@@ -219,7 +219,7 @@ def _composer_frames(
         seen["bar"] = window.scrollbar_sizes.x
         seen["padding"] = window.window_padding.x
 
-    real_box = compose.widgets.multiline_input
+    real_box = widgets.multiline_input
 
     def box(*args: Any, **kwargs: Any) -> Any:
         out = real_box(*args, **kwargs)
@@ -259,7 +259,7 @@ def _composer_frames(
             note(text)
 
     monkeypatch.setattr(transcript_pane, "_handle_scroll", handle_scroll)
-    monkeypatch.setattr(compose.widgets, "multiline_input", box)
+    monkeypatch.setattr(widgets, "multiline_input", box)
     draw_through(monkeypatch, Spy())
     monkeypatch.setattr(compose, "draw_conversation", draw_conversation)
     pane = app._panels(state)["SESSION"]

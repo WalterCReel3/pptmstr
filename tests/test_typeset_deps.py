@@ -23,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 
@@ -518,9 +519,12 @@ def test_the_fetch_step_removes_the_earlier_name_and_names_a_variable_it_does_no
     monkeypatch.setenv("ADVTEXT_REPO", "file:///nowhere")
     monkeypatch.setenv("ADVTEXT_PIP_ARGS", "--no-index")
     called: list[Path] = []
-    monkeypatch.setattr(
-        deps, "remove_earlier_name", lambda where, environment: called.append(where) or []
-    )
+
+    def remove_earlier_name(where: Path, environment: object) -> list[Path]:
+        called.append(where)
+        return []
+
+    monkeypatch.setattr(deps, "remove_earlier_name", remove_earlier_name)
 
     assert deps.main(["imscribe", "--deps", str(tmp_path / "deps"), *HERE]) == 0
 
@@ -709,7 +713,7 @@ def test_the_forks_headers_are_asked_for_unless_the_stand_in_is_named(
 
     def recorded(source: object, tag: str, clone: Path) -> Path:
         read.append(source)
-        return fetch_tag(source, tag, clone)
+        return cast(Path, fetch_tag(source, tag, clone))
 
     monkeypatch.setattr(deps, "fetch_tag", recorded)
 

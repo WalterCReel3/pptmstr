@@ -6113,7 +6113,7 @@ def test_a_planned_worktree_says_it_is_a_fresh_checkout_that_may_need_setting_up
     assert unset.line.startswith("a fresh checkout of committed files: ")
     assert "git-ignored" in unset.line and "may need setting up" in unset.line
     # Quiet: the operator asked for a worktree, and nothing about it is wrong yet.
-    assert unset.tone is launcher.Tone.QUIET
+    assert unset.tone is widgets.Tone.QUIET
     assert unset.help is not None and unset.help.paragraphs == launcher.WORKTREE_UNSET_HELP
     # Where the session runs is still said first.
     assert said[0].line.startswith("runs in a new worktree at")
@@ -6154,7 +6154,7 @@ def test_accepting_uncommitted_changes_keeps_the_setup_notice() -> None:
     plan = replace(_plan("/src/app"), uncommitted_accepted=True)
     said = launcher.worktree_notices(plan, None)
     assert len(_unset(said)) == 1
-    assert said[-1].tone is launcher.Tone.WARN and "goes ahead without them" in said[-1].line
+    assert said[-1].tone is widgets.Tone.WARN and "goes ahead without them" in said[-1].line
 
 
 # ---------------------------------------------------------------------------
@@ -6399,7 +6399,7 @@ def test_files_that_did_not_load_are_counted_under_the_combo_and_said_whole_in_t
     )
     (counted,) = launcher.team_warnings(state)
     assert counted.line == f"2 team file(s) not loaded -- {launcher.COMPARE_TEAMS} says why"
-    assert counted.tone is launcher.Tone.WARN
+    assert counted.tone is widgets.Tone.WARN
     assert launcher.refused_shown(state.templates_refused) == (
         f"{tmp_path / 'deep.toml'}: unknown key 'permission_mode'",
         f"{tmp_path / 'x.toml'}: it is not UTF-8 text",
@@ -6424,7 +6424,7 @@ def test_a_picked_sessions_team_this_run_lacks_is_said_whatever_the_combo_holds(
     said = launcher.team_warnings(state)
     (missing,) = said
     assert missing.line == "this session ran as 'gone-team', a team this run does not have"
-    assert missing.tone is launcher.Tone.WARN and missing.help is not None
+    assert missing.tone is widgets.Tone.WARN and missing.help is not None
     for index in range(len(templates.names())):
         state.template_index = index
         assert launcher.team_warnings(state) == said
