@@ -1481,8 +1481,15 @@ async def read_inbox(session: Team, bridge: Bridge, me: NodeId, args: dict[str, 
     bridge.emit(InboxRead(node_id=me, request_id=request_id, at=time.monotonic()))
     answer = await future
 
-    if not isinstance(answer, InboxDelivered) or not answer.concerns:
+    if not isinstance(answer, InboxDelivered):
         return "Your inbox is empty."
+    lost = [
+        f"not delivered: {_one_line(session.role_of(c.recipient) or 'another agent')} had "
+        f"ended: {between_quotes(c.subject)}"
+        for c in answer.undelivered
+    ]
+    if not answer.concerns:
+        return "\n".join(lost or ["Your inbox is empty."])
     closes = any(is_operator(c.sender) and c.body.strip() for c in answer.concerns)
     lines = [f"{len(answer.concerns)} concern(s). {_legend(closes)}"]
     for c in answer.concerns:
@@ -1499,7 +1506,7 @@ async def read_inbox(session: Team, bridge: Bridge, me: NodeId, args: dict[str, 
             f"{incident_marker(c.incident)}{between_quotes(c.subject) if c.subject else ''}",
             *_quoted(c.body, len(c.body), "")[0],
         ]
-    return "\n".join(lines)
+    return "\n".join([*lines, *lost])
 
 
 READ_INBOX = Tool(

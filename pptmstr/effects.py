@@ -105,10 +105,14 @@ class InboxDelivered:
     Carries the records as they were delivered, which is not always as they were
     posted: an operator can edit a concern in flight, and this is the text the
     recipient actually received.
+
+    ``undelivered`` is mail the reader sent that nothing will read
+    (``Snapshot.cannot_read``), withdrawn by this read so it is told once.
     """
 
     request_id: str
     concerns: tuple[Concern, ...]
+    undelivered: tuple[Concern, ...] = ()
 
 
 def peer_identity(snap: Snapshot, session_id: str) -> PeerIdentity:

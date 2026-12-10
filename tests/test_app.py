@@ -6103,7 +6103,7 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     from imgui_bundle import imgui
 
     from pptmstr import app
-    from pptmstr.ui import compose, health, rail, transcript_pane
+    from pptmstr.ui import attention_banner, compose, health, rail, transcript_pane
     from pptmstr.ui.focus import Scope
 
     store = _fleet_store()
@@ -6119,6 +6119,7 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     monkeypatch.setattr(health, "draw", lambda *a, **kw: handed["health"].append(kw))
     monkeypatch.setattr(transcript_pane, "draw", lambda *a, **kw: handed["transcript"].append(a))
     monkeypatch.setattr(compose, "draw_conversation", lambda *a, **kw: None)
+    monkeypatch.setattr(attention_banner, "draw", lambda *a, **kw: None)
     monkeypatch.setattr(app.imgui, "begin_child", lambda *a, **kw: True)
     monkeypatch.setattr(app.imgui, "end_child", lambda: None)
     monkeypatch.setattr(app.imgui, "separator", lambda: None)

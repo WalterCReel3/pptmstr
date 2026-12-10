@@ -7383,7 +7383,8 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
             return
         node = state.focus.node(state.frame_snap)
         session = (node[0], None) if node else None
-        height = _scrollback_height(imgui.get_content_region_avail().y, state.composer_room)
+        avail = imgui.get_content_region_avail().y
+        height = _scrollback_height(avail, state.composer_room)
         log = None
         if imgui.begin_child("##scrollback", imgui.ImVec2(0, height)):
             transcript_pane.draw(
@@ -7412,6 +7413,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 session[0],
                 state.frame_now,
                 wrap=state.settings.wrap_inputs,
+                spare=avail - _SCROLLBACK_FLOOR - state.composer_room,
             )
         imgui.separator()
         compose.draw_conversation(

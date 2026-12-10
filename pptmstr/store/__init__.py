@@ -1097,6 +1097,21 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 concerns[posted.id] = dataclasses.replace(
                     posted, state=ConcernState.DELIVERED, delivered_at=intent.at
                 )
+            # What the reader sent to others that nothing will read is withdrawn as the
+            # operator's ``ConcernWithdrawn`` does, so it is told once; mail to itself is read.
+            lost = tuple(
+                m
+                for m in snap.concerns.values()
+                if m.sender == intent.node_id
+                and m.recipient != intent.node_id
+                and not m.is_peer
+                and m.state is ConcernState.POSTED
+                and snap.cannot_read(m.recipient)
+            )
+            for m in lost:
+                concerns[m.id] = dataclasses.replace(
+                    m, state=ConcernState.WITHDRAWN, withdrawn_reason=""
+                )
             # The delivered forms, not the posted ones: an operator may have edited
             # a body in flight, and the effect must carry what was actually handed
             # over or the transcript and the store will disagree about it.
@@ -1104,6 +1119,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
                 InboxDelivered(
                     request_id=intent.request_id,
                     concerns=tuple(concerns[posted.id] for posted in waiting),
+                    undelivered=lost,
                 ),
             )
 

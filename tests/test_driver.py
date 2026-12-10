@@ -386,6 +386,30 @@ def test_error_result_finishes_failed_with_the_status() -> None:
     assert "529" in finished.error and "overloaded" in finished.error
 
 
+def test_a_429_reads_as_the_rate_limit_and_says_when_it_resets() -> None:
+    tr, _ = make()
+    api_failure = result(
+        is_error=True, errors=[], api_error_status=429, result="API Error: Request rejected (429)"
+    )
+    [bare] = [i for i in tr.handle(api_failure) if isinstance(i, AgentFinished)]
+    resets = 1_900_000_000
+    tr.handle(rate("rejected", resets_at=resets))
+    [timed] = [i for i in tr.handle(api_failure) if isinstance(i, AgentFinished)]
+
+    assert bare.error == "rate limit reached (HTTP 429)"
+    assert (
+        timed.error
+        == f"rate limit reached (HTTP 429); resets {time.strftime('%H:%M', time.localtime(resets))}"
+    )
+
+
+def test_an_api_failure_with_no_errors_is_worded_by_its_result_and_not_its_subtype() -> None:
+    tr, _ = make()
+    intents = tr.handle(result(is_error=True, api_error_status=500, result="API Error: boom"))
+    [finished] = [i for i in intents if isinstance(i, AgentFinished)]
+    assert finished.error == "HTTP 500: API Error: boom"
+
+
 @pytest.mark.parametrize(
     "message",
     [result(), result(is_error=True, errors=["overloaded"])],
@@ -439,9 +463,13 @@ def test_cost_never_goes_backwards() -> None:
 # -- rate limits ---------------------------------------------------------------
 
 
-def rate(status: str) -> RateLimitEvent:
+def rate(status: str, resets_at: int | None = None) -> RateLimitEvent:
     return RateLimitEvent(
-        rate_limit_info=RateLimitInfo(status=status, rate_limit_type="five_hour"),  # type: ignore[arg-type]
+        rate_limit_info=RateLimitInfo(
+            status=status,  # type: ignore[arg-type]
+            resets_at=resets_at,
+            rate_limit_type="five_hour",
+        ),
         uuid="u",
         session_id="sess-1",
     )

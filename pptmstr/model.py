@@ -556,6 +556,11 @@ class QuestionPending:
         return _node_key(self.kind, self.node)
 
 
+# How a failure that was the API's rate limit begins: worded by ``driver``, read back by
+# ``SessionFailed.rate_limited``.
+RATE_LIMIT_REACHED = "rate limit reached"
+
+
 @dataclass(frozen=True, slots=True)
 class SessionFailed:
     """
@@ -574,6 +579,13 @@ class SessionFailed:
     @property
     def key(self) -> str:
         return _node_key(self.kind, self.node)
+
+    @property
+    def rate_limited(self) -> bool:
+        """
+        Whether the run died on the API's rate limit: one cause, for any number of sessions.
+        """
+        return (self.error or "").startswith(RATE_LIMIT_REACHED)
 
 
 # -- decisions awaiting the operator ----------------------------------------------
@@ -6891,6 +6903,20 @@ class Snapshot:
             and record.state.is_terminal
             and record.started_at < root.started_at
         )
+
+    def cannot_read(self, node: NodeId) -> bool:
+        """
+        Whether mail posted to ``node`` is mail nothing will read: ``node`` is of an
+        earlier run (``of_earlier_run``), or is a sub-agent whose record is terminal.
+
+        Derived on every read and never stored, because an ended sub-agent that is
+        woken (``intents.AgentResumed``) reads again and this follows. A root is
+        asked of ``of_earlier_run`` alone: a lead that failed is still connected and
+        answers its next message (``FINAL_STATES``).
+        """
+        record = self.nodes.get(node)
+        ended = node[1] is not None and record is not None and record.state.is_terminal
+        return ended or self.of_earlier_run(node)
 
     def detach_refusal(self, session_id: str) -> DetachRefusal | None:
         """

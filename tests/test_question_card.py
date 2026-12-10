@@ -12,6 +12,7 @@ Nothing here has been seen drawn.
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -569,6 +570,19 @@ def test_after_an_answer_lands_the_next_question_is_drawn_with_the_count_gone(
     assert "waiting" not in header
     assert state.pinned == {"s1": "d-2"}
     assert "Keep it###option-0" not in frame.buttons()
+
+
+def test_the_body_gives_up_its_lines_in_a_short_window_and_takes_them_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snap, state, frame = _with_options().snapshot(), CardState(), Frame(monkeypatch)
+    full, least = question_card.CARD_BODY_LINES * 18.0, question_card.CARD_BODY_LEAST_LINES * 18.0
+
+    for spare in (math.inf, -50.0, -1000.0, 20.0, 1000.0):
+        question_card.draw(snap, state, DecisionState(), frame.outbox, "s1", 1.0, spare=spare)  # type: ignore[arg-type]
+
+    heights = [call.args[1].y for call in frame.fake.begin_child.call_args_list]
+    assert heights == [full, full - 50.0, least, least + 20.0, full]
 
 
 # -- where it is drawn ------------------------------------------------------------------

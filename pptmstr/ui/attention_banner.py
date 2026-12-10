@@ -22,7 +22,8 @@ whichever session they belong to, since neither the card nor the composer shows 
 nothing an agent wrote can imitate it (the bar-and-gutter rule of ``ui/typeset``
 does not have to be applied to it).
 
-Hidden when nothing counts. A click points the one cursor at the oldest row it
+Empty when nothing counts, and still one line high: a line that came and went would
+move the card and the composer below it. A click points the one cursor at the oldest row it
 counts (``focus.FocusState.to_obligation``) and brings DETAIL in front, as a click on
 a rail badge does.
 
@@ -37,9 +38,16 @@ from dataclasses import dataclass
 
 from imgui_bundle import imgui
 
-from ..model import DecisionOwed, Obligation, ObligationKind, Snapshot
+from ..model import (
+    RATE_LIMIT_REACHED,
+    DecisionOwed,
+    Obligation,
+    ObligationKind,
+    SessionFailed,
+    Snapshot,
+)
 from ..theme import P
-from . import widgets
+from . import session_menu, widgets
 from .focus import FocusState
 
 # What each kind is called, singular and plural, in the order the line lists them:
@@ -95,18 +103,25 @@ def banner(snap: Snapshot, session_id: str | None, now: float) -> Banner | None:
     waits. ``now`` is on the store's clock, as every row's ``since`` is.
 
     Each kind is a count and the age of the oldest of it: "3 approvals, oldest 8h45m ·
-    1 link wake held, oldest 12m00s".
+    1 link wake held, oldest 12m00s". The sessions the API's rate limit stopped are one
+    item, whatever their number, naming them: one cause is not N failed sessions.
     """
     rows = counted(snap, session_id)
     if not rows:
         return None
+    stopped = [row for row in rows if isinstance(row, SessionFailed) and row.rate_limited]
     said: list[str] = []
     for kind, one, many in _NAMES:
-        of_kind = [row for row in rows if row.kind is kind]
+        of_kind = [row for row in rows if row.kind is kind and row not in stopped]
         if not of_kind:
             continue
         age = widgets.format_elapsed(now - min(row.since for row in of_kind))
         said.append(f"{len(of_kind)} {one if len(of_kind) == 1 else many}, oldest {age}")
+    if stopped:
+        names = dict.fromkeys(
+            widgets.one_line(session_menu.peer_label(snap, row.node[0])) for row in stopped
+        )
+        said.append(f"{RATE_LIMIT_REACHED}: stopped {', '.join(names)}")
     return Banner(
         text=" · ".join(said),
         oldest=min(rows, key=lambda row: row.since),
@@ -122,12 +137,14 @@ def draw(
     opened: Callable[[], None] | None = None,
 ) -> None:
     """
-    The banner, if anything counts; nothing otherwise. One line, clipped to the pane
+    The banner, if anything counts; its line left empty otherwise, so the card and the
+    composer below it do not move as it comes and goes. One line, clipped to the pane
     with its cut marked, the whole in a tooltip. A click moves the cursor to the oldest
     row it counts and calls ``opened`` (bring DETAIL in front).
     """
     shown = banner(snap, session_id, now)
     if shown is None:
+        imgui.dummy(imgui.ImVec2(0.0, imgui.get_text_line_height()))
         return
     imgui.push_style_color(imgui.Col_.text, P.state_awaiting.vec4)
     room = imgui.get_content_region_avail().x
