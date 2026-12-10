@@ -33,6 +33,7 @@ from claude_agent_sdk import (
 )
 
 from pptmstr.bridge import Bridge
+from pptmstr.command import Command, CommandState
 from pptmstr.driver import (
     AgentSession,
     Sent,
@@ -46,7 +47,9 @@ from pptmstr.gate.sandbox import is_contained
 from pptmstr.intents import (
     AgentFinished,
     AgentSpawned,
+    CommandRequested,
     CompactionObserved,
+    DecisionRaised,
     ModelReported,
     StateChanged,
     SubagentDelivered,
@@ -70,6 +73,8 @@ from pptmstr.store import Store
 from pptmstr.templates import Role, WorkTemplate
 from pptmstr.transcript import SegmentKind, Transcript
 from tests.conftest import flag_value, flag_values, has_flag, without_flag
+from tests.test_store import _decision as _raised
+from tests.test_store import spawn
 
 NODE: NodeId = ("sess-1", None)
 
@@ -5544,6 +5549,56 @@ def test_the_end_of_a_run_ends_the_live_the_given_up_and_not_the_stopped(
     )
     assert session._outstanding_subagents() == 0
     assert session._given_up == {} and session._subagent_seen_at == {}
+
+
+_STOPPED = dict(task_id="sub-1", task_type="local_agent", message="Successfully stopped task: x")
+
+
+@pytest.mark.parametrize(
+    ("response", "caller", "stopped"),
+    [
+        (_STOPPED, None, True),
+        ({**_STOPPED, "message": "Task sub-1 had already ended"}, None, False),
+        ({**_STOPPED, "task_id": "sub-2"}, None, False),
+        ({**_STOPPED, "task_type": "local_bash"}, None, False),
+        (_STOPPED, "sub-2", False),
+    ],
+    ids=["stopped", "already-ended", "not-held", "not-an-agent", "called-by-a-subagent"],
+)
+def test_the_leads_taskstop_cancels_the_subagent_and_withdraws_what_it_asked(
+    response: dict, caller: str | None, stopped: bool
+) -> None:
+    bridge = Bridge()
+    bridge.start()
+    session = AgentSession(bridge, task="lead", interactive=False)
+    node, store = (session.session_id, "sub-1"), Store()
+    cmd = Command("cmd-20261013T000000Z-000000000001", node, "make", "r", "e", 1.0)
+    hook = {"tool_name": "TaskStop", "tool_response": response, "agent_id": caller}
+
+    def pump() -> None:
+        for effect in store.apply_all(bridge.drain()):
+            bridge.settle(effect)
+
+    try:
+        store.apply(spawn(session.node_id))
+        for agent in ("sub-1", "sub-2"):
+            bridge.submit(_fire_start(session, agent)).result(5)
+        bridge.submit(_fire_stop(session, "sub-2", "ok")).result(5)  # on its own
+        pump()
+        store.apply(CommandRequested(node, cmd, None, 1.0))
+        store.apply(DecisionRaised(node, _raised(asker=node)))
+        call = bridge.submit(session._post_tool_use(hook, "tu-1", None))  # type: ignore[arg-type]
+        while not call.done() or not bridge.to_ui.empty():
+            pump()  # answers the board read the hook waits on
+            time.sleep(0.002)
+    finally:
+        bridge.stop()
+
+    held = store.snapshot()
+    assert (held.nodes[node].state is AgentState.CANCELLED) is stopped
+    assert held.nodes[(session.session_id, "sub-2")].state is AgentState.DONE
+    assert any(c.state is CommandState.ASKED for c in held.commands.values()) is not stopped
+    assert [d.is_open for d in held.decisions.values()] == [not stopped]
 
 
 def test_a_given_up_subagent_that_stops_or_starts_again_is_not_ended_with_the_run() -> None:

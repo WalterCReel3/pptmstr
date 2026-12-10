@@ -78,7 +78,7 @@ def test_unknown_tools_fail_closed(tool: str) -> None:
 
 def test_nothing_auto_approves_that_can_write() -> None:
     """Belt and braces: no writing tool may ever be added to the auto list."""
-    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "KillShell"):
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "TaskStop"):
         assert classify(tool, {}) is not Disposition.AUTO_APPROVE
 
 
@@ -151,7 +151,7 @@ def test_adding_a_tool_to_the_review_list_releases_it_under_the_autonomous_polic
             "NotebookEdit",
             "Bash",
             "BashOutput",
-            "KillShell",
+            "TaskStop",
             "WebFetch",
             "WebSearch",
             "Task",
@@ -184,6 +184,11 @@ def test_the_autonomous_policy_releases_the_review_list_and_nothing_else() -> No
         if classify(tool, {}, Policy.AUTONOMOUS) is not classify(tool, {}, Policy.STRICT)
     }
     assert released == set(REVIEW)
+
+
+def test_stopping_a_subagent_parks_at_strict_and_is_released_at_autonomy() -> None:
+    assert classify("TaskStop", {}, Policy.STRICT) is Disposition.REQUIRE_APPROVAL
+    assert classify("TaskStop", {}, Policy.AUTONOMOUS) is Disposition.AUTO_APPROVE
 
 
 def test_the_review_list_is_empty_under_the_autonomous_policy() -> None:
@@ -332,7 +337,7 @@ _HARNESS_TOOLS = (
     "NotebookEdit",
     "Bash",
     "BashOutput",
-    "KillShell",
+    "TaskStop",
     "WebFetch",
     "WebSearch",
     "Task",
@@ -503,7 +508,7 @@ _TODAY: tuple[tuple[str, Mapping[str, Any], Disposition], ...] = (
     ("MultiEdit", {"file_path": "/tmp/a"}, Disposition.REQUIRE_APPROVAL),
     ("NotebookEdit", {"notebook_path": "/tmp/a.ipynb"}, Disposition.REQUIRE_APPROVAL),
     ("BashOutput", {}, Disposition.REQUIRE_APPROVAL),
-    ("KillShell", {}, Disposition.REQUIRE_APPROVAL),
+    ("TaskStop", {}, Disposition.REQUIRE_APPROVAL),
     # Spawning.
     ("Task", {"subagent_type": "Explore"}, Disposition.REQUIRE_APPROVAL),
     ("Agent", {"subagent_type": "Explore"}, Disposition.REQUIRE_APPROVAL),
@@ -745,7 +750,7 @@ def test_nothing_auto_approves_that_can_write_under_permissive() -> None:
     this policy: `ApprovalResolved` is the sole writer of `Task.writes`, so a
     writing tool that stopped parking would zero the instrument (2026-09-17 §5).
     """
-    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "KillShell", "BashOutput"):
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "TaskStop", "BashOutput"):
         assert classify(tool, {}, Policy.PERMISSIVE) is not Disposition.AUTO_APPROVE
 
 
