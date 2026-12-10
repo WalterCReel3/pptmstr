@@ -1198,9 +1198,9 @@ class Pane:
     with every native line it drew kept.
     """
 
-    def __init__(self, im, monkeypatch, *, width: float = 420.0) -> None:
+    def __init__(self, im, monkeypatch, *, width: float = 420.0, height: float = 700.0) -> None:
         self.im = im
-        self.width = width
+        self.width, self.height = width, height
         self.state = review.ReviewState()
         self.pane = detail.DetailState()
         self.focus = FocusState()
@@ -1285,7 +1285,7 @@ class Pane:
         typeset.pre_frame()
         im.new_frame()
         im.set_next_window_pos(im.ImVec2(10.0, 10.0))
-        im.set_next_window_size(im.ImVec2(self.width, 700.0))
+        im.set_next_window_size(im.ImVec2(self.width, self.height))
         im.begin("##detail-test")
         try:
             # With a bridge, DETAIL acts: it needs a decisions state as well, and
@@ -4145,7 +4145,8 @@ class Thread:
         link: str = "k1",
         typeset_on: bool = False,
     ) -> None:
-        self.rig = Pane(im, monkeypatch)
+        # Tall enough that every row of a thread is in the window.
+        self.rig = Pane(im, monkeypatch, height=20_000.0)
         self.quoted: list[str] = []
         self.bars = 0
         self.sets: dict[str, tuple[str, ...]] = {}
@@ -4507,22 +4508,6 @@ def test_a_link_the_store_no_longer_holds_is_said_gone(
     assert said == [
         "the link #brand is no longer in the store, so its thread cannot be shown;"
         " nothing has taken its place here"
-    ]
-
-
-def test_a_long_thread_draws_its_newest_rows_and_counts_the_rest(
-    imgui: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(detail, "_THREAD_ROWS", 2)
-    snap = _with(
-        _linked_leads(("k1", "brand")),
-        *(_message(n, LEAD_A, float(n)) for n in range(1, 6)),
-    )
-    said = Thread(imgui, monkeypatch, snap).frame(snap)
-    assert "3 earlier row(s) on this link not shown" in said
-    assert [s.split(" · ")[0] for s in said if s.startswith("message ")] == [
-        f"message c-{4:012x}",
-        f"message c-{5:012x}",
     ]
 
 

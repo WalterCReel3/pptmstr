@@ -1,5 +1,5 @@
 """
-The shared composer wrapper: what flags it hands ImGui.
+The shared composer wrapper: what flags it hands ImGui. And the virtual list.
 
 Drawing is not what is under test -- that needs a GL context and would only assert
 that ImGui works. What is worth pinning is the flag arithmetic, because it is the
@@ -154,3 +154,56 @@ def test_a_seed_is_stable_across_processes() -> None:
     equality check within one run and still be salted differently on the next.
     """
     assert widgets.phase_seed("s1:agent-a") == pytest.approx(494 / 997)
+
+
+# -- virtual_rows -----------------------------------------------------------------
+
+
+def test_visible_is_the_rows_that_meet_the_window() -> None:
+    tops = [0.0, 10.0, 20.0, 20.0, 35.0]  # four rows, the third of no height
+    assert widgets.visible(tops, -5.0, 5.0) == range(0, 1)
+    assert widgets.visible(tops, 12.0, 21.0) == range(1, 4)
+    assert widgets.visible(tops, 10.0, 20.0) == range(0, 2), "a row ending at the top is drawn"
+    assert widgets.visible(tops, 40.0, 50.0) == range(4, 4)
+    assert widgets.visible([0.0], 0.0, 100.0) == range(0)
+
+
+def test_the_stress_board_and_thread_draw_only_the_rows_in_their_window(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``scripts/bench_panes.py``'s stress fixture, 200 tasks and 2,000 messages,
+    each in a window 700 px tall: a list draws the rows in the window, from the
+    first frame on, and holds room for the rest.
+    """
+    from pptmstr.bridge import Bridge
+    from pptmstr.ui import board_pane, detail, typeset
+    from pptmstr.ui.focus import FocusState, Scope
+    from scripts.bench_panes import stress_snapshot
+
+    monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
+    drawn: list[str] = []
+    for module, name in ((board_pane, "_task_row"), (detail, "_thread_message")):
+        real = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, n=name, f=real: (drawn.append(n), f(*a)))
+    snap = stress_snapshot()
+    focus = FocusState()
+    focus.to_node(snap, ("stress-1", None), scope=Scope.SESSION)
+    board, thread = board_pane.BoardState(), detail.DetailState()
+    # A 700 px window holds 41 lines: a task row is one or two, a message a dozen.
+    panes = {
+        "_task_row": (lambda: board_pane.draw(snap, focus, board, Bridge()), 45),
+        "_thread_message": (lambda: detail.thread(snap, snap.channels["k1"], 1e4, thread), 10),
+    }
+    for name, (draw, most) in panes.items():
+        for _ in range(3):
+            drawn.clear()
+            typeset.pre_frame()
+            imgui.new_frame()
+            imgui.set_next_window_pos(imgui.ImVec2(10.0, 10.0))
+            imgui.set_next_window_size(imgui.ImVec2(900.0, 700.0))
+            imgui.begin(f"##stress-{name}")
+            draw()
+            imgui.end()
+            imgui.render()
+            assert 0 < len(drawn) <= most, name

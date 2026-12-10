@@ -127,11 +127,11 @@ def _fake(
     fake.ChildFlags_ = real_imgui.ChildFlags_
     fake.calc_text_size.return_value = real_imgui.ImVec2(8.0, 16.0)
     fake.get_content_region_avail.return_value = real_imgui.ImVec2(640.0, 400.0)
-    fake.get_cursor_pos_y.return_value = 0.0
+    fake.get_cursor_pos_y.return_value = fake.get_scroll_y.return_value = 0.0
     fake.tree_node_ex.return_value = True
     fake.begin_child.return_value = True
     fake.get_frame_count.return_value = 1
-    fake.set_scroll_here_y.side_effect = lambda *_a: events.append(("scroll", ""))
+    fake.set_scroll_y.side_effect = lambda *_a: events.append(("scroll", ""))
     draw_through(monkeypatch, fake)
     links = _Links(events, press)
 
@@ -241,13 +241,10 @@ def test_a_message_gloss_opens_the_thread_at_that_message(monkeypatch: pytest.Mo
     assert focus.target == OnLink("k1", ROOT, "coordinator-feature")
     assert opened == ["thread"]
 
-    # The thread scrolls to the message once: before its subject, after the
-    # message above it.
+    # The thread scrolls to the message once.
     events.clear()
     detail.thread(snap, snap.channels["k1"], 10.0)
-    scroll = events.index(("scroll", ""))
-    assert events.index(("author", f"see {SECOND} and sf-a5")) < scroll
-    assert scroll < events.index(("author", "the answer"))
+    assert events.count(("scroll", "")) == 1
     assert fleet_find.to_open_at("k1") is None
 
     events.clear()

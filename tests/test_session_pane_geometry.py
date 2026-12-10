@@ -109,8 +109,12 @@ class Log:
                 # Where a line starts: the padding and the indent past it.
                 "text_left": window.pos.x + window.dc.indent.x,
                 "text_right": window.content_region_rect.max.x,
+                "scroll_y": im.get_scroll_y(),
                 "scroll_max": im.get_scroll_max_y(),
                 "scroll_max_x": im.get_scroll_max_x(),
+                # The foot of what was drawn, and of the window it was drawn in.
+                "foot": window.dc.cursor_max_pos.y,
+                "bottom": window.inner_rect.max.y,
                 "scrollbar": window.scrollbar_y,
                 "scrollbar_x": window.scrollbar_x,
                 # The vertical bar's width, where it is drawn.
@@ -320,6 +324,32 @@ def test_the_typeset_log_has_the_margin_at_its_text_size(
     tall.frames(3)
     assert tall.seen["scroll_max"] > 0.0 and tall.seen["scrollbar"]
     assert margins(tall) == (10.0, 10.0)
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+def test_a_long_body_at_the_pinned_tail_is_read_to_its_last_line(
+    seam: Any, log: Any, closed: bool
+) -> None:
+    """
+    The library measures a block once it has been in view, so a body appended
+    below the window is laid out first on estimates. Pinned to the tail, the
+    window still scrolls to where the body really ends.
+    """
+    transcript = Transcript()
+    transcript.append(SegmentKind.OUTPUT, "".join(f"Paragraph {n}.\n\n" for n in range(60)))
+    view = log(session(transcript))
+    view.state.mode = RenderMode.TYPESET
+    view.frames(3)
+    point = "a longer sentence of prose, set to wrap " * 6
+    transcript.append(SegmentKind.SYSTEM, "go on\n")
+    transcript.append(SegmentKind.OUTPUT, "".join(f"- {n}: {point}\n\n" for n in range(80)))
+    if closed:
+        transcript.append(SegmentKind.SYSTEM, "the end\n")
+    view.frames(6)
+    seen = view.seen
+    assert view.state.follow_tail
+    assert seen["scroll_y"] == seen["scroll_max"] > 0.0
+    assert seen["foot"] <= seen["bottom"]
 
 
 def test_a_table_wider_than_a_short_typeset_log_has_a_bar_to_reach_it_by(

@@ -8,6 +8,7 @@ a snapshot alone.
 
 from __future__ import annotations
 
+import bisect
 import enum
 import functools
 import math
@@ -16,7 +17,9 @@ import re
 import zlib
 from collections.abc import Callable, Hashable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import accumulate, repeat
+from typing import TypeVar
 
 from imgui_bundle import imgui
 
@@ -24,6 +27,7 @@ from ..gate.classify import classify
 from ..gate.policy import Disposition, Policy
 from ..model import AgentRecord, AgentState, ContextSnapshot, EndedHow, TranscriptPresence
 from ..theme import STATE_GLYPH, STATE_LABEL, Color, LinkInks, P, dialog_colors, faded, link_inks
+from ..theme import current as current_palette
 from . import typeset
 from .typeset import Part
 
@@ -785,6 +789,94 @@ def follow_tail(following: bool) -> bool:
 
     most = imgui.get_scroll_max_y()
     return most <= 0.0 or imgui.get_scroll_y() >= most - 1.0
+
+
+_Row = TypeVar("_Row")
+
+
+@dataclass
+class RowHeights:
+    """
+    One list's rows for ``virtual_rows``, owned by the caller: each row's height
+    as last drawn, by key, and ``lines`` of the UI font for one never drawn. Cleared
+    when the epoch moves (width, palette, the seam's epoch, the estimate).
+
+    ``tops`` are kept until a key or a height moves: summing 2,000 heights every
+    frame is 0.13 ms, comparing the keys 0.04 ms (timeit, 2026-12-09).
+    """
+
+    lines: float = 1.0
+    measured: dict[Hashable, float] = field(default_factory=dict)
+    estimate: float = 0.0
+    epoch: tuple[object, ...] = ()
+    keys: list[Hashable] = field(default_factory=list)
+    tops: list[float] = field(default_factory=lambda: [0.0])
+    moved: bool = False
+
+
+def visible(tops: Sequence[float], top: float, bottom: float) -> range:
+    """
+    The rows, by index, from the first ending at or below ``top`` to the last
+    starting above ``bottom``; row ``i`` takes ``tops[i]`` to ``tops[i + 1]``.
+    Each edge is a ``lower_bound``. A row of no height is drawn, to be measured.
+    """
+    rows = len(tops) - 1
+    first = bisect.bisect_left(tops, top, 1) - 1
+    return range(min(first, rows), min(bisect.bisect_left(tops, bottom), rows))
+
+
+def virtual_rows(
+    rows: Sequence[_Row],
+    key: Callable[[_Row], Hashable],
+    draw: Callable[[_Row], object],
+    heights: RowHeights,
+    *,
+    reveal: Hashable | None = None,
+) -> range:
+    """
+    ``ImGuiListClipper`` for rows of no uniform height, inside the window that
+    scrolls: ``draw`` each row that meets the window and hold room for the rest.
+    Returns which were drawn. A drawn row's cursor delta is its height from then
+    on and the rows under it follow in the same frame, so the scroll range is never
+    an estimate's; one above the window that changed height moves the scroll with it.
+    ``reveal`` is a row's key, scrolled to the window's top and drawn in that frame.
+    """
+    estimate = heights.lines * float(imgui.get_text_line_height_with_spacing())
+    wide = float(imgui.get_content_region_avail().x)
+    epoch = (wide, current_palette(), typeset.gate.epoch(), estimate)
+    if epoch != heights.epoch:
+        heights.measured.clear()
+        heights.epoch, heights.estimate, heights.moved = epoch, estimate, True
+    keys = list(map(key, rows))
+    if heights.moved or keys != heights.keys:
+        sizes = map(heights.measured.get, keys, repeat(estimate))
+        heights.tops = list(accumulate(sizes, initial=0.0))
+        heights.keys, heights.moved = keys, False
+    tops = heights.tops
+    start = float(imgui.get_cursor_pos_y())
+    top = float(imgui.get_scroll_y()) - start
+    if reveal is not None and reveal in keys:
+        top = tops[keys.index(reveal)]
+        imgui.set_scroll_y(start + top)
+    shown = visible(tops, top, top + float(imgui.get_window_height()))
+    # A dummy is followed by an item's spacing, as the row it stands for was.
+    spacing = float(imgui.get_style().item_spacing.y)
+    if shown.start:
+        imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[shown.start] - spacing)))
+    shift = 0.0
+    for at in shown:
+        before = float(imgui.get_cursor_pos_y())
+        draw(rows[at])
+        height = float(imgui.get_cursor_pos_y()) - before
+        if heights.measured.get(keys[at]) != height:
+            heights.measured[keys[at]], heights.moved = height, True
+            if tops[at] < top:
+                shift += height - (tops[at + 1] - tops[at])
+    if shown.stop < len(rows):
+        imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[-1] - tops[shown.stop] - spacing)))
+    if shift and reveal is None:
+        imgui.set_scroll_y(start + top + shift)
+    return shown
 
 
 @dataclass
