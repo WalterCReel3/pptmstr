@@ -253,7 +253,7 @@ def test_a_line_wider_than_the_pane_is_clipped_with_its_cut_marked(fake_imgui: M
     assert suffix == "attention-banner"
 
 
-def test_drawn_by_the_real_imgui_it_is_one_line_and_a_frame_without_a_click_moves_nothing(
+def test_drawn_by_the_real_imgui_it_is_one_line_empty_or_not_and_no_click_moves_nothing(
     imgui: Any,
 ) -> None:
     from pptmstr.ui.focus import FocusState
@@ -278,5 +278,5 @@ def test_drawn_by_the_real_imgui_it_is_one_line_and_a_frame_without_a_click_move
     empty = height(team().snapshot())
     held = height(with_rows(team(), aged(held_wake(ROOT), 3 * HOUR)))
 
-    assert empty == 0.0
     assert 0.0 < held <= imgui.get_text_line_height_with_spacing() + 8.0
+    assert empty == held, "the line is kept when nothing counts, so the composer does not move"

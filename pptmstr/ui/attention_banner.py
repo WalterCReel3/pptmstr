@@ -22,7 +22,8 @@ whichever session they belong to, since neither the card nor the composer shows 
 nothing an agent wrote can imitate it (the bar-and-gutter rule of ``ui/typeset``
 does not have to be applied to it).
 
-Hidden when nothing counts. A click points the one cursor at the oldest row it
+Empty when nothing counts, and still one line high: a line that came and went would
+move the card and the composer below it. A click points the one cursor at the oldest row it
 counts (``focus.FocusState.to_obligation``) and brings DETAIL in front, as a click on
 a rail badge does.
 
@@ -122,12 +123,14 @@ def draw(
     opened: Callable[[], None] | None = None,
 ) -> None:
     """
-    The banner, if anything counts; nothing otherwise. One line, clipped to the pane
+    The banner, if anything counts; its line left empty otherwise, so the card and the
+    composer below it do not move as it comes and goes. One line, clipped to the pane
     with its cut marked, the whole in a tooltip. A click moves the cursor to the oldest
     row it counts and calls ``opened`` (bring DETAIL in front).
     """
     shown = banner(snap, session_id, now)
     if shown is None:
+        imgui.dummy(imgui.ImVec2(0.0, imgui.get_text_line_height()))
         return
     imgui.push_style_color(imgui.Col_.text, P.state_awaiting.vec4)
     room = imgui.get_content_region_avail().x

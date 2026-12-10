@@ -35,7 +35,7 @@ dependencies = [
     # Sets typeset text: markdown, streaming and diff views, met in one
     # package (pptmstr/ui/typeset/). It requires the two pins beside it
     # itself.
-    "imscribe==0.2.0",
+    "imscribe==0.3.0",
     # The library imscribe draws through. imscribe requires it already; it is
     # named here so that the unit is three lines in one place and an install
     # of pptmstr cannot resolve to another. The marker is imscribe's own,
@@ -66,7 +66,7 @@ dependencies = [
     # inline chain is used
     # (MarkdownIt.parseInline) -- block structure is our own segmenter
     # (pptmstr/ui/blocks.py), not this library's.
-    "markdown-it-py>=3.0",
+    "markdown-it-py>=4.1",
     # imscribe reads the faces it sets through fontTools at run time: a theme
     # sizes each face from its file's ascent and descent
     # (pptmstr/ui/typeset/themes.py, through imscribe's own calls). In the
