@@ -155,6 +155,8 @@ def _fake_imgui(monkeypatch: pytest.MonkeyPatch, fake: Any) -> None:
     pane draws its small buttons with, so a press and a label are the fake's.
     """
     draw_through(monkeypatch, fake)
+    # A window tall enough for every row (``widgets.virtual_rows``).
+    fake.get_window_height.return_value = 1e9
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
     monkeypatch.setattr(
         widgets,
@@ -510,11 +512,6 @@ def test_concerns_keep_the_tail_because_a_conversation_is_watched_at_its_end() -
     assert (kept, dropped) == ((7, 8, 9), 7)
 
 
-def test_the_board_bounds_are_real_numbers_not_placeholders() -> None:
-    assert board_pane.bound_rows(tuple(range(300)), board_pane._MAX_BOARD_TASKS)[1] == 300 - 120
-    assert board_pane.bound_rows(tuple(range(300)), board_pane._MAX_BOARD_CONCERNS)[1] == 300 - 80
-
-
 # -- absence, and what the pane says instead --------------------------------------
 
 
@@ -606,48 +603,9 @@ def test_the_summary_reaches_the_pane_before_the_rows(monkeypatch) -> None:
     assert "child" in order[1:]
 
 
-def test_a_bounded_board_says_how_many_tasks_it_did_not_show(monkeypatch) -> None:
-    """
-    The rule the rest of this pane is built on: bounded by count, and says so when
-    it bites. A board of 300 tasks must not silently show 120.
-    """
-    tasks = [
-        Task(id=f"t{i}", title=f"do t{i}", declared_at=float(i), declared_by=ROOT)
-        for i in range(300)
-    ]
-    lines = drawn(monkeypatch, board_snapshot(*tasks))
-
-    dropped = 300 - board_pane._MAX_BOARD_TASKS
-    assert any(f"{dropped} more task(s) not shown" in line for line in lines)
-
-
 def test_a_board_within_its_bound_announces_nothing(monkeypatch) -> None:
     snap = board_snapshot(Task(id="t1", title="do t1", declared_by=ROOT))
     assert not any("not shown" in line for line in drawn(monkeypatch, snap))
-
-
-def test_a_bounded_concern_log_keeps_the_newest_not_the_oldest(monkeypatch) -> None:
-    """
-    A conversation is watched at its end. Head-anchoring here would drop exactly
-    the messages still worth acting on and keep the ones already dealt with.
-    """
-    concerns = tuple(
-        Concern(
-            id=f"c{i}",
-            sender=QA,
-            recipient=ROOT,
-            subject=f"subject {i}",
-            body="...",
-            posted_at=float(i),
-            channel=None,
-        )
-        for i in range(100)
-    )
-    lines = drawn(monkeypatch, board_snapshot(concerns=concerns))
-
-    assert any("subject 99" in line for line in lines)
-    assert not any("subject 0 " in line or line == "subject 0" for line in lines)
-    assert any("earlier concern(s) not shown" in line for line in lines)
 
 
 _LEAF = 2
@@ -3810,25 +3768,6 @@ def test_a_hit_on_a_row_the_filter_hides_says_so_and_leaves_the_filter_alone(
 
     assert not any("t-done is" in line for line in _missed(monkeypatch, pane))
     assert pane.missed is None and pane.opening is None
-
-
-def test_a_hit_past_the_rows_the_board_draws_says_so_and_offers_no_press(monkeypatch) -> None:
-    monkeypatch.setattr(board_pane, "_MAX_BOARD_TASKS", 2)
-    pane = board_pane.BoardState()
-    pane.open_row("s1", "t-held")
-    fake = MagicMock()
-    fake.tree_node_ex.return_value = False
-    fake.small_button.return_value = False
-    _fake_imgui(monkeypatch, fake)
-    monkeypatch.setattr(board_pane, "section", MagicMock())
-
-    board_pane.draw(_filter_board(), at_root(_filter_board()), pane, Bridge())
-
-    said = [str(c.args[1]) for c in fake.text_colored.call_args_list]
-    assert "t-held is past the first 2 tasks this board draws" in said
-    pressable = [str(c.args[0]) for c in fake.small_button.call_args_list]
-    assert "show it##board-missed" not in pressable, "no filter press would show it"
-    assert pane.hidden == set()
 
 
 def test_the_line_about_a_missed_hit_ends_when_the_operator_moves_on(monkeypatch) -> None:

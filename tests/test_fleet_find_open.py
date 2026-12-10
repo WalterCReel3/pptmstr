@@ -407,13 +407,11 @@ def _said(fake: Any) -> list[str]:
     return coloured + disabled
 
 
-def test_the_board_scrolls_to_a_chosen_note_once_even_past_the_logs_bound(
+def test_the_board_scrolls_to_a_chosen_note_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    The log keeps its most recent 80; the note chosen is the oldest of 85, so
-    it is drawn as well as them, scrolled to once, and the line under the bound
-    counts one fewer.
+    The note chosen is the oldest of 85: it is drawn and scrolled to, once.
     """
     from pptmstr.ui import board_pane
 
@@ -426,18 +424,16 @@ def test_the_board_scrolls_to_a_chosen_note_once_even_past_the_logs_bound(
     _board_draw(snap, pane)
 
     assert "the chosen one" in authored
-    assert fake.set_scroll_here_y.call_count == 1
+    assert fake.set_scroll_y.call_count == 1
     assert fleet_find.to_reveal(Kind.NOTE) is None
     said = _said(fake)
-    assert "... 4 earlier concern(s) not shown" in said
     # Not taken for a task the board lacks.
     assert not any("is not on this board" in line for line in said)
 
     fake.reset_mock()
     authored.clear()
     _board_draw(snap, pane)
-    assert fake.set_scroll_here_y.call_count == 0
-    assert "the chosen one" not in authored
+    assert fake.set_scroll_y.call_count == 0
 
 
 def test_the_typeset_log_opens_a_chosen_notes_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -451,7 +447,6 @@ def test_the_typeset_log_opens_a_chosen_notes_row(monkeypatch: pytest.MonkeyPatc
         row, "sess-1", 8.0, (8.0, 8.0), board_pane.BoardState(), None, revealing=True
     )
     fake.set_next_item_open.assert_called_once_with(True)
-    assert fake.set_scroll_here_y.call_count == 1
 
 
 def test_a_note_that_is_not_on_the_board_is_said_once_asked_and_then_let_go(

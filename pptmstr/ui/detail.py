@@ -119,9 +119,11 @@ from ..model import (
     Decision,
     DecisionOwed,
     Dismissed,
+    LinkThread,
     NodeId,
     Obligation,
     ObligationKind,
+    PeerIndex,
     PeerMailHeld,
     PeerQuestionUnanswered,
     PendingApproval,
@@ -131,6 +133,7 @@ from ..model import (
     ThreadDecision,
     ThreadMessage,
     ThreadParked,
+    ThreadRow,
     WakeChainHeld,
     Withdrawn,
     contract_marked,
@@ -221,9 +224,11 @@ _KIND_LABEL: dict[ObligationKind, str] = {
 _DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
 # A header tooltip's wrap width, in font heights.
 _TOOLTIP_EMS = 36.0
-# How many of a link's rows its thread draws, the newest kept; the rest are
-# counted in a line above them. Every row is wrapped text of no uniform height.
-_THREAD_ROWS = 200
+# The lines a thread row is taken to fill until it is drawn (``widgets.RowHeights``):
+# a heading, its marks, a subject and a few of a body.
+_THREAD_ROW_LINES = 6.0
+# The snapshot and link the thread last drew, and the index and thread read from them.
+_HELD: tuple[Snapshot, Channel, PeerIndex, LinkThread] | None = None
 # How much of one message's body, or one decision's text, the thread draws.
 # A peer message's body is bounded where it is sent (``bus.MAX_TEXT_CHARS``);
 # this bounds what one frame lays out, and says what it left.
@@ -333,6 +338,10 @@ class DetailState:
     # The text last handed to the stream, so that a frame in which nothing arrived
     # hands it nothing.
     _saying_text: str | None = None
+    # The heights of a link thread's rows, for the thread the pane last drew.
+    thread_rows: widgets.RowHeights = field(
+        default_factory=lambda: widgets.RowHeights(_THREAD_ROW_LINES)
+    )
     # A link thread's texts as parts, keyed as their views are and pruned with
     # them: (text, parts), so a frame hands the seam the tuple it was last given
     # and ``prose_parts`` reads a body once and not once a frame.
@@ -660,8 +669,9 @@ def thread(
     opens it (``fleet_find.draw_glosses``), outside the bar.
 
     **A thread chosen at one message** (``fleet_find.to_open_at``: a message's
-    gloss was clicked) scrolls to that message once; one it does not draw is
-    said on a line of its own.
+    gloss was clicked) scrolls to that message once; one not among its rows is
+    said on a line of its own. Only the rows in the window are drawn
+    (``widgets.virtual_rows``).
 
     **Each message carries the marks every read gives it**
     (planning/2026-11-20-a-message-says-what-it-supersedes.md, R6, R11): its
@@ -674,9 +684,13 @@ def thread(
     (``Concern.as_of_wall``).
     """
     quote = _ThreadQuote(pane, thread_subject(link), snap)
-    # The header's whose-move line and the thread's rows read this one index.
-    peers = snap.peer_index()
-    held = snap.thread(link, peers)
+    # The header's whose-move line and the rows read one index, read again only for
+    # another snapshot or link: a long thread's rows cost more to build than to draw.
+    global _HELD
+    if _HELD is None or _HELD[0] is not snap or _HELD[1] is not link:
+        peers = snap.peer_index()
+        _HELD = (snap, link, peers, snap.thread(link, peers))
+    _, _, peers, held = _HELD
     imgui.text_colored(P.text.vec4, f"link #{drawable.text(link.name)}")
     if not link.live:
         imgui.text_colored(
@@ -704,21 +718,17 @@ def thread(
     if not held.rows:
         imgui.text_disabled("nothing has been sent on this link, and no decision raised on it")
         return
-    rows = held.rows[-_THREAD_ROWS:]
     later = {old: new.id for old, new in snap.superseded().items()}
-    if len(held.rows) > len(rows):
-        imgui.text_disabled(f"{len(held.rows) - len(rows)} earlier row(s) on this link not shown")
     open_at = fleet_find.to_open_at(link.id)
     if open_at is not None:
         fleet_find.opened_at()
-        if not any(isinstance(r, ThreadMessage) and r.message.id == open_at for r in rows):
+        if not any(isinstance(r, ThreadMessage) and r.message.id == open_at for r in held.rows):
             imgui.text_disabled(thread_not_shown_line(open_at))
-    for row in rows:
+
+    def draw(row: ThreadRow) -> None:
         imgui.spacing()
         match row:
             case ThreadMessage():
-                if row.message.id == open_at:
-                    imgui.set_scroll_here_y(0.0)
                 _thread_message(snap, quote, row, now, later.get(row.message.id), now_wall)
             case ThreadDecision():
                 _thread_decision(quote, row.decision, now)
@@ -729,6 +739,24 @@ def thread(
                 imgui.text_disabled(WAKE_FROM_ROW)
             case _:
                 assert_never(row)
+
+    heights = widgets.RowHeights(_THREAD_ROW_LINES) if pane is None else pane.thread_rows
+    widgets.virtual_rows(held.rows, _row_key, draw, heights, reveal=open_at)
+
+
+def _row_key(row: ThreadRow) -> Hashable:
+    """What a thread row's height is kept under: the id of what it shows."""
+    match row:
+        case (
+            ThreadMessage(message=shown)
+            | ThreadDecision(decision=shown)
+            | ThreadParked(pending=shown)
+        ):
+            return shown.id
+        case ThreadWakeHeld():
+            return (row.session, row.since)
+        case _:
+            assert_never(row)
 
 
 def _pause_party_text(snap: Snapshot, party: PauseParty) -> str:
@@ -941,8 +969,8 @@ def _thread_decision(quote: _ThreadQuote, decision: Decision, now: float) -> Non
 
 def thread_not_shown_line(message: ConcernId) -> str:
     """
-    What the thread says when it was opened at a message it does not draw: one
-    older than the rows it keeps, or one the store no longer files on this link.
+    What the thread says when it was opened at a message not among its rows:
+    one the store no longer files on this link.
     """
     return f"message {drawable.text(message)} is not among the rows shown here"
 

@@ -76,11 +76,10 @@ it (``fleet_find.draw_glosses``). The author's text is drawn as it always was.
 
 **A note chosen elsewhere is opened in the log** (R7): a gloss or fleet-search
 hit on a team concern asks for its row as a task hit does (``open_row``), and
-the reveal ``fleet_find`` keeps says the id is the note's. The log draws it even
-when it is older than the rows the log keeps, opens it (under the typeset seam,
-where a concern has a triangle), scrolls to it once, and the reveal is over. A
-note this board does not hold is said in a dim line above the rows until the
-operator moves on (``fleet_find.missed``), and nothing is opened for it.
+the reveal ``fleet_find`` keeps says the id is the note's. The log opens it (under
+the typeset seam, where a concern has a triangle), scrolls to it once, and the
+reveal is over. A note this board does not hold is said in a dim line above the
+rows until the operator moves on (``fleet_find.missed``), and nothing is opened for it.
 
 Bounded like every other pane here, and it announces every bound when it bites.
 
@@ -139,6 +138,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import operator
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -196,11 +196,6 @@ from .widgets import author_text as author_text
 from .widgets import clip_lines as clip_lines
 from .widgets import one_line as one_line
 
-# Rows here are single-line and uniform, so these are about legibility rather than
-# frame cost: a board past this size is not being read as a board. Generous, since
-# the whole point of the move is that this pane has room.
-_MAX_BOARD_TASKS = 120
-_MAX_BOARD_CONCERNS = 80
 # Dependency ids in one "blocked on" cell. A four-dependency task rendered as
 # "blocked on t2 ..." is the same silent truncation as any other, in a smaller box.
 _MAX_BLOCKED_IDS = 6
@@ -268,6 +263,8 @@ _T = TypeVar("_T")
 
 # What names a held view: its session, what it is of, and the ids of that.
 _Key = tuple[str, ...]
+# What a row's height is kept under (``widgets.virtual_rows``).
+_ROW_ID = operator.attrgetter("id")
 
 
 @dataclass
@@ -314,6 +311,9 @@ class BoardState:
     # The (session id, task id) of a hit whose row this board could not show, said
     # on a line above the rows until the operator moves on (``unshown``).
     missed: tuple[str, str] | None = None
+    # The heights of the task rows and of the concern rows (``widgets.virtual_rows``).
+    task_rows: widgets.RowHeights = field(default_factory=widgets.RowHeights)
+    concern_rows: widgets.RowHeights = field(default_factory=widgets.RowHeights)
 
     def open_row(self, session_id: str, task_id: str) -> None:
         """
@@ -500,7 +500,7 @@ def draw(
             _typeset_concerns(session_id, concerns, pane, snap, noting)
         else:
             _tasks(visible, {c.id: c for c in concerns}, pane, bridge, opening, snap)
-            _concerns(concerns, snap, noting)
+            _concerns(concerns, snap, noting, pane.concern_rows)
         _release(pane, snap, session_id)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
@@ -652,11 +652,13 @@ def _tasks(
     opening: str | None = None,
     snap: Snapshot | None = None,
 ) -> None:
-    shown, dropped = bound_rows(rows, _MAX_BOARD_TASKS)
-    for row in shown:
-        _task_row(row, by_id, pane, bridge, opening, snap)
-    if dropped:
-        imgui.text_colored(P.text_dim.vec4, f"... {dropped} more task(s) not shown")
+    widgets.virtual_rows(
+        rows,
+        _ROW_ID,
+        lambda row: _task_row(row, by_id, pane, bridge, opening, snap),
+        pane.task_rows,
+        reveal=opening,
+    )
 
 
 def _open_if(row: BoardTask, opening: str | None) -> bool:
@@ -669,15 +671,6 @@ def _open_if(row: BoardTask, opening: str | None) -> bool:
     if asked:
         imgui.set_next_item_open(True)
     return asked
-
-
-def _scroll_if(asked: bool) -> None:
-    """
-    Bring the row just drawn to the top of the board's scroll when it is the one
-    asked for, so a hit on a long board does not open a row out of sight.
-    """
-    if asked:
-        imgui.set_scroll_here_y(0.0)
 
 
 def _task_row(
@@ -711,9 +704,8 @@ def _task_row(
 
     # The id is shown flattened and hashed as it is: the hash is what the triangle's
     # state and the amend controls are keyed on, and that is the board's own id.
-    asked = _open_if(row, opening)
+    _open_if(row, opening)
     opened = imgui.tree_node_ex(f"{one_line(row.id)}  {row.state.value}###{row.id}", flags)
-    _scroll_if(asked)
     imgui.same_line()
     imgui.text_colored(P.text.vec4, row.title or "(untitled)")
 
@@ -1047,23 +1039,21 @@ def _close_editor(row: BoardTask, pane: BoardState, bridge: Bridge) -> None:
 
 
 def _concerns(
-    rows: Sequence[BoardConcern], snap: Snapshot | None = None, revealing: str | None = None
+    rows: Sequence[BoardConcern],
+    snap: Snapshot | None = None,
+    revealing: str | None = None,
+    heights: widgets.RowHeights | None = None,
 ) -> None:
     """
     The concern log, natively: each concern's participants and subject. ``snap``
     is what a subject's ids are glossed against; None glosses nothing.
-    ``revealing`` is the note chosen elsewhere, drawn past the bound if it lies
-    there and scrolled to.
+    ``revealing`` is the note chosen elsewhere, scrolled to.
     """
     if not rows:
         return
-    shown, dropped = bound_rows(
-        rows, _MAX_BOARD_CONCERNS, tail=True, keep=lambda r: r.id == revealing
-    )
     section("concerns")
-    for row in shown:
-        if row.id == revealing:
-            imgui.set_scroll_here_y(0.0)
+
+    def draw(row: BoardConcern) -> None:
         # Participants and subject on separate lines, for the reason the task
         # qualifiers are: the subject is the long part, and anything placed after it
         # with ``same_line`` inherits whatever width the wrap left behind.
@@ -1090,8 +1080,8 @@ def _concerns(
             # where it showed up.
             imgui.text_colored((P.warn if row.task_missing else P.text_dim).vec4, about)
         imgui.unindent()
-    if dropped:
-        imgui.text_colored(P.text_dim.vec4, f"... {dropped} earlier concern(s) not shown")
+
+    widgets.virtual_rows(rows, _ROW_ID, draw, heights or widgets.RowHeights(), reveal=revealing)
 
 
 # -- the same board through the typeset seam -----------------------------------
@@ -1147,14 +1137,14 @@ def _typeset_tasks(
     opening: str | None = None,
     snap: Snapshot | None = None,
 ) -> None:
-    shown, dropped = bound_rows(rows, _MAX_BOARD_TASKS)
-    columns = _task_columns(shown)
-    for row in shown:
-        _typeset_task_row(row, session_id, by_id, columns, pane, bridge, opening, snap)
-    if dropped:
-        typeset.label(
-            f"... {dropped} more task(s) not shown", weight=Weight.REGULAR, colour=P.text_dim
-        )
+    columns = _task_columns(rows)
+    widgets.virtual_rows(
+        rows,
+        _ROW_ID,
+        lambda row: _typeset_task_row(row, session_id, by_id, columns, pane, bridge, opening, snap),
+        pane.task_rows,
+        reveal=opening,
+    )
 
 
 def _typeset_task_row(
@@ -1175,9 +1165,8 @@ def _typeset_task_row(
     other title starts. ``opening`` is as ``_task_row`` takes it.
     """
     reasons = row_reasons(row, by_id)
-    asked = _open_if(row, opening)
+    _open_if(row, opening)
     opened = imgui.tree_node_ex(f"###{row.id}", int(imgui.TreeNodeFlags_.span_avail_width))
-    _scroll_if(asked)
     title = row.title or "(untitled)"
     # A closed row out of sight keeps its line and draws nothing on it. An open one
     # is always measured: whether its title was cut decides a line of its body.
@@ -1351,22 +1340,22 @@ def _typeset_concerns(
 ) -> None:
     if not rows:
         return
-    shown, dropped = bound_rows(
-        rows, _MAX_BOARD_CONCERNS, tail=True, keep=lambda r: r.id == revealing
-    )
     section("concerns")
     glyph = max(imgui.calc_text_size(g).x for g in _CONCERN_GLYPHS)
     with typeset.font(Weight.REGULAR):
         people = (
-            max(imgui.calc_text_size(participants_label(r)).x for r in shown),
-            max(imgui.calc_text_size(r.sender).x for r in shown),
+            max(imgui.calc_text_size(participants_label(r)).x for r in rows),
+            max(imgui.calc_text_size(r.sender).x for r in rows),
         )
-    for row in shown:
-        _typeset_concern_row(row, session_id, glyph, people, pane, snap, row.id == revealing)
-    if dropped:
-        typeset.label(
-            f"... {dropped} earlier concern(s) not shown", weight=Weight.REGULAR, colour=P.text_dim
-        )
+    widgets.virtual_rows(
+        rows,
+        _ROW_ID,
+        lambda row: _typeset_concern_row(
+            row, session_id, glyph, people, pane, snap, row.id == revealing
+        ),
+        pane.concern_rows,
+        reveal=revealing,
+    )
 
 
 def _typeset_concern_row(
@@ -1392,7 +1381,6 @@ def _typeset_concern_row(
     if revealing:
         imgui.set_next_item_open(True)
     opened = imgui.tree_node_ex(f"###concern-{row.id}", int(imgui.TreeNodeFlags_.span_avail_width))
-    _scroll_if(revealing)
     subject = row.subject or "(no subject)"
     cut = (opened or imgui.is_item_visible()) and _concern_headline(row, subject, glyph, people)
     if row.task_missing:
@@ -1864,8 +1852,7 @@ class Unshown:
 def unshown(rows: Sequence[BoardTask], hidden: Collection[RowKind], task_id: str) -> Unshown | None:
     """
     Why the row of ``task_id`` is not among those the board draws, or None when it
-    is: its kind is hidden by the filter, it lies past the first
-    ``_MAX_BOARD_TASKS`` rows the filter leaves, or it is not on the board.
+    is: its kind is hidden by the filter, or it is not on the board.
     """
     named = one_line(task_id)
     row = next((r for r in rows if r.id == task_id), None)
@@ -1874,9 +1861,6 @@ def unshown(rows: Sequence[BoardTask], hidden: Collection[RowKind], task_id: str
     kind = row_kind(row)
     if kind in hidden:
         return Unshown(f"{named} is hidden by the {kind.value} filter", kind)
-    at = next(i for i, r in enumerate(filtered(rows, hidden)) if r.id == task_id)
-    if at >= _MAX_BOARD_TASKS:
-        return Unshown(f"{named} is past the first {_MAX_BOARD_TASKS} tasks this board draws")
     return None
 
 

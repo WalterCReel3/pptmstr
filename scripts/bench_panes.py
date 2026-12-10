@@ -76,6 +76,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,6 +88,7 @@ from imgui_bundle import imgui  # noqa: E402
 from pptmstr import fake_driver, theme  # noqa: E402
 from pptmstr.board.rows import board_concerns, board_tasks  # noqa: E402
 from pptmstr.bridge import Bridge  # noqa: E402
+from pptmstr.channels.records import Channel  # noqa: E402
 from pptmstr.gate.diff import render_texts  # noqa: E402
 from pptmstr.gate.park import diff_texts, summarize  # noqa: E402
 from pptmstr.intents import (  # noqa: E402
@@ -94,13 +96,16 @@ from pptmstr.intents import (  # noqa: E402
     AgentSpawned,
     ApprovalRequested,
     SubagentDelivered,
+    TaskDeclared,
 )
 from pptmstr.model import (  # noqa: E402
     AgentState,
+    Concern,
     NodeId,
     PendingApproval,
     SessionFailed,
     Snapshot,
+    Task,
 )
 from pptmstr.store import Store  # noqa: E402
 from pptmstr.transcript import SegmentKind, Transcript  # noqa: E402
@@ -1085,6 +1090,61 @@ def bench_brief(harness: Harness, frames: int, fleet: tuple[Any, Snapshot]) -> l
     ]
 
 
+STRESS_TASKS = 200
+STRESS_MESSAGES = 2_000
+
+
+def stress_snapshot() -> Snapshot:
+    """
+    A lead with a 200-task board and a 2,000-message link thread, each message a
+    few KB of Markdown: the sizes the operator's slow frames were seen at.
+    """
+    lead, other = ("stress-1", None), ("stress-2", None)
+    store = Store()
+    for node in (lead, other):
+        store.apply(
+            AgentSpawned(node_id=node, parent=None, task="work", model="m", started_at=0.0),
+            now=1.0,
+        )
+    for n in range(STRESS_TASKS):
+        task = Task(id=f"t-{n:03d}", title=f"task {n}: a unit of work", declared_at=1.0 + n)
+        store.apply(TaskDeclared(task, lead), now=1.0 + n)
+    body = "\n\n".join(f"- point {i}: " + "a longer sentence of prose " * 8 for i in range(12))
+    link = Channel("k1", "stress", frozenset({lead[0], other[0]}), "charter", 1.0)
+    concerns = {
+        f"c-{n:012x}": Concern(
+            f"c-{n:012x}",
+            *((lead, other) if n % 2 else (other, lead)),
+            f"message {n}",
+            body,
+            2.0 + n,
+            channel="stress",
+            link="k1",
+        )
+        for n in range(STRESS_MESSAGES)
+    }
+    return replace(
+        store.snapshot(),
+        concerns=MappingProxyType(concerns),
+        channels=MappingProxyType({"k1": link}),
+    )
+
+
+def bench_stress(harness: Harness, frames: int) -> list[Row]:
+    """The stress fixture's board and thread, each drawn where it opens."""
+    snap, lead = stress_snapshot(), ("stress-1", None)
+    focus, board, thread = FocusState(), board_pane.BoardState(), detail.DetailState()
+    bridge = Bridge()
+    focus.to_node(snap, lead, scope=Scope.SESSION)
+    size = f"{STRESS_TASKS} tasks, {STRESS_MESSAGES:,} messages"
+    board_draw = lambda: board_pane.draw(snap, focus, board, bridge)  # noqa: E731
+    thread_draw = lambda: detail.thread(snap, snap.channels["k1"], 1e4, thread)  # noqa: E731
+    return [
+        measure(harness, "board_pane.draw", "stress board", size, board_draw, frames),
+        measure(harness, "detail.thread", "stress thread", size, thread_draw, frames),
+    ]
+
+
 def bench_settings(harness: Harness, frames: int) -> list[Row]:
     """
     The settings dialog's samples: one of every role, as its table draws them.
@@ -1183,6 +1243,7 @@ GROUPS = (
     "board",
     "brief",
     "settings",
+    "stress",
 )
 
 
@@ -1302,6 +1363,8 @@ def main() -> int:
                 rows += bench_board(harness, args.frames, fleet)
             if "brief" in args.only:
                 rows += bench_brief(harness, args.frames, fleet)
+        if "stress" in args.only:
+            rows += bench_stress(harness, args.frames)
         if "settings" in args.only:
             rows += bench_settings(harness, args.frames)
     finally:
