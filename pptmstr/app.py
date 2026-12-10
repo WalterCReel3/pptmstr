@@ -4701,9 +4701,9 @@ def _make_requested(
         case launcher.WorktreeRefused(moved_to=moved_to, in_use=in_use):
             if moved_to is not None:
                 return launcher.WorktreeRefused(
-                    f"the HEAD of {plan.run_in} moved after the request parked: it is no longer "
-                    f"{plan.base[:12]}, the commit the operator approved (now: {moved_to}), "
-                    f"{nothing}; ask again if the session is still wanted"
+                    f"the {plan.base_ref} of {plan.run_in} moved after the request parked: it is "
+                    f"no longer {plan.base[:12]}, the commit the operator approved "
+                    f"(now: {moved_to}), {nothing}; ask again if the session is still wanted"
                 )
             if in_use:
                 return launcher.WorktreeRefused(
@@ -4865,7 +4865,7 @@ async def _measure_request(
 
     - ``launcher.read_checkout``: ``rev-parse`` (``worktree.detect``, run
       again in ``main_root`` for a linked worktree), ``rev-parse`` of ``HEAD``
-      and ``worktree list``;
+      or of the request's ``base``, and ``worktree list``;
     - ``_project_hold``, on the planned base: ``ls-tree`` of ``.claude`` and
       ``.mcp.json``, and ``cat-file blob`` of each settings file listed;
     - and before each of those, ``untrusted``'s own two: ``git config
@@ -4939,7 +4939,9 @@ async def _measure_request(
         return RequestHeld(
             _unconfirmed(asked.repo), _remedy(f"confirm repo {asked.repo}", dict(args))
         )
-    read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
+    read = await asyncio.to_thread(
+        _untrusted, functools.partial(launcher.read_checkout, base_ref=asked.base or "HEAD"), source
+    )
     if asked.repo is not None:
         unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
         if unusable is not None:

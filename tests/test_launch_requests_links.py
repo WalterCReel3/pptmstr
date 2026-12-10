@@ -430,7 +430,7 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     read: list[str] = []
 
-    def read_checkout(directory: str) -> Any:
+    def read_checkout(directory: str, base_ref: str = "HEAD") -> Any:
         read.append(directory)
         return launcher.CheckoutRead(directory, worktree.NotARepository())
 

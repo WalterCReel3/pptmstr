@@ -1763,6 +1763,7 @@ def request_said(
             )
         ]
     )
+    named = "" if resolved.base_ref == "HEAD" else f" (base {visible(resolved.base_ref)})"
     return [
         (
             WARN,
@@ -1774,8 +1775,8 @@ def request_said(
         (PANE, f"worktree: {visible(resolved.path)}"),
         (
             PANE,
-            f"branch {visible(resolved.branch)} from {resolved.base[:12]}, read when it "
-            "parked; a commit made since refuses the launch rather than moving the base",
+            f"branch {visible(resolved.branch)} from {resolved.base[:12]}{named}, read when "
+            "it parked; a commit made since refuses the launch rather than moving the base",
         ),
         (
             WARN,

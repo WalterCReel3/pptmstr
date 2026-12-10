@@ -591,7 +591,9 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     monkeypatch.setattr(
         launcher,
         "read_checkout",
-        lambda directory: launcher.CheckoutRead(directory, worktree.NotARepository()),
+        lambda directory, base_ref="HEAD": launcher.CheckoutRead(
+            directory, worktree.NotARepository()
+        ),
     )
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())

@@ -1017,13 +1017,13 @@ def test_the_draw_reads_the_checkout_on_a_worker_and_never_on_its_own_thread(
     def watched(name: str) -> None:
         real = getattr(worktree, name)
 
-        def recorded(directory: str, **kw: typing.Any) -> object:
+        def recorded(directory: str, *a: typing.Any, **kw: typing.Any) -> object:
             threads.setdefault(name, []).append(threading.current_thread())
-            return real(directory, **kw)
+            return real(directory, *a, **kw)
 
         monkeypatch.setattr(launcher.worktree_mod, name, recorded)
 
-    for name in ("detect", "uncommitted", "head_commit", "list_worktrees"):
+    for name in ("detect", "uncommitted", "resolve_commit", "list_worktrees"):
         watched(name)
     state = LauncherState(task="x", cwd=str(repo), branch="feat")
 
@@ -1035,7 +1035,11 @@ def test_the_draw_reads_the_checkout_on_a_worker_and_never_on_its_own_thread(
         time.sleep(0.01)
         state.checkout.poll()
 
-    assert set(threads) == {"detect", "head_commit", "list_worktrees"}, "no status before a press"
+    assert set(threads) == {
+        "detect",
+        "resolve_commit",
+        "list_worktrees",
+    }, "no status before a press"
     assert all(t is not threading.main_thread() for ts in threads.values() for t in ts)
     assert isinstance(state.worktree_plan(), NewWorktree)
 
