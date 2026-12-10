@@ -318,6 +318,8 @@ def draw_through(monkeypatch: pytest.MonkeyPatch, fake: object) -> None:
     for module in drawing_modules():
         monkeypatch.setattr(module, "imgui", fake)
     monkeypatch.setattr(imgui_bundle, "imgui", fake)
+    # A history bar is for a real frame: a fake answers every button as pressed.
+    monkeypatch.setattr("pptmstr.ui.detail._history_bar", lambda *args: None)
 
 
 def needs_the_library(reason: str | None) -> None:

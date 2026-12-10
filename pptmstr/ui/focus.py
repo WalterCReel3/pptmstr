@@ -26,7 +26,9 @@ agent an ``approve`` keystroke applies to.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
+from typing import assert_never
 
 from ..channels.records import Channel, ChannelId
 from ..model import CommandOwed, NodeId, Obligation, ObligationKind, Snapshot
@@ -182,6 +184,33 @@ class OnLink:
 Target = OnObligation | OnNode | OnDeparted | OnLink
 
 
+def keepable(target: Target) -> bool:
+    """Whether the operator chose ``target``: not a mark (``OnDeparted``) or an unpinned node."""
+    if isinstance(target, OnNode):
+        return target.pinned
+    return not isinstance(target, OnDeparted)
+
+
+def obligation_by_key(snap: Snapshot, key: str) -> Obligation | None:
+    """The obligation of ``snap``'s queue with this key, if it is still there."""
+    return next((o for o in snap.needs_you if o.key == key), None)
+
+
+def resolves(snap: Snapshot, target: Target) -> bool:
+    """Whether what ``target`` names is still there to be shown in ``snap``."""
+    match target:
+        case OnObligation(key=key):
+            return obligation_by_key(snap, key) is not None
+        case OnNode(node=node):
+            return _on_fleet(snap, node)
+        case OnLink(link=link):
+            return link in snap.channels
+        case OnDeparted():
+            return False
+        case _:
+            assert_never(target)
+
+
 @dataclass
 class FocusState:
     """
@@ -205,6 +234,11 @@ class FocusState:
     # The obligation the cursor's key named when it was last resolved or
     # pointed. What ``OnDeparted`` is built from once the key matches nothing.
     _seen: Obligation | None = None
+    # What the operator chose and left, and what was stepped back over: targets,
+    # never what they rendered, so a step shows the thing as it now is.
+    back: deque[Target] = field(default_factory=lambda: deque(maxlen=20))
+    ahead: list[Target] = field(default_factory=list)
+    pins: list[Target] = field(default_factory=list)
 
     # -- resolution ------------------------------------------------------------
 
@@ -212,7 +246,7 @@ class FocusState:
         """The obligation under the cursor, if it is on one and it still exists."""
         if not isinstance(self.target, OnObligation):
             return None
-        return next((o for o in snap.needs_you if o.key == self.target.key), None)
+        return obligation_by_key(snap, self.target.key)
 
     def node(self, snap: Snapshot) -> NodeId | None:
         """
@@ -342,12 +376,12 @@ class FocusState:
                 # the queue as a resolve there would have.
                 nearest = self._nearest_in_session(snap, held[0])
                 if nearest is not None:
-                    self.to_obligation(nearest)
+                    self._point(nearest)
                 else:
                     self.target = OnNode(held)
             elif snap.needs_you:
                 self._index = min(self._index, len(snap.needs_you) - 1)
-                self.to_obligation(snap.needs_you[self._index])
+                self._point(snap.needs_you[self._index])
             else:
                 # Nothing left to answer. Stay on the session just dealt with rather
                 # than blanking, so clearing the queue does not also throw away
@@ -382,7 +416,7 @@ class FocusState:
                     # siblings are still in it; another session's rows are not.
                     owed = self.owed_by(snap, node, Scope.SESSION)
                 if owed is not None:
-                    self.to_obligation(owed)
+                    self._point(owed)
                 elif not keep_session:
                     self.target = None
                 at = self.index(snap)
@@ -391,7 +425,7 @@ class FocusState:
         if self.target is None:
             if snap.needs_you:
                 self._index = 0
-                self.to_obligation(snap.needs_you[0])
+                self._point(snap.needs_you[0])
             else:
                 first = next((n for n in snap.order if _ran_here(snap, n)), None)
                 self.target = OnNode(first) if first is not None else None
@@ -461,12 +495,17 @@ class FocusState:
         self.to_obligation(snap.needs_you[nxt])
 
     def to_obligation(self, obligation: Obligation) -> None:
+        self.select(OnObligation(obligation.key))
+        self._seen = obligation
+
+    def _point(self, obligation: Obligation) -> None:
+        """Rest on ``obligation``, unrecorded: ``settle``'s own move."""
         self.target = OnObligation(obligation.key)
         self._seen = obligation
 
     def to_link(self, link: Channel, node: NodeId) -> None:
         """Point at ``link``'s thread, from the card of ``node`` (``OnLink``)."""
-        self.target = OnLink(link.id, node, link.name)
+        self.select(OnLink(link.id, node, link.name))
 
     def to_kind(self, snap: Snapshot, node: NodeId, kind: ObligationKind, *, scope: Scope) -> bool:
         """
@@ -508,4 +547,42 @@ class FocusState:
             # Pinned: an explicit ask for a session with nothing waiting. This is
             # the gesture that opens FOCUS, and it must survive work arriving
             # elsewhere or FOCUS would be unusable whenever the queue is not empty.
-            self.target = OnNode(node, pinned=True)
+            self.select(OnNode(node, pinned=True))
+
+    def select(self, new: Target) -> None:
+        """
+        The operator selects ``new``: what the cursor leaves goes on ``back`` and
+        ``ahead`` is gone. ``settle`` and the steps below move without recording.
+        """
+        if self.target != new:
+            if self.target is not None and keepable(self.target):
+                self.back.append(self.target)
+            self.ahead.clear()
+        self.target = new
+
+    def go_back(self, snap: Snapshot) -> bool:
+        """Step to the latest earlier target that still resolves; False when none."""
+        return self._step(snap, forward=False)
+
+    def go_ahead(self, snap: Snapshot) -> bool:
+        """Step to the latest target stepped back over that still resolves."""
+        return self._step(snap, forward=True)
+
+    def _step(self, snap: Snapshot, *, forward: bool) -> bool:
+        """Move to the last of the trail that resolves, dropping those that do not."""
+        source, other = (self.ahead, self.back) if forward else (self.back, self.ahead)
+        while source:
+            target = source.pop()
+            if resolves(snap, target):
+                if self.target is not None and keepable(self.target):
+                    other.append(self.target)
+                self.target = target
+                return True
+        return False
+
+    def toggle_pin(self) -> None:
+        """Pin the target under the cursor, or unpin it when it is pinned."""
+        if self.target in self.pins:
+            self.pins.remove(self.target)  # type: ignore[arg-type]
+        elif self.target is not None and keepable(self.target):
+            self.pins.append(self.target)

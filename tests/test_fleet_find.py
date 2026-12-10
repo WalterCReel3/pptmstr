@@ -398,6 +398,7 @@ def test_a_held_escape_after_the_rail_row_closes_reaches_no_edit_and_leaves_no_l
         lambda _s, *, escape_spent=False: told.append(("layout", escape_spent)),
     )
     monkeypatch.setattr(app, "_handle_card_key", lambda _s: None)
+    monkeypatch.setattr(app, "_handle_history_keys", lambda *_a: None)
 
     app._handle_keys(state)
     assert told == [("review", True), ("layout", True)]

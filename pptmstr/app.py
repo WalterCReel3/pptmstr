@@ -3279,6 +3279,7 @@ def _handle_keys(state: AppState) -> None:
     review.handle_keys(snap, state.focus, state.review, state.bridge, escape_spent=spent)
     if not state.review.hold.free:
         return
+    _handle_history_keys(state, snap)
     _handle_card_key(state)
     _handle_layout_keys(state, escape_spent=spent)
 
@@ -3413,6 +3414,21 @@ def _handle_card_key(state: AppState) -> None:
         return
     if imgui.is_key_pressed(CARD_MENU_KEY, False):
         state.cards.open_from_key = True
+
+
+def _handle_history_keys(state: AppState, snap: Snapshot) -> None:
+    """Alt+Left / Alt+Right step the cursor through what was chosen; Alt+P pins its target."""
+    io = imgui.get_io()
+    if _modal_up(state) or io.want_capture_keyboard:
+        return
+    if not io.key_alt or io.key_ctrl or io.key_super:
+        return
+    if imgui.is_key_pressed(imgui.Key.left_arrow):
+        state.focus.go_back(snap)
+    elif imgui.is_key_pressed(imgui.Key.right_arrow):
+        state.focus.go_ahead(snap)
+    elif imgui.is_key_pressed(imgui.Key.p, False):
+        state.focus.toggle_pin()
 
 
 def _modal_up(state: AppState) -> bool:
