@@ -113,6 +113,7 @@ from .model import (
     BEFORE_RESTART,
     ENDED_WITH_SESSION_TOPIC,
     INTERRUPTED_TOPIC,
+    RATE_LIMIT_REACHED,
     SUPERVISING_TOPIC,
     WRITING_TOOLS,
     AbandonCause,
@@ -1222,6 +1223,9 @@ class Translator:
     # cumulative the delta is the increment, and if it is per-turn the previous
     # value has already been banked and reset to 0 does not subtract.
     _last_cost: float = 0.0
+    # When the limit the last rejection named resets, in unix seconds: what a failure
+    # on that limit tells the operator (``_failure_text``).
+    _resets_at: int | None = None
     # Tool calls whose result has not arrived, so a ToolResultBlock can name what it
     # belongs to. A result takes its id out (``_user``), so a repeat result for the
     # same id is named by nothing, and the map holds only calls still in flight.
@@ -1427,9 +1431,7 @@ class Translator:
             out.append(UsageAccrued(self.node_id, UsageRollup(total_cost_usd=delta)))
 
         if msg.is_error:
-            detail = "; ".join(msg.errors or []) or msg.subtype
-            if msg.api_error_status:
-                detail = f"HTTP {msg.api_error_status}: {detail}"
+            detail = self._failure_text(msg)
             self.transcript.append(SegmentKind.ERROR, f"\n{detail}\n")
             self.transcript.end_turn()
             out.append(
@@ -1447,9 +1449,33 @@ class Translator:
         self.transcript.end_turn()
         return out
 
+    def _failure_text(self, msg: ResultMessage) -> str:
+        """
+        How an error result reads to the operator. An API failure arrives as subtype
+        "success" with no errors, so the subtype is no cause: the text is the errors,
+        then the result, then a subtype that is not "success" (the order of the SDK's
+        own ``_error_result_text``, which is private and so not imported). A 429 is
+        the rate limit, with when it resets where a rejection said.
+        """
+        status = msg.api_error_status
+        if status == 429:
+            resets = self._resets_at
+            if resets is None or resets <= time.time():
+                return f"{RATE_LIMIT_REACHED} (HTTP 429)"
+            at = time.strftime("%H:%M", time.localtime(resets))
+            return f"{RATE_LIMIT_REACHED} (HTTP 429); resets {at}"
+        detail = (
+            "; ".join(msg.errors or [])
+            or (msg.result or "").strip()
+            or ("" if msg.subtype == "success" else msg.subtype)
+            or "unknown error"
+        )
+        return f"HTTP {status}: {detail}" if status else detail
+
     def _rate_limit(self, msg: RateLimitEvent) -> list[Intent]:
         info = msg.rate_limit_info
         if info.status == "rejected":
+            self._resets_at = info.resets_at
             return [
                 StateChanged(
                     self.node_id,

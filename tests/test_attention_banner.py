@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pptmstr.intents import DecisionAnswered
+from pptmstr.intents import AgentSpawned, DecisionAnswered
 from pptmstr.model import (
     ApprovalNeeded,
     CheckInDue,
@@ -146,6 +146,27 @@ def test_the_held_things_come_before_the_ordinary_ones_in_the_line() -> None:
     snap = with_rows(team(), aged(failure(OTHER), 900.0), aged(held_wake(ROOT), 10.0))
 
     assert line(snap) == "1 link wake held, oldest 10s · 1 failed session, oldest 15m00s"
+
+
+def test_sessions_stopped_by_the_rate_limit_are_one_item_naming_them() -> None:
+    store = Store()
+    for node, task in ((ROOT, "alpha"), (OTHER, "beta"), (("s3", None), "gamma")):
+        store.apply(AgentSpawned(node, None, task, "m", 0.0), now=1.0)
+    limited = "rate limit reached (HTTP 429); resets 14:05"
+    snap = with_rows(
+        store,
+        dataclasses.replace(aged(failure(ROOT), 300.0), error=limited),  # type: ignore[type-var]
+        dataclasses.replace(aged(failure(OTHER), 200.0), error=limited),  # type: ignore[type-var]
+        dataclasses.replace(aged(failure(("s3", None)), 100.0), error="HTTP 529: overloaded"),  # type: ignore[type-var]
+    )
+
+    shown = attention_banner.banner(snap, None, NOW)
+
+    assert shown is not None
+    assert shown.text == (
+        "1 failed session, oldest 1m40s · rate limit reached: stopped alpha, beta"
+    )
+    assert shown.oldest == snap.needs_you[0]
 
 
 def test_a_click_target_is_the_oldest_row_counted_whatever_its_kind() -> None:
