@@ -130,6 +130,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "subagent_cap",
         "fps_idle",
         "peer_answer_age_s",
+        "peer_wait_wake_s",
     ),
 }
 """
@@ -467,6 +468,12 @@ _CAPS: tuple[tuple[str, str, tuple[float, ...], str], ...] = (
         (300.0, 600.0, 900.0, 1800.0, 3600.0),
         "how long a lead may leave a linked lead's question unanswered before NEEDS YOU"
         " shows it; read when a question is handed over",
+    ),
+    (
+        "peer_wait_wake_s",
+        "peer wait wake (s)",
+        (600.0, 900.0, 1800.0, 3600.0, 7200.0),
+        "how long a lead waits on a linked lead's reply before that lead is woken once",
     ),
 )
 """
