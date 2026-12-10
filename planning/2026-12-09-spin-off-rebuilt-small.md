@@ -279,9 +279,11 @@ every requested worktree on CI's git 2.56.1 to guard a case that rule 1 never re
 - **The persisted directory-trust store.** The operator decided it (decisions §3) for A30 and
   for agents' in-place requests anywhere. (e) doesn't need it, and A30 predates #26. It is a
   new store and gets its own note, not a slot in this rebuild.
-- **In place below the requester, at another directory, or AUTONOMOUS from a request.** The
-  first opens hooks through `.claude/settings.json` (A6(b)). The others reopen A29 and A5.
-  New Task covers all three.
+- **(e), in place, as a whole** (scoped out 2026-12-10, through the coordinator). As
+  designed it reaches only the requester's own directory, which is not worth its lines yet.
+  A wider in-place request needs the trust store above. Below the requester, at another
+  directory, or AUTONOMOUS, it would open hooks through `.claude/settings.json` (A6(b)) or
+  reopen A29 and A5. New Task covers all of these.
 - **A `stop_agent` bus tool, a stop ledger, persistence across resume (A4), and a tool-change
   notice.** The CLI's `TaskStop` is the convention (principle 3). A lead that later messages
   its stopped agent has chosen to resume it.
@@ -291,10 +293,8 @@ every requested worktree on CI's git 2.56.1 to guard a case that rule 1 never re
   next-free-branch search.** (c) replaces them with one pre-filled edit.
 - **Filing the upstream `commondir` report.** It is the operator's.
 
-## For the operator
+## Settled (2026-12-10, through the coordinator)
 
-1. **Is (0) in scope?** It changes behaviour on `main`: an agent-named foreign `repo` needs
-   one confirming press. It is also what lets (b) to (d) skip the process limit. Without it,
-   A1's press route stays open on `main`, as it was before #26.
-2. **(e)'s rung cap overrides S19 for in place.** If the operator wants AUTONOMOUS in place
-   from a request, that is the trust store, and (e) should wait for it.
+(0) is built; each PR's merge is the operator's approval, and its description states the extra
+press. (e) is left out (above). A11: (a) uses the CLI's stop as it is: an abort, then SIGKILL
+of the agent's process groups after 10 s, with no SIGTERM step. (a)'s description says so.
