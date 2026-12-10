@@ -28,9 +28,6 @@ an open command             a ``Command`` it asked that is asked or running
                             asks: what can still run on the operator's machine is
                             not hidden on the strength of a row being drawn
 holds a task                a ``Task`` in ``CLAIMED`` whose ``claimed_by`` it is
-mail waiting                a ``Concern`` in ``POSTED`` addressed to it, which is what
-                            ``Snapshot.inbox_of`` returns: team mail, never a
-                            message between leads, which only a lead reads
 an answer it has not read   a ``Decision`` it raised that the operator answered or
                             dismissed, with no ``first_delivered_at``
 a result it has not read    a ``Command`` it asked that has ended some way other
@@ -44,11 +41,14 @@ beneath it                  ``AgentRecord.parent``, over ``Snapshot.subagents_of
 
 **Only what something can still act on keeps a card.** An agent of an earlier run of
 its session (``Snapshot.of_earlier_run``) is one nothing in the run going now wakes,
-so mail to it, an answer it never read and a command result it never read are never
-read by anyone -- ``board.rows`` marks such mail undeliverable and ``store.owing``
-calls such an asker gone. Counting them would keep its card for good after a resume.
-Its claim still keeps it: the session's lead can give that claim back, and until it
-does the task is held.
+so an answer it never read and a command result it never read are never read by
+anyone -- ``store.owing`` calls such an asker gone. Counting them would keep its card
+for good after a resume. Its claim still keeps it: the session's lead can give that
+claim back, and until it does the task is held.
+
+**Mail waiting never keeps a card.** An ended sub-agent reads none
+(``Snapshot.cannot_read``), so no ended card is held by it; ``board.rows`` marks such
+mail undeliverable and the board's button withdraws it.
 
 **A kept card says why.** ``Folded.kept`` holds, for every ended sub-agent drawn on
 its own account, the reasons in words; the card draws them, so an ended agent is
@@ -88,7 +88,6 @@ from ..command import Withdrawn as CommandWithdrawn
 from ..model import (
     AgentRecord,
     Answered,
-    ConcernState,
     ConnectorHealth,
     Dismissed,
     NodeId,
@@ -188,8 +187,8 @@ def _kept(snap: Snapshot, session: str) -> dict[NodeId, list[str]]:
     Every node of ``session`` that something is waiting on, or that is holding
     something, with why in words: owed by the operator, with a command of its
     asked or running, holding a claimed task, and -- unless it is of an earlier
-    run, which nothing wakes to read them -- with mail waiting, or with an answer
-    or a command's result it has not read.
+    run, which nothing wakes to read them -- with an answer or a command's result it
+    has not read.
 
     One pass over each collection rather than a question per node, because the caller
     is a draw function and a session can have many sub-agents.
@@ -216,12 +215,6 @@ def _kept(snap: Snapshot, session: str) -> dict[NodeId, list[str]]:
     def readable(node: NodeId) -> bool:
         return node[0] == session and not snap.of_earlier_run(node)
 
-    mail: dict[NodeId, int] = {}
-    for c in snap.concerns.values():
-        if c.state is ConcernState.POSTED and not c.is_peer and readable(c.recipient):
-            mail[c.recipient] = mail.get(c.recipient, 0) + 1
-    for node, count in mail.items():
-        add(node, "1 message waiting" if count == 1 else f"{count} messages waiting")
     for d in snap.decisions.values():
         if (
             isinstance(d.outcome, Answered | Dismissed)

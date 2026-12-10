@@ -6892,6 +6892,20 @@ class Snapshot:
             and record.started_at < root.started_at
         )
 
+    def cannot_read(self, node: NodeId) -> bool:
+        """
+        Whether mail posted to ``node`` is mail nothing will read: ``node`` is of an
+        earlier run (``of_earlier_run``), or is a sub-agent whose record is terminal.
+
+        Derived on every read and never stored, because an ended sub-agent that is
+        woken (``intents.AgentResumed``) reads again and this follows. A root is
+        asked of ``of_earlier_run`` alone: a lead that failed is still connected and
+        answers its next message (``FINAL_STATES``).
+        """
+        record = self.nodes.get(node)
+        ended = node[1] is not None and record is not None and record.state.is_terminal
+        return ended or self.of_earlier_run(node)
+
     def detach_refusal(self, session_id: str) -> DetachRefusal | None:
         """
         Why ``session_id`` may not be taken off the fleet, or None if it may.

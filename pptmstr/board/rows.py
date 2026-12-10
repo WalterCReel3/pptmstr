@@ -383,10 +383,10 @@ class BoardConcern:
     basis: Basis | None = None
     # The sender marked this as a report of something that went wrong.
     incident: bool = False
-    # Still waiting, for a recipient of an earlier run of the session
-    # (``Snapshot.of_earlier_run``): nothing running reads that inbox, so it is
-    # not waiting to be read. It is handed over if that agent is started again
-    # under the id it had, and otherwise never.
+    # Still waiting, for a recipient nothing reads for (``Snapshot.cannot_read``): of
+    # an earlier run of the session, or a sub-agent that has ended. It is handed over
+    # if that agent is started again under the id it had, or resumed, and otherwise
+    # never.
     undeliverable: bool = False
 
 
@@ -596,7 +596,7 @@ def board_concerns(snap: Snapshot, session_id: str) -> tuple[BoardConcern, ...]:
             task_missing=c.task_id is not None and not _on_board(snap, c.task_id, session_id),
             basis=c.basis,
             incident=c.incident,
-            undeliverable=(c.state is ConcernState.POSTED and snap.of_earlier_run(c.recipient)),
+            undeliverable=(c.state is ConcernState.POSTED and snap.cannot_read(c.recipient)),
         )
         for c in sorted(snap.concerns.values(), key=lambda c: (c.posted_at, c.id))
         if c.sender[0] == session_id and not c.is_peer

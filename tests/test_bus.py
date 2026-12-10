@@ -10720,3 +10720,19 @@ def test_request_sessions_description_offers_only_what_its_refusals_allow() -> N
     assert "cannot request another session" in launchrequest.FROM_A_REQUESTED_SESSION
     task = tool.schema["properties"]["task"]["description"]
     assert "Lead with the work it is to put on its board" in task
+
+
+def test_a_lead_is_told_once_of_mail_to_an_ended_sub_agent() -> None:
+    from pptmstr.intents import AgentFinished
+    from pptmstr.model import AgentState
+
+    store = Store()
+    store.apply(AgentSpawned(node_id=QA, parent=LEAD, task="t", model="m", started_at=1.0))
+    store.apply(AgentFinished(QA, AgentState.DONE, ended_at=2.0))
+    store.apply(ConcernPosted(LEAD, concern("c1", sender=LEAD, recipient=QA)))
+    with _live_bus() as bus:
+        first = bus.call(store, "read_inbox", {}, sender=LEAD)
+        second = bus.call(store, "read_inbox", {}, sender=LEAD)
+
+    assert first == 'not delivered: reviewer had ended: "regression"'
+    assert second == "Your inbox is empty."
