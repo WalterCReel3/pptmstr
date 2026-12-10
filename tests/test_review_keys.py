@@ -23,7 +23,7 @@ from imgui_bundle import imgui
 
 from pptmstr.bridge import Decision
 from pptmstr.gate.tools import SESSION_REQUEST_TOOL
-from pptmstr.intents import AgentSpawned, ApprovalRequested
+from pptmstr.intents import AgentSpawned, ApprovalRequested, ApprovalResolved
 from pptmstr.model import NodeId, PendingApproval, QuestionPending, Snapshot
 from pptmstr.store import Store
 from pptmstr.ui import review
@@ -255,6 +255,31 @@ def test_escape_still_cancels_with_a_modifier_held(frame: None) -> None:
     assert not state.confirming_global
     assert state.edits == {}
     assert bridge.resolved == []
+
+
+def test_a_held_a_approves_the_first_row_and_not_the_one_the_cursor_lands_on(frame: None) -> None:
+    """
+    The repeat arrives as p1's agent is released and the cursor moves to p2, which
+    was on screen once, before any pane has drawn it under the cursor.
+    """
+    store = Store()
+    store.apply(AgentSpawned(ROOT, None, "task", "claude-sonnet-5", 0.0, cwd="/x"), now=0.0)
+    for at, pid in ((1.0, "p1"), (2.0, "p2")):
+        store.apply(ApprovalRequested(ROOT, pending(ROOT, pid, at=at)), now=at)
+    state, focus, bridge = review.ReviewState(), FocusState(), RecordingBridge()
+    state.body_shown("inbox", "p1", 0, frame=1)
+    state.body_shown("inbox", "p2", 0, frame=1)
+    focus.to_obligation(store.snapshot().needs_you[0])
+    imgui.get_io().add_key_event(imgui.Key.a, True)
+    for _ in range(90):
+        imgui.new_frame()
+        if imgui.is_key_pressed(imgui.Key.a) and not imgui.is_key_pressed(imgui.Key.a, False):
+            store.apply(ApprovalResolved(ROOT, "p1", approved=True), now=3.0)
+        snap = store.snapshot()
+        focus.settle(snap)
+        review.handle_keys(snap, focus, state, bridge)  # type: ignore[arg-type]
+        imgui.end_frame()
+    assert [pid for pid, _ in bridge.resolved] == ["p1"]
 
 
 # -- what a pane showed decides what ``a`` may send --------------------------------

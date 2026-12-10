@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import functools
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -33,6 +35,7 @@ from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
 from pptmstr.ui import inbox, review
+from tests.conftest import draw_through
 from tests.test_launch_requests_repo import (  # noqa: F401 - the fixtures are used by name
     ARGS,
     _hermetic_git,
@@ -667,3 +670,73 @@ def test_an_edit_of_repo_confirms_it_and_an_edit_of_another_field_does_not(
         assert task is not None and "named by an agent" in str(task.result(timeout=30))
     finally:
         state.bridge.stop()
+
+
+# -- a hold's remedy ---------------------------------------------------------------------
+
+
+def _row(state: Any, cwd: Path, args: dict[str, Any]) -> PendingApproval:
+    """A request parked with its ``repo`` unconfirmed, read again on the loop as the shell does."""
+    from pptmstr.app import _reread_request
+
+    _session(state, cwd)
+    state.review.reread = functools.partial(_reread_request, state)
+    resolved = park(state, cwd, args, confirmed=False)
+    return dataclasses.replace(_parked(state, cwd, args), resolved=resolved)
+
+
+def _draw(monkeypatch: pytest.MonkeyPatch, state: Any, row: PendingApproval) -> list[str]:
+    """
+    The row's controls with the remedy pressed: the buttons drawn, then the texts.
+    """
+    fake = MagicMock()
+    fake.input_text_with_hint.return_value = (False, "")
+    fake.button.side_effect = lambda label, *_: label.endswith("###remedy")
+    draw_through(monkeypatch, fake)
+    bridge = MagicMock()
+    inbox.approval_controls(state.review, bridge, row, 0)
+    assert not bridge.method_calls
+    drawn = fake.button.call_args_list + fake.text.call_args_list
+    return [call.args[0] for call in drawn]
+
+
+def test_a_remedy_approves_nothing_and_the_row_then_shows_the_edited_reading(
+    monkeypatch: pytest.MonkeyPatch, project: Path, tmp_path: Path
+) -> None:
+    git(project, "worktree", "add", "-q", "-b", "taken", str(tmp_path / "there"))
+    state = _state()
+    row = _row(state, project, {**ARGS, "branch": "taken"})
+    assert isinstance(row.resolved, RequestHeld) and row.resolved.remedy is not None
+    resolve = MagicMock()
+    monkeypatch.setattr(review, "resolve", resolve)
+    state.bridge.start()
+    try:
+        buttons = _draw(monkeypatch, state, row)
+        state.review.rereads[row.id].future.result(timeout=30)
+    finally:
+        state.bridge.stop()
+    plan = review.request_reading(state.review, row)
+    resolve.assert_not_called()
+    assert buttons == ["apply###remedy", "reject", "edit", "use branch taken-2"]  # no approve
+    assert isinstance(plan, NewWorktree) and plan.branch == "taken-2"
+
+
+def test_the_remedy_of_an_unconfirmed_repo_confirms_that_path_and_an_agent_cannot(
+    monkeypatch: pytest.MonkeyPatch, project: Path, steward: Path
+) -> None:
+    from pptmstr.app import _reread_request
+
+    state = _state()
+    row = _row(state, steward, named(project))
+    state.bridge.start()
+    try:
+        stamped = _reread_request(state, row, {**named(project), "_edited": True})
+        assert stamped is not None and "named by an agent" in str(stamped.result(timeout=30))
+        assert "ask" not in state.review.confirmed
+        _draw(monkeypatch, state, row)
+        state.review.rereads[row.id].future.result(timeout=30)
+    finally:
+        state.bridge.stop()
+    plan = review.request_reading(state.review, row)
+    assert isinstance(plan, NewWorktree) and plan.run_in == str(project)
+    assert state.review.confirmed == {"ask"}

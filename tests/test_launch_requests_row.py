@@ -172,7 +172,7 @@ def test_the_row_says_a_hold_in_its_words_and_nothing_for_another_tool() -> None
     assert len(unmeasured) == 1 and "starts nothing" in unmeasured[0][1]
 
 
-def test_the_approve_button_is_disabled_on_a_held_request(
+def test_a_held_request_has_no_approve_button_and_a_plan_has_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from unittest.mock import MagicMock
@@ -185,7 +185,8 @@ def test_the_approve_button_is_disabled_on_a_held_request(
     draw_through(monkeypatch, fake)
     state = review.ReviewState()
     inbox.approval_controls(state, MagicMock(), _pending(resolved=RequestHeld("x")), 0)
-    assert fake.begin_disabled.call_args.args == (True,)
+    assert not fake.begin_disabled.called
+    assert [c.args[0] for c in fake.button.call_args_list] == ["reject", "edit"]
     fake.reset_mock()
     inbox.approval_controls(state, MagicMock(), _pending(resolved=PLAN), 0)
     assert fake.begin_disabled.call_args.args == (False,)

@@ -1602,9 +1602,13 @@ class CheckoutReading:
 
 @dataclass(frozen=True, slots=True)
 class WorktreeHeld:
-    """A branch is typed and no worktree can be planned yet, and why."""
+    """
+    A branch is typed and no worktree can be planned yet, and why. ``taken`` is
+    that git already has a worktree at the placed path or on the branch.
+    """
 
     reason: str
+    taken: bool = False
 
 
 # Beside the button when a reason ``plan_worktree`` gives has no line of its own
@@ -1675,7 +1679,7 @@ def plan_worktree(
     path = os.path.join(read.placed_in, os.path.basename(placed.path))
     there = _registered(entries, path, placed.branch)
     if there is not None:
-        return WorktreeHeld(_already_there(there, unfinished or {}))
+        return WorktreeHeld(_already_there(there, unfinished or {}), taken=True)
     return NewWorktree(
         run_in=placed.run_in,
         main_root=placed.main_root,

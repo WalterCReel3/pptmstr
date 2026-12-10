@@ -1964,9 +1964,14 @@ class RequestHeld:
     the approve is held on it (``ui.review.withheld``). Not the uncommitted-
     changes hold, which is asked only after the press (``launcher.read_checkout``
     says why).
+
+    ``remedy`` is a way through the hold, offered on the row in place of the
+    approve: the button's label and the arguments, as the JSON text of the edit
+    draft, that pressing it puts there. Pressing it approves nothing.
     """
 
     reason: str
+    remedy: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

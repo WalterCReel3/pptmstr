@@ -338,6 +338,10 @@ class ReviewState:
     # (``request_reading``). Kept when the draft is dropped, since the shell's
     # reading was replaced by it.
     rereads: dict[str, Reread] = field(default_factory=dict)
+    # The requests whose ``repo`` the operator confirmed by pressing a remedy
+    # (``take_remedy``). Written only there, and read by ``app._reread_request``:
+    # a call's arguments cannot put an id in it.
+    confirmed: set[str] = field(default_factory=set)
 
     def body_shown(
         self, pane: str, pending_id: str, unbuilt: int, frame: int, now: float | None = None
@@ -378,6 +382,7 @@ class ReviewState:
         for stale in [k for k in self.diffs if k not in live_ids]:
             del self.diffs[stale]
         self.diff_whole &= live_ids
+        self.confirmed &= live_ids
         for stale in [k for k in self.bodies if k not in live_ids]:
             del self.bodies[stale]
         for stale in [k for k in self.whole_since if k not in live_ids]:
@@ -591,6 +596,31 @@ def ask_reread(state: ReviewState, pending: PendingApproval) -> None:
     future = state.reread(pending, args) if state.reread is not None else None
     state.rereads[pending.id] = Reread(
         reading.repo, future, args=dict(args), repo_edited=reading.repo_edited
+    )
+
+
+def take_remedy(state: ReviewState, pending: PendingApproval) -> None:
+    """
+    The press of a hold's remedy (``RequestHeld.remedy``): its arguments become
+    the draft, the repo they name is confirmed, and the call is read again. It
+    approves nothing; the row then shows what the edited call resolves to, with
+    the ordinary approve if that is a plan. Asked directly and not left to
+    ``ask_reread``, since a remedy that only confirms leaves the draft equal to
+    the call last read, which ``request_reading`` takes for no edit.
+    """
+    held = request_reading(state, pending, note=False)
+    if not isinstance(held, RequestHeld) or held.remedy is None:
+        return
+    args = parse_edit(held.remedy[1])
+    if args is None:
+        return
+    state.edits[pending.id] = held.remedy[1]
+    state.confirmed.add(pending.id)
+    state.editing = None
+    repo = _repo_of(args)
+    future = state.reread(pending, args) if state.reread is not None else None
+    state.rereads[pending.id] = Reread(
+        None if isinstance(repo, _Unread) else repo, future, args=dict(args), repo_edited=False
     )
 
 
@@ -981,7 +1011,8 @@ def handle_keys(
     This runs before any pane draws, so ``a`` is answered from what the panes showed
     up to the frame before (``withheld``): a body that was not on screen, or one
     never drawn -- the row the cursor reached on this very frame -- is not approved.
-    ``r`` and ``e`` ask nothing of the body.
+    ``r`` and ``e`` ask nothing of the body. Only j and k repeat while held: a
+    repeat of ``a`` would approve the row the cursor lands on before it is drawn.
 
     ``r`` asks for a reason, in the field on the inbox row, and the row's button
     sends it. Where the inbox failed to draw there is no field and no button, and
@@ -999,7 +1030,7 @@ def handle_keys(
         return
     chord = io.key_ctrl or io.key_alt or io.key_super
 
-    def letter(key: imgui.Key, repeat: bool = False) -> bool:
+    def letter(key: imgui.Key, *, repeat: bool = False) -> bool:
         return not chord and imgui.is_key_pressed(key, repeat)
 
     escape = not escape_spent and bool(imgui.is_key_pressed(imgui.Key.escape))
