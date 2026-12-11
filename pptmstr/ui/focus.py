@@ -28,7 +28,7 @@ from __future__ import annotations
 import enum
 from collections import deque
 from dataclasses import dataclass, field
-from typing import assert_never
+from typing import Any, assert_never
 
 from ..channels.records import Channel, ChannelId
 from ..model import CommandOwed, NodeId, Obligation, ObligationKind, Snapshot
@@ -189,6 +189,40 @@ def keepable(target: Target) -> bool:
     if isinstance(target, OnNode):
         return target.pinned
     return not isinstance(target, OnDeparted)
+
+
+def encode_pin(pin: Target) -> dict[str, Any] | None:
+    """
+    ``pin`` as plain JSON; None for one that does not outlive the process (an
+    obligation's key names a parked call or question of this run).
+    """
+    match pin:
+        case OnNode(node=node):
+            return {"kind": "node", "node": list(node)}
+        case OnLink(link=link, node=node, name=name):
+            return {"kind": "link", "link": link, "node": list(node), "name": name}
+        case OnObligation() | OnDeparted():
+            return None
+        case _:
+            assert_never(pin)
+
+
+def decode_pin(raw: object) -> Target | None:
+    """
+    The pin ``encode_pin`` wrote as ``raw``; None for anything else, never an error.
+    """
+    match raw:
+        case {"kind": "node", "node": [str() as session, (str() | None) as agent]}:
+            return OnNode((session, agent), pinned=True)
+        case {
+            "kind": "link",
+            "link": str() as link,
+            "node": [str() as session, (str() | None) as agent],
+            "name": str() as name,
+        }:
+            return OnLink(link, (session, agent), name)
+        case _:
+            return None
 
 
 def obligation_by_key(snap: Snapshot, key: str) -> Obligation | None:
