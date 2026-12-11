@@ -30,6 +30,7 @@ from ..effects import (
 from ..gate.policy import Policy
 from ..model import (
     MID_TURN,
+    PEER_WAKE_CHAIN,
     AbandonedCall,
     AgentState,
     Basis,
@@ -1069,6 +1070,20 @@ def _closed_lines(left: LeftOn, peers: Mapping[str, PeerIdentity]) -> list[str]:
         )
     lines.append("If any of it still matters, send it again over a live link or ask the operator.")
     return lines
+
+
+def _peer_held_said(peer: PeerIdentity | None, channel: str) -> str:
+    """
+    The line a send reply leads with when the link's wake bound
+    (``PEER_WAKE_CHAIN``) holds the wake the message owes its recipient: the
+    message is delivered, and nothing on the link wakes them until the operator
+    releases it.
+    """
+    return (
+        f"HELD: this message will not wake {_lead_of(peer)} until the operator releases the "
+        f"link's wake hold (the link reached its wake bound of {PEER_WAKE_CHAIN} in a row). "
+        f"Nothing you send on #{_named(channel)} wakes them until then."
+    )
 
 
 def _peer_wake_said(quiet: bool) -> str:

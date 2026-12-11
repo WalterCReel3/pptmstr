@@ -156,6 +156,7 @@ from .channels.text import (
     _PEER_LEGEND,
     _cited_text,
     _lead_of,
+    _peer_held_said,
     _peer_messages_text,
     _peer_refusal_text,
     _peer_wake_said,
@@ -1584,12 +1585,36 @@ async def send_to_peer(session: Team, bridge: Bridge, sender: NodeId, args: dict
     marks = await _marks_said(bridge, sender, stated, concern_id)
     kept = await _kept_said(link_log_of(session), bridge, sender, concern_id)
     return (
+        f"{await _held_said(bridge, sender, stated, settled, concern_id)}"
         f"Message {concern_id} sent on #{stated.channel} to "
         f"{_lead_of(settled.recipient)}, {basis_label(stated.basis)}. {_PEER_LEGEND} "
         f"{kept + ' ' if kept else ''}It waits until that lead calls read_peer_messages; "
         f"nothing tells you when it is read. {_peer_wake_said(stated.quiet)} "
         f"If they answer, their message names {concern_id} as its re.{withdrawn}{marks}"
     )
+
+
+async def _held_said(
+    bridge: Bridge,
+    sender: NodeId,
+    stated: _PeerMessage,
+    settled: PeerSettled,
+    concern_id: ConcernId,
+) -> str:
+    """
+    The send reply's first line, with its newline, when the link's wake bound
+    holds the wake this message owes its recipient (``PeerWakes.is_held``), else
+    nothing. Read from the store after the send settled: the hold is decided
+    after ``PeerSettled`` is made. A quiet message owes no wake.
+    """
+    world = None if stated.quiet else await board_world(bridge, sender)
+    if world is None:
+        return ""
+    filed = world[1].concerns.get(concern_id)
+    wakes = None if filed is None or filed.link is None else world[1].peer_wakes.get(filed.link)
+    if filed is None or wakes is None or not wakes.is_held(filed.recipient[0]):
+        return ""
+    return _peer_held_said(settled.recipient, stated.channel) + "\n"
 
 
 class _NotWired(enum.Enum):

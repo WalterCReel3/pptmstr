@@ -3752,3 +3752,32 @@ def test_a_withdrawn_contract_announcement_is_named_from_its_mark_not_its_subjec
 
     plain = dataclasses.replace(c, contract=None)
     assert channel_text._withdrawn_message_lines(plain, {})[1].endswith('"api v1 published"')
+
+
+def test_a_send_whose_wake_the_link_holds_leads_its_reply_with_that() -> None:
+    from tests.test_peer_wakes import PEER_WAKE_CHAIN, linked, ping_pong
+
+    store = Store()
+    store._snapshot, _ = ping_pong(linked(), PEER_WAKE_CHAIN)
+    me, them = (LEAD, Z) if PEER_WAKE_CHAIN % 2 == 0 else (Z_LEAD, S)
+    args = {"channel": "brand", "subject": "s", "body": "b"}
+    with _live_bus() as bus:
+        first = bus.call(store, "send_to_peer", args, sender=me)
+        again = bus.call(store, "send_to_peer", args, sender=me)
+
+    held = channel_text._peer_held_said(peer_identity(store.snapshot(), them), "brand")
+    assert held.startswith("HELD: ") and f"session {them}" in held and "#brand" in held
+    assert f"bound of {PEER_WAKE_CHAIN} in a row" in held
+    for reply in (first, again):
+        assert reply.split("\n")[0] == held and "\nMessage c-" in reply
+    assert store.snapshot().peer_wakes["k1"].is_held(them)
+
+
+def test_a_send_nothing_holds_has_no_held_line() -> None:
+    store = _linked_store()
+    with _live_bus() as bus:
+        said = bus.call(
+            store, "send_to_peer", {"channel": "brand", "subject": "s", "body": "b"}, sender=LEAD
+        )
+
+    assert "HELD" not in said and said.startswith("Message c-")
