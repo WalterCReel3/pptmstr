@@ -10,10 +10,19 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
+from claude_agent_sdk.types import (
+    HookContext,
+    HookJSONOutput,
+    PreToolUseHookInput,
+    PreToolUseHookSpecificOutput,
+    SubagentStartHookInput,
+    SyncHookJSONOutput,
+)
 
 from pptmstr import driver as driver_module
 from pptmstr.bridge import Bridge, Decision
@@ -24,10 +33,11 @@ from pptmstr.model import AgentState
 from pptmstr.store import Store
 
 TIMEOUT = 5.0
+CTX: HookContext = {"signal": None}
 
 
 @pytest.fixture()
-def bridge():
+def bridge() -> Iterator[Bridge]:
     b = Bridge()
     b.start()
     try:
@@ -36,7 +46,7 @@ def bridge():
         b.stop()
 
 
-def hook_input(tool_name: str, **args: object) -> dict[str, object]:
+def hook_input(tool_name: str, **args: object) -> PreToolUseHookInput:
     return {
         "hook_event_name": "PreToolUse",
         "tool_name": tool_name,
@@ -48,11 +58,25 @@ def hook_input(tool_name: str, **args: object) -> dict[str, object]:
     }
 
 
-def decision_of(output: dict) -> str:
-    return output["hookSpecificOutput"]["permissionDecision"]
+def specific_of(output: HookJSONOutput) -> PreToolUseHookSpecificOutput:
+    """The PreToolUse payload, which is the only variant the gate answers with."""
+    sync = cast(SyncHookJSONOutput, output)
+    return cast(PreToolUseHookSpecificOutput, sync["hookSpecificOutput"])
 
 
-def pump(store: Store, bridge: Bridge, until, timeout: float = TIMEOUT) -> None:
+def decision_of(output: HookJSONOutput) -> str:
+    return specific_of(output)["permissionDecision"]
+
+
+def reason_of(output: HookJSONOutput) -> str:
+    return specific_of(output)["permissionDecisionReason"]
+
+
+def updated_input_of(output: HookJSONOutput) -> dict[str, Any]:
+    return specific_of(output)["updatedInput"]
+
+
+def pump(store: Store, bridge: Bridge, until: Callable[[], bool], timeout: float = TIMEOUT) -> None:
     """Stand in for the frame loop: drain and apply until a condition holds."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -69,9 +93,9 @@ def pump(store: Store, bridge: Bridge, until, timeout: float = TIMEOUT) -> None:
 
 def test_reads_are_allowed_without_parking(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
-    out = bridge.submit(session._pre_tool_use(hook_input("Read", file_path="/x"), None, {})).result(
-        timeout=TIMEOUT
-    )
+    out = bridge.submit(
+        session._pre_tool_use(hook_input("Read", file_path="/x"), None, CTX)
+    ).result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
     assert bridge.parked_count == 0
 
@@ -83,10 +107,10 @@ def test_headless_denies_rather_than_hanging(bridge: Bridge) -> None:
     """
     session = AgentSession(bridge, "task", interactive=False)
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     ).result(timeout=TIMEOUT)
     assert decision_of(out) == "deny"
-    assert "no operator" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "no operator" in reason_of(out)
 
 
 # -- parking and release -------------------------------------------------------
@@ -98,7 +122,7 @@ def test_write_parks_the_agent_and_reaches_the_store(bridge: Bridge) -> None:
     session.announce()
 
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="hello"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="hello"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -128,7 +152,7 @@ def test_rejection_carries_the_reason_to_the_model(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="rm -rf /"), None, {}))
+    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="rm -rf /"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     pending = store.snapshot().approvals[0]
@@ -136,7 +160,7 @@ def test_rejection_carries_the_reason_to_the_model(bridge: Bridge) -> None:
     out = task.result(timeout=TIMEOUT)
 
     assert decision_of(out) == "deny"
-    assert out["hookSpecificOutput"]["permissionDecisionReason"].endswith("never do that")
+    assert reason_of(out).endswith("never do that")
 
 
 def test_a_rejection_does_not_read_as_the_tools_output(bridge: Bridge) -> None:
@@ -148,12 +172,12 @@ def test_a_rejection_does_not_read_as_the_tools_output(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="git push"), None, {}))
+    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="git push"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     pending = store.snapshot().approvals[0]
     bridge.resolve(pending.id, Decision(approved=False, reason="use the release target"))
-    reason = task.result(timeout=TIMEOUT)["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = reason_of(task.result(timeout=TIMEOUT))
 
     assert "did not run" in reason
     assert "not Bash's output" in reason
@@ -168,11 +192,11 @@ def test_a_policy_denial_is_not_attributed_to_the_operator(bridge: Bridge) -> No
     cannot run this call at all and it should say so and move on.
     """
     session = AgentSession(bridge, "task", interactive=False)
-    out = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, {})).result(
+    out = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX)).result(
         timeout=TIMEOUT
     )
 
-    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = reason_of(out)
     assert "no human asked" in reason
     assert "human operator" not in reason
     assert "not Bash's output" in reason
@@ -187,7 +211,7 @@ def test_edit_then_approve_substitutes_the_arguments(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
     session.announce()
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/wrong", content="x"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/wrong", content="x"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -199,7 +223,7 @@ def test_edit_then_approve_substitutes_the_arguments(bridge: Bridge) -> None:
     out = task.result(timeout=TIMEOUT)
 
     assert decision_of(out) == "allow"
-    assert out["hookSpecificOutput"]["updatedInput"]["file_path"] == "/right"
+    assert updated_input_of(out)["file_path"] == "/right"
 
 
 def test_plain_approval_sends_no_updated_input(bridge: Bridge) -> None:
@@ -207,11 +231,11 @@ def test_plain_approval_sends_no_updated_input(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, {}))
+    task = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
     out = task.result(timeout=TIMEOUT)
-    assert "updatedInput" not in out["hookSpecificOutput"]
+    assert "updatedInput" not in specific_of(out)
 
 
 def test_one_parked_agent_does_not_block_another(bridge: Bridge) -> None:
@@ -222,11 +246,11 @@ def test_one_parked_agent_does_not_block_another(bridge: Bridge) -> None:
     blocked.announce()
 
     slow = bridge.submit(
-        blocked._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        blocked._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
-    fast = bridge.submit(other._pre_tool_use(hook_input("Read", file_path="/y"), None, {}))
+    fast = bridge.submit(other._pre_tool_use(hook_input("Read", file_path="/y"), None, CTX))
     assert decision_of(fast.result(timeout=TIMEOUT)) == "allow"
     assert not slow.done()
 
@@ -244,7 +268,7 @@ def test_cancellation_clears_the_pending_row(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
     session.announce()
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -262,7 +286,7 @@ def test_shutdown_releases_a_parked_gate() -> None:
     done = threading.Event()
 
     async def gate() -> None:
-        out = await session._pre_tool_use(hook_input("Bash", command="ls"), None, {})
+        out = await session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX)
         outcome.append(decision_of(out))
         done.set()
 
@@ -320,7 +344,7 @@ def test_a_recovered_approval_can_be_resolved_normally(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
     # Deliberately no announce(): the node is unknown to the store.
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -338,7 +362,7 @@ def test_parked_futures_and_visible_queue_agree(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, {}))
+    bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     assert bridge.parked_count == len(store.snapshot().approvals)
 
@@ -376,8 +400,8 @@ def test_a_park_the_host_ends_names_the_host_and_not_the_operator() -> None:
     done = threading.Event()
 
     async def gate() -> None:
-        out = await session._pre_tool_use(hook_input("Bash", command="git push"), None, {})
-        refusal.append(out["hookSpecificOutput"]["permissionDecisionReason"])
+        out = await session._pre_tool_use(hook_input("Bash", command="git push"), None, CTX)
+        refusal.append(reason_of(out))
         done.set()
 
     b.submit(gate())
@@ -410,10 +434,10 @@ def test_an_operators_refusal_still_reads_as_the_operators() -> None:
         store = Store()
         session = AgentSession(b, "task")
         session.announce()
-        task = b.submit(session._pre_tool_use(hook_input("Bash", command="git push"), None, {}))
+        task = b.submit(session._pre_tool_use(hook_input("Bash", command="git push"), None, CTX))
         pump(store, b, lambda: bool(store.snapshot().approvals))
         b.resolve(store.snapshot().approvals[0].id, Decision(approved=False, reason="not that"))
-        reason = task.result(timeout=TIMEOUT)["hookSpecificOutput"]["permissionDecisionReason"]
+        reason = reason_of(task.result(timeout=TIMEOUT))
     finally:
         b.stop()
 
@@ -447,7 +471,7 @@ def test_a_stalled_host_warns_loudly_and_denies_nothing(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
     session.announce()
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     parked_id = store.snapshot().approvals[0].id
@@ -528,7 +552,7 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     session = AgentSession(bridge, "task")
     session.announce()
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -551,7 +575,7 @@ def test_a_park_ended_by_closing_the_session_says_so(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task")
     session.announce()
     task = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     session.teardown_requested = True
@@ -599,7 +623,9 @@ def test_a_stalled_host_writes_the_warning_where_the_operator_will_find_it(
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    bridge.submit(session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, {}))
+    bridge.submit(
+        session._pre_tool_use(hook_input("Write", file_path="/x", content="y"), None, CTX)
+    )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     state = AppState(store=store, bridge=bridge, settings=Settings())
@@ -675,13 +701,13 @@ def test_every_watchdog_runs_somewhere_that_outlives_the_frame_loop() -> None:
 # wrote. These drive the real gate and the real MCP server rather than the reducer.
 
 
-def _post_concern_hook(**args: object) -> dict[str, object]:
+def _post_concern_hook(**args: object) -> PreToolUseHookInput:
     from pptmstr.bus import qualified
 
     return hook_input(qualified("post_concern"), **args)
 
 
-def _run_handler(session, arguments: dict) -> None:
+def _run_handler(session: AgentSession, arguments: dict[str, Any]) -> None:
     """Feed the gate's approved arguments to the real post_concern handler."""
     import asyncio
 
@@ -694,17 +720,19 @@ def _run_handler(session, arguments: dict) -> None:
     assert not result.is_error, result.content
 
 
-def _approved_args(bridge: Bridge, store: Store, session, decision: Decision) -> dict:
+def _approved_args(
+    bridge: Bridge, store: Store, session: AgentSession, decision: Decision
+) -> dict[str, Any]:
     task = bridge.submit(
         session._pre_tool_use(
-            _post_concern_hook(to="lead", subject="retry loop", body="original"), None, {}
+            _post_concern_hook(to="lead", subject="retry loop", body="original"), None, CTX
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, decision)
     out = task.result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
-    return dict(out["hookSpecificOutput"]["updatedInput"])
+    return dict(updated_input_of(out))
 
 
 def test_a_concern_the_operator_rewrote_is_recorded_as_edited(bridge: Bridge) -> None:
@@ -827,7 +855,7 @@ def test_a_forged_edit_stamp_does_not_reach_the_concern(bridge: Bridge) -> None:
                 to="lead", subject="retry loop", body="original", **{EDITED_KEY: True}
             ),
             None,
-            {},
+            CTX,
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
@@ -835,7 +863,7 @@ def test_a_forged_edit_stamp_does_not_reach_the_concern(bridge: Bridge) -> None:
     out = task.result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
 
-    _run_handler(session, dict(out["hookSpecificOutput"]["updatedInput"]))
+    _run_handler(session, dict(updated_input_of(out)))
     pump(store, bridge, lambda: bool(store.snapshot().concerns))
 
     (concern,) = store.snapshot().concerns.values()
@@ -851,13 +879,13 @@ def test_a_forged_edit_stamp_does_not_reach_the_concern(bridge: Bridge) -> None:
 
 def _agent_hook(
     tool_use_id: str = "tu-agent", subagent_type: str = "reviewer"
-) -> dict[str, object]:
+) -> PreToolUseHookInput:
     call = hook_input("Agent", description="review the diff", subagent_type=subagent_type)
     call["tool_use_id"] = tool_use_id
     return call
 
 
-def _start_hook(agent_id: str, agent_type: str) -> dict[str, object]:
+def _start_hook(agent_id: str, agent_type: str) -> SubagentStartHookInput:
     return {
         "hook_event_name": "SubagentStart",
         "agent_id": agent_id,
@@ -870,9 +898,9 @@ def _start_hook(agent_id: str, agent_type: str) -> dict[str, object]:
 
 def _approve_a_spawn(
     session: AgentSession, store: Store, bridge: Bridge, tool_use_id: str, role: str = "reviewer"
-) -> dict:
+) -> HookJSONOutput:
     """One spawn all the way through the gate, approved."""
-    task = bridge.submit(session._pre_tool_use(_agent_hook(tool_use_id, role), None, {}))
+    task = bridge.submit(session._pre_tool_use(_agent_hook(tool_use_id, role), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
     out = task.result(timeout=TIMEOUT)
@@ -889,7 +917,7 @@ def test_an_approved_spawn_is_admitted_to_the_ledger(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, {}))
+    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
@@ -906,7 +934,7 @@ def test_a_rejected_spawn_admits_nothing(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, {}))
+    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=False, reason="no"))
@@ -919,7 +947,7 @@ def test_a_cancelled_spawn_admits_nothing(bridge: Bridge) -> None:
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, {}))
+    task = bridge.submit(session._pre_tool_use(_agent_hook(), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
     task.cancel()
@@ -930,7 +958,7 @@ def test_a_cancelled_spawn_admits_nothing(bridge: Bridge) -> None:
 def test_a_headless_spawn_admits_nothing(bridge: Bridge) -> None:
     """No operator means the call is denied, so no SubagentStart will ever follow."""
     session = AgentSession(bridge, "task", interactive=False)
-    out = bridge.submit(session._pre_tool_use(_agent_hook(), None, {})).result(timeout=TIMEOUT)
+    out = bridge.submit(session._pre_tool_use(_agent_hook(), None, CTX)).result(timeout=TIMEOUT)
     assert decision_of(out) == "deny"
     assert session._pending_spawns == {}
 
@@ -944,7 +972,7 @@ def test_a_refused_spawn_does_not_steal_the_next_ones_join(bridge: Bridge) -> No
     session = AgentSession(bridge, "task")
     session.announce()
 
-    refused = bridge.submit(session._pre_tool_use(_agent_hook("tu-dead"), None, {}))
+    refused = bridge.submit(session._pre_tool_use(_agent_hook("tu-dead"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=False))
     refused.result(timeout=TIMEOUT)
@@ -968,9 +996,9 @@ def test_a_calls_own_tool_use_id_is_used_even_while_another_spawn_waits(bridge: 
     session = AgentSession(bridge, "task")
     session.announce()
 
-    first = bridge.submit(session._pre_tool_use(_agent_hook("tu-first"), None, {}))
+    first = bridge.submit(session._pre_tool_use(_agent_hook("tu-first"), None, CTX))
     pump(store, bridge, lambda: len(store.snapshot().approvals) == 1)
-    second = bridge.submit(session._pre_tool_use(_agent_hook("tu-second"), None, {}))
+    second = bridge.submit(session._pre_tool_use(_agent_hook("tu-second"), None, CTX))
     pump(store, bridge, lambda: len(store.snapshot().approvals) == 2)
 
     by_id = {p.tool_use_id: p.id for p in store.snapshot().approvals}
@@ -993,7 +1021,7 @@ def test_an_edited_spawn_is_filed_under_the_role_that_will_run(bridge: Bridge) -
     session = AgentSession(bridge, "task")
     session.announce()
 
-    task = bridge.submit(session._pre_tool_use(_agent_hook("tu-edited", "reviewer"), None, {}))
+    task = bridge.submit(session._pre_tool_use(_agent_hook("tu-edited", "reviewer"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(
         store.snapshot().approvals[0].id,
@@ -1023,7 +1051,7 @@ def test_a_burst_of_spawns_is_capped_before_any_of_them_starts(bridge: Bridge) -
     _approve_a_spawn(session, store, bridge, "tu-2")
     assert session._live_subagents == set()
 
-    out = bridge.submit(session._pre_tool_use(_agent_hook("tu-3"), None, {})).result(
+    out = bridge.submit(session._pre_tool_use(_agent_hook("tu-3"), None, CTX)).result(
         timeout=TIMEOUT
     )
     assert decision_of(out) == "deny"
@@ -1043,10 +1071,10 @@ def test_the_cap_refusal_says_what_the_lead_can_do_instead(bridge: Bridge) -> No
     session.announce()
     _approve_a_spawn(session, store, bridge, "tu-1")
 
-    out = bridge.submit(session._pre_tool_use(_agent_hook("tu-2"), None, {})).result(
+    out = bridge.submit(session._pre_tool_use(_agent_hook("tu-2"), None, CTX)).result(
         timeout=TIMEOUT
     )
-    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = reason_of(out)
     assert "cap is 1" in reason
     assert "the call itself is fine" in reason
     assert "depends_on" in reason
@@ -1063,11 +1091,11 @@ def test_a_finished_subagent_frees_a_slot(bridge: Bridge) -> None:
     session.announce()
     _approve_a_spawn(session, store, bridge, "tu-1")
 
-    bridge.submit(session._subagent_start(_start_hook("a-1", "reviewer"), None, {})).result(
+    bridge.submit(session._subagent_start(_start_hook("a-1", "reviewer"), None, CTX)).result(
         timeout=TIMEOUT
     )
     assert session._live_subagents == {"a-1"}
-    denied = bridge.submit(session._pre_tool_use(_agent_hook("tu-2"), None, {})).result(
+    denied = bridge.submit(session._pre_tool_use(_agent_hook("tu-2"), None, CTX)).result(
         timeout=TIMEOUT
     )
     assert decision_of(denied) == "deny"
@@ -1077,13 +1105,16 @@ def test_a_finished_subagent_frees_a_slot(bridge: Bridge) -> None:
             {
                 "hook_event_name": "SubagentStop",
                 "agent_id": "a-1",
+                "agent_type": "reviewer",
+                "agent_transcript_path": "/tmp/a-1.jsonl",
+                "stop_hook_active": False,
                 "last_assistant_message": "done",
                 "session_id": "s",
                 "cwd": "/tmp",
                 "transcript_path": "/tmp/t.jsonl",
             },
             None,
-            {},
+            CTX,
         )
     ).result(timeout=TIMEOUT)
 
@@ -1100,9 +1131,9 @@ def test_the_cap_gates_spawns_and_nothing_else(bridge: Bridge) -> None:
     session = AgentSession(bridge, "task", subagent_cap=0)
     session.announce()
 
-    out = bridge.submit(session._pre_tool_use(hook_input("Read", file_path="/x"), None, {})).result(
-        timeout=TIMEOUT
-    )
+    out = bridge.submit(
+        session._pre_tool_use(hook_input("Read", file_path="/x"), None, CTX)
+    ).result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
     assert not store.snapshot().approvals
 
@@ -1124,7 +1155,7 @@ def test_a_spawn_from_inside_a_subagent_counts_against_the_cap(bridge: Bridge) -
 
     nested = _agent_hook("tu-nested")
     nested["agent_id"] = "a-1"
-    out = bridge.submit(session._pre_tool_use(nested, None, {})).result(timeout=TIMEOUT)
+    out = bridge.submit(session._pre_tool_use(nested, None, CTX)).result(timeout=TIMEOUT)
 
     assert decision_of(out) == "deny"
     assert session._pending_spawns == {}
@@ -1146,7 +1177,7 @@ def test_a_spawn_from_inside_a_subagent_stays_out_of_the_spawn_ledger(bridge: Br
 
     nested = _agent_hook("tu-nested")
     nested["agent_id"] = "a-1"
-    task = bridge.submit(session._pre_tool_use(nested, None, {}))
+    task = bridge.submit(session._pre_tool_use(nested, None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
 
@@ -1222,7 +1253,7 @@ def _permissive_admits_bash(monkeypatch: pytest.MonkeyPatch) -> None:
 def _bash(bridge: Bridge, session: AgentSession, command: str = "git status") -> str:
     """The gate's verdict on one root Bash call, run to completion."""
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Bash", command=command), None, {})
+        session._pre_tool_use(hook_input("Bash", command=command), None, CTX)
     ).result(timeout=TIMEOUT)
     return decision_of(out)
 
@@ -1271,7 +1302,7 @@ def test_a_subagent_inherits_the_roots_policy(
 
     nested = hook_input("Bash", command="git status")
     nested["agent_id"] = "a-1"
-    bridge.submit(session._pre_tool_use(nested, None, {})).result(timeout=TIMEOUT)
+    bridge.submit(session._pre_tool_use(nested, None, CTX)).result(timeout=TIMEOUT)
 
     assert seen == [Policy.PERMISSIVE]
 
@@ -1293,7 +1324,7 @@ def test_the_same_command_is_admitted_for_the_root_and_for_a_subagent(
 
     nested = hook_input("Bash", command="git status")
     nested["agent_id"] = "a-1"
-    out = bridge.submit(session._pre_tool_use(nested, None, {})).result(timeout=TIMEOUT)
+    out = bridge.submit(session._pre_tool_use(nested, None, CTX)).result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
 
     assert _bash(bridge, session) == "allow"
@@ -1317,7 +1348,7 @@ def test_a_subagent_spawn_still_parks_under_permissive(
     session.announce()
 
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Task", subagent_type="Explore"), None, {})
+        session._pre_tool_use(hook_input("Task", subagent_type="Explore"), None, CTX)
     ).result(timeout=TIMEOUT)
     assert decision_of(out) == "deny"
 
@@ -1346,7 +1377,7 @@ def test_an_empty_agent_id_is_treated_as_a_subagent_and_not_as_the_root(
 
     anonymous = hook_input("Bash", command="git status")
     anonymous["agent_id"] = ""
-    out = bridge.submit(session._pre_tool_use(anonymous, None, {})).result(timeout=TIMEOUT)
+    out = bridge.submit(session._pre_tool_use(anonymous, None, CTX)).result(timeout=TIMEOUT)
 
     assert decision_of(out) == "deny"
 
@@ -1383,7 +1414,7 @@ def test_nothing_but_the_operator_changes_the_policy(
     # acts", so this parks for a reason unrelated to whether the session has
     # started acting.
     unverifiable = bridge.submit(
-        session._pre_tool_use(hook_input("Bash", command=UNVERIFIABLE_BASH), None, {})
+        session._pre_tool_use(hook_input("Bash", command=UNVERIFIABLE_BASH), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     assert session.policy is Policy.PERMISSIVE
@@ -1396,7 +1427,7 @@ def test_nothing_but_the_operator_changes_the_policy(
     # actually present for. Approving it is not evidence the session should be
     # trusted with more, and nothing here reads it as such.
     write = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path="/tmp/x", content="y"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path="/tmp/x", content="y"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     assert session.policy is Policy.PERMISSIVE
@@ -1412,7 +1443,7 @@ def test_nothing_but_the_operator_changes_the_policy(
         session._pre_tool_use(
             hook_input("mcp__pptmstr__post_concern", to="lead", subject="s", body="b"),
             None,
-            {},
+            CTX,
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
@@ -1427,7 +1458,7 @@ def test_nothing_but_the_operator_changes_the_policy(
     # it was never going to touch the root's -- confirmed rather than assumed.
     nested = hook_input("Write", file_path="/tmp/y", content="z")
     nested["agent_id"] = "a-1"
-    nested_call = bridge.submit(session._pre_tool_use(nested, None, {}))
+    nested_call = bridge.submit(session._pre_tool_use(nested, None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=False))
     nested_call.result(timeout=TIMEOUT)
@@ -1437,7 +1468,7 @@ def test_nothing_but_the_operator_changes_the_policy(
     # A spawn refused by the cap, denied before `classify` ever runs
     # (2026-09-03 §7's ordering) -- never classified under any policy at all,
     # and still no touch to `.policy`.
-    capped = bridge.submit(session._pre_tool_use(_agent_hook("tu-capped"), None, {})).result(
+    capped = bridge.submit(session._pre_tool_use(_agent_hook("tu-capped"), None, CTX)).result(
         timeout=TIMEOUT
     )
     assert decision_of(capped) == "deny"
@@ -1463,7 +1494,7 @@ def test_the_operator_can_narrow_the_policy_at_any_time(
 
     assert session.policy is Policy.STRICT
     store = Store()
-    parked = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, {}))
+    parked = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
     parked.result(timeout=TIMEOUT)
@@ -1486,10 +1517,11 @@ def test_the_operator_can_widen_the_policy_at_any_time(
     store = Store()
     session = AgentSession(bridge, "task")
     session.announce()
-    assert session.policy is Policy.STRICT
+    initial = session.policy
+    assert initial is Policy.STRICT
 
     # STRICT parks a command PERMISSIVE would auto-approve.
-    parked = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, {}))
+    parked = bridge.submit(session._pre_tool_use(hook_input("Bash", command="ls"), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     bridge.resolve(store.snapshot().approvals[0].id, Decision(approved=True))
     parked.result(timeout=TIMEOUT)
@@ -1533,7 +1565,7 @@ def test_a_read_of_another_sessions_records_waits_for_the_operator(
     session.announce()
 
     waiting = bridge.submit(
-        session._pre_tool_use(hook_input(tool, **arguments(_another_sessions_log())), None, {})
+        session._pre_tool_use(hook_input(tool, **arguments(_another_sessions_log())), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -1555,7 +1587,7 @@ def test_a_read_of_another_sessions_records_is_refused_where_nobody_is_asked(
     session = AgentSession(bridge, "task", interactive=False, policy=policy)
 
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, {})
+        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, CTX)
     ).result(timeout=TIMEOUT)
 
     assert decision_of(out) == "deny"
@@ -1574,7 +1606,7 @@ def test_a_permissive_shell_read_of_another_sessions_records_parks(bridge: Bridg
 
     waiting = bridge.submit(
         session._pre_tool_use(
-            hook_input("Bash", command=f"cat {_another_sessions_log()}"), None, {}
+            hook_input("Bash", command=f"cat {_another_sessions_log()}"), None, CTX
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
@@ -1602,7 +1634,7 @@ def test_a_session_reads_its_own_records_without_being_asked(
     session = AgentSession(bridge, "task", interactive=False, policy=policy)
 
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Read", file_path=_own_log(session)), None, {})
+        session._pre_tool_use(hook_input("Read", file_path=_own_log(session)), None, CTX)
     ).result(timeout=TIMEOUT)
 
     assert decision_of(out) == "allow"
@@ -1623,7 +1655,7 @@ def test_a_relative_read_is_measured_from_the_sessions_directory_not_the_payload
     outside = AgentSession(bridge, "task", interactive=False, cwd=str(tmp_path))
 
     def read(session: AgentSession) -> str:
-        call = session._pre_tool_use(hook_input("Read", file_path="output.log"), None, {})
+        call = session._pre_tool_use(hook_input("Read", file_path="output.log"), None, CTX)
         return decision_of(bridge.submit(call).result(timeout=TIMEOUT))
 
     assert read(inside) == "deny"
@@ -1648,10 +1680,10 @@ def test_the_refusal_names_the_records_and_not_an_unrecognised_tool(
     session = AgentSession(bridge, "task", interactive=False, policy=policy)
 
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, {})
+        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, CTX)
     ).result(timeout=TIMEOUT)
 
-    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = reason_of(out)
     assert decision_of(out) == "deny"
     assert "another session's records" in reason and nobody in reason
     assert session.session_id in reason
@@ -1666,7 +1698,7 @@ def test_the_parked_row_says_another_sessions_once_the_driver_names_its_own(
     session.announce()
 
     waiting = bridge.submit(
-        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, {})
+        session._pre_tool_use(hook_input("Read", file_path=_another_sessions_log()), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -1729,7 +1761,7 @@ def test_no_rung_lets_a_write_into_the_records_through_unasked(
     for target, path in _record_targets(session).items():
         for tool, arguments in _WRITES:
             out = bridge.submit(
-                session._pre_tool_use(hook_input(tool, **arguments(path)), None, {})
+                session._pre_tool_use(hook_input(tool, **arguments(path)), None, CTX)
             ).result(timeout=TIMEOUT)
             assert decision_of(out) == "deny", (target, tool)
     assert bridge.parked_count == 0
@@ -1748,7 +1780,7 @@ def test_a_write_into_the_records_parks_with_the_row_saying_whose_they_are(
     own = _record_targets(session)["own"]
 
     waiting = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path=own, content="{}"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path=own, content="{}"), None, CTX)
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
 
@@ -1834,10 +1866,10 @@ def test_a_refused_write_into_the_records_names_them_and_not_an_unrecognised_too
     own = _record_targets(session)["own"]
 
     out = bridge.submit(
-        session._pre_tool_use(hook_input("Write", file_path=own, content="{}"), None, {})
+        session._pre_tool_use(hook_input("Write", file_path=own, content="{}"), None, CTX)
     ).result(timeout=TIMEOUT)
 
-    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = reason_of(out)
     assert decision_of(out) == "deny"
     assert "pptmstr's own records" in reason and nobody in reason and own in reason
     assert "does not recognise" not in reason
@@ -2051,7 +2083,7 @@ def test_a_parked_publish_shows_its_sizes_at_park_and_after_the_store_composes_i
 
     task = bridge.submit(
         session._pre_tool_use(
-            hook_input(PEER_PUBLISH_TOOL, channel="brand", name="api", files=files), None, {}
+            hook_input(PEER_PUBLISH_TOOL, channel="brand", name="api", files=files), None, CTX
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
@@ -2158,10 +2190,10 @@ def test_a_request_nobody_can_approve_is_refused_in_its_own_words(
     from pptmstr.launchrequest import QUALIFIED
 
     session = AgentSession(bridge, "task", policy=policy, interactive=interactive, containment="{}")
-    out = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **_ASKED), None, {})).result(
+    out = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **_ASKED), None, CTX)).result(
         timeout=TIMEOUT
     )
-    said = out["hookSpecificOutput"]["permissionDecisionReason"]
+    said = reason_of(out)
     assert decision_of(out) == "deny"
     assert bridge.parked_count == 0
     assert "request_session is refused: a new session is started only by the operator" in said
@@ -2184,13 +2216,13 @@ def _released(
     session = AgentSession(bridge, "task")
     session.announce()
     pump(store, bridge, lambda: bool(store.snapshot().nodes))
-    task = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **args), None, {}))
+    task = bridge.submit(session._pre_tool_use(hook_input(QUALIFIED, **args), None, CTX))
     pump(store, bridge, lambda: bool(store.snapshot().approvals))
     pending = store.snapshot().approvals[0]
     assert bridge.resolve(pending.id, decision(pending.id))
     out = task.result(timeout=TIMEOUT)
     assert decision_of(out) == "allow"
-    return dict(out["hookSpecificOutput"]["updatedInput"]), pending.id, args
+    return dict(updated_input_of(out)), pending.id, args
 
 
 def test_the_single_approve_stamps_its_seen_instant_and_the_park_into_the_release(
