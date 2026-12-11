@@ -181,8 +181,8 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 # bootstrap.sh's `uv pip install` and pip do not read them.
 [tool.uv]
 environments = [
-    "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version >= '3.11' and python_version < '3.15'",
-    "sys_platform == 'darwin' and platform_machine == 'arm64' and python_version >= '3.11' and python_version < '3.15'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and python_version >= '3.11' and python_version < '3.15'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and python_version >= '3.11' and python_version < '3.15'",
 ]
 required-environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
