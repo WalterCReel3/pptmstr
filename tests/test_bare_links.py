@@ -105,7 +105,8 @@ def test_an_upper_case_scheme_is_a_link_that_says_its_lower_case_destination(sea
 
 
 def test_a_bare_address_in_a_table_cell_is_a_link(seam: Any) -> None:
-    view = _view(seam, typeset.ViewCache(), "k", "| a | b |\n|---|---|\n| https://t.org/c | x |\n")
+    outer = _view(seam, typeset.ViewCache(), "k", "| a | b |\n|---|---|\n| https://t.org/c | x |\n")
+    view = outer.hosted(outer.hosts[0]).inner
     (table,) = view.tables
     assert [(link.block, link.target) for link in view.links] == [(table, "https://t.org/c")]
     (link,) = view.links

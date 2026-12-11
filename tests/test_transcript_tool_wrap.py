@@ -8,9 +8,8 @@ with no entry, a compaction, the text between a run's blocks -- was set unbroken
 so a long one made the whole log scroll sideways. It is now broken at the pane's
 edge with every character kept, in the ink of its kind.
 
-What still scrolls the log is a table of a markdown run: the library never breaks
-one and cannot scroll it within its block, so the log keeps its scrollbar for it
-(``test_a_wide_table_still_scrolls_the_log``).
+A table of a markdown run is never broken by the library and scrolls in a child
+of its own, not the log (``test_a_wide_table_scrolls_in_its_own_child``).
 
 The pure part reads ``typeset.Part``s; the draw is read from the vertices of a
 real frame, as ``tests/test_transcript_pane_wrap.py``'s notice tests do.
@@ -220,16 +219,14 @@ def test_without_the_library_a_line_no_entry_holds_is_broken_too(
     assert log == 0.0
 
 
-def test_a_wide_table_still_scrolls_the_log(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_wide_table_scrolls_in_its_own_child(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    The one thing the log's scrollbar is for: the library never breaks a table and
-    cannot scroll it within its own block, so it reaches past the pane (measured:
-    a fence of 300 columns does not). If this fails because it no longer does, the
-    log's horizontal scrollbar can go.
+    The library never breaks a table, so one wider than the pane scrolls in a
+    child of its own (``views.TableChild``) and the log does not.
     """
     transcript = Transcript()
     transcript.append(
         SegmentKind.OUTPUT, f"Here:\n\n| a | b |\n|---|---|\n| {'y' * 200} | 1 |\n\nDone."
     )
-    log, _, _ = scrolls(seam, monkeypatch, session(transcript), typeset_state())
-    assert log > 0.0
+    log, blocks, _ = scrolls(seam, monkeypatch, session(transcript), typeset_state())
+    assert log == 0.0 and max(blocks) > 0.0
