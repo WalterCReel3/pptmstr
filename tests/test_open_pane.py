@@ -17,7 +17,7 @@ import pytest
 
 from pptmstr.command import Command
 from pptmstr.intents import CommandApproved, CommandRequested, StateChanged
-from pptmstr.model import AgentState, CommandOwed, DecisionOwed, NodeId, Snapshot
+from pptmstr.model import AgentState, CommandOwed, DecisionOwed, NodeId, Snapshot, WakeChainHeld
 from pptmstr.store import Store
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.ui import board_pane, open_pane, typeset, widgets
@@ -179,6 +179,18 @@ def test_the_list_is_every_open_decision_asked_command_and_ask_grouped_by_sessio
     ]
     assert [type(i.opens) for i in items] == [type(None), DecisionOwed, DecisionOwed, CommandOwed]
     assert RUNNING_REASON not in [i.said for i in items]
+
+
+def test_a_wake_held_for_the_operator_is_a_row_that_opens_its_release() -> None:
+    snap = dv.team().snapshot()
+    held = WakeChainHeld(LEAD, 3.0, "#brand: wakes held", "k1", "brand")
+    snap = dataclasses.replace(snap, needs_you=(held,))
+
+    (item,) = open_pane.OpenRows().items(snap)
+
+    # NEEDS YOU's row for a held wake is the one with the "wake them" button.
+    assert (item.session, item.opens, item.said) == (LEAD[0], held, "#brand: wakes held")
+    assert "wake held" in item.who
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,9 @@ has waited longest first and each session's items oldest first:
 2. *Asked commands*: a ``CommandOwed`` whose command is ``CommandState.ASKED``. A
    running one waits on nothing the operator can decide, and stopping it is its
    own row's.
-3. *Asks made in conversation*: a lead ends its replies with a line ``Open with
+3. *Held wakes*: a ``WakeChainHeld`` of ``Snapshot.needs_you``, a link whose wake for
+   a lead is held until the operator acts; its row in NEEDS YOU has the release.
+4. *Asks made in conversation*: a lead ends its replies with a line ``Open with
    you: ...``, and the last such line of its latest finished reply is the ask
    (``open_ask``). Nothing is filed for it: the reply is the record, so closing
    one is the lead's next reply saying ``Open with you: nothing``, and the row
@@ -47,7 +49,7 @@ from imgui_bundle import imgui
 from ..addresses import role_name
 from ..command import Command, CommandState
 from ..fleetsearch import Kind
-from ..model import CommandOwed, DecisionOwed, Obligation, Snapshot
+from ..model import CommandOwed, DecisionOwed, Obligation, Snapshot, WakeChainHeld
 from ..theme import P
 from ..transcript import Transcript
 from . import command_view, decision_view, fleet_find, inbox, typeset, widgets
@@ -191,6 +193,9 @@ class OpenRows:
                 c = owed.command
                 who = f"command from {one_line(inbox.command_role(snap, c))}"
                 items.append(Item(c.session_id, owed.since, who, c.reason, owed))
+            elif isinstance(owed, WakeChainHeld):
+                who = f"wake held for {one_line(role_name(snap, owed.node, owed.node[0]))}"
+                items.append(Item(owed.node[0], owed.since, who, owed.summary, owed))
         asks: dict[str, _Ask] = {}
         for node in snap.order:
             if node[1] is not None:
