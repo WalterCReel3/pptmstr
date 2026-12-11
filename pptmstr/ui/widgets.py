@@ -798,8 +798,9 @@ _Row = TypeVar("_Row")
 class RowHeights:
     """
     One list's rows for ``virtual_rows``, owned by the caller: each row's height
-    as last drawn, by key, and ``lines`` of the UI font for one never drawn. Cleared
-    when the epoch moves (width, palette, the seam's epoch, the estimate).
+    as last drawn, by key, and ``lines`` of the UI font for one never drawn, unless
+    the list gives each row its own. Cleared when the epoch moves (width, palette,
+    the seam's epoch, the estimate).
 
     ``tops`` are kept until a key or a height moves: summing 2,000 heights every
     frame is 0.13 ms, comparing the keys 0.04 ms (timeit, 2026-12-09).
@@ -810,6 +811,7 @@ class RowHeights:
     estimate: float = 0.0
     epoch: tuple[object, ...] = ()
     keys: list[Hashable] = field(default_factory=list)
+    guesses: list[float] = field(default_factory=list)
     tops: list[float] = field(default_factory=lambda: [0.0])
     moved: bool = False
 
@@ -832,27 +834,35 @@ def virtual_rows(
     heights: RowHeights,
     *,
     reveal: Hashable | None = None,
+    lines: Callable[[_Row], float] | None = None,
 ) -> range:
     """
     ``ImGuiListClipper`` for rows of no uniform height, inside the window that
     scrolls: ``draw`` each row that meets the window and hold room for the rest.
     Returns which were drawn. A drawn row's cursor delta is its height from then
     on and the rows under it follow in the same frame, so the scroll range is never
-    an estimate's; one that ends above the window and changed height moves the scroll
-    with it, and one across the window's top keeps its top where it was.
+    an estimate's; one that ends above the window, or is across its top and was
+    never drawn, and changed height moves the scroll with it and holds what is under
+    it where it was in that frame too; any other across the window's top keeps its top.
     ``reveal`` is a row's key, scrolled to the window's top and drawn in that frame.
+    ``lines`` is how many lines of the UI font a row never drawn is taken to fill, read
+    each frame for every row (so a row that grows undrawn is re-estimated);
+    ``heights.lines`` for a list that gives none.
     """
-    estimate = heights.lines * float(imgui.get_text_line_height_with_spacing())
+    unit = float(imgui.get_text_line_height_with_spacing())
+    estimate = heights.lines * unit
     wide = float(imgui.get_content_region_avail().x)
     epoch = (wide, current_palette(), typeset.gate.epoch(), estimate)
     if epoch != heights.epoch:
         heights.measured.clear()
         heights.epoch, heights.estimate, heights.moved = epoch, estimate, True
     keys = list(map(key, rows))
-    if heights.moved or keys != heights.keys:
-        sizes = map(heights.measured.get, keys, repeat(estimate))
+    guesses = [] if lines is None else list(map(lines, rows))
+    if heights.moved or keys != heights.keys or guesses != heights.guesses:
+        guessed = [at * unit for at in guesses] or repeat(estimate)
+        sizes = map(heights.measured.get, keys, guessed)
         heights.tops = list(accumulate(sizes, initial=0.0))
-        heights.keys, heights.moved = keys, False
+        heights.keys, heights.guesses, heights.moved = keys, guesses, False
     tops = heights.tops
     start = float(imgui.get_cursor_pos_y())
     top = float(imgui.get_scroll_y()) - start
@@ -869,10 +879,15 @@ def virtual_rows(
         before = float(imgui.get_cursor_pos_y())
         draw(rows[at])
         height = float(imgui.get_cursor_pos_y()) - before
-        if heights.measured.get(keys[at]) != height:
+        known = heights.measured.get(keys[at])
+        if known != height:
             heights.measured[keys[at]], heights.moved = height, True
-            if tops[at + 1] <= top:
-                shift += height - (tops[at + 1] - tops[at])
+            # The lower part of a row met for the first time is what the reader sees.
+            if tops[at + 1] <= top or (known is None and tops[at] < top):
+                moved = height - (tops[at + 1] - tops[at])
+                shift += moved
+                if reveal is None:
+                    imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() - moved)
     if shown.stop < len(rows):
         imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[-1] - tops[shown.stop] - spacing)))
     if shift and reveal is None:
