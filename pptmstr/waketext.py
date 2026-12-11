@@ -86,6 +86,19 @@ WAKE_OWN_NAMED = WAKE_DECISIONS_NAMED
 WAKE_QUESTIONS_NAMED = WAKE_DECISIONS_NAMED
 
 
+def answer_asked(question: str, channel: str) -> str:
+    """
+    What "ask it to answer" sends the lead owing an answer: the question by id,
+    never its text, as no wake carries a message's.
+    """
+    name = _one_line(channel)
+    return (
+        f"{WAKE_HEADING}\n- The operator asks you, through pptmstr, to answer question "
+        f'{_one_line(question)} on #{name}: read_peer_messages(channel="{name}") returns it. '
+        "Answer with send_to_peer(channel, re=<message id>)."
+    )
+
+
 def wake_message(snap: Snapshot, wakes: Sequence[SessionWoken]) -> str:
     """
     One message for every wake a session is owed at once: the heading, then a

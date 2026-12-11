@@ -39,7 +39,7 @@ import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from typing import Any, assert_never
+from typing import Any, TypeVar, assert_never
 
 from imgui_bundle import imgui
 
@@ -294,6 +294,8 @@ class InboxActions:
     # Open the resume form for a session that is not running, as its card's
     # "Resume…" does. None draws the button dead.
     resume: Callable[[NodeId], None] | None = None
+    # Wake the lead a question row waits on, to answer it. None draws the button dead.
+    ask: Callable[[PeerQuestionUnanswered], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1124,7 +1126,7 @@ def keys_hint(current: Obligation | None) -> str:
             return "j/k move · go to the lead or wake them with the buttons: no key acts here"
         case PeerQuestionUnanswered():
             return (
-                "j/k move · go to or resume the lead, or dismiss, with the buttons: no key"
+                "j/k move · go to, resume or ask the lead, or dismiss, with the buttons: no key"
                 " acts here"
             )
         case PeerMailHeld():
@@ -3017,7 +3019,10 @@ def resumable(snap: Snapshot, node: NodeId) -> bool:
     )
 
 
-def _press(label: str, act: Callable[[NodeId], None] | None, node: NodeId, live: bool) -> None:
+_A = TypeVar("_A")
+
+
+def _press(label: str, act: Callable[[_A], None] | None, node: _A, live: bool) -> None:
     """
     A button that calls ``act`` with ``node``, drawn dead when it cannot.
     """
@@ -3093,7 +3098,8 @@ def _expand_peer_question(
     this row (Decided 11); the lead asked sees it only by pulling its digest.
 
     "go to" the lead it waits on while its session is running, and "resume"
-    it, through the card's resume form, while it is not. "dismiss" drops the
+    it, through the card's resume form, while it is not. "ask it to answer" wakes a
+    running lead (``waketext.answer_asked``). "dismiss" drops the
     row for this run and touches nothing else: the question is still owed.
     """
     imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)
@@ -3110,6 +3116,8 @@ def _expand_peer_question(
             obligation.node,
             resumable(snap, obligation.node),
         )
+    imgui.same_line()
+    _press("ask it to answer", actions.ask, obligation, obligation.running)
     imgui.same_line()
     if imgui.button("dismiss"):
         bridge.emit(
