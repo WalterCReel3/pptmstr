@@ -996,6 +996,16 @@ def draw(im: Any, snap: Snapshot, state: TranscriptState) -> None:
     rig.frame(im, lambda: transcript_pane.draw(snap, state, ROOT))
 
 
+@pytest.fixture(autouse=True)
+def log_at_its_top(request: pytest.FixtureRequest) -> None:
+    """
+    Every test with the seam draws the log in the one child window, and ImGui keeps
+    its scroll from the test before: each starts as a log just opened, at its top.
+    """
+    if "seam" in request.fixturenames:
+        draw(request.getfixturevalue("seam"), session(Transcript()), typeset_state())
+
+
 def only_log(feed: TypesetFeed) -> LogRows:
     """
     How the one log a test draws in draws the feed.
@@ -1198,6 +1208,8 @@ def test_a_feed_does_not_outlive_the_seam(seam: Any, monkeypatch: pytest.MonkeyP
     next frame and does not wait the minute a feed is kept for; switched on again
     the lines are set again, all of them.
     """
+    # Held at its top, where the window meets the generation: at the foot it does not.
+    monkeypatch.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(0.0))
     state = typeset_state()
     snap = session(report())
     draw(seam, snap, state)
@@ -1279,8 +1291,11 @@ def test_a_right_click_offers_the_block_and_the_run_under_the_mouse_and_the_sele
     selecting: Any = None
     try:
         io.add_mouse_pos_event(80.0, 140.0)
-        for _ in range(3):
-            draw(seam, snap, state)
+        with monkeypatch.context() as foot:
+            # At the log's foot, wherever the test before left this window's log.
+            foot.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(1e9))
+            for _ in range(3):
+                draw(seam, snap, state)
         feed = state.feeds[ROOT]
         (held,) = feed.generations
         assert state.typeset_target is not None
