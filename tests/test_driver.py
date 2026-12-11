@@ -13,7 +13,7 @@ import concurrent.futures
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -55,6 +55,7 @@ from pptmstr.driver import (
 )
 from pptmstr.gate.policy import Disposition, Policy, requires_containment
 from pptmstr.gate.sandbox import is_contained
+from pptmstr.grant import Grant
 from pptmstr.intents import (
     AgentFinished,
     AgentSpawned,
@@ -3875,7 +3876,12 @@ def _spy_on_classify(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Policy]
     seen: list[tuple[str, Policy]] = []
     real = classify
 
-    def spy(tool_name, tool_input, policy=Policy.STRICT, **scope):
+    def spy(
+        tool_name: str,
+        tool_input: Mapping[str, Any],
+        policy: Policy = Policy.STRICT,
+        **scope: str | None,
+    ) -> Disposition:
         seen.append((tool_name, policy))
         return real(tool_name, tool_input, policy, **scope)
 
@@ -4442,14 +4448,14 @@ def _briefing_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     real_lead, real_worker = lead_briefing, worker_prompt
 
     def lead(
-        template,
-        policy=Policy.STRICT,
-        contained=False,
-        grants=(),
-        from_request=False,
-        subagent_cap=None,
-        interactive=True,
-    ):
+        template: WorkTemplate,
+        policy: Policy = Policy.STRICT,
+        contained: bool = False,
+        grants: Sequence[Grant] = (),
+        from_request: bool = False,
+        subagent_cap: int | None = None,
+        interactive: bool = True,
+    ) -> str:
         seen["lead"].append(policy)
         seen["contained"].append(contained)
         seen["grants"].append(tuple(grants))
@@ -4465,8 +4471,13 @@ def _briefing_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         )
 
     def worker(
-        role, brief=None, policy=Policy.STRICT, contained=False, grants=(), interactive=True
-    ):
+        role: Role,
+        brief: str | None = None,
+        policy: Policy = Policy.STRICT,
+        contained: bool = False,
+        grants: Sequence[Grant] = (),
+        interactive: bool = True,
+    ) -> str:
         seen["worker"].append(policy)
         seen["contained"].append(contained)
         seen["grants"].append(tuple(grants))
@@ -5983,7 +5994,9 @@ def test_a_fresh_session_is_sent_its_task_and_announced_under_it(
     assert {spawn.task for spawn in _announced(bridge)} == {"build the parser"}
 
 
-def test_a_resume_is_sent_its_message_once_and_keeps_the_title_it_had(monkeypatch) -> None:
+def test_a_resume_is_sent_its_message_once_and_keeps_the_title_it_had(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The hazard is a resume that re-sends the session its first task, or one that
     renames the session after the message. The session is built as the resume
@@ -6008,7 +6021,9 @@ def test_a_resume_is_sent_its_message_once_and_keeps_the_title_it_had(monkeypatc
     assert "> ok, carry on with step 3" in said and "build the parser" not in said
 
 
-def test_an_empty_message_is_still_the_message_and_not_the_task(monkeypatch) -> None:
+def test_an_empty_message_is_still_the_message_and_not_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     ``None`` is "no message"; a message that happens to be empty is not the task.
     """
@@ -6034,7 +6049,9 @@ def test_a_run_says_it_started_once_and_only_after_the_opening_text_was_handed_o
     assert seen == [["build the parser"]]
 
 
-def test_a_run_refused_before_it_connects_never_says_it_started(monkeypatch) -> None:
+def test_a_run_refused_before_it_connects_never_says_it_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     What the session's file is written from. A session built at the rung that
     needs containment, with none, is refused by ``run`` ahead of the client: it
