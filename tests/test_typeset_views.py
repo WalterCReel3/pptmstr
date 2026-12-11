@@ -387,7 +387,7 @@ def _parts() -> tuple[typeset.Part, ...]:
 def _inks(seam: Any, draw: Callable[[], object]) -> set[int]:
     """
     Every vertex colour one frame of ``draw`` put on the window's draw list: what
-    ``draw`` added, and nothing of the window's own.
+    ``draw`` added, and nothing of the window's own; a table's child's too.
     """
     seen: set[int] = set()
 
@@ -396,6 +396,10 @@ def _inks(seam: Any, draw: Callable[[], object]) -> set[int]:
         before = buffer.size()
         draw()
         seen.update(buffer[n].col for n in range(before, buffer.size()))
+        name = seam.internal.get_current_window().name + "/"
+        for child in seam.get_current_context().windows:
+            if child.name.startswith(name) and child.last_frame_active == seam.get_frame_count():
+                seen.update(v.col for v in child.draw_list.vtx_buffer)
 
     frame(seam, body)
     return seen
@@ -3348,3 +3352,74 @@ def test_a_fence_written_with_an_empty_info_string_is_never_taken_for_warned_hea
     assert not view.hosts
     assert theme.P.warn.u32 not in {ink for spans in view._colours.values() for _, _, ink in spans}
     assert not views._warned_lengths(view.blocks)
+
+
+_NEEDLE = "zanzibarian"
+_WIDE_TABLE = (
+    "Prose above.\n\n| "
+    + " | ".join(f"Column {n}" for n in range(12))
+    + " |\n|"
+    + "---|" * 12
+    + "\n| "
+    + " | ".join(f"identifier_{n}_{_NEEDLE}" for n in range(12))
+    + " |\n\nProse below.\n"
+)
+
+
+def _wide_table(seam: Any) -> tuple[typeset.ViewCache, list[float], list[float]]:
+    """
+    The wide table drawn four frames in a window that scrolls sideways: the
+    window's ``scroll_max_x`` and the table child's, a frame each.
+    """
+    cache, window, child = typeset.ViewCache(), [], []
+
+    def body() -> None:
+        typeset.markdown(cache, "k", _WIDE_TABLE)
+        window.append(float(seam.get_scroll_max_x()))
+
+    frame(seam, body, sideways=True)
+    inner = cache.view("k").hosted(1).inner
+    drawn = inner.draw
+
+    def draw(*args: Any, **kwargs: Any) -> Any:
+        child.append(float(seam.get_scroll_max_x()))
+        return drawn(*args, **kwargs)
+
+    inner.draw = draw
+    for _ in range(3):
+        frame(seam, body, sideways=True)
+    return cache, window, child
+
+
+def test_a_table_goes_to_the_host_and_code_does_not(seam: Any) -> None:
+    from imscribe import parse_markdown
+
+    cache = typeset.ViewCache()
+    frame(seam, lambda: typeset.markdown(cache, "k", _WIDE_TABLE))
+    view, hosts = cache.view("k"), views._hosts(False)
+    code = parse_markdown("```\nx\n```\n", themes.document_theme()).blocks[0]
+    assert hosts(view, 0, code) is None
+    assert isinstance(view.hosted(1), views.TableChild)
+    assert hosts(view, 1, view.blocks[1]) is view.hosted(1), "kept as the table grows"
+
+
+def test_a_table_wider_than_the_log_scrolls_in_its_own_child(seam: Any) -> None:
+    _, window, child = _wide_table(seam)
+    assert window[-1] == 0.0, "the log is not widened"
+    assert child[-1] > 0.0, "the table's child scrolls"
+
+
+def test_a_copy_of_the_log_has_the_cells_of_a_hosted_table(seam: Any) -> None:
+    view = _wide_table(seam)[0].view("k")
+    view.select_all()
+    assert f"identifier_11_{_NEEDLE}" in view.selected_text()
+
+
+def test_a_find_mark_in_a_hosted_table_is_given_to_the_view_of_the_table(seam: Any) -> None:
+    from pptmstr.ui import transcript_pane
+
+    cache = _wide_table(seam)[0]
+    found = typeset.find_matches(cache, ["k"], _NEEDLE)
+    transcript_pane._hand_marks(transcript_pane.FindBar(), found)
+    assert len(found) == 12 and len(cache.view("k").hosted(1).inner._marks) == 12
+    assert not cache.view("k")._marks
