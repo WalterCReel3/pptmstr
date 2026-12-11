@@ -469,6 +469,9 @@ class Generation:
     serial: int
     runs: list[ClosedRun] = field(default_factory=list)
     lines: int = 0
+    # The lines of its runs that are not blank, and their characters (``_guess``).
+    inked: int = 0
+    chars: int = 0
     _revision: int = 0
     _shown: tuple[ClosedRun, ...] = ()
     _parts: tuple[typeset.Part, ...] = ()
@@ -507,6 +510,8 @@ class Generation:
     def append(self, run: ClosedRun) -> None:
         self.runs.append(run)
         self.lines += run.lines
+        self.inked += sum(1 for line in run.text.split("\n") if line.strip())
+        self.chars += len(run.text)
         self._revision += 1
 
     def shown(self, show_reasoning: bool) -> tuple[ClosedRun, ...]:
@@ -682,9 +687,7 @@ class LogRows:
     measured (their epoch holds the width), and every row would be one never drawn.
     """
 
-    heights: widgets.RowHeights = field(
-        default_factory=lambda: widgets.RowHeights(lines=_GENERATION_LINES)
-    )
+    heights: widgets.RowHeights = field(default_factory=widgets.RowHeights)
     drawn: list[Hashable] = field(default_factory=list)
     end: float = 0.0
 
@@ -2118,6 +2121,24 @@ def _draw_run(
         fleet_find.draw_glosses(snap, text, _gloss_key(run.run))
 
 
+# What a generation never drawn is taken to fill, in lines of the UI font: a share of
+# the lines it holds that are not blank, which collapsed tool blocks make less than
+# one each, and a share of its characters' width in the pane's, for the lines that
+# wrap. Fitted to three logs (tool-heavy, long paragraphs and lists, short ones) at 500,
+# 900 and 1,500 px, whose measured heights fall within 0.83 to 1.18 of it.
+_LINES_SHARE = 0.6
+_WRAP_SHARE = 0.7
+
+
+def _guess(wide: float) -> Callable[[Generation], float]:
+    """
+    How many lines of the UI font a generation fills in a pane ``wide`` pixels across,
+    from what it holds (``_LINES_SHARE``, ``_WRAP_SHARE``).
+    """
+    wrap = _WRAP_SHARE * float(imgui.calc_text_size("0").x) / max(wide, 1.0)
+    return lambda generation: _LINES_SHARE * generation.inked + wrap * generation.chars
+
+
 def _draw_typeset(
     state: TranscriptState,
     feed: TypesetFeed,
@@ -2170,6 +2191,7 @@ def _draw_typeset(
         lambda generation: _draw_generation(feed.views, generation, show, blocks, snap),
         rows.heights,
         reveal=None if moved in rows.drawn else moved,
+        lines=_guess(float(imgui.get_content_region_avail().x)),
     )
     rows.drawn = rows.heights.keys[drawn.start : drawn.stop]
     live = list(rows.heights.keys)
