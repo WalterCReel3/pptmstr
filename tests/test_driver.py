@@ -13,13 +13,15 @@ import concurrent.futures
 import contextlib
 import json
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    ClaudeSDKClient,
     RateLimitEvent,
     RateLimitInfo,
     ResultMessage,
@@ -30,6 +32,16 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
+)
+from claude_agent_sdk.types import (
+    HookInput,
+    HookJSONOutput,
+    PostToolUseFailureHookInput,
+    PostToolUseHookInput,
+    PreToolUseHookInput,
+    PreToolUseHookSpecificOutput,
+    SubagentStartHookInput,
+    SubagentStopHookInput,
 )
 
 from pptmstr.bridge import Bridge
@@ -70,6 +82,7 @@ from pptmstr.store import Store
 from pptmstr.templates import Role, WorkTemplate
 from pptmstr.transcript import SegmentKind, Transcript
 from tests.conftest import flag_value, flag_values, has_flag, without_flag
+from tests.test_gate import CTX, specific_of
 
 NODE: NodeId = ("sess-1", None)
 
@@ -808,7 +821,7 @@ def test_a_spawned_subagent_is_handed_the_buffer_the_session_writes_into() -> No
 # -- the wake path (§2.3) ---------------------------------------------------------
 
 
-def _start_hook_input(agent_id: str, agent_type: str = "alpha") -> dict[str, object]:
+def _start_hook_input(agent_id: str, agent_type: str = "alpha") -> SubagentStartHookInput:
     return {
         "hook_event_name": "SubagentStart",
         "agent_id": agent_id,
@@ -819,8 +832,8 @@ def _start_hook_input(agent_id: str, agent_type: str = "alpha") -> dict[str, obj
     }
 
 
-async def _fire_start(session, agent_id: str) -> None:
-    await session._subagent_start(_start_hook_input(agent_id), None, None)  # type: ignore[arg-type]
+async def _fire_start(session: AgentSession, agent_id: str) -> None:
+    await session._subagent_start(_start_hook_input(agent_id), None, CTX)
 
 
 def test_the_first_subagent_start_is_a_spawn() -> None:
@@ -942,8 +955,8 @@ def test_two_spawns_admitted_together_join_their_own_sub_agents() -> None:
     async def admit_both_then_start_both() -> None:
         _admit(session, "tu-builder", "builder")
         _admit(session, "tu-reviewer", "reviewer")
-        await session._subagent_start(_start_hook_input("a-rev", "reviewer"), None, None)
-        await session._subagent_start(_start_hook_input("a-bld", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-rev", "reviewer"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-bld", "builder"), None, CTX)
 
     asyncio.run(admit_both_then_start_both())
 
@@ -964,8 +977,8 @@ def test_two_spawns_of_one_role_bind_one_to_one() -> None:
     async def admit_two_then_start_two() -> None:
         _admit(session, "tu-first", "builder")
         _admit(session, "tu-second", "builder")
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
 
     asyncio.run(admit_two_then_start_two())
 
@@ -987,7 +1000,7 @@ def test_serial_dispatch_still_never_holds_more_than_one() -> None:
         for tool_use_id, agent_id in (("tu-1", "a-1"), ("tu-2", "a-2")):
             _admit(session, tool_use_id, "builder")
             depths.append(sum(len(q) for q in session._pending_spawns.values()))
-            await session._subagent_start(_start_hook_input(agent_id, "builder"), None, None)
+            await session._subagent_start(_start_hook_input(agent_id, "builder"), None, CTX)
             depths.append(sum(len(q) for q in session._pending_spawns.values()))
 
     asyncio.run(one_at_a_time())
@@ -1008,7 +1021,7 @@ def test_a_start_in_a_role_nothing_was_admitted_for_takes_no_entry() -> None:
 
     async def admit_one_then_start_a_stranger() -> None:
         _admit(session, "tu-builder", "builder")
-        await session._subagent_start(_start_hook_input("a-nested", "Explore"), None, None)
+        await session._subagent_start(_start_hook_input("a-nested", "Explore"), None, CTX)
 
     asyncio.run(admit_one_then_start_a_stranger())
 
@@ -1027,7 +1040,7 @@ def test_the_role_join_survives_a_difference_in_case() -> None:
 
     async def admit_then_start() -> None:
         _admit(session, "tu-builder", " Builder ")
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
 
     asyncio.run(admit_then_start())
 
@@ -1131,21 +1144,6 @@ def test_relaunching_a_team_session_relaunches_a_team(
     assert tmp_path in Path(started[0].brief).parents
 
 
-async def _fire_stop(session, agent_id: str, answer: str = "") -> None:
-    await session._subagent_stop(  # type: ignore[arg-type]
-        {
-            "hook_event_name": "SubagentStop",
-            "agent_id": agent_id,
-            "last_assistant_message": answer,
-            "session_id": "sess-1",
-            "cwd": "/tmp",
-            "transcript_path": "/tmp/t.jsonl",
-        },
-        None,
-        None,
-    )
-
-
 def test_a_resume_that_follows_a_stop_is_still_a_resume() -> None:
     """
     The order the wake path actually runs in: a sub-agent finishes, a sibling
@@ -1186,20 +1184,29 @@ class _NeverSpeaks:
     to bound.
     """
 
-    def __aiter__(self):
+    def __aiter__(self) -> _NeverSpeaks:
         return self
 
-    async def __anext__(self):
+    async def __anext__(self) -> object:
         await asyncio.Event().wait()
         raise AssertionError("the stream must not produce a message")
 
 
 class _SilentClient:
-    def receive_messages(self):
+    def receive_messages(self) -> _NeverSpeaks:
         return _NeverSpeaks()
 
 
-def _hurry(monkeypatch) -> None:
+def _as_client(stand_in: object) -> ClaudeSDKClient:
+    """
+    A stand-in for the one method `_await_subagents` calls on its client,
+    ``receive_messages()``; it is not a ClaudeSDKClient, and a subprocess is exactly
+    what these tests do without.
+    """
+    return cast(ClaudeSDKClient, stand_in)
+
+
+def _hurry(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Collapse both timers so a test runs in milliseconds.
 
@@ -1215,16 +1222,16 @@ def _hurry(monkeypatch) -> None:
 
 
 async def _fire_gate(
-    session, agent_id: str | None, tool_name: str = "Read", call_id: str = "tu-1"
-) -> dict:
+    session: AgentSession, agent_id: str | None, tool_name: str = "Read", call_id: str = "tu-1"
+) -> HookJSONOutput:
     """One PreToolUse, as a sub-agent's tool call arrives at the gate."""
     data = _gate_input(tool_name, {"file_path": "/tmp/x"}, agent_id=agent_id)
     data["tool_use_id"] = call_id
-    return await session._pre_tool_use(data, call_id, None)  # type: ignore[arg-type,no-any-return]
+    return await session._pre_tool_use(data, call_id, CTX)
 
 
 async def _fire_post(
-    session,
+    session: AgentSession,
     agent_id: str,
     call_id: str = "tu-1",
     tool_name: str = "Read",
@@ -1237,25 +1244,36 @@ async def _fire_post(
     PostToolUse, a call that fails fires PostToolUseFailure and *not* PostToolUse, and
     both carry the agent_id and tool_use_id their PreToolUse carried.
     """
-    data: dict = {
-        "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse",
-        "tool_name": tool_name,
-        "tool_input": {"file_path": "/tmp/x"},
-        "tool_use_id": call_id,
-        "agent_id": agent_id,
-        "session_id": "sess-1",
-        "cwd": "/tmp",
-        "transcript_path": "/tmp/t.jsonl",
-    }
+    data: PostToolUseHookInput | PostToolUseFailureHookInput
     if failed:
-        data["error"] = "File does not exist."
-        data["is_interrupt"] = False
+        data = {
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": tool_name,
+            "tool_input": {"file_path": "/tmp/x"},
+            "tool_use_id": call_id,
+            "agent_id": agent_id,
+            "session_id": "sess-1",
+            "cwd": "/tmp",
+            "transcript_path": "/tmp/t.jsonl",
+            "error": "File does not exist.",
+            "is_interrupt": False,
+        }
     else:
-        data["tool_response"] = {"type": "text"}
-    await session._post_tool_use(data, call_id, None)  # type: ignore[arg-type]
+        data = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool_name,
+            "tool_input": {"file_path": "/tmp/x"},
+            "tool_use_id": call_id,
+            "agent_id": agent_id,
+            "session_id": "sess-1",
+            "cwd": "/tmp",
+            "transcript_path": "/tmp/t.jsonl",
+            "tool_response": {"type": "text"},
+        }
+    await session._post_tool_use(data, call_id, CTX)
 
 
-async def _fire_call(session, agent_id: str, tool_name: str = "Read") -> None:
+async def _fire_call(session: AgentSession, agent_id: str, tool_name: str = "Read") -> None:
     """One whole tool call: through the gate, run, and returned."""
     await _fire_gate(session, agent_id, tool_name)
     await _fire_post(session, agent_id, tool_name=tool_name)
@@ -1287,8 +1305,8 @@ def test_a_working_subagent_is_not_settled_for_the_streams_silence(monkeypatch) 
         await _fire_start(session, "alpha-id")
         bridge.drain()
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         # Twenty times the silence bound in elapsed time, with a tool call every
@@ -1307,7 +1325,7 @@ def test_a_working_subagent_is_not_settled_for_the_streams_silence(monkeypatch) 
     assert session._live_subagents == set()
 
 
-def test_one_subagents_silence_does_not_settle_its_sibling(monkeypatch) -> None:
+def test_one_subagents_silence_does_not_settle_its_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Liveness is per agent, because the evidence is. The predecessor kept one timer for
     the whole session and ended every live sub-agent on it, so an agent that had
@@ -1327,8 +1345,8 @@ def test_one_subagents_silence_does_not_settle_its_sibling(monkeypatch) -> None:
         await _fire_start(session, "beta-id")
         bridge.drain()
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         for _ in range(20):
@@ -1377,8 +1395,8 @@ def test_a_subagent_parked_in_the_approval_gate_is_never_settled(monkeypatch) ->
         gated = asyncio.ensure_future(_fire_gate(session, "alpha-id", tool_name="Write"))
         await asyncio.sleep(0)
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         # Far past the bound, with the agent silent the whole way because it is
@@ -1429,8 +1447,8 @@ def test_a_tool_call_that_outruns_the_bound_keeps_its_subagent_alive(monkeypatch
         await _fire_start(session, "alpha-id")
         bridge.drain()
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         await _fire_gate(session, "alpha-id")
@@ -1454,7 +1472,7 @@ def test_a_tool_call_that_outruns_the_bound_keeps_its_subagent_alive(monkeypatch
     assert session._outstanding_subagents() == 0
 
 
-def test_a_denied_call_leaves_no_veto_behind(monkeypatch) -> None:
+def test_a_denied_call_leaves_no_veto_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The path that would trade a false FAILED for a permanent false RUNNING.
 
@@ -1476,13 +1494,13 @@ def test_a_denied_call_leaves_no_veto_behind(monkeypatch) -> None:
         await _fire_start(session, "alpha-id")
         bridge.drain()
         out = await _fire_gate(session, "alpha-id", tool_name="Write")
-        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert _decision(out)["permissionDecision"] == "deny"
         assert not session._subagent_in_flight, "a denied call left its veto raised"
         # And the agent is then judged on its clock like any other, rather than
         # spinning RUNNING forever.
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         await asyncio.wait_for(waiter, timeout=2.0)
@@ -1518,7 +1536,7 @@ def test_a_call_that_failed_lowers_its_veto_like_one_that_succeeded(monkeypatch)
     asyncio.run(start_then_fail_a_call())
 
 
-def test_one_calls_ending_cannot_lower_another_calls_veto(monkeypatch) -> None:
+def test_one_calls_ending_cannot_lower_another_calls_veto(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Why the record is keyed by tool_use_id rather than counted.
 
@@ -1558,7 +1576,7 @@ def test_one_calls_ending_cannot_lower_another_calls_veto(monkeypatch) -> None:
     asyncio.run(two_calls_one_of_them_closed_twice())
 
 
-def test_a_veto_nothing_ever_lowers_expires(monkeypatch) -> None:
+def test_a_veto_nothing_ever_lowers_expires(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The bracket spans two hook invocations, so unlike a try/finally it can be left
     raised by a signal that never arrives. Every closing signal the CLI is known to
@@ -1643,8 +1661,8 @@ def test_a_settled_subagent_gives_its_capacity_slot_back_and_a_live_one_does_not
         await _fire_start(session, "beta-id")
         assert session._outstanding_subagents() == 2
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                _SilentClient(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_SilentClient()), Translator(session.node_id, session.transcript)
             )
         )
         for _ in range(20):
@@ -1672,10 +1690,10 @@ class _Feed:
     """
 
     def __init__(self, ends_at_once: bool = False) -> None:
-        self.queue: asyncio.Queue = asyncio.Queue()
+        self.queue: asyncio.Queue[object | None] = asyncio.Queue()
         self.ends_at_once = ends_at_once
 
-    async def receive_messages(self):
+    async def receive_messages(self) -> AsyncIterator[object]:
         if self.ends_at_once:
             return
         while True:
@@ -1685,7 +1703,7 @@ class _Feed:
             yield message
 
 
-def test_a_poll_tick_does_not_end_the_read(monkeypatch) -> None:
+def test_a_poll_tick_does_not_end_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The defect the operator watched: a sub-agent reported FAILED that then carried on
     working.
@@ -1712,8 +1730,8 @@ def test_a_poll_tick_does_not_end_the_read(monkeypatch) -> None:
         await _fire_start(session, "alpha-id")
         bridge.drain()
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                feed, Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(feed), Translator(session.node_id, session.transcript)
             )
         )
         for _ in range(20):
@@ -1763,8 +1781,9 @@ def test_a_closed_stream_ends_the_drain_and_leaves_its_workers_to_the_run(monkey
         await _fire_start(session, "beta-id")
         bridge.drain()
         return await asyncio.wait_for(
-            session._await_subagents(  # type: ignore[arg-type]
-                _Feed(ends_at_once=True), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(_Feed(ends_at_once=True)),
+                Translator(session.node_id, session.transcript),
             ),
             timeout=2.0,
         )
@@ -1774,7 +1793,7 @@ def test_a_closed_stream_ends_the_drain_and_leaves_its_workers_to_the_run(monkey
     assert session._live_subagents == {"alpha-id", "beta-id"}
 
 
-def test_no_read_is_left_in_flight_when_the_wait_returns(monkeypatch) -> None:
+def test_no_read_is_left_in_flight_when_the_wait_returns(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Both this loop and the session's main read pull from one single-consumer stream,
     where a message goes to exactly one receiver. The main loop resumes the instant
@@ -1791,8 +1810,8 @@ def test_no_read_is_left_in_flight_when_the_wait_returns(monkeypatch) -> None:
     async def wait_then_check_nobody_is_still_reading() -> None:
         await _fire_start(session, "alpha-id")
         waiter = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                feed, Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(feed), Translator(session.node_id, session.transcript)
             )
         )
         await asyncio.sleep(0.01)
@@ -1807,7 +1826,7 @@ def test_no_read_is_left_in_flight_when_the_wait_returns(monkeypatch) -> None:
     asyncio.run(wait_then_check_nobody_is_still_reading())
 
 
-def test_a_wake_after_a_settlement_is_still_not_a_respawn(monkeypatch) -> None:
+def test_a_wake_after_a_settlement_is_still_not_a_respawn(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Giving up on a sub-agent says nothing about whether it can be woken. The id has to
     stay known, or the wake rebuilds the record the settlement just ended.
@@ -1873,8 +1892,10 @@ def test_a_resumed_subagent_does_not_inherit_its_own_stale_clock(monkeypatch) ->
 # mechanism that gives a concern a sender at all.
 
 
-def _gate_input(tool_name: str, tool_input: dict, agent_id: str | None = None) -> dict:
-    data: dict = {
+def _gate_input(
+    tool_name: str, tool_input: dict[str, Any], agent_id: str | None = None
+) -> PreToolUseHookInput:
+    data: PreToolUseHookInput = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool_name,
         "tool_input": tool_input,
@@ -1888,8 +1909,8 @@ def _gate_input(tool_name: str, tool_input: dict, agent_id: str | None = None) -
     return data
 
 
-def _decision(out) -> dict:
-    return out["hookSpecificOutput"]
+def _decision(out: HookJSONOutput) -> PreToolUseHookSpecificOutput:
+    return specific_of(out)
 
 
 def test_an_auto_approved_bus_call_still_gets_a_sender() -> None:
@@ -1901,7 +1922,7 @@ def test_an_auto_approved_bus_call_still_gets_a_sender() -> None:
 
     session = AgentSession(Bridge(), task="lead")
     out = asyncio.run(
-        session._pre_tool_use(_gate_input(qualified("read_inbox"), {}, "agent-qa"), None, None)
+        session._pre_tool_use(_gate_input(qualified("read_inbox"), {}, "agent-qa"), None, CTX)
     )
 
     spec = _decision(out)
@@ -1920,7 +1941,7 @@ def test_a_root_call_is_stamped_with_no_agent_id() -> None:
 
     session = AgentSession(Bridge(), task="lead")
     out = asyncio.run(
-        session._pre_tool_use(_gate_input(qualified("claim_task"), {}, None), None, None)
+        session._pre_tool_use(_gate_input(qualified("claim_task"), {}, None), None, CTX)
     )
 
     # NodeId's shape exactly: root sessions have agent_id None (I6).
@@ -1935,7 +1956,7 @@ def test_a_non_bus_tool_is_not_rewritten() -> None:
 
     session = AgentSession(Bridge(), task="lead")
     out = asyncio.run(
-        session._pre_tool_use(_gate_input("Read", {"file_path": "/tmp/x"}), None, None)
+        session._pre_tool_use(_gate_input("Read", {"file_path": "/tmp/x"}), None, CTX)
     )
 
     # Stamping everything would put a private key into the arguments of every tool
@@ -1955,7 +1976,7 @@ def test_the_operators_edit_cannot_change_who_sent_it() -> None:
     try:
         session = AgentSession(bridge, task="lead")
 
-        async def drive() -> dict:
+        async def drive() -> HookJSONOutput:
             call = asyncio.create_task(
                 session._pre_tool_use(
                     _gate_input(
@@ -1964,7 +1985,7 @@ def test_the_operators_edit_cannot_change_who_sent_it() -> None:
                         "agent-qa",
                     ),
                     None,
-                    None,
+                    CTX,
                 )
             )
             # Let the gate park and register its future before answering it.
@@ -2241,7 +2262,7 @@ def test_a_spawned_subagent_records_its_roles_own_model() -> None:
         model="claude-sonnet-5",
         template=_template_with_model("claude-opus-4-5"),
     )
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX))  # type: ignore[arg-type]
 
     (spawned,) = bridge.drain()
     assert isinstance(spawned, AgentSpawned)
@@ -2266,7 +2287,7 @@ def test_a_role_with_no_model_of_its_own_is_recorded_as_the_sessions() -> None:
         model="claude-sonnet-5",
         template=_template_with_model(None),
     )
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX))  # type: ignore[arg-type]
 
     (spawned,) = bridge.drain()
     assert isinstance(spawned, AgentSpawned)
@@ -2304,7 +2325,7 @@ def test_an_agent_type_outside_the_template_falls_back_to_the_session_model() ->
         model="claude-sonnet-5",
         template=_template_with_model("claude-opus-4-5"),
     )
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "Explore"), None, None))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "Explore"), None, CTX))  # type: ignore[arg-type]
 
     (spawned,) = bridge.drain()
     assert isinstance(spawned, AgentSpawned)
@@ -2493,7 +2514,7 @@ def test_a_resume_whose_cli_names_no_version_says_it_cannot_tell(monkeypatch) ->
     assert "could not be read" in shown
 
 
-def test_a_resume_on_a_current_cli_is_shown_no_notice(monkeypatch) -> None:
+def test_a_resume_on_a_current_cli_is_shown_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AgentSession(Bridge(), task="carry on", resume=_RESUMED_ID)
     shown = _errors_after_running(session, _init(_RESUMED_ID, "2.1.292"), monkeypatch)
 
@@ -2543,7 +2564,7 @@ def test_a_role_becomes_reachable_once_it_spawns() -> None:
     session = AgentSession(Bridge(), task="t", template=FEATURE)
     assert session.resolve_role("builder") is None
 
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX))
 
     assert session.resolve_role("builder") == (session.session_id, "a-1")
     assert session.role_of((session.session_id, "a-1")) == "builder"
@@ -2561,8 +2582,8 @@ def test_a_second_agent_of_one_role_gets_an_address_of_its_own() -> None:
     session = AgentSession(Bridge(), task="t", template=FEATURE)
 
     async def two() -> None:
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
 
     asyncio.run(two())
 
@@ -2592,9 +2613,9 @@ def test_every_address_a_sender_is_shown_can_be_replied_to() -> None:
     session = AgentSession(Bridge(), task="t", template=FEATURE)
 
     async def three() -> None:
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-3", "reviewer"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-3", "reviewer"), None, CTX)
 
     asyncio.run(three())
 
@@ -2619,9 +2640,9 @@ def test_a_resumed_subagent_keeps_the_address_it_was_given() -> None:
     session = AgentSession(Bridge(), task="t", template=FEATURE)
 
     async def spawn_wake() -> None:
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
 
     asyncio.run(spawn_wake())
 
@@ -2645,8 +2666,8 @@ def test_an_ordinal_nobody_is_running_is_a_count_not_a_spelling_mistake() -> Non
     session = AgentSession(Bridge(), task="t", template=FEATURE)
 
     async def two() -> None:
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
 
     asyncio.run(two())
 
@@ -2689,9 +2710,9 @@ def test_a_role_the_template_names_is_never_allocated_to_another_role() -> None:
     session = AgentSession(Bridge(), task="t", template=template)
 
     async def three() -> None:
-        await session._subagent_start(_start_hook_input("a-1", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-2", "builder"), None, None)
-        await session._subagent_start(_start_hook_input("a-3", "builder-2"), None, None)
+        await session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-2", "builder"), None, CTX)
+        await session._subagent_start(_start_hook_input("a-3", "builder-2"), None, CTX)
 
     asyncio.run(three())
 
@@ -2714,7 +2735,7 @@ def test_the_roots_own_names_are_never_handed_to_a_sub_agent() -> None:
     from pptmstr.driver import AgentSession
 
     session = AgentSession(Bridge(), task="t")
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "lead"), None, None))
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "lead"), None, CTX))
 
     assert session.resolve_role("lead") == session.node_id
     assert session.resolve_role("main") == session.node_id
@@ -2972,7 +2993,7 @@ def test_a_turn_ending_does_not_disturb_a_join_already_made(monkeypatch) -> None
     bridge = Bridge()
     session = AgentSession(bridge, task="do a thing")
     _admit(session, "tu-real", "builder")
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX))
     bridge.drain()
 
     monkeypatch.setattr(
@@ -3163,10 +3184,13 @@ _ANSWER = (
 )
 
 
-def _stop_hook_input(agent_id: str, last_message: str) -> dict[str, object]:
+def _stop_hook_input(agent_id: str, last_message: str) -> SubagentStopHookInput:
     return {
         "hook_event_name": "SubagentStop",
         "agent_id": agent_id,
+        "agent_type": "alpha",
+        "agent_transcript_path": "/tmp/a.jsonl",
+        "stop_hook_active": False,
         "session_id": "sess-1",
         "cwd": "/tmp",
         "transcript_path": "/tmp/t.jsonl",
@@ -3174,10 +3198,8 @@ def _stop_hook_input(agent_id: str, last_message: str) -> dict[str, object]:
     }
 
 
-async def _fire_stop(session, agent_id: str, last_message: str) -> None:
-    await session._subagent_stop(  # type: ignore[arg-type]
-        _stop_hook_input(agent_id, last_message), None, None
-    )
+async def _fire_stop(session: AgentSession, agent_id: str, last_message: str) -> None:
+    await session._subagent_stop(_stop_hook_input(agent_id, last_message), None, CTX)
 
 
 def test_a_subagents_whole_answer_reaches_the_store() -> None:
@@ -3817,7 +3839,9 @@ def _spy_on_classify(monkeypatch) -> list[tuple[str, Policy]]:
     return seen
 
 
-def _headless_bash(session, agent_id: str | None = None) -> dict:
+def _headless_bash(
+    session: AgentSession, agent_id: str | None = None
+) -> PreToolUseHookSpecificOutput:
     """
     One Bash call through the real gate path, with no operator attached.
 
@@ -3827,7 +3851,7 @@ def _headless_bash(session, agent_id: str | None = None) -> dict:
     """
     return _decision(
         asyncio.run(
-            session._pre_tool_use(_gate_input("Bash", {"command": "ls"}, agent_id), None, None)
+            session._pre_tool_use(_gate_input("Bash", {"command": "ls"}, agent_id), None, CTX)
         )
     )
 
@@ -3904,7 +3928,7 @@ def test_the_cap_refuses_a_spawn_before_any_policy_is_consulted(monkeypatch) -> 
 
     spec = _decision(
         asyncio.run(
-            session._pre_tool_use(_gate_input("Agent", {"subagent_type": "builder"}), None, None)
+            session._pre_tool_use(_gate_input("Agent", {"subagent_type": "builder"}), None, CTX)
         )
     )
 
@@ -3985,9 +4009,14 @@ def _autonomous(tmp_path: Path, **kwargs) -> AgentSession:
     return AgentSession(Bridge(), task="lead", policy=Policy.AUTONOMOUS, interactive=True, **kwargs)
 
 
-def _gate(session: AgentSession, tool_name: str, tool_input: dict, agent_id=None) -> dict:
+def _gate(
+    session: AgentSession,
+    tool_name: str,
+    tool_input: dict[str, Any],
+    agent_id: str | None = None,
+) -> PreToolUseHookSpecificOutput:
     return _decision(
-        asyncio.run(session._pre_tool_use(_gate_input(tool_name, tool_input, agent_id), None, None))
+        asyncio.run(session._pre_tool_use(_gate_input(tool_name, tool_input, agent_id), None, CTX))
     )
 
 
@@ -5245,8 +5274,8 @@ def test_a_cancel_that_lands_while_the_subagent_drain_is_cleaning_up_is_not_abso
         session._live_subagents.add("a")
         session._subagent_seen_at["a"] = time.monotonic()
         drain = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                Client(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(Client()), Translator(session.node_id, session.transcript)
             )
         )
         await asyncio.sleep(0.03)  # the read is parked, a few quiet ticks pass
@@ -5293,8 +5322,8 @@ def test_a_read_that_fails_while_it_is_abandoned_fails_nobody(monkeypatch) -> No
         session._live_subagents.add("a")
         session._subagent_seen_at["a"] = time.monotonic()
         drain = asyncio.ensure_future(
-            session._await_subagents(  # type: ignore[arg-type]
-                Client(), Translator(session.node_id, session.transcript)
+            session._await_subagents(
+                _as_client(Client()), Translator(session.node_id, session.transcript)
             )
         )
         await asyncio.sleep(0.03)
@@ -5366,7 +5395,7 @@ def _start(session, *agents: tuple[str, str]) -> None:  # type: ignore[no-untype
 
     async def all_of_them() -> None:
         for agent_id, agent_type in agents:
-            await session._subagent_start(_start_hook_input(agent_id, agent_type), None, None)
+            await session._subagent_start(_start_hook_input(agent_id, agent_type), None, CTX)
 
     asyncio.run(all_of_them())
 
@@ -6900,8 +6929,8 @@ def test_a_sub_agents_record_says_the_effort_it_was_asked_to_run_at(
         template=_role_template(**fields),
         effort=session_effort,  # type: ignore[arg-type]
     )
-    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, None))  # type: ignore[arg-type]
-    asyncio.run(session._subagent_start(_start_hook_input("a-2", "Explore"), None, None))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-1", "builder"), None, CTX))  # type: ignore[arg-type]
+    asyncio.run(session._subagent_start(_start_hook_input("a-2", "Explore"), None, CTX))  # type: ignore[arg-type]
 
     builder, explorer = [i for i in bridge.drain() if isinstance(i, AgentSpawned)]
     assert builder.effort == asked
@@ -6927,10 +6956,10 @@ def test_a_calls_reported_effort_is_emitted_for_its_node_when_it_changes() -> No
     bridge = Bridge()
     session = AgentSession(bridge, task="lead")
 
-    def call(level: object, agent_id: str | None = None) -> None:
+    def call(level: str, agent_id: str | None = None) -> None:
         data = _gate_input("Read", {"file_path": "/tmp/x"}, agent_id)
         data["effort"] = {"level": level}
-        asyncio.run(session._pre_tool_use(data, None, None))
+        asyncio.run(session._pre_tool_use(data, None, CTX))
 
     call("high")
     call("high")
@@ -6949,8 +6978,8 @@ def test_a_calls_reported_effort_is_emitted_for_its_node_when_it_changes() -> No
     ]
 
 
-async def _fire_post_with_effort(session, agent_id: str, effort: object) -> None:
-    data: dict = {
+async def _fire_post_with_effort(session: AgentSession, agent_id: str, effort: object) -> None:
+    data = {
         "hook_event_name": "PostToolUse",
         "tool_name": "Read",
         "tool_input": {"file_path": "/tmp/x"},
@@ -6962,14 +6991,14 @@ async def _fire_post_with_effort(session, agent_id: str, effort: object) -> None
         "tool_response": {"type": "text"},
         "effort": effort,
     }
-    await session._post_tool_use(data, "tu-9", None)  # type: ignore[arg-type]
+    await session._post_tool_use(cast(HookInput, data), "tu-9", CTX)
 
 
 @pytest.mark.parametrize(
     "effort", [None, {}, {"level": ""}, {"level": 3}, "high", ["high"]], ids=repr
 )
 def test_a_hook_input_without_an_effort_level_records_nothing_and_decides_the_same(
-    effort: object,
+    effort: Any,
 ) -> None:
     """
     The property: an input with no ``effort`` (an older CLI, a model without
@@ -6988,20 +7017,21 @@ def test_a_hook_input_without_an_effort_level_records_nothing_and_decides_the_sa
         _gate_input("Read", {"file_path": "/tmp/x"}),
         _gate_input(qualified("claim_task"), {}, "agent-qa"),
     ):
-        with_effort = dict(plain, effort={"level": "high"})
-        odd = dict(plain)
+        with_effort: PreToolUseHookInput = {**plain, "effort": {"level": "high"}}
+        odd: PreToolUseHookInput = {**plain}
         if effort is not None:
             odd["effort"] = effort
 
-        first = _without_call_time(asyncio.run(session._pre_tool_use(odd, None, None)))
+        first = _without_call_time(asyncio.run(session._pre_tool_use(odd, None, CTX)))
         assert _effort_emits(bridge) == []
-        second = _without_call_time(asyncio.run(session._pre_tool_use(with_effort, None, None)))
+        second = _without_call_time(asyncio.run(session._pre_tool_use(with_effort, None, CTX)))
         assert first == second
         assert len(_effort_emits(bridge)) == 1
 
 
-def _without_call_time(out: dict) -> dict:
+def _without_call_time(output: HookJSONOutput) -> dict[str, Any]:
     """A decision with the bus stamp's clock reading taken out, which differs per call."""
+    out = cast(dict[str, Any], output)
     spec = dict(out.get("hookSpecificOutput", {}))
     if "updatedInput" in spec:
         spec["updatedInput"] = {k: v for k, v in spec["updatedInput"].items() if k != "_called_at"}
