@@ -35,7 +35,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Iterable, Sequence
 from typing import Any
 
-from .views import ViewCache
+from .views import TableChild, ViewCache
 
 CODE_ROLES = ("CODE", "TABLE")
 """
@@ -70,6 +70,15 @@ def marks(found: Sequence[Any], current: int | None) -> tuple[Any, ...]:
     from imscribe.typeset_find import marks_for
 
     return marks_for(found, current)
+
+
+def inside(view: Any, match: Any) -> tuple[TableChild, Any] | None:
+    """
+    The table's widget and the match as its own view has it (block 0), for a
+    match in a hosted table of ``view``, else ``None``.
+    """
+    host = view.hosted(match.block) if match.block in view.hosts else None
+    return (host, match._replace(block=0)) if isinstance(host, TableChild) else None
 
 
 def _described(view: Any) -> tuple[Any, ...]:

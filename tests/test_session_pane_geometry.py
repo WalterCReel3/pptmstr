@@ -352,13 +352,12 @@ def test_a_long_body_at_the_pinned_tail_is_read_to_its_last_line(
     assert seen["foot"] <= seen["bottom"]
 
 
-def test_a_table_wider_than_a_short_typeset_log_has_a_bar_to_reach_it_by(
+def test_a_table_wider_than_a_short_typeset_log_leaves_the_log_without_a_bar(
     seam: Any, log: Any
 ) -> None:
     """
-    The library never breaks a table, so a short log can still be scrolled
-    sideways, by the bar along its foot. (A tool line no entry holds is broken at
-    the edge instead: ``tests/test_transcript_tool_wrap.py``.)
+    The library never breaks a table; it scrolls in a child of its own
+    (``views.TableChild``), so the log has no bar along its foot.
     """
     transcript = Transcript()
     transcript.append(SegmentKind.OUTPUT, "A short log.\n\n| a | b |\n|---|---|\n")
@@ -366,8 +365,8 @@ def test_a_table_wider_than_a_short_typeset_log_has_a_bar_to_reach_it_by(
     wide = log(session(transcript))
     wide.state.mode = RenderMode.TYPESET
     wide.frames(4)
-    assert wide.seen["scroll_max"] == 0.0 and wide.seen["scroll_max_x"] > 0.0
-    assert wide.seen["scrollbar_x"] and not wide.seen["scrollbar"]
+    assert wide.seen["scroll_max"] == 0.0 and wide.seen["scroll_max_x"] == 0.0
+    assert not wide.seen["scrollbar_x"] and not wide.seen["scrollbar"]
 
 
 # -- the bar held: no flipping at the edge ----------------------------------------------

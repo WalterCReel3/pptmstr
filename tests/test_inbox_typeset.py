@@ -167,7 +167,11 @@ def typeset_child(im: Any) -> Any:
     The scrolling child the seam opened for a capped document, as the last frame
     left it: what is seen of the document.
     """
-    (window,) = (w for w in im.get_current_context().windows if "##typeset:" in w.name and w.active)
+    (window,) = (
+        w
+        for w in im.get_current_context().windows
+        if "##typeset:" in w.name and "/##table" not in w.name and w.active
+    )
     return window
 
 
