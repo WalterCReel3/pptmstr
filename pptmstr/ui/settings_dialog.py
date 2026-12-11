@@ -142,6 +142,7 @@ READ_ONLY: tuple[str, ...] = (
     "admitted_connectors",
     "board_log",
     "launch_grants",
+    "detail_pins",
 )
 """
 Fields the dialog shows and does not edit, and that no ``defaults`` button restores.

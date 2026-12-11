@@ -3204,6 +3204,9 @@ def begin_frame(state: AppState) -> None:
     _read_survivor_checks(state)
     _feed_read_only(state)
     _feed_grants(state)
+    # Saved whenever they differ from the saved ones, however a pin changed.
+    pins = tuple(p for pin in state.focus.pins if (p := focus_mod.encode_pin(pin)))
+    _apply_settings(state, state.settings.merged(detail_pins=pins))
     # Shortcuts are handled once per frame, before any panel draws, so they behave
     # the same whichever pane happens to have focus.
     _handle_keys(state)
@@ -8512,6 +8515,8 @@ def _start(
         link_mail=LinkMail(mail),
     )
     state.pool = SessionPool(state.bridge, cap=state.settings.concurrency_cap)
+    # Kept even when the session or link is gone: DETAIL draws such a pin disabled.
+    state.focus.pins = [p for raw in loaded.detail_pins if (p := focus_mod.decode_pin(raw))]
     # How an operator's edit of a request's ``repo`` is read before its approve.
     state.review.reread = functools.partial(_reread_request, state)
     if not args.fake:
