@@ -70,11 +70,61 @@ The gate found:
 Those five entry points and a re-read cost more than the 108 lines left, before T2 starts.
 So the item needs a budget of its own: about 220 code for T1 complete, then T2.
 
+## T1 as rebuilt (2026-12-11)
+
+The gate's five entry points are not five checks. `driver.AgentSession.run` is where New
+Task, resume, fork, relaunch and a widening restart all start (`SessionPool._run`), so the one
+guard sits there: `_untrusted_folder` reads settings and walks the folder on a thread, and
+`FolderNotTrusted` refuses an unattended session over an untrusted folder that holds
+something. It runs ahead of `_own_checkout_refusal`, which stays the last read before the
+spawn and wins when both apply. New Task's prompt is only the way to trust first; its press
+refuses while the read is out, and saves the trust only once a spec is made. `reach` lives in
+`tree.py` because the driver may not import `ui`.
+
+Residuals: a repository made below the folder after the session starts is reached unasked; a
+settings file that cannot be saved (`settings.Unsaved`) leaves the New Task trust in memory
+only, so the spawn, which reads the file, refuses with the sentence.
+
+## Stopped again: the second gate (2026-12-11)
+
+T1 as rebuilt (code +208, tests +110, patch `patches-0910/folder-trust-T1-v2.patch`) passes
+coverage: every unattended start reaches the one check. Its gate found three things.
+- **Trust moves.** Stored paths are re-resolved through links at every load, so re-pointing a
+  trusted path carries the trust to the new target. Fix: compare entries as stored (they are
+  saved resolved), and resolve only the session's folder. Small.
+- **A hand-revoked entry returns.** `settings.save` keeps only `launch_grants` disk-wins, so
+  the next save writes a removed folder back. Fix: the same disk-wins rule. Small.
+- **The worktree layout is refused.** A lead's own linked worktrees under `.worktrees/`, the
+  layout the pptmstr-worktrees skill prescribes, count as "repositories below". Such a lead is
+  refused at its next resume, relaunch or widen, and only New Task can trust a folder.
+The third is a design question, not a fix: should a `.git` file whose admin directory is the
+folder's own repository's count? The session already writes that repository's git directory
+(D2). Answering it and adding a trust path for the other entry points exceeds the budget, so
+the item stops here again.
+
+Answered afterwards: the three fixes fit (stored entries compared as stored; disk-wins for
+`trusted_folders` plus the press's own entry; a nested `.git` file naming the folder's own
+repository's git directory is its linked worktree and is not counted). Still open: a trust
+route for the entry points other than New Task.
+
+## Stopped for good: the third gate (2026-12-11)
+
+Fixes 1 (compare as stored) and 2 (disk wins) held. Fix 3 did not: a linked worktree's `.git`
+*file* is not protected the way the folder's own `.git/config` and hooks are, so a session can
+point one at an admin directory under `.git/objects/` whose `commondir` names a hostile copy;
+the walk skipped it and `git status` there ran a planted `core.fsmonitor` (reproduced on git
+2.39.5). "The session already writes that git directory" was the wrong premise. Without the
+exemption, `.worktrees/` leads are refused at resume, which only a trust route on the refusal
+(item 2c, the operator's) would fix. The work is kept as `patches-0910/folder-trust-T1-v3.patch`;
+nothing of it is committed.
+
 ## Security properties, one test and one mutant each
 
 - No session can add a trusted folder (`settings_written` and the sandbox; tested by asking
-  the gate). Mutant: drop the decoder's realpath, so a link could be trusted in a folder's
-  place.
+  the gate). Entries are compared as stored and only the session's folder is resolved, so trust
+  does not follow a link re-pointed later. Mutant: put the realpath back in the decoder.
+- A trusted entry the operator deleted by hand stays deleted: `settings.save` writes the file's
+  entries plus only those the change adds (New Task's press). Mutant: write memory's entries.
 - An AUTONOMOUS New Task or request in an untrusted folder that holds a nested `.git` doesn't
   start. Mutant: count the folder's own `.git` instead of only those below it.
 - A requested in-place session in the requester's own folder can't exceed the requester's
