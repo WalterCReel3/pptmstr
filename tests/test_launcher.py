@@ -3036,10 +3036,10 @@ class _RealFrames:
                 return getattr(imgui, name)
 
             def selectable(self, label: str, selected: bool) -> tuple[bool, bool]:
-                answer = imgui.selectable(label, selected)
+                clicked, state = imgui.selectable(label, selected)
                 low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
                 buttons[label] = ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
-                return answer
+                return clicked, state
 
             def button(self, label: str, size: object) -> bool:
                 pressed = imgui.button(label, size)  # type: ignore[arg-type]
@@ -5478,7 +5478,7 @@ def test_a_session_labelled_by_a_prompt_typed_on_several_lines_is_one_row(
     # The small buttons are drawn through ``widgets``: the fake answers for them.
     fake_widgets.small_button = fake.small_button
     monkeypatch.setattr(launcher, "widgets", fake_widgets)
-    typed = replace(_row("a"), summary=None, first_prompt="where are we?\n\nBTW  also this")
+    typed = replace(_row("a"), summary="", first_prompt="where are we?\n\nBTW  also this")
     picker = _loaded(typed)
 
     launcher._session_row(picker, picker.rows[0], 0.0, frozenset())

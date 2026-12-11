@@ -28,6 +28,8 @@ from tests.test_typeset_views import _inks
 from tests.test_typeset_views import frame as _drawn_in
 
 if TYPE_CHECKING:
+    from pptmstr.driver import AgentSession
+    from pptmstr.intents import Intent
     from tests.test_app import _Process as _ProcessT
 
 ADDRESS = "https://example.com/a"
@@ -362,14 +364,14 @@ def test_no_tooltip_where_nothing_is_refused_or_the_policy_is_not_the_apps(
 _PEER_TASKS = ("the api lead", "the web lead")
 
 
-def _says_once_started() -> Callable[[Any], list[object]]:
+def _says_once_started() -> Callable[[AgentSession], list[Intent]]:
     """
     The run of each session the test launches: nothing for a peer (by its
     task), and for any other a task declared on its first line, which stands
     for the first tool call the session makes.
     """
 
-    def says(session: Any) -> list[object]:
+    def says(session: AgentSession) -> list[Intent]:
         from pptmstr.intents import TaskDeclared
         from pptmstr.model import Task
 

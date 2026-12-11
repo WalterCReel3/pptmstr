@@ -1005,6 +1005,7 @@ def test_a_granted_run_writes_its_own_request_before_its_run(tmp_path: Path) -> 
     _written(cf.write_end(command, tmp_path))
     assert sorted(os.listdir(_dir(tmp_path))) == ["end.json", "request.json", "run.json"]
     read = _command(cf.read_command(SID, CID, tmp_path))
+    assert command.run is not None
     assert read == command and read.run is not None and read.run.approval == command.run.approval
 
     elsewhere = tmp_path / "operator"
@@ -1714,10 +1715,10 @@ def test_records_written_before_there_was_a_tag_read_as_having_none(tmp_path: Pa
     # list the directory, so a process that carries it is not known to be the
     # command's. The command is then found by its shell's session, as one
     # with no tag is, and not lost by its record being thrown away.
-    for wrong in ("", f"PPTMSTR_COMMAND={CID}", "0f" * 31, "0F" * 32, "0f" * 32 + "\n"):
+    for not_a_digest in ("", f"PPTMSTR_COMMAND={CID}", "0f" * 31, "0F" * 32, "0f" * 32 + "\n"):
         path.unlink()
-        _put(path, {**obj, "tag": wrong})
-        assert cf.read_started(SID, CID, tmp_path) == STARTED, wrong
+        _put(path, {**obj, "tag": not_a_digest})
+        assert cf.read_started(SID, CID, tmp_path) == STARTED, not_a_digest
     # Nor is a group this build would not have written one to tie anything by.
     for wrong_group in ("", "x" * 4097):
         path.unlink()
@@ -1739,10 +1740,10 @@ def test_records_written_before_there_was_a_tag_read_as_having_none(tmp_path: Pa
     _put(path, obj)
     read = _command(cf.read_command(SID, CID, root))
     assert read.end is not None and read.end.escaped is None
-    for wrong in (3, "4301", [4301, "x"], [True], [1], {"pid": 4301}):
+    for not_pids in (3, "4301", [4301, "x"], [True], [1], {"pid": 4301}):
         path.unlink()
-        _put(path, {**obj, "escaped": wrong})
-        assert isinstance(cf.read_command(SID, CID, root), Unreadable), wrong
+        _put(path, {**obj, "escaped": not_pids})
+        assert isinstance(cf.read_command(SID, CID, root), Unreadable), not_pids
 
 
 # -- what the command writes, and how to undo it ----------------------------------

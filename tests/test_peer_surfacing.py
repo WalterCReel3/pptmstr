@@ -1703,10 +1703,10 @@ def _random_world(rng: Any) -> tuple[Snapshot, list[Channel]]:
     pauses = {}
     for lid, held_link in snap.channels.items():
         if rng.random() < 0.4:
-            waits, other = sorted(held_link.members)
-            owner = rng.choice([other, THE_OPERATOR])
-            lift = Lift(other, 4.0) if rng.random() < 0.2 else None
-            pauses[lid] = Pause(waits, "t", owner, 9.0, "", other, 1.0, lift)
+            waits, partner = sorted(held_link.members)
+            owner = rng.choice([partner, THE_OPERATOR])
+            lift = Lift(partner, 4.0) if rng.random() < 0.2 else None
+            pauses[lid] = Pause(waits, "t", owner, 9.0, "", partner, 1.0, lift)
     snap = dataclasses.replace(
         snap,
         nodes=MappingProxyType(records),
