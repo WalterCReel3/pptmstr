@@ -62,16 +62,21 @@ how it looks, which nobody has judged:
 
 **What an adopted diff view is held to**, since an approval is decided over it:
 
-- *Nothing in a header row is only there.* The view's file header is one line
-  cut at the view's edge and outside what the view scrolls (request P16), so
-  what it says is said above the view, wrapped, always (``above``): a file's
-  label and state, and what is wrong with it.
+- *Nothing in a header row is only there, and a file is named once.* The
+  view's file header is one line cut at the view's edge and outside what the
+  view scrolls (request P16), so what is wrong with a file and a hunk's
+  section are said above the view, wrapped, always (``above``). A file's
+  label and state are said above it only where its header row, at the width
+  the view is drawn at, does not hold them whole (``TypesetDiffView.headers``,
+  asked before the draw): one readable copy, not two.
 - *Only a model made from texts is drawn* (``draws``). One read back from a
   unified string keeps lines the view does not draw (``accounted``) and may
   hold a file shown as written, whose rows do not scroll; a parked call that
   carries no texts is its pane's own rows, which are that string line for line.
-- *A row is never broken*, and one wider than the view is scrolled to by the
-  view's own bar.
+- *A row is never broken*: the library's view has no way to. So a pane asks
+  first whether any row is wider than its view (``too_wide``) and, where one
+  is, draws its own rows, which wrap; ``diff()`` itself still draws such a
+  diff, and the view's own bar scrolls to the row's end.
 - *The library stopping is said and counted* (``ViewCache.unbuilt``), whether
   it stops in the draw or refuses to make the view, and whatever it raised
   (``gate.into_library``).
@@ -155,6 +160,7 @@ _READING = gate.into_library("reading a diff")
 _MAKING = gate.into_library("making a diff view")
 _HANDING = gate.into_library("handing a diff view its diff")
 _DRAWING = gate.into_library("drawing a diff")
+_MEASURING = gate.into_library("measuring a diff's width")
 """
 Where this module calls into the library while a pane draws (``gate.into_library``).
 Around the calls and nothing else.
@@ -241,6 +247,25 @@ def draws(pending: PendingApproval) -> bool:
     return pending.texts is not None
 
 
+class _Named(str):
+    """
+    A file's label line of ``above`` that the view's file header row can hold
+    in its place: the text, and which file of the model it names (``file``).
+
+    Only a label the header draws as it is written: none of its characters is
+    one the view sets a placeholder for (``hidden``) or borrows from another
+    face (``gate.code_lacks``). Such a label's header is placeholders or
+    lookalikes, so the line above, which ImGui draws, stays.
+    """
+
+    file: int
+
+    def __new__(cls, text: str, file: int) -> _Named:
+        made = super().__new__(cls, text)
+        made.file = file
+        return made
+
+
 def above(model: Diff) -> tuple[tuple[str, bool], ...]:
     """
     What the diff view's header rows say that a pane must say above the view,
@@ -248,14 +273,16 @@ def above(model: Diff) -> tuple[tuple[str, bool], ...]:
 
     A header row is one line, cut at the view's edge, and the view scrolls its
     code and not its headers, so the end of a long path and whatever warning
-    follows it can be where nothing reaches them. **These are said always, and
-    not only where a header was cut.** The library can say whether a file's
-    header fit (``TypesetDiffView.headers``, request P16), and that answer is
-    not used: it covers a file's row and not a hunk's section; under a height
-    cap it does not know the width before the draw, since the child's
-    scrollbar narrows it; and a warning that is above the view at one width of
-    the pane and inside a row at another is one an approver has to find twice.
-    For each file, warnings first, and first of them the characters the view
+    follows it can be where nothing reaches them. **The warnings and a hunk's
+    section are said always, and not only where a header was cut**: a hunk's
+    section is a row the library does not answer for (``TypesetDiffView.headers``,
+    request P16, covers a file's row), and a warning that is above the view at
+    one width of the pane and inside a row at another is one an approver has to
+    find twice. **A file's label line is said above only where its header row
+    does not hold the label whole** (``diff()``, from ``headers`` at the width
+    the view is about to be drawn at): there the line is a ``_Named``, and a
+    label the header draws otherwise than as written is a plain line, said
+    always. For each file, warnings first, and first of them the characters the view
     draws as a placeholder, by code point (``hidden_warning``), with any such
     character in the file's label, which the library does not ask about; then
     the letters it draws from a face other than the code face
@@ -276,7 +303,7 @@ def above(model: Diff) -> tuple[tuple[str, bool], ...]:
     out: list[tuple[str, bool]] = []
     with _READING:
         files = tuple(model.files)
-    for file in files:
+    for at, file in enumerate(files):
         with _READING:
             refusal = str(file.will_not_apply)
             unread = len(file.unread)
@@ -301,7 +328,10 @@ def above(model: Diff) -> tuple[tuple[str, bool], ...]:
         said = (label or "(unnamed)") + state.get(status, "")
         if endings:
             said += f"  (line endings only: {endings})"
-        out.append((said, False))
+        # The header row's text is the label, its counts and this state: it
+        # says all of this line wherever it holds the label as written.
+        plain = not hidden((label,)) and (label.isascii() or not gate.code_lacks(label))
+        out.append((_Named(said, at) if plain else said, False))
         out.extend((f"@@ {section}", False) for section in sections)
     return tuple(out)
 
@@ -952,7 +982,12 @@ def diff(
     rows the pane then draws.
 
     **What the view's header rows say is set above it first, wrapped to the
-    view's width** (``above``), always: a header row is cut at the view's edge.
+    view's width** (``above``): a header row is cut at the view's edge. A
+    file's label line is left out where the library answers that the file's
+    header row holds its text whole at the width the view is drawn at, less
+    the scrollbar a capped child may take (``_named_by_header``).
+    **A pane that wants no row scrolled sideways asks ``too_wide`` first**,
+    with the same arguments, and draws its own rows where it answers yes.
     **And a diff handed back to its pane is first said to hold what it holds
     that cannot be seen** (``hidden_warning``), over the line saying why it
     is handed back: the pane's rows show such a character as a letter its
@@ -966,7 +1001,8 @@ def diff(
     one held, in this call: the module docstring says what that costs.
 
     ``height_cap`` puts a diff taller than it in a child of the view's own,
-    which scrolls; a long row is scrolled to sideways by the view's own bar.
+    which scrolls; a row wider than the view is scrolled to sideways by the
+    view's own bar.
     ``warning=False`` leaves out of each file's header what a pane says above
     the view itself: the gate's prediction, and that a file could not be
     read. ``side_by_side`` is two columns.
@@ -1038,17 +1074,20 @@ def diff(
         entry.frame = frame
         layout = DiffLayout.SIDE_BY_SIDE if side_by_side else DiffLayout.UNIFIED
         wide = views._width(im, width)
-        said = entry.said
-        im.push_text_wrap_pos(im.get_cursor_pos_x() + wide)
-        for line, warns in said:
-            im.text_colored((ui_theme.P.warn if warns else ui_theme.P.accent).vec4, line)
-        im.pop_text_wrap_pos()
         view = entry.view
         theme, palette = themes.diff_theme(), themes.palette()
         if view is None:
             with _MAKING:
                 view = gate.diff_view(model, theme, layout=layout)
             entry.segments = [views._Segment((), view)]
+        with _MEASURING:
+            named = _named_by_header(view, wide, height_cap)
+        im.push_text_wrap_pos(im.get_cursor_pos_x() + wide)
+        for line, warns in entry.said:
+            if isinstance(line, _Named) and line.file in named:
+                continue
+            im.text_colored((ui_theme.P.warn if warns else ui_theme.P.accent).vec4, line)
+        im.pop_text_wrap_pos()
         with _DRAWING:
             if view.layout is not layout:
                 view.set_layout(layout)
@@ -1072,6 +1111,129 @@ def diff(
         views._said(im, f"typeset text stopped: {stopped}", ui_theme.P.warn)
     entry.height = float(im.get_cursor_pos().y - top)
     return entry.height
+
+
+def _inner(width: float, height: float, row: float, height_cap: float | None) -> float:
+    """
+    The width a view ``width`` wide sets its rows and headers in, for a diff
+    ``height`` tall in rows of ``row``: under ``height_cap``, less the child's
+    vertical scrollbar wherever the diff could be taller than the cap.
+
+    The library sizes its child before it knows whether its own horizontal
+    bar is drawn, so this allows a row for that bar, which is shorter than
+    one: a width that may be a scrollbar narrower than the one drawn, never
+    wider.
+    """
+    if height_cap is None or height + row <= height_cap:
+        return width
+    return max(0.0, width - float(views._frame().get_style().scrollbar_size))
+
+
+def _named_by_header(view: Any, width: float, height_cap: float | None) -> frozenset[int]:
+    """
+    The files of a view whose header row holds their text whole when the view
+    is drawn ``width`` wide (``TypesetDiffView.headers``, measured by the
+    library without a draw, and held by it until a header or the size
+    changes). Their label lines are not said again above the view.
+    Raises what the library raises.
+    """
+    inner = _inner(width, view.content_height, view.row_px, height_cap)
+    return frozenset(header.file for header in view.headers(inner) if header.text_fits)
+
+
+_WIDTHS: dict[tuple[int, bool], tuple[Diff, object, float, float, int]] = {}
+"""
+What ``too_wide`` measured, by the diff's identity and whether it was side by
+side: the diff itself (which keeps the identity from being another's), the
+measurement of the columns it was taken under (``columns``: another size or
+density is another one), and the view's ``content_width``, ``content_height``
+and ``row_px``. As many as ``_WIDTHS_HELD``, the oldest dropped first.
+"""
+
+_WIDTHS_HELD = 64
+"""
+How many diffs ``too_wide`` holds a measurement of: the queue's parked calls in
+two layouts, with room.
+"""
+
+
+def too_wide(
+    cache: ViewCache,
+    key: Hashable,
+    source: Parked | Diff,
+    width: float | None = None,
+    *,
+    side_by_side: bool = False,
+    height_cap: float | None = None,
+    warning: bool = True,
+) -> bool:
+    """
+    Whether the library's diff view would have to scroll sideways to show a
+    line of this diff at this width: a pane that hears yes draws its own rows,
+    which wrap, and does not call ``diff()``. Asked with the arguments the pane
+    would hand ``diff()``, before it does. Raises nothing of the library's.
+
+    The library's view never breaks a row (imscribe 0.3.0, pinned, has no way
+    to), so a line wider than the view is reached only by its bar. The width
+    is the view's own answer (``TypesetDiffView.content_width``): the gutter
+    and the widest row in the cells the library sets them in, a letter from
+    another face in its cells, in this layout, at the diff role's size;
+    ``width`` is taken as ``diff()`` takes it, the content region where it is
+    ``None``, and under ``height_cap`` less the scrollbar the child may have.
+
+    Of the diff the pane's view shows, where ``diff()`` holds a view of this
+    source under ``key`` (context a click brought in is in it), and otherwise
+    of ``source``'s model, the one ``diff()`` would make for ``warning``.
+    Measured once a diff, layout and size, by a view made for it and never
+    drawn (one ``TypesetDiffView`` built, which makes no document of the
+    library's); a frame after that is a lookup and a comparison.
+
+    Yes where the library cannot draw or fails while it is asked: the pane's
+    own rows show every line at any width. A failure is the library stopping
+    (``gate.stopped``), as it is under ``diff()``.
+    """
+    from imscribe import DiffLayout, TypesetUnavailable
+
+    if not gate.can_draw():
+        return True
+    try:
+        shown = source.model(warning) if isinstance(source, Parked) else source
+        with _READING:
+            entry = cache._entries.get(key)
+            if entry is not None and entry.kind == "diff" and entry.view is not None:
+                held = entry.token
+                if isinstance(held, tuple) and len(held) == 2 and held[0] is source:
+                    shown = entry.view.diff
+            if not shown.files:
+                return False
+        measured = columns()
+        slot = (id(shown), side_by_side)
+        found = _WIDTHS.get(slot)
+        if found is None or found[0] is not shown or found[1] is not measured:
+            layout = DiffLayout.SIDE_BY_SIDE if side_by_side else DiffLayout.UNIFIED
+            # Never drawn, so it makes no document of the library's to release.
+            with _MAKING:
+                view = gate.diff_view(shown, themes.diff_theme(), layout=layout)
+            with _MEASURING:
+                found = (shown, measured, *_extent(view))
+            _WIDTHS.pop(slot, None)
+            _WIDTHS[slot] = found
+            while len(_WIDTHS) > _WIDTHS_HELD:
+                del _WIDTHS[next(iter(_WIDTHS))]
+        _, _, needed, height, row = found
+        given = views._width(views._frame(), width)
+        return needed > _inner(given, height, row, height_cap)
+    except TypesetUnavailable as stopped:
+        gate.stopped(stopped)
+        return True
+
+
+def _extent(view: Any) -> tuple[float, float, int]:
+    """
+    A view's ``content_width``, ``content_height`` and ``row_px``. Raises what
+    the library raises.
+    """
+    return float(view.content_width), float(view.content_height), int(view.row_px)
 
 
 def _changed(model: Diff | None) -> int:
