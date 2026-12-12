@@ -1287,7 +1287,10 @@ def load_fonts(bold: Path | None = None) -> bool:
             theme = themes.diff_theme()
             _COLUMNS[_columns_key(theme)] = _measured_columns(theme)
             # And literal text's, which the log asks of its first tool result.
-            literal_columns(themes.document_theme(), themes.literal_style(roles.Role.LITERAL))
+            for overflow in ("grow", "wrap"):
+                literal_columns(
+                    themes.document_theme(), themes.literal_style(roles.Role.LITERAL), overflow
+                )
         except Exception:
             pass
     return can_draw()
@@ -1794,12 +1797,13 @@ def _row_columns(
     return Columns(holds, why, cell, advance, size, len(inked), off, mishit, tabs)
 
 
-def literal_view(theme: Any) -> Any:
+def literal_view(theme: Any, overflow: str = "grow") -> Any:
     """
     A view of the library's that literal text is set in, as pptmstr makes one:
-    a code line runs on past the measure and the view claims its width
-    (``code_overflow="grow"``), and every line is one pitch under the last
-    (``fixed_line_height``).
+    a code line longer than the measure runs on and the view claims its width
+    (``overflow="grow"``) or is broken to the measure (``"wrap"``: a
+    continuation hangs 1.5 em, and a run of spaces is kept), and every line is
+    one pitch under the last (``fixed_line_height``).
 
     **The one place such a view is made**: the views a pane draws literal text
     with (``views``) and the view ``literal_columns`` measures are both made
@@ -1808,16 +1812,17 @@ def literal_view(theme: Any) -> Any:
     """
     from imscribe import TypesetView
 
-    return TypesetView(theme=theme, code_overflow="grow", fixed_line_height=True)
+    return TypesetView(theme=theme, code_overflow=overflow, fixed_line_height=True)
 
 
-def literal_columns(theme: Any, style: Any) -> Columns:
+def literal_columns(theme: Any, style: Any, overflow: str = "grow") -> Columns:
     """
     ``columns`` for literal text: whether a row set as a host's own code block
-    in ``style``, in a ``literal_view`` of ``theme``, keeps its columns and is
-    hit where it is drawn. The same questions of the same row, through the
-    view and the block literal text is drawn with, and no diff view. Never
-    raises; kept as ``columns`` keeps its answers.
+    in ``style``, in a ``literal_view`` of ``theme`` and ``overflow``, keeps its
+    columns and is hit where it is drawn. The same questions of the same row,
+    through the view and the block literal text is drawn with, and no diff
+    view. Never raises; kept as ``columns`` keeps its answers, one per
+    ``overflow``: the row is measured in the view's configuration that is drawn.
 
     Measured in pptmstr on 2026-10-13 (``measure_typeset_advances.py --pptmstr``,
     recorded in ``HANDOFF-advtext.md``, the script in git history at ``66af79e``):
@@ -1826,7 +1831,7 @@ def literal_columns(theme: Any, style: Any) -> Columns:
     rectangle.
     """
     try:
-        key = ("literal", style.font, style.leading, theme.px_per_inch, _density())
+        key = ("literal", overflow, style.font, style.leading, theme.px_per_inch, _density())
     except Exception as failure:
         return Columns(False, f"was given a style it cannot read ({type(failure).__name__})")
     held = _COLUMNS.get(key)
@@ -1834,14 +1839,14 @@ def literal_columns(theme: Any, style: Any) -> Columns:
         if not can_draw():
             return Columns(False, "is not drawing")
         try:
-            held = _without_new_sizes(lambda: _measured_literal(theme, style))
+            held = _without_new_sizes(lambda: _measured_literal(theme, style, overflow))
         except Exception as failure:
             held = Columns(False, f"could not be measured ({type(failure).__name__}: {failure})")
         _COLUMNS[key] = held
     return held
 
 
-def _measured_literal(theme: Any, style: Any) -> Columns:
+def _measured_literal(theme: Any, style: Any, overflow: str) -> Columns:
     from imscribe import MarkdownCode, px_from_sp
 
     tall = float(px_from_sp(style.font.size))
@@ -1849,7 +1854,7 @@ def _measured_literal(theme: Any, style: Any) -> Columns:
 
     @contextmanager
     def laid(row: str) -> Iterator[tuple[Any, float]]:
-        view = literal_view(theme)
+        view = literal_view(theme, overflow)
         try:
             view.set_document([MarkdownCode(style, row)])
             view.layout_for(wide)

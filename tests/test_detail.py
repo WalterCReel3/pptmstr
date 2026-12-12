@@ -1806,6 +1806,17 @@ def test_a_traceback_scrolls_to_the_end_of_its_lines_and_a_one_line_error_wraps(
     assert rig.pane.views.texts((one.key, "error")) == (line.strip(),)
 
 
+def test_a_one_line_error_that_wraps_anywhere_is_a_library_view(seam, monkeypatch) -> None:
+    line = "ValueError: " + "/a/long/path" * 12 + "  and a second  gap"
+    obligation = SessionFailed(node=ROOT, since=1.0, summary="died", error=line)
+    snap = snapshot(record(), needs_you=(obligation,))
+    rig = Pane(seam, monkeypatch, width=370.0)
+    rig.focus.move(snap, 0)
+    rig.frame(snap)
+    (view,) = rig.pane.views.views((obligation.key, "error"))
+    assert view.code_overflow == "wrap" and rig.sideways == {"##detail": 0.0}
+
+
 def test_a_fenced_line_longer_than_the_pane_is_all_inside_it(seam, monkeypatch) -> None:
     """
     The library wraps a fenced line at the measure where pptmstr would scroll to

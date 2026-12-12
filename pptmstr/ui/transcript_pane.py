@@ -78,10 +78,11 @@ where the transcript holds the entry (``_Blocks``): its columns are content, so 
 block wider than the pane scrolls sideways inside itself. Every other run -- a
 notice, an error, a tool line no entry holds, a compaction -- is set as written in
 its ``_KIND_COLOUR``, **broken at the pane's edge, every character kept**
-(``_written``), by ImGui in the chrome's font, and copied whole from the context
-menu. The log's own horizontal scrollbar is for a table of a markdown run alone:
-the library never breaks one and cannot scroll it within its block
-(``views._show_view`` tells the window how far it reaches). A fence inside a
+(``_written``), as the library's code block broken to the measure: selected,
+found, and copied whole from the context menu. The log's own horizontal
+scrollbar is for a table of a markdown run alone: the library never breaks one and
+cannot scroll it within its block (``views._show_view`` tells the window how far
+it reaches). A fence inside a
 markdown run goes with its run.
 
 - *closed* runs are the ``typeset.Part``s of a ``typeset.document``, which makes
@@ -595,9 +596,11 @@ def _written(text: str, kind: SegmentKind) -> tuple[typeset.Part, ...]:
     it: every character of it, as written, broken at the pane's edge in the
     monospace face and the ink of its kind (``_KIND_COLOUR``). It is the prompt's
     wrapping (``typeset.prompt_parts``) without the prompt's prose face and dim ink,
-    so that none of them can be taken for the operator's message, and a long line
-    of them never widens the log: only code and a table the library sets, and a
-    tool entry's block, scroll sideways, each within its own block or the log.
+    so that none of them can be taken for the operator's message. The log asks
+    for the library to set it (``literal=True``), as a code block broken to the
+    measure (``views.literal_unfit``): it is selected, copied and found, and a
+    long line of it never widens the log. Only code and a table the library sets,
+    and a tool entry's block, scroll sideways, each within its own block or the log.
     """
     text = _literal(text)
     if not text.strip():

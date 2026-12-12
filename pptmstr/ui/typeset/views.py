@@ -24,15 +24,19 @@ pixel height: a literal, wrapped or exact part, and ``plain()``. What it costs:
 such a part is an ImGui text item, so a selection stops at its edges and it is
 not copied with the markdown around it; ``Kind.WRAPPED`` and
 ``Kind.WRAPPED_EXACT`` are both ImGui's wrap, which keeps every character and
-breaks at a space where the line has one.
+breaks at a space where the line has one. ``Kind.WRAPPED`` stays that
+everywhere; ``Kind.WRAPPED_EXACT`` is the library's where a caller asks, below.
 
 **Except a literal part whose caller asks** (``document(literal=True)``,
 ``plain(literal=True)``) **and that ``literal_unfit`` finds nothing against**:
 that is a view of the library's of its own, holding one host code block
 (``MarkdownCode``) of the part's text in ``themes.literal_style``, made as
-``gate.literal_view`` makes one (code runs on and the window scrolls to it;
-every line one height under the last). Nothing in it is read as markdown and
-a copy of it is its text. It is asked for by the log's tool calls, results
+``gate.literal_view`` makes one (a ``Kind.LITERAL`` part's code runs on and the
+window scrolls to it; a ``Kind.WRAPPED_EXACT`` part's is broken to the measure,
+at a space where the line has one and anywhere else, a continuation hung
+1.5 em and every run of spaces kept; every line one height under the last).
+Nothing in it is read as markdown and a copy of it is its text, without the
+breaks the window made. It is asked for by the log's tool calls, results
 and errors and by DETAIL's error, and **by no approval surface**: an
 approval's arguments are literal parts of the same roles, and they stay
 ImGui's until every hold on an approve is shown on this path as well
@@ -1243,10 +1247,13 @@ def literal_unfit(part: Part) -> str | None:
     docstring). It is given one only where that is the text as written **and
     its columns are measured to hold** (``gate.literal_columns``):
 
-    - unbroken (``Kind.LITERAL``). A part ImGui wraps stays ImGui's: the
-      library hangs a wrapped code line by two ems, and a text block sets
-      every run of white space as one;
-    - in a monospace role;
+    - unbroken (``Kind.LITERAL``) or broken to the measure at any column
+      (``Kind.WRAPPED_EXACT``), which the library sets as a code block with
+      ``code_overflow="wrap"``: it breaks at a space where the line has one and
+      anywhere else, hangs a continuation 1.5 em and keeps every run of white
+      space. ``Kind.WRAPPED`` stays ImGui's, which sets a run of white space
+      as one space;
+    - in a monospace role, so the prose face's prompt is ImGui's;
     - with no control or invisible character (``diffs._hides``). Measured in
       pptmstr on 2026-10-13: the library sets ESC, BEL, BS, DEL, U+200B and
       U+202E as nothing, and a lone carriage return as a line break; ImGui
@@ -1260,13 +1267,14 @@ def literal_unfit(part: Part) -> str | None:
       a blank cell where ImGui draws its fallback glyph, in the same column;
     - not ending in a line break, which the library sets as nothing and a
       copy leaves out;
-    - no line longer than the measured row answers for (``Columns.reach``),
-      counting two columns a character as the library sets a letter the code
-      face lacks.
+    - for an unbroken part, no line longer than the measured row answers for
+      (``Columns.reach``), counting two columns a character as the library
+      sets a letter the code face lacks. A broken part is bounded by the
+      measure.
     """
     from . import diffs
 
-    if part.kind is not Kind.LITERAL:
+    if part.kind not in (Kind.LITERAL, Kind.WRAPPED_EXACT):
         return "is broken at the window"
     if roles.style(part.role).slot is not Slot.MONOSPACE:
         return "is in a proportional face"
@@ -1281,10 +1289,11 @@ def literal_unfit(part: Part) -> str | None:
             theme, style = themes.document_theme(), themes.literal_style(part.role)
     except Exception:
         return "could not be given a style"
-    measured = gate.literal_columns(theme, style)
+    wrapped = part.kind is Kind.WRAPPED_EXACT
+    measured = gate.literal_columns(theme, style, "wrap" if wrapped else "grow")
     if not measured.holds:
         return f"is set where the library {measured.why}"
-    if 2 * max(len(line) for line in text.split("\n")) > measured.reach:
+    if not wrapped and 2 * max(len(line) for line in text.split("\n")) > measured.reach:
         return "has a line longer than the measured columns answer for"
     if not text.isascii():
         marks = "".join(c for c in set(text) if unicodedata.category(c) in UNSET_MARKS)
@@ -1336,15 +1345,20 @@ def at_tab_stops(im: Any, text: str) -> str:
 def _literal_segment(index: int, part: Part, kept: list[Any]) -> _Segment:
     """
     One literal part as a view of the library's holding one host code block,
-    keeping a view the part's entry already had (``gate.literal_view``).
+    keeping a view the part's entry already had (``gate.literal_view``). A
+    ``Kind.WRAPPED_EXACT`` part's view breaks its lines to the measure
+    (``"wrap"``), and any other's lets them run on (``"grow"``), so a kept view
+    is set to the part's.
     """
     from imscribe import MarkdownCode
 
+    overflow = "wrap" if part.kind is Kind.WRAPPED_EXACT else "grow"
     view: Any = kept.pop(0) if kept else None
     if view is None:
         with _MAKING:
-            view = gate.literal_view(themes.document_theme())
+            view = gate.literal_view(themes.document_theme(), overflow)
     with _HANDING:
+        view.set_code_overflow(overflow)
         view.on_link = None
         view.host_for = None
         view.set_document([MarkdownCode(themes.literal_style(part.role), part.text)])
@@ -2635,14 +2649,15 @@ def plain(
       indentation kept to the column. A line longer than the window is not
       broken; the window scrolls to it if it was opened with
       ``horizontal_scrollbar`` (with ``height_cap``, the child made here does).
-    - ``wrap=True``: broken to the window by ImGui, at a space where the line has
-      one. Every character is kept. ``exact`` changes nothing while ImGui draws.
+    - ``wrap=True``: broken to the window, at a space where the line has one. Every
+      character is kept. ``exact`` changes nothing while ImGui draws; with
+      ``literal`` and ``exact`` the library sets it, wrapped.
 
     ``colour`` is the ink; the default is the theme's text. ``role`` is whose
     size the text is set in; ``mono=False`` with ``wrap`` is ``Role.PROSE``, in
-    the proportional face. ``literal`` is ``document``'s: with ``wrap=False`` the
-    library sets the text where ``literal_unfit`` finds nothing against it, and
-    it is then selectable.
+    the proportional face. ``literal`` is ``document``'s: with ``wrap=False``, or
+    with ``wrap`` and ``exact``, the library sets the text where ``literal_unfit``
+    finds nothing against it, and it is then selectable.
     """
     if wrap and not exact:
         kind = Kind.WRAPPED
