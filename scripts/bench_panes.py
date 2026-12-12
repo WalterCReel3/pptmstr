@@ -601,7 +601,7 @@ def bench_transcript_views(harness: Harness, turns: int, frames: int) -> list[Ro
     view for each markdown run between two literal ones. Each scenario is drawn
     with the pane's bounds as they are (``_TYPESET_WINDOW``, ``_TYPESET_KEEP``)
     and with both lifted, so that every turn is held; and with a document that
-    is out of the window left undrawn, as the pane does, and drawn all the same
+    is out of the window left undrawn, as the pane does, and with every row drawn
     (``rests`` forced off). The size column is what the feed held at the end.
     """
     rows: list[Row] = []
@@ -642,7 +642,7 @@ def bench_transcript_views(harness: Harness, turns: int, frames: int) -> list[Ro
                         harness,
                         "typeset log",
                         f"{turns} turns, {'bounded' if bounded else 'every line held'}, "
-                        f"{'' if rests else 'nothing rests, '}"
+                        f"{'' if rests else 'every row drawn, '}"
                         f"{'one token a frame' if streaming else 'idle'}",
                         "",
                         draw,
@@ -909,7 +909,18 @@ def bench_literal(harness: Harness, frames: int, sizes: Sequence[int]) -> list[R
                     )
             finally:
                 views.literal_unfit = honest
-    return rows
+    # A "library" row that drew no more of the library's views than ImGui's row set
+    # nothing of the tool result itself: the prose around it is what was counted.
+    imgui_rows = {(r.scenario, r.size) for r in rows if ", imgui" in r.scenario}
+    return [
+        (
+            replace(r, scenario=f"{r.scenario} (set by ImGui)")
+            if ", library" in r.scenario
+            and (r.scenario.replace(", library", ", imgui"), r.size) in imgui_rows
+            else r
+        )
+        for r in rows
+    ]
 
 
 def bench_detail(harness: Harness, frames: int, diff_lines: Sequence[int]) -> list[Row]:
