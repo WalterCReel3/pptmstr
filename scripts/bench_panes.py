@@ -1247,8 +1247,8 @@ def lead_board_snapshot(
         )
         apply(ConcernPosted(sender, concern))
         if n == concerns // 2:
-            for node in people:
-                apply(InboxRead(node, f"i-{node[1]}", 6.0))
+            for person in people:
+                apply(InboxRead(person, f"i-{person[1]}", 6.0))
     return store.snapshot()
 
 
