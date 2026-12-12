@@ -695,6 +695,8 @@ def test_the_inbox_attends_the_command_state_once_a_frame_with_the_row_under_the
     given = rows(state)
     for name in ("_header", "_row", "_zero_state", "_batch_controls"):
         monkeypatch.setattr(inbox, name, MagicMock())
+    # A mocked review state has no foot height to read: no foot is drawn.
+    monkeypatch.setattr(inbox, "_foot_room", lambda *a: 0.0)
     fake = MagicMock()
     fake.get_frame_count.return_value = 7
     draw_through(monkeypatch, fake)

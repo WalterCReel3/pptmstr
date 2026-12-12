@@ -138,7 +138,6 @@ UNAUDITED: frozenset[tuple[str, str]] = frozenset(
             "test_inbox_rail.py",
             "test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command",
         ),
-        ("test_inbox_rail.py", "_batch_labels"),
         ("test_inbox_splash.py", "_branch"),
         ("test_inbox_splash.py", "test_the_splash_asks_fit_size_rather_than_choosing_a_size"),
         ("test_inbox_splash.py", "test_the_art_is_skipped_when_it_does_not_fit"),

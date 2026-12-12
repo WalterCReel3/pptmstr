@@ -11,6 +11,12 @@ error and a way to clear it, a decision opens what its asker wrote and the box
 that answers it. Every decision is made here, at the row, so there is never a diff
 on screen belonging to a different agent than the one an ``a`` would approve.
 
+**The open row's controls are pinned at the pane's foot.** The rows scroll in a
+child of their own, and an approval's approve, reject and edit, a decision's answer
+box and a command's presses are drawn under it with the batch approve (``_foot``),
+after the row's body in the same frame: a tall expansion never pushes them out of
+view, and approve is still answered from what that body put on screen.
+
 **A break-glass command is the exception: the cursor does not open it.** Its row
 reads as a Bash approval's (``command_summary``, ``command_view``), and under the
 cursor it says which command it is and that it is closed; its body and its presses
@@ -145,6 +151,8 @@ _PREVIEW_CHARS = 1200
 _PREVIEW_LINES = 10
 _PREVIEW_MEASURE = 96
 _QUALIFIER_W = 150.0
+# The reason box beside approve and reject, where the pane is wider than it.
+_REASON_W = 360.0
 
 _SMALL_FONT = 12.5
 
@@ -762,8 +770,8 @@ def command_controls(
 ) -> None:
     """
     The presses ``draw_command`` leaves out with ``controls`` False, for the
-    same command in the same frame and after its body: what is drawn under the
-    row's body in NEEDS YOU, drawn where the pane that calls this keeps it.
+    same command in the same frame and after its body, at the foot of the pane
+    that calls this: NEEDS YOU's for its open row, DETAIL's where it acts.
     Dead where nothing is wired to act through, as the body's are. ``pane`` is
     the one ``draw_command`` was handed (``command_view.draw_choices``).
     """
@@ -1023,30 +1031,52 @@ def draw(
     imgui.separator()
     imgui.spacing()
 
-    for index, obligation in enumerate(snap.needs_you):
-        # Asked of the cursor again at each row: a click on a row above this
-        # one has already moved it, and the mark goes with that click.
-        if gone is not None and focus.departed is gone and index == where_gone:
-            # Where the row was, ahead of the one that took its position.
+    # The rows scroll in a child of their own, and the open row's controls and
+    # the batch's are pinned under it (``_foot``), so a tall expansion never
+    # pushes approve below the fold. ``_foot_room`` says how much it keeps.
+    room = _foot_room(snap, state, current)
+    if room == 0.0:
+        state.foot_drawn = 0.0
+    controls: Callable[[], None] | None = None
+    # A negative height is ImGui's "the room left, less this"; the foot's child
+    # comes after this one's item spacing.
+    size = imgui.ImVec2(0.0, -(room + float(imgui.get_style().item_spacing.y)) if room else 0.0)
+    drew = imgui.begin_child("##rows", size)
+    if drew:
+        span: tuple[float, float] | None = None
+        for index, obligation in enumerate(snap.needs_you):
+            # Asked of the cursor again at each row: a click on a row above this
+            # one has already moved it, and the mark goes with that click.
+            if gone is not None and focus.departed is gone and index == where_gone:
+                # Where the row was, ahead of the one that took its position.
+                _departed(snap, gone.left, wall)
+            expanded = current is not None and obligation.key == current.key
+            top = float(imgui.get_cursor_pos_y())
+            drawn = _row(
+                snap,
+                focus,
+                state,
+                compose,
+                bridge,
+                actions,
+                decisions,
+                obligation=obligation,
+                expanded=expanded,
+                now=now,
+                wrap=wrap,
+                commands=commands,
+            )
+            if expanded:
+                controls = drawn
+                span = (top, float(imgui.get_cursor_pos_y()))
+        if gone is not None and focus.departed is gone and where_gone == len(snap.needs_you):
             _departed(snap, gone.left, wall)
-        _row(
-            snap,
-            focus,
-            state,
-            compose,
-            bridge,
-            actions,
-            decisions,
-            obligation=obligation,
-            expanded=current is not None and obligation.key == current.key,
-            now=now,
-            wrap=wrap,
-            commands=commands,
-        )
-    if gone is not None and focus.departed is gone and where_gone == len(snap.needs_you):
-        _departed(snap, gone.left, wall)
-
-    _batch_controls(snap, focus, state, bridge)
+        _scroll_to(state, current, span)
+    imgui.end_child()
+    if room:
+        # A frame that did not draw the rows has no reading of the open row's
+        # body to answer an approve from, so it draws no controls for it.
+        _foot(snap, focus, state, bridge, room, controls if drew else None)
 
 
 def ran_here(snap: Snapshot) -> tuple[AgentRecord, ...]:
@@ -1326,7 +1356,14 @@ def _row(
     now: float,
     wrap: bool = True,
     commands: CommandRows | None = None,
-) -> None:
+) -> Callable[[], None] | None:
+    """
+    One row of the queue, and under it, ``expanded``, its body. Answers what
+    the pane's foot draws for it (``_foot``): the controls of an expanded
+    approval, decision or command, through the functions DETAIL draws its foot
+    with, bound to what this frame's body reported; None for a row that is not
+    expanded, and for a kind whose presses stay in its body.
+    """
     draw = imgui.get_window_draw_list()
     line_h = imgui.get_text_line_height_with_spacing()
     colour = P.obligation(obligation.kind)
@@ -1404,21 +1441,26 @@ def _row(
 
     imgui.set_cursor_screen_pos(imgui.ImVec2(origin.x, hi.y))
 
+    controls: Callable[[], None] | None = None
     if expanded:
         imgui.indent(10.0)
         match obligation:
-            case ApprovalNeeded():
+            case ApprovalNeeded(approval=pending):
                 # Its connector's last reading, for a connector call (connectors R5).
-                said = review.parked_connector_line(snap, obligation.approval, now)
+                said = review.parked_connector_line(snap, pending, now)
                 if said is not None:
                     imgui.text_colored((P.warn if said.down else P.text_dim).vec4, said.text)
                 # Why a batch would send this connector call: the operator's marking.
-                marked = review.marked_line(state, obligation.approval)
+                marked = review.marked_line(state, pending)
                 if marked is not None:
                     imgui.text_colored(P.accent.vec4, marked)
-                write_request(snap, obligation.approval, state.edits.get(obligation.approval.id))
-                request_resolution(state, obligation.approval)
-                _expand_approval(snap, state, bridge, obligation, wrap=wrap)
+                write_request(snap, pending, state.edits.get(pending.id))
+                request_resolution(state, pending)
+                unset = _expand_approval(snap, state, obligation, wrap=wrap)
+                set_in = (_VIEWS, obligation.key) if typeset.enabled(typeset.Pane.INBOX) else None
+                controls = functools.partial(
+                    approval_controls, state, bridge, pending, unset, set_in=set_in
+                )
             case QuestionPending():
                 _expand_question(snap, compose, actions, obligation, wrap=wrap)
             case SessionFailed():
@@ -1429,9 +1471,17 @@ def _row(
                 counted = sources_line(obligation.decision)
                 if counted is not None:
                     imgui.text_colored(P.accent.vec4, counted)
-                decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
-            case CommandOwed():
-                draw_command(snap, commands, obligation.command, wrap=wrap, pane=typeset.Pane.INBOX)
+                decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap, answer=False)
+                controls = functools.partial(
+                    decision_view.draw_answer_box, snap, decisions, bridge, obligation, wrap=wrap
+                )
+            case CommandOwed(command=command):
+                draw_command(
+                    snap, commands, command, wrap=wrap, pane=typeset.Pane.INBOX, controls=False
+                )
+                controls = functools.partial(
+                    command_controls, snap, commands, command, pane=typeset.Pane.INBOX
+                )
             case PeerQuestionUnanswered():
                 _expand_peer_question(snap, bridge, actions, obligation)
             case PeerMailHeld():
@@ -1446,6 +1496,7 @@ def _row(
         imgui.spacing()
 
     imgui.pop_id()
+    return controls
 
 
 # Who wrote each line ``write_request_said`` gives: this pane, the requester (behind
@@ -1957,13 +2008,15 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
 def _expand_approval(
     snap: Snapshot,
     state: review.ReviewState,
-    bridge: Bridge,
     obligation: ApprovalNeeded,
     *,
     wrap: bool = True,
-) -> None:
+) -> int:
     """
-    The diff and the three decisions, at the point in the queue where the call sits.
+    The diff, at the point in the queue where the call sits. Answers how many
+    lines of it the frame did not put on screen, which the controls at the
+    pane's foot are handed (``approval_controls``): approve is held while it is
+    above zero.
 
     This is what removes the second pane: the row *is* the detail, so there is no
     cursor in a diff view that can be pointed at a different agent than the queue's.
@@ -2002,10 +2055,9 @@ def _expand_approval(
         else:
             _native_body(state, pending, obligation.key)
     # What every approve path is answered from (``review.withheld``), the keys'
-    # on the next frame and this row's own button on this one.
+    # on the next frame and this row's own button, at the foot, on this one.
     state.body_shown(review.INBOX, pending.id, unset, int(imgui.get_frame_count()))
-    set_in = (_VIEWS, obligation.key) if typeset.enabled(typeset.Pane.INBOX) else None
-    approval_controls(state, bridge, pending, unset, set_in=set_in)
+    return unset
 
 
 def draw_raised_decision(
@@ -2039,10 +2091,11 @@ def approval_controls(
     code_face: bool = False,
 ) -> None:
     """
-    What a parked call is acted on with, under its body: the edit's error, an
-    approve that was not sent, the reason, and approve, reject and edit. The
-    queue's row draws it, and DETAIL where the row is not on screen, so the two
-    are one set of controls and not two (``review.queue_on_screen``).
+    What a parked call is acted on with, after its body in the same frame and
+    pinned at the foot of the pane that draws it: the edit's error, an approve
+    that was not sent, the reason, and approve, reject and edit. NEEDS YOU
+    draws it for its open row, and DETAIL where the queue is not on screen, so
+    the two are one set of controls and not two (``review.queue_on_screen``).
 
     ``unset`` is how many lines of the body the pane drawing it did not put on
     screen this frame: approve is not pressable while any are, and
@@ -2065,7 +2118,9 @@ def approval_controls(
     if state.focus_reason:
         imgui.set_keyboard_focus_here()
         state.focus_reason = False
-    imgui.set_next_item_width(360.0)
+    # As wide as the pane where it is narrower than the box; each press after
+    # it flows onto a line of its own where it does not fit (``widgets.flow``).
+    imgui.set_next_item_width(min(_REASON_W, max(1.0, float(imgui.get_content_region_avail().x))))
     with hint_colour(imgui, dialog=False):
         changed, reason = imgui.input_text_with_hint(
             "##reason", "reason (shown to the agent on reject)", state.reasons.get(pending.id, "")
@@ -2073,7 +2128,6 @@ def approval_controls(
     if changed:
         state.reasons[pending.id] = reason
 
-    imgui.same_line()
     # Not clickable while this row's body is not on screen, which is the button
     # showing what ``review.resolve`` would answer; the decision is made there,
     # for the click as for the ``a`` key.
@@ -2085,23 +2139,23 @@ def approval_controls(
         if reading.remedy is not None:
             # The remedy's words are text beside the button, not its label: a
             # label stops drawing at "##", which an agent's path or branch can hold.
+            widgets.flow(widgets.button_width("apply###remedy"))
             if imgui.button("apply###remedy"):
                 review.take_remedy(state, pending)
-            imgui.same_line()
             if not code_face:
-                imgui.text(visible(reading.remedy[0]))
-                imgui.same_line()
-        else:
-            imgui.same_line()
+                remedy = visible(reading.remedy[0])
+                widgets.flow(float(imgui.calc_text_size(remedy).x))
+                imgui.text(remedy)
     else:
+        widgets.flow(widgets.button_width("approve"))
         imgui.begin_disabled(unset > 0 or review.approve_held(state, pending))
         if imgui.button("approve"):
             review.resolve(bridge, state, pending, approved=True)
         imgui.end_disabled()
-        imgui.same_line()
+    widgets.flow(widgets.button_width("reject"))
     if imgui.button("reject"):
         review.resolve(bridge, state, pending, approved=False)
-    imgui.same_line()
+    widgets.flow(widgets.button_width("cancel edit" if state.editing == pending.id else "edit"))
     if state.editing == pending.id:
         if imgui.button("cancel edit"):
             state.editing = None
@@ -2951,9 +3005,9 @@ def editor(state: review.ReviewState, pending: PendingApproval, *, wrap: bool = 
     `e` opens, on the queue's row or in DETAIL where the row is not on screen.
 
     Under the input, what approving the draft does to the provenance the call
-    states (``edit_provenance``). Both panes draw this, and approve sits right
-    under it (``approval_controls``), so the line is in view while the operator
-    decides.
+    states (``edit_provenance``). Both panes draw this, and approve is pinned at
+    the pane's foot under it (``approval_controls``), so the line and the press
+    are in view together while the operator decides.
     """
     pid = pending.id
     imgui.text_colored(P.focus.vec4, "editing arguments - approve runs the corrected call")
@@ -3549,11 +3603,110 @@ def _expand_abandoned(
     _normal()
 
 
-def _batch_controls(
-    snap: Snapshot, focus: FocusState, state: review.ReviewState, bridge: Bridge
+def _foot_room(snap: Snapshot, state: review.ReviewState, current: Obligation | None) -> float:
+    """
+    How much of the pane's height its foot keeps under the rows; 0.0 in a frame
+    with no foot, where no call is parked for the batch and the open row is
+    none whose controls the foot draws (``_row``).
+
+    **The foot is as tall as what it drew in the last frame**
+    (``ReviewState.foot_drawn``), and not one height for every kind as DETAIL's
+    is. DETAIL holds its body's bottom edge still because its body is the one
+    thing in it and the cursor's moves change only what is in it; here every
+    move of the cursor closes one row and opens another, so everything under
+    the open row moves anyway, and a foot kept at the answer box's height
+    would take five lines of rows from every approval for a box it does not
+    draw. Measured and not reckoned, since what the controls draw (a warning
+    under them, a confirm line, presses flowed onto a second line) is known
+    only once drawn: a frame whose controls take more or less than the last's
+    is a frame late, clipped or short by the difference for that one frame and
+    not overrunning the pane (``_foot``).
+    """
+    if not snap.approvals and not isinstance(current, (DecisionOwed, CommandOwed)):
+        return 0.0
+    if state.foot_drawn > 0.0:
+        return state.foot_drawn
+    # Nothing measured yet: a rule and one line of presses.
+    style = imgui.get_style()
+    return 1.0 + float(imgui.get_frame_height()) + 2.0 * float(style.item_spacing.y)
+
+
+def _foot(
+    snap: Snapshot,
+    focus: FocusState,
+    state: review.ReviewState,
+    bridge: Bridge,
+    room: float,
+    controls: Callable[[], None] | None,
 ) -> None:
     """
-    Batch approval, scoped by default and global behind a confirm.
+    The pane's foot, under the rows and under a rule: the open row's controls
+    (``_row``), then the batch's (``_batch_controls``), and how far they took
+    the cursor down, for ``_foot_room``.
+
+    In a child of exactly ``room``, which neither scrolls nor takes the wheel:
+    controls taller than the last frame's are clipped for the frame it takes
+    to measure them, rather than pushing the pane past its height, where it
+    would grow a scrollbar for that frame and narrow every row under it.
+    """
+    flags = imgui.WindowFlags_.no_scrollbar.value | imgui.WindowFlags_.no_scroll_with_mouse.value
+    if imgui.begin_child("##foot", imgui.ImVec2(0.0, room), 0, flags):
+        top = float(imgui.get_cursor_pos_y())
+        imgui.separator()
+        below_rule = float(imgui.get_cursor_pos_y())
+        # Wrapped at the pane's edge, as the row was: a line under the presses
+        # is one the operator must read to its end.
+        imgui.push_text_wrap_pos(0.0)
+        if controls is not None:
+            controls()
+        _batch_controls(
+            snap, focus, state, bridge, rule=float(imgui.get_cursor_pos_y()) > below_rule
+        )
+        imgui.pop_text_wrap_pos()
+        bottom = float(imgui.get_cursor_pos_y()) - float(imgui.get_style().item_spacing.y)
+        state.foot_drawn = max(1.0, bottom - top)
+    imgui.end_child()
+
+
+def _scroll_to(
+    state: review.ReviewState, current: Obligation | None, span: tuple[float, float] | None
+) -> None:
+    """
+    Bring the open row into the rows' view, once, in the first frame it is
+    open: ``span`` is its top and bottom in the rows' child as this frame drew
+    them. Its header and as much of its body under it as the view holds; a
+    row already in view is not moved.
+
+    Once a cursor move and not every frame (``ReviewState.scrolled_to``): a
+    scroll set every frame would undo each turn of the wheel, and a row taller
+    than the view could not be read past its first screen.
+    """
+    key = None if current is None else current.key
+    if key == state.scrolled_to:
+        return
+    state.scrolled_to = key
+    if span is None:
+        return
+    top, bottom = span
+    seen = float(imgui.get_scroll_y())
+    high = float(imgui.get_window_height())
+    if top < seen:
+        imgui.set_scroll_y(top)
+    elif bottom > seen + high:
+        imgui.set_scroll_y(min(top, bottom - high))
+
+
+def _batch_controls(
+    snap: Snapshot,
+    focus: FocusState,
+    state: review.ReviewState,
+    bridge: Bridge,
+    *,
+    rule: bool = True,
+) -> None:
+    """
+    Batch approval, scoped by default and global behind a confirm, under a
+    ``rule`` where something is drawn above it.
 
     Only ever counts approvals, and says so. This is the one place where saying
     "3 pending" while the inbox says "5 need you" is correct rather than a
@@ -3563,7 +3716,8 @@ def _batch_controls(
     if not approvals:
         return
 
-    imgui.separator()
+    if rule:
+        imgui.separator()
     # A refused approve is said on the open row of a call it covered. Here when
     # there is no such row: the cursor is on a question, a failure, or nothing.
     # Its view's key is "batch", which no obligation's key is (each has a colon).
@@ -3587,27 +3741,43 @@ def _batch_controls(
     if not sendable:
         state.confirming_global = False
         return
+    # Each press after the first flows onto a line of its own where the pane is
+    # too narrow for it beside the last (``widgets.flow``).
+    first = True
+
+    def beside(width: float) -> None:
+        nonlocal first
+        if not first:
+            widgets.flow(width)
+        first = False
+
     node = focus.node(snap)
     if node is not None:
         scoped = sum(1 for p in sendable if p.node == node)
         if scoped:
             record = snap.nodes.get(node)
             label = (record.agent_type if record else None) or "this agent"
-            if imgui.button(f"approve all {scoped} from {label}"):
+            press = f"approve all {scoped} from {label}"
+            beside(widgets.button_width(press))
+            if imgui.button(press):
                 review.approve_all_for_node(bridge, snap, state, node)
-            imgui.same_line()
 
     total = len(sendable)
     if state.confirming_global:
-        imgui.text_colored(P.danger.vec4, f"approve all {total} without reading them?")
-        imgui.same_line()
+        asked = f"approve all {total} without reading them?"
+        beside(float(imgui.calc_text_size(asked).x))
+        imgui.text_colored(P.danger.vec4, asked)
+        beside(widgets.button_width("yes, approve all"))
         if imgui.button("yes, approve all"):
             review.approve_everything(bridge, snap, state)
-        imgui.same_line()
+        beside(widgets.button_width("cancel"))
         if imgui.button("cancel"):
             state.confirming_global = False
-    elif imgui.button(f"approve all {total} pending calls..."):
-        state.confirming_global = True
+    else:
+        every = f"approve all {total} pending calls..."
+        beside(widgets.button_width(every))
+        if imgui.button(every):
+            state.confirming_global = True
 
 
 # -- no fleet ---------------------------------------------------------------------

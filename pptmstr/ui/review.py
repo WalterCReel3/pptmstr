@@ -342,6 +342,14 @@ class ReviewState:
     # (``take_remedy``). Written only there, and read by ``app._reread_request``:
     # a call's arguments cannot put an id in it.
     confirmed: set[str] = field(default_factory=set)
+    # How tall NEEDS YOU's foot -- the open row's controls and the batch's --
+    # was in the last frame that drew it; 0.0 after one that drew none. The
+    # rows' child leaves it that much (``inbox._foot_room``).
+    foot_drawn: float = 0.0
+    # The obligation NEEDS YOU last brought into its rows' view
+    # (``inbox._scroll_to``): once a cursor move, so a turn of the wheel after
+    # it is the operator's.
+    scrolled_to: str | None = None
 
     def body_shown(
         self, pane: str, pending_id: str, unbuilt: int, frame: int, now: float | None = None

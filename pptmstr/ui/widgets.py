@@ -234,6 +234,30 @@ def small_button_line() -> float:
     return down
 
 
+def button_width(label: str) -> float:
+    """
+    The width ``imgui.button`` draws ``label`` at in the current font and style:
+    its words up to any ``##``, which ImGui does not draw, and the frame's
+    padding either side.
+    """
+    shown = label.split("##", 1)[0]
+    return float(imgui.calc_text_size(shown).x) + 2.0 * float(imgui.get_style().frame_padding.x)
+
+
+def flow(width: float) -> None:
+    """
+    Put the next item, ``width`` wide, beside the last one where the line has
+    room for it, and at the start of the next line where it has not: a line of
+    presses flows onto another at a narrow pane rather than running past its
+    edge, which a window clips without a mark. Called where ``same_line``
+    would be, between two items of the line.
+    """
+    imgui.same_line()
+    if float(imgui.get_content_region_avail().x) < width:
+        # Ends the line where it stands, at the height it already has.
+        imgui.new_line()
+
+
 # Where a link's underline is drawn, as ``imgui.text_link`` draws it: this much of
 # the face's descent (which is negative) above the foot of the label's box.
 _LINK_UNDERLINE_DESCENT = 0.2
