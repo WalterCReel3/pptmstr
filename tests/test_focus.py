@@ -1169,3 +1169,90 @@ def test_a_badge_in_focus_may_change_session_and_the_session_is_then_held() -> N
     snap = store.snapshot()
     focus.settle(snap, keep_session=True)
     assert focus.node(snap) == OTHER
+
+
+# -- history and pins ----------------------------------------------------------
+
+
+def _walk() -> tuple[Store, FocusState, list[OnObligation]]:
+    """The cursor settled on the oldest row, then the operator's clicks on the next two."""
+    store = loaded()
+    snap = store.snapshot()
+    focus = FocusState()
+    focus.settle(snap)
+    rows = [OnObligation(o.key) for o in snap.needs_you]
+    focus.to_obligation(snap.needs_you[1])
+    focus.to_obligation(snap.needs_you[2])
+    return store, focus, rows
+
+
+def test_only_the_operators_selections_are_recorded() -> None:
+    store, focus, rows = _walk()
+    assert list(focus.back) == rows[:2]
+    _resolve(store, CHILD, "p2")
+    _resolve(store, OTHER, "p3")
+    focus.settle(store.snapshot())
+    assert focus.target == rows[0] and len(focus.back) == 2
+
+
+def test_back_then_ahead_round_trips_and_a_new_selection_clears_ahead() -> None:
+    store, focus, rows = _walk()
+    snap = store.snapshot()
+    assert focus.go_back(snap) and focus.target == rows[1]
+    assert focus.go_back(snap) and focus.target == rows[0]
+    assert focus.go_ahead(snap) and focus.go_ahead(snap) and focus.target == rows[2]
+    assert focus.go_back(snap)
+    focus.to_obligation(snap.needs_you[0])
+    assert not focus.go_ahead(snap)
+
+
+def test_the_history_is_bounded() -> None:
+    store, focus, _ = _walk()
+    for i in range(25):
+        focus.to_obligation(store.snapshot().needs_you[i % 2])
+    assert len(focus.back) == 20
+
+
+def test_a_target_that_no_longer_resolves_is_skipped() -> None:
+    store, focus, rows = _walk()
+    _resolve(store, CHILD, "p2")
+    assert focus.go_back(store.snapshot()) and focus.target == rows[0]
+
+
+def test_pin_reopen_and_unpin() -> None:
+    _, focus, rows = _walk()
+    focus.toggle_pin()
+    assert focus.pins == [rows[2]]
+    focus.select(rows[0])
+    focus.select(focus.pins[0])
+    assert focus.target == rows[2] and focus.back[-1] == rows[0]
+    focus.toggle_pin()
+    assert focus.pins == []
+
+
+def test_alt_left_reaches_go_back_through_the_frames_key_handler() -> None:
+    from imgui_bundle import imgui
+
+    from pptmstr import app
+    from pptmstr.bridge import Bridge
+    from pptmstr.settings import Settings
+
+    store, focus, rows = _walk()
+    state = app.AppState(store=store, bridge=Bridge(), settings=Settings())
+    state.focus, state.frame_snap = focus, store.snapshot()
+    context = imgui.create_context()
+    try:
+        io = imgui.get_io()
+        io.set_ini_filename("")
+        io.display_size = imgui.ImVec2(800, 600)
+        io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+        io.add_key_event(imgui.Key.mod_alt, True)
+        io.add_key_event(imgui.Key.left_arrow, True)
+        imgui.new_frame()
+        try:
+            app._handle_keys(state)
+        finally:
+            imgui.end_frame()
+    finally:
+        imgui.destroy_context(context)
+    assert focus.target == rows[1]

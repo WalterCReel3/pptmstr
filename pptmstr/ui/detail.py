@@ -80,6 +80,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any, assert_never
 
+from imgui_bundle import icons_fontawesome_6 as fa
 from imgui_bundle import imgui
 
 from .. import drawable
@@ -153,12 +154,13 @@ from . import (
     typeset,
     widgets,
 )
+from . import focus as focus_mod
 from .author_views import AuthorViews
 from .blocks import Block, BlockCursor
 from .clip import clip
 from .effort_text import effort_line as effort_line
-from .focus import FocusState, OnLink
-from .session_menu import whose_move_text
+from .focus import FocusState, OnLink, resolves
+from .session_menu import card_title, whose_move_text
 from .widgets import author, author_document, clip_lines, format_elapsed, one_line
 
 # The typeset views of the write request's requester texts that DETAIL draws,
@@ -546,6 +548,7 @@ def draw(
         assert decisions is not None
         inbox.attend(snap, focus, state, decisions, commands)
 
+    _history_bar(snap, focus)
     link = focus.link(snap)
     if link is not None:
         if _begin_body("##thread", typeset_on):
@@ -618,6 +621,70 @@ def draw(
                 assert_never(obligation)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+
+
+def target_label(snap: Snapshot, target: focus_mod.Target) -> str:
+    """A target as a pin chip names it: one line, from the labels the panes use."""
+    match target:
+        case focus_mod.OnObligation(key=key):
+            o = focus_mod.obligation_by_key(snap, key)
+            text = "answered" if o is None else f"{OBLIGATION_GLYPH[o.kind]} {o.summary}"
+        case focus_mod.OnNode(node=node):
+            rec = snap.nodes.get(node)
+            text = "gone" if rec is None else card_title(rec)
+        case focus_mod.OnLink(name=name):
+            text = name
+        case focus_mod.OnDeparted(left=left):
+            text = left.summary
+        case _:
+            assert_never(target)
+    return drawable.text(widgets.flat_line(text))
+
+
+def _tip(text: str) -> None:
+    if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+        imgui.set_tooltip(text)
+
+
+def _history_bar(snap: Snapshot, focus: FocusState) -> None:
+    """Back, forward and pin, then one line of pin chips; what does not fit is in a tooltip."""
+    for icon, tip, trail, step in (
+        (fa.ICON_FA_CHEVRON_LEFT, "back (Alt+Left)", focus.back, focus.go_back),
+        (fa.ICON_FA_CHEVRON_RIGHT, "forward (Alt+Right)", focus.ahead, focus.go_ahead),
+    ):
+        imgui.begin_disabled(not any(resolves(snap, t) for t in trail))
+        if widgets.small_button(icon):
+            step(snap)
+        imgui.end_disabled()
+        _tip(tip)
+        imgui.same_line()
+    if widgets.small_button(fa.ICON_FA_THUMBTACK):
+        focus.toggle_pin()
+    _tip("unpin (Alt+P)" if focus.target in focus.pins else "pin this (Alt+P)")
+    room = imgui.get_content_region_avail().x - widgets.small_button_width("+99")
+    gap = imgui.get_style().item_spacing.x
+    hidden: list[str] = []
+    for i, pin in enumerate(list(focus.pins)):
+        label = clip(target_label(snap, pin), 24)[0]
+        width = widgets.small_button_width(label + fa.ICON_FA_XMARK) + 3 * gap
+        if hidden or width > room:
+            hidden.append(target_label(snap, pin))
+            continue
+        room -= width
+        if i:
+            imgui.same_line()
+        imgui.begin_disabled(not resolves(snap, pin))
+        if widgets.small_button(f"{label}##pin{i}"):
+            focus.select(pin)
+        imgui.end_disabled()
+        imgui.same_line()
+        if widgets.small_button(f"{fa.ICON_FA_XMARK}##unpin{i}"):
+            focus.pins.remove(pin)
+    if hidden:
+        if len(hidden) < len(focus.pins):
+            imgui.same_line()
+        imgui.text_disabled(f"+{len(hidden)}")
+        _tip("\n".join(hidden))
 
 
 def _link_gone(gone: OnLink) -> None:
