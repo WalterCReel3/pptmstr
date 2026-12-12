@@ -4805,6 +4805,7 @@ async def _measure_request(
     cwd: str | None,
     args: Mapping[str, Any],
     node: NodeId | None = None,
+    confirmed: bool = False,
     *,
     requester: str | None = None,
     live: Callable[[NodeId], launchrequest.Requester] | None = None,
@@ -4840,9 +4841,12 @@ async def _measure_request(
     ``cwd`` in no repository is held with words that name ``repo``
     (``_no_repository``). A named repository is no more trusted than ``cwd``:
     the requester chose it, so everything below runs in it exactly as it would
-    in ``cwd``. Whichever it is, a rung that writes unattended is held when its
-    main repository is pptmstr's own (``_own_repository_refusal``, asked again
-    at release of the rung as released).
+    in ``cwd``. **No git runs in one until the operator has confirmed it**
+    (``confirmed``, which only ``_reread`` passes, for an operator's edit of
+    ``repo``): any ``repo`` that is not ``cwd`` is held first, after the pure-path
+    holds and before ``read_checkout``. Whichever it is, a rung that writes
+    unattended is held when its main repository is pptmstr's own
+    (``_own_repository_refusal``, asked again at release of the rung as released).
 
     **The git it runs**, on a worker and inside ``worktree.untrusted``
     (``_untrusted``), in that checkout:
@@ -4917,6 +4921,10 @@ async def _measure_request(
         and await asyncio.to_thread(_below_requester, asked.repo, cwd)
     ):
         return RequestHeld(_in_requester(asked.repo, cwd))
+    # Compared as text, not resolved: another spelling of ``cwd`` (a link, a ``/.``)
+    # is a path the agent can repoint after any check, so it is held too.
+    if asked.repo is not None and not confirmed and asked.repo != cwd:
+        return RequestHeld(_unconfirmed(asked.repo))
     read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
     if asked.repo is not None:
         unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
@@ -5017,6 +5025,17 @@ def _below_requester(path: str, cwd: str) -> bool:
         return inner != outer and os.path.commonpath([inner, outer]) == outer
     except (OSError, ValueError):
         return True
+
+
+def _unconfirmed(repo: str) -> str:
+    """
+    A request whose ``repo`` the operator has not confirmed, as its hold says it.
+    """
+    return (
+        f"repo {repo} was named by an agent, and pptmstr would run git there as you, in a "
+        "repository whose configuration a session may be able to write; confirm it by "
+        "editing repo on the row, or the agent omits repo to use its own directory"
+    )
 
 
 def _in_requester(repo: str, cwd: str) -> str:
@@ -5143,14 +5162,18 @@ def _reread_request(
     thread and answered by the future, which the row polls; None when the loop
     is not running.
     """
+    # An edit of another field re-reads too, and confirms nothing.
+    confirmed = args.get("repo") != pending.raw_args.get("repo")
     try:
-        return state.bridge.submit(_reread(state, pending.id, pending.node, args))
+        return state.bridge.submit(
+            _reread(state, pending.id, pending.node, args, confirmed=confirmed)
+        )
     except RuntimeError:
         return None
 
 
 async def _reread(
-    state: AppState, request_id: str, node: NodeId, args: Mapping[str, Any]
+    state: AppState, request_id: str, node: NodeId, args: Mapping[str, Any], *, confirmed: bool
 ) -> RequestResolution:
     """
     ``_reread_request`` on the asyncio thread: the requesting session's own
@@ -5161,7 +5184,8 @@ async def _reread(
 
     The park's reading is dropped first, so a reading that ends in a hold
     leaves none and the release refuses for want of one; one that does not
-    replaces it, and the release plans from it.
+    replaces it, and the release plans from it. ``confirmed`` is whether the
+    operator's edit changed ``repo``, which is what lets the checkout be read.
     """
     state.request_reads.pop(request_id, None)
     session = state.ran.get(node[0])
@@ -5171,7 +5195,7 @@ async def _reread(
             "the edited repository could not be read: the session that asked is not " "running here"
         )
     try:
-        return await measure(request_id, session.cwd, dict(args), node)
+        return await measure(request_id, session.cwd, dict(args), node, confirmed)
     except Exception as exc:  # noqa: BLE001 - a hold, as the park's own failure is
         LOG.error("app", f"an edited session request could not be resolved: {exc!r}")
         return RequestHeld(f"the edited request could not be resolved: {exc}")

@@ -109,7 +109,7 @@ def named(repo: Path, policy: Policy = Policy.STRICT) -> dict[str, Any]:
 
 def park(cwd: Path, args: dict[str, Any], state: Any = None) -> Any:
     state = state if state is not None else _state()
-    return asyncio.run(app._measure_request(state, RID, str(cwd), args))
+    return asyncio.run(app._measure_request(state, RID, str(cwd), args, confirmed=True))
 
 
 def _state() -> Any:

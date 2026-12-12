@@ -2004,7 +2004,9 @@ class AgentSession:
         # ``launch_requested`` by the same shell, which keeps what it read for
         # the launch to plan from (``app._measure_request``).
         self.measure_request: (
-            Callable[[str, str | None, Mapping[str, Any], NodeId], Awaitable[RequestResolution]]
+            Callable[
+                [str, str | None, Mapping[str, Any], NodeId, bool], Awaitable[RequestResolution]
+            ]
             | None
         ) = None
         # The team shape, or None for a lone agent. Held rather than unpacked at
@@ -3593,7 +3595,9 @@ class AgentSession:
         resolved: RequestResolution | None = None
         if tool_name == SESSION_REQUEST and self.measure_request is not None:
             try:
-                resolved = await self.measure_request(pending_id, self.cwd, dict(tool_input), node)
+                resolved = await self.measure_request(
+                    pending_id, self.cwd, dict(tool_input), node, False
+                )
             except Exception as exc:  # noqa: BLE001 - a hold, so the row still parks
                 LOG.error("gate", f"a session request could not be resolved: {exc!r}")
                 resolved = RequestHeld(f"the request could not be resolved: {exc}")

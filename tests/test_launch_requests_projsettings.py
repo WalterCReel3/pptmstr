@@ -105,7 +105,7 @@ def _state() -> Any:
 def _measure(state: Any, cwd: str, args: dict[str, Any] = ARGS, **kw: Any) -> Any:
     from pptmstr.app import _measure_request
 
-    return asyncio.run(_measure_request(state, "ask", cwd, args, **kw))
+    return asyncio.run(_measure_request(state, "ask", cwd, args, **{"confirmed": True, **kw}))
 
 
 # --- the judgement, pure ---------------------------------------------------------
@@ -536,7 +536,8 @@ def test_the_shell_binds_the_live_requester_and_the_gate_hands_it_the_node(
 
         handed: list[Any] = []
 
-        async def measure(pid: str, cwd: str | None, args: Any, node: Any) -> Any:
+        async def measure(pid: str, cwd: str | None, args: Any, node: Any, confirmed: bool) -> Any:
+            assert not confirmed  # an agent's own call never confirms its repo
             handed.append(node)
             return RequestHeld("held")
 
