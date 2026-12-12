@@ -47,7 +47,7 @@ from pptmstr.command import (
     Withdrawn,
 )
 from pptmstr.theme import P
-from pptmstr.ui import board_pane, command_view, panes, widgets
+from pptmstr.ui import board_pane, command_view, panes, typeset, widgets
 from pptmstr.ui.command_view import (
     Actions,
     Among,
@@ -1242,10 +1242,10 @@ class Screen:
         hand = ["pane"]
 
         def through(name: str, real):  # type: ignore[no-untyped-def]
-            def call(*args: object, **kwargs: object) -> None:
+            def call(*args: object, **kwargs: object) -> object:
                 hand.append(name)
                 try:
-                    real(*args, **kwargs)
+                    return real(*args, **kwargs)
                 finally:
                     hand.pop()
 
@@ -1294,7 +1294,7 @@ class Screen:
         fake.get_time.return_value = time
         fake.get_frame_count.return_value = 1
         fake.get_font_size.return_value = 13.0
-        fake.calc_text_size.side_effect = lambda text: real_imgui.ImVec2(7.0 * len(text), 13.0)
+        fake.calc_text_size.side_effect = lambda text, *_: real_imgui.ImVec2(7.0 * len(text), 13.0)
         fake.get_content_region_avail.return_value = real_imgui.ImVec2(700.0, 0.0)
         fake.get_cursor_screen_pos.return_value = real_imgui.ImVec2(0.0, 0.0)
         fake.get_item_rect_max.return_value = real_imgui.ImVec2(0.0, 0.0)
@@ -1334,11 +1334,14 @@ def show(
     attend: bool = True,
     opened: bool = True,
     presses: bool = True,
+    pane: typeset.Pane | None = None,
+    among: Among | None = None,
     **screen: typing.Any,
 ) -> Screen:
     """
     One frame of the row: ``attend``, then the draw. The row is one the
-    operator opened, unless ``opened`` is False.
+    operator opened, unless ``opened`` is False. ``pane`` is the pane it is
+    drawn in, as ``draw_row`` takes it.
     """
     shown = Screen(monkeypatch, **screen)
     if opened and focused == cmd.id:
@@ -1355,6 +1358,8 @@ def show(
         now=162.0,
         log_path=None,
         presses=presses,
+        pane=pane,
+        among=among,
     )
     return shown
 

@@ -817,6 +817,15 @@ def _command_warnings() -> Callable[[], None]:
     return lambda: command_view._warnings(lines, "warned", ("why",))
 
 
+def _command_caveats() -> Callable[[], None]:
+    from pptmstr.ui import command_view, typeset
+
+    said = command_view.Caveats(
+        "outside the sandbox, as you · not checked", ("why",), command_view.Line("where"), ()
+    )
+    return lambda: command_view._caveat_line(said, "caveats", ("why",), typeset.Pane.DETAIL)
+
+
 def _inbox_release() -> Callable[[], None]:
     from pptmstr.ui import inbox
     from tests import test_command_rows
@@ -847,6 +856,7 @@ def _launcher_picked(tmp: Path) -> Callable[[], None]:
 # Each line that ends in a question mark, drawn by the code that draws it.
 _MARKED: dict[str, Callable[[Path], Callable[[], None]]] = {
     "command-warnings": lambda _: _command_warnings(),
+    "command-caveats": lambda _: _command_caveats(),
     "inbox-release": lambda _: _inbox_release(),
     "resume-fact": lambda _: _buttons._in_a_dialog(_resume_fact()),
     "resume-facts-block": lambda tmp: _buttons._in_a_dialog(_resume_facts(tmp)),

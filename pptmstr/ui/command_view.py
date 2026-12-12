@@ -13,6 +13,14 @@ warnings (``warnings``), a bordered body that names ``command``, ``reason`` and
 row's button line -- a reason box, run, refuse, edit. What is longer than a
 line is behind the row's question mark (``explanations``) and nowhere else.
 
+**DETAIL reads a command asked in the operator's order instead**
+(``_asked_in_detail``): the asker's why, what it expects, what it writes and
+how to undo it, then the command in a well, where it runs and each script it
+runs, shown to ``SCRIPT_LINES`` until asked for whole. The standing caveats
+are one short line there, with their whole sentences behind its question mark
+(``caveats``), and every other warning is still its own line. The queue's row
+in NEEDS YOU is drawn as above.
+
 **What is confirmed is what runs.** The command runs outside the sandbox as the
 operator, and the operator reading the exact string is the only gate on it. So
 the first press of run builds a ``FrozenRun`` from the string then on screen --
@@ -80,6 +88,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import assert_never
 
+from imgui_bundle import icons_fontawesome_6 as fa
 from imgui_bundle import imgui
 
 from .. import commandfile, commandtext, shellscan
@@ -247,6 +256,9 @@ class CommandViewState:
     # Why the last press of Run was not answered for the scripts it runs
     # (``press_refusal``), until the next press.
     script_refusals: dict[CommandId, str] = field(default_factory=dict)
+    # The scripts DETAIL shows whole, by command and index; every other is
+    # shown to ``SCRIPT_LINES`` (``_script``).
+    scripts_whole: set[tuple[CommandId, int]] = field(default_factory=set)
     # The act that has had its first press, and when on Dear ImGui's clock.
     pending: Pending | None = None
     armed_at: float = 0.0
@@ -306,6 +318,7 @@ class CommandViewState:
         for drafts in (self.edits, self.timeouts, self.reasons, self.script_refusals):
             for command_id in [c for c in drafts if c not in asked]:
                 del drafts[command_id]
+        self.scripts_whole = {shown for shown in self.scripts_whole if shown[0] in asked}
         if self.editing not in asked:
             self.editing = None
         if self.pending is not None and not self._still_armed(commands, focused):
@@ -601,6 +614,20 @@ def program_name(segment: str) -> str:
     return shown if len(shown) <= _NAME_CHARS else shown[: _NAME_CHARS - 3] + "..."
 
 
+MAY_RUN = "May run files this session can write: {named}."
+
+
+@functools.lru_cache(maxsize=64)
+def tree_named(text: str, roots: tuple[str, ...] = ()) -> str:
+    """
+    What the scan found in ``text`` that runs files the session can write, named
+    once each and joined (``commandtext.RUNS_FROM_THE_TREE``); "" for nothing.
+    """
+    kinds = [flag.kind for flag in commandtext.breakdown(text, roots).flags]
+    tree = [kind.value for kind in kinds if kind in commandtext.RUNS_FROM_THE_TREE]
+    return ", ".join(dict.fromkeys(tree))
+
+
 @functools.lru_cache(maxsize=64)
 def text_warnings(text: str, roots: tuple[str, ...] = ()) -> tuple[Line, ...]:
     """
@@ -620,10 +647,9 @@ def text_warnings(text: str, roots: tuple[str, ...] = ()) -> tuple[Line, ...]:
         lines.append(Line(hidden, Tone.ALARM))
     found = commandtext.breakdown(text, roots)
     kinds = [flag.kind for flag in found.flags]
-    tree = [kind.value for kind in kinds if kind in commandtext.RUNS_FROM_THE_TREE]
-    if tree:
-        named = ", ".join(dict.fromkeys(tree))
-        lines.append(Line(f"May run files this session can write: {named}.", Tone.WARN))
+    named = tree_named(text, roots)
+    if named:
+        lines.append(Line(MAY_RUN.format(named=named), Tone.WARN))
     noted = [
         kind.value
         for kind in kinds
@@ -864,6 +890,14 @@ def _writes(
     Each target stays ImGui's text in the warning colour: it is an environment
     and a path, not prose, and a ``_`` or a ``*`` in one is not emphasis.
     """
+    _written(command, text, role, roots)
+    heading = undo_heading(command, role)
+    if heading is not None:
+        _undo(command, heading, pane)
+
+
+def _written(command: Command, text: str, role: str, roots: tuple[str, ...] = ()) -> None:
+    """``_writes``' first half: the heading, each target, and pptmstr's doubt of a "nothing"."""
     _line(writes_heading(command, role))
     colour = P.warn if isinstance(command.writes, tuple) else None
     for said in writes_texts(command):
@@ -871,11 +905,13 @@ def _writes(
     contradicted = unconfirmed(command, text, role, roots)
     if contradicted is not None:
         _line(contradicted)
-    heading = undo_heading(command, role)
-    if heading is not None:
-        _line(heading)
-        if command.unreadable_reason("undo") is None:
-            _authored(command.undo or "", pane=pane, key=f"{command.id}:undo")
+
+
+def _undo(command: Command, heading: Line, pane: typeset.Pane | None) -> None:
+    """``_writes``' second half: ``undo_heading``'s line and the asker's way back under it."""
+    _line(heading)
+    if command.unreadable_reason("undo") is None:
+        _authored(command.undo or "", pane=pane, key=f"{command.id}:undo")
 
 
 # -- reviews ----------------------------------------------------------------------
@@ -956,6 +992,65 @@ def explanations(text: str, where: Where) -> tuple[str, ...]:
         *(flag.sentence for flag in flags),
         commandtext.ADVISORY,
     )
+
+
+# DETAIL's one line for the caveats that stand over every command it shows asked
+# (``caveats``): the short form of each, joined. Each one's whole sentence is
+# behind the line's question mark.
+CAVEAT_OUTSIDE = "outside the sandbox, as you"
+CAVEAT_UNCHECKED = "not checked by your permission rules or hooks"
+CAVEAT_MAY_RUN = "may run files this session can write ({named})"
+CAVEAT_JOIN = " · "
+
+
+@dataclass(frozen=True, slots=True)
+class Caveats:
+    """
+    ``warnings`` as DETAIL draws them over a command asked (``caveats``).
+
+    ``short`` is the one line the standing caveats are folded into and
+    ``full`` each one's own sentence, in the same order, for behind its
+    question mark. ``where`` is ``where_line``'s, drawn as the place the
+    command runs. ``others`` is every other line of ``warnings``, each drawn as
+    its own line in its own ink.
+    """
+
+    short: str
+    full: tuple[str, ...]
+    where: Line
+    others: tuple[Line, ...]
+
+
+def caveats(
+    command: Command,
+    text: str,
+    where: Where,
+    role: str,
+    among: Among | None = None,
+) -> Caveats:
+    """
+    The warnings over ``text`` (``warnings``) as DETAIL draws them: the two that
+    are always true, that no agent reviewed it where none has, and that it may
+    run files the session can write where the scan says so, in one short line
+    (``CAVEAT_JOIN``); what runs it and where, apart; and every other line as it
+    is. Every line ``warnings`` says is in exactly one of the three, as its own
+    words or, folded, as its whole sentence in ``full``.
+    """
+    lines = warnings(command, text, where, role, among)
+    place = where_line(where.shell, where.cwd)
+    named = tree_named(text, where.roots)
+    may_run = Line(MAY_RUN.format(named=named), Tone.WARN) if named else None
+    short = [CAVEAT_OUTSIDE, CAVEAT_UNCHECKED]
+    full = [RUNS_OUTSIDE, NOT_CHECKED]
+    if not command.reviews:
+        short.append(NOT_REVIEWED)
+        full.append(NOT_REVIEWED)
+    if may_run is not None:
+        short.append(CAVEAT_MAY_RUN.format(named=named))
+        full.append(may_run.text)
+    folded = (Line(RUNS_OUTSIDE, Tone.WARN), Line(NOT_CHECKED, Tone.WARN), place, may_run)
+    others = tuple(line for line in lines if line not in folded)
+    return Caveats(CAVEAT_JOIN.join(short), tuple(full), place, others)
 
 
 _ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
@@ -1488,35 +1583,81 @@ def _columns(reserved: int) -> int:
     return max(MIN_COLUMNS, fit - reserved)
 
 
-def _draw_rows(rows: Sequence[Row], colour: Color) -> None:
+def _draw_rows(
+    rows: Sequence[Row], colour: Color, gutter_ink: Color | None = None, *, well: bool = False
+) -> None:
     gutter = max(len(row.gutter) for row in rows)
     for row in rows:
-        imgui.text_colored(P.text_dim.vec4, row.gutter.rjust(gutter))
+        imgui.text_colored((gutter_ink or P.text_dim).vec4, row.gutter.rjust(gutter))
         imgui.same_line()
         # Filled behind exactly the row's characters, so a blank at either end
-        # of a row has an extent and the gutter is visibly outside it.
-        low = imgui.get_cursor_screen_pos()
-        size = imgui.calc_text_size(row.text)
-        imgui.get_window_draw_list().add_rect_filled(
-            low, imgui.ImVec2(low.x + size.x, low.y + size.y), P.panel_alt.u32
-        )
+        # of a row has an extent and the gutter is visibly outside it. In a
+        # well only such a row is filled: elsewhere the fill would say nothing.
+        if not well or row.text[:1] == " " or row.text[-1:] == " ":
+            low = imgui.get_cursor_screen_pos()
+            size = imgui.calc_text_size(row.text)
+            imgui.get_window_draw_list().add_rect_filled(
+                low, imgui.ImVec2(low.x + size.x, low.y + size.y), P.panel_alt.u32
+            )
         imgui.text_colored(colour.vec4, row.text)
 
 
-def command_block(text: str, *, key: str = "command", dim: bool = False) -> None:
+# The room inside a well, around its rows, as a tool card keeps it.
+_WELL_PADDING = (8.0, 6.0)
+
+
+def command_block(
+    text: str,
+    *,
+    key: str = "command",
+    dim: bool = False,
+    well: bool = False,
+    limit: int | None = None,
+    escaped: bool = False,
+) -> int:
     """
-    The one place a command string is drawn: escaped, whole, in a bordered box
-    as tall as it needs to be.
+    The one place a command string is drawn: escaped, in a bordered box as tall
+    as it needs to be, or with ``well`` in a well of the terminal's ground as a
+    tool card is drawn on. Either way each line is numbered and each row a line
+    was cut into is marked ``CONTINUES`` (``block_rows``). ``escaped`` is a
+    ``text`` that is ``commandtext.visible``'s already, which is not escaped
+    again.
+
+    Whole, unless ``limit`` is given: then as far as that many of the command's
+    lines. Answers how many lines it left out, which the caller says.
 
     The box is a child window, so the caller's text wrapping does not reach into
     it and the only cuts are ``wrap_shown``'s.
     """
-    flags = int(imgui.ChildFlags_.borders) | int(imgui.ChildFlags_.auto_resize_y)
+    lines = tuple(text.split("\n")) if escaped else block_lines(text)
+    left = 0 if limit is None else max(0, len(lines) - limit)
+    flags = int(imgui.ChildFlags_.auto_resize_y)
+    if well:
+        flags |= int(imgui.ChildFlags_.always_use_window_padding)
+        if P.terminal_outline:
+            flags |= int(imgui.ChildFlags_.borders)
+        imgui.push_style_color(imgui.Col_.child_bg, P.terminal_bg.vec4)
+        imgui.push_style_var(imgui.StyleVar_.window_padding, imgui.ImVec2(*_WELL_PADDING))
+    else:
+        flags |= int(imgui.ChildFlags_.borders)
     if imgui.begin_child(f"##{key}", imgui.ImVec2(-8.0, 0.0), flags):
-        lines = len(block_lines(text))
-        reserved = max(len(str(lines)), len(CONTINUES)) + 2
-        _draw_rows(block_rows(text, _columns(reserved)), P.text_dim if dim else P.text_strong)
+        reserved = max(len(str(len(lines))), len(CONTINUES)) + 2
+        rows = _rows("\n".join(lines[: len(lines) - left]), _columns(reserved), _counted)
+        if well:
+            ink = P.terminal_dim if dim else P.terminal_text
+            _draw_rows(rows, ink, P.terminal_dim, well=True)
+        else:
+            _draw_rows(rows, P.text_dim if dim else P.text_strong)
     imgui.end_child()
+    if well:
+        imgui.pop_style_var()
+        imgui.pop_style_color()
+    return left
+
+
+def _counted(index: int) -> str:
+    """A line's number in a block's gutter, counted from one."""
+    return str(index + 1)
 
 
 def process_output(text: str) -> None:
@@ -1724,7 +1865,9 @@ def draw_row(
 
     ``pane`` is the pane this is drawn in. Where it is typeset (``typeset.enabled``,
     asked on every frame) the asker's undo, reason, expectation and each review
-    are documents behind the author bar; None draws them as ImGui's text.
+    are documents behind the author bar; None draws them as ImGui's text. A
+    command asked in DETAIL is read in DETAIL's order (``_asked_in_detail``);
+    every other pane, and every other state, draws the row.
     """
     role = one_line(role)
     state.lapse(int(imgui.get_frame_count()))
@@ -1782,18 +1925,256 @@ def draw_choices(
 
 
 @contextmanager
-def _words(pane: typeset.Pane | None) -> Iterator[None]:
+def _words(pane: typeset.Pane | None, *, small: bool = False) -> Iterator[None]:
     """
     A line of this view's own words in DETAIL's face for them: the typeset
     family's proportional face where DETAIL is typeset, at the size the chrome
-    draws it, as DETAIL's heading is; the chrome everywhere else. The command,
-    its scripts and its paths are never drawn inside this.
+    draws it, as DETAIL's heading is, or ``LABEL_SCALE`` of it for a ``small``
+    label; the chrome everywhere else. The command, its scripts and its paths
+    are never drawn inside this.
     """
     if pane is not typeset.Pane.DETAIL or not typeset.enabled(pane):
         yield
         return
-    with typeset.font(typeset.Weight.REGULAR, float(imgui.get_font_size())):
+    px = float(imgui.get_font_size())
+    with typeset.font(typeset.Weight.REGULAR, float(round(px * LABEL_SCALE)) if small else px):
         yield
+
+
+# -- DETAIL's reading of a command asked -------------------------------------------
+# planning/2026-12-12-arm-b-ui.md, item 10. DETAIL is the place a command is
+# read before it is run where the queue is not on screen, and it reads in the
+# order the operator reads it in: what the asker says (why, what it expects,
+# what it writes, how to undo it), then what runs, where, and the scripts it
+# runs. The queue's row keeps its own order (``_body``).
+
+# The size of DETAIL's labels against its body, as ``detail._words`` sets them.
+LABEL_SCALE = 0.8
+# How many lines of a script DETAIL shows before it is asked for the rest.
+SCRIPT_LINES = 14
+SHOW_ALL = "show all"
+# The labels down the left of DETAIL's reading, each over what is beside it.
+WHY_LABEL = "why"
+EXPECTS_LABEL = "expects"
+WRITES_LABEL = "writes"
+UNDO_LABEL = "undo"
+COMMAND_LABEL = "command"
+WHERE_LABEL = "where"
+# The heading's preview of what runs (``draw_preview``), and how much of the
+# command its tooltip shows.
+PREVIEW_LABEL = "runs"
+_PREVIEW_TIP_LINES = 40
+_PREVIEW_TIP_COLUMNS = 72
+
+
+def script_label(index: int) -> str:
+    """The label beside a script in DETAIL: which, counted from one."""
+    return f"script {index + 1}"
+
+
+def more_lines(left: int) -> str:
+    """What is said under a script shown as far as ``SCRIPT_LINES``, ahead of ``SHOW_ALL``."""
+    return f"{left:,} more line{'' if left == 1 else 's'} · "
+
+
+def label_column(pane: typeset.Pane | None, labels: Sequence[str]) -> float:
+    """Where what is beside DETAIL's labels starts: past the widest, and an em."""
+    with _words(pane, small=True):
+        widest = max(float(imgui.calc_text_size(label).x) for label in labels)
+    return widest + float(imgui.get_font_size())
+
+
+def labelled(
+    pane: typeset.Pane | None, column: float, label: str, draw: Callable[[], None]
+) -> None:
+    """
+    ``label``, small and dim, at the left; beside it from ``column``, what
+    ``draw`` draws, wrapped at the pane's edge. The label is set down to sit
+    near the first line's baseline, since it is the smaller face.
+    """
+    top = float(imgui.get_cursor_pos_y())
+    big = float(imgui.get_font_size())
+    with _words(pane, small=True):
+        imgui.set_cursor_pos_y(top + max(0.0, big - float(imgui.get_font_size())) * 0.8)
+        imgui.text_colored(P.text_dim.vec4, label)
+    imgui.set_cursor_pos_y(top)
+    imgui.indent(column)
+    draw()
+    imgui.unindent(column)
+
+
+def _caveat_line(said: Caveats, key: str, paragraphs: Sequence[str], pane: typeset.Pane) -> None:
+    """
+    ``said.short``, small and wrapped, behind the warning glyph and before the
+    question mark that has every sentence it stands for. The glyph is a span of
+    its own: the icons are in the chrome's face alone.
+
+    Wrapped short of the pane's edge by the mark's width: the mark follows the
+    line's box, and one wrapped at the edge would put it past the edge, where
+    the body scrolls sideways to reach it.
+    """
+    imgui.text_colored(P.warn.vec4, fa.ICON_FA_TRIANGLE_EXCLAMATION)
+    imgui.same_line()
+    with _words(pane, small=True):
+        edge = imgui.get_cursor_pos_x() + imgui.get_content_region_avail().x
+        imgui.push_text_wrap_pos(edge - widgets.help_mark_width())
+        imgui.text_colored(P.warn.vec4, said.short)
+        imgui.pop_text_wrap_pos()
+        help_mark(key, EXPLAINED, paragraphs)
+
+
+def draw_preview(state: CommandViewState, command: Command) -> None:
+    """
+    For DETAIL's fixed heading, over a command asked whose row is open: the
+    first line of what would run (``_shown``), escaped, on one line of the
+    terminal's ground and cut at the pane's edge with an ellipsis. The tooltip
+    has it as the block draws it, numbered with its continuations marked, as
+    far as ``_PREVIEW_TIP_LINES``; the body below has all of it.
+
+    Nothing for a row not open: resting on a row draws ``CLOSED`` and nothing
+    of the command.
+    """
+    if not state.is_open(command.id) or command.state is not CommandState.ASKED:
+        return
+    text = _shown(state, command)
+    lines = block_lines(text)
+    with _words(typeset.Pane.DETAIL, small=True):
+        imgui.text_colored(P.text_dim.vec4, PREVIEW_LABEL)
+    imgui.same_line()
+    room = float(imgui.get_content_region_avail().x)
+    shown = widgets.ellipsis_by(lines[0], room, lambda s: float(imgui.calc_text_size(s).x))
+    low = imgui.get_cursor_screen_pos()
+    size = imgui.calc_text_size(shown)
+    imgui.get_window_draw_list().add_rect_filled(
+        imgui.ImVec2(low.x - 4.0, low.y),
+        imgui.ImVec2(low.x + room, low.y + size.y),
+        P.terminal_bg.u32,
+    )
+    imgui.text_colored(P.terminal_text.vec4, shown)
+    if not imgui.is_item_hovered():
+        return
+    imgui.begin_tooltip()
+    # ``lines`` are ``visible``'s already, so they are cut and not escaped again.
+    _draw_rows(
+        _rows("\n".join(lines[:_PREVIEW_TIP_LINES]), _PREVIEW_TIP_COLUMNS, _counted), P.text_strong
+    )
+    if len(lines) > _PREVIEW_TIP_LINES:
+        imgui.text_colored(
+            P.text_dim.vec4, f"... {len(lines) - _PREVIEW_TIP_LINES:,} more lines in the body"
+        )
+    imgui.end_tooltip()
+
+
+def _script(state: CommandViewState, command: Command, index: int, script: Script) -> None:
+    """
+    One script the command runs, in DETAIL: its heading line (whose file it is,
+    its digest, whether Run is held for it), its path, and what was read of it
+    in a well, numbered, as far as ``SCRIPT_LINES`` until ``SHOW_ALL`` is
+    pressed, which shows it whole for as long as the command is asked.
+    """
+    heading = script_heading(index, len(command.scripts), script)
+    _line(Line(heading.text.strip().removesuffix(" ="), heading.tone))
+    command_block(script.path, key=f"script-path:{index}", dim=True, well=True)
+    if not isinstance(script, ScriptShown):
+        return
+    whole = (command.id, index) in state.scripts_whole
+    left = command_block(
+        script.content, key=f"script:{index}", well=True, limit=None if whole else SCRIPT_LINES
+    )
+    if not left:
+        return
+    with _words(typeset.Pane.DETAIL):
+        imgui.text_colored(P.text_dim.vec4, more_lines(left))
+        imgui.same_line(0.0, 0.0)
+        if widgets.link(f"{SHOW_ALL}##script:{index}"):
+            state.scripts_whole.add((command.id, index))
+
+
+def _asked_in_detail(
+    state: CommandViewState,
+    command: Command,
+    role: str,
+    where: Where,
+    among: Among | None,
+    now: float,
+    presses: bool,
+    snap: Snapshot | None,
+    text: str,
+    wrap: bool,
+) -> str:
+    """
+    A command asked, as DETAIL reads it: its identity; the standing caveats in
+    one small line before the question mark (``caveats``), and each other
+    warning as its own line; then the asker's why, what it expects, what it
+    writes and how to undo it; then the command in a well -- or the edit box in
+    its place while one is open -- where it runs, each script it runs, and each
+    review there is. Answers the string run would freeze this frame.
+    """
+    pane = typeset.Pane.DETAIL
+    with _words(pane):
+        _line(identity_line(command, role, among, now))
+    said = caveats(command, text, where, role, among)
+    _caveat_line(said, f"glass:{command.id}", (*said.full, *explanations(text, where)), pane)
+    for line in said.others:
+        _line(line)
+    imgui.spacing()
+    labels = [WHY_LABEL, EXPECTS_LABEL, WRITES_LABEL, UNDO_LABEL, COMMAND_LABEL, WHERE_LABEL]
+    labels += [script_label(index) for index in range(len(command.scripts))]
+    column = label_column(pane, labels)
+    if granted(command):
+        labelled(pane, column, WHY_LABEL, lambda: _line(Line(NO_REASON_GRANTED, Tone.DIM)))
+    else:
+        reason, expects = command.reason, command.expects
+        labelled(
+            pane,
+            column,
+            WHY_LABEL,
+            lambda: _authored(reason, snap, f"{command.id}:reason", pane),
+        )
+        labelled(
+            pane,
+            column,
+            EXPECTS_LABEL,
+            lambda: _authored(expects, snap, f"{command.id}:expects", pane),
+        )
+    labelled(pane, column, WRITES_LABEL, lambda: _written(command, text, role, where.roots))
+    heading = undo_heading(command, role)
+    if heading is not None:
+        undo = heading
+        labelled(pane, column, UNDO_LABEL, lambda: _undo(command, undo, pane))
+    imgui.spacing()
+    if presses and state.editing == command.id:
+        labelled(pane, column, COMMAND_LABEL, lambda: _edit_box(state, command, wrap))
+        # What the box holds now, which is what run would freeze this frame.
+        text = state.candidate(command)
+    else:
+        labelled(pane, column, COMMAND_LABEL, lambda: _well_of(command, text, role))
+    labelled(pane, column, WHERE_LABEL, lambda: _line(said.where))
+    for index, script in enumerate(command.scripts):
+        imgui.spacing()
+        labelled(
+            pane,
+            column,
+            script_label(index),
+            functools.partial(_script, state, command, index, script),
+        )
+    if command.reviews:
+        _reviews(command, now, pane)
+    return text
+
+
+def _well_of(command: Command, text: str, role: str) -> None:
+    """
+    ``text`` in a well; where it is the operator's edit, named so, and what was
+    asked under it, dimmed and named as not what runs.
+    """
+    if _changed_by_you(command, text):
+        imgui.text_colored(P.text_dim.vec4, EDITED_FIELD.strip().removesuffix(" ="))
+        command_block(text, well=True)
+        imgui.text_colored(P.text_dim.vec4, asked_field(role).strip().removesuffix(" ="))
+        command_block(command.asked, key="asked", dim=True, well=True)
+        return
+    command_block(text, well=True)
 
 
 def _shown(state: CommandViewState, command: Command) -> str:
@@ -1820,20 +2201,23 @@ def _asked(
     pane: typeset.Pane | None = None,
 ) -> None:
     text = _shown(state, command)
-    with _words(pane):
-        _line(identity_line(command, role, among, now))
-    _warnings(
-        warnings(command, text, where, role, among),
-        f"glass:{command.id}",
-        explanations(text, where),
-    )
-    if presses and state.editing == command.id:
-        _edit_box(state, command, wrap)
-        # What the box holds now, which is what run would freeze this frame.
-        text = state.candidate(command)
+    if pane is typeset.Pane.DETAIL:
+        text = _asked_in_detail(state, command, role, where, among, now, presses, snap, text, wrap)
     else:
-        _body(command, text, role, roots=where.roots, snap=snap, pane=pane)
-    _reviews(command, now, pane)
+        with _words(pane):
+            _line(identity_line(command, role, among, now))
+        _warnings(
+            warnings(command, text, where, role, among),
+            f"glass:{command.id}",
+            explanations(text, where),
+        )
+        if presses and state.editing == command.id:
+            _edit_box(state, command, wrap)
+            # What the box holds now, which is what run would freeze this frame.
+            text = state.candidate(command)
+        else:
+            _body(command, text, role, roots=where.roots, snap=snap, pane=pane)
+        _reviews(command, now, pane)
     if presses and choices:
         imgui.spacing()
         _choices(state, command, where, actions, text)

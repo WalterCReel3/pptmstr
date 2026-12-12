@@ -45,6 +45,10 @@ everything else is still ImGui's**, through the seam, in views held in
   hands text that is not markdown to ImGui. An argument or an error of several
   lines is set each line as written and the pane's child scrolls sideways to a
   long one; one of **one** line is wrapped to the pane.
+* **A Bash call's command is in a well** of the ground a tool card is drawn on,
+  ImGui's rows numbered a line each, a row the pane's edge cut marked as
+  continuing (``command_view.command_block``): an approval's text is not the
+  library's, and a break the pane made must not read as one the command has.
 * **An approval's diff is the library's diff view where the library that is
   running keeps a column, and this pane's own lines where it does not**
   (``typeset.diff_adopted``, a measurement; ``typeset.diffs`` has the numbers,
@@ -483,15 +487,16 @@ class DetailState:
         if self._arguments_key != key:
             self._arguments_key = key
             command = review.shown_command(pending)
+            listed = listed_arguments(pending)
             self._arguments = argument_parts(
-                pending.tool_name, pending.args, columns, whole=whole, command=command
+                pending.tool_name, listed, columns, whole=whole, command=command
             )
             self._arguments_unset = (
                 (0, 0)
                 if whole
                 else lines_past_bound(
                     _value_text(pending.tool_name, k, v, columns, command)
-                    for k, v in pending.args.items()
+                    for k, v in listed.items()
                 )
             )
         return self._arguments, self._arguments_unset
@@ -580,6 +585,9 @@ def draw(
         return
 
     _header(snap, obligation, now, frozenset() if commands is None else commands.restored)
+    if isinstance(obligation, CommandOwed) and commands is not None:
+        # What runs, above the fold however far down the body its well is.
+        command_view.draw_preview(commands.state, obligation.command)
     imgui.separator()
 
     # Where this pane acts, the controls are at its foot and the body is the
@@ -1768,17 +1776,18 @@ def _approval(
     # A unified string of white space holds no row and is headed as no diff,
     # whoever would have drawn it.
     has_diff = bool(pending.diff and pending.diff.strip())
-    unset = _diff(state, pane, pending, obligation.key) if has_diff else 0
+    if has_diff:
+        unset = _diff(state, pane, pending, obligation.key)
+    else:
+        # A call with no diff has no heading for one: the arguments are the
+        # whole of it. The gate's prediction that it may not apply is said
+        # all the same, where the diff would be.
+        unset = 0
+        _may_not_apply(pending.texts)
     if typeset.enabled(typeset.Pane.DETAIL):
         unset += _typeset_arguments(pane, pending, obligation.key)
     else:
         unset += _arguments(pane, pending, obligation.key)
-    if not has_diff:
-        # Stated rather than omitted, and stated last: a call with no diff is not
-        # missing one, and the arguments above are the whole story for it.
-        _section("diff")
-        _may_not_apply(pending.texts)
-        imgui.text_disabled("no diff for this call")
     # What ``review.withheld`` holds an approve on: lines of this body the frame
     # did not put on screen. Those past the bound that have not been asked for,
     # under either renderer, and all of a text the library stopped under.
@@ -1788,24 +1797,96 @@ def _approval(
 
 def _typeset_arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int:
     """
-    The call's arguments through the seam, as one document. Answers how many
-    lines of it the frame did not set: those past the bound and not asked for,
-    and all of them when the library stopped (``ViewCache.unbuilt``).
+    The call's arguments through the seam, as one document, under a Bash
+    call's command in its well (``_well``). Answers how many lines of them the
+    frame did not set: those past the bound and not asked for, and all of them
+    when the library stopped (``ViewCache.unbuilt``).
 
     The prose argument of a call that has one is markdown and the library's;
     every other value is literal and ImGui's (``argument_parts``).
     """
-    _section("arguments")
-    if not pending.args:
-        imgui.text_disabled("(none)")
+    listed = listed_arguments(pending)
+    if not _arguments_heading(pending, listed):
         return 0
-    columns = int(imgui.get_content_region_avail().x // imgui.calc_text_size("M").x)
     key = (subject, "arguments")
-    parts, (more, total) = pane.arguments(pending, columns, pane.whole == key)
-    typeset.document(pane.views, key, parts)
+    more, total = _well(pending, pane.whole == key)
+    built = 0
+    if listed:
+        columns = int(imgui.get_content_region_avail().x // imgui.calc_text_size("M").x)
+        parts, (rest, all_of) = pane.arguments(pending, columns, pane.whole == key)
+        typeset.document(pane.views, key, parts)
+        more, total, built = more + rest, total + all_of, pane.views.unbuilt(key) or 0
     if more:
         _offer_rest(pane, key, more, total)
-    return (pane.views.unbuilt(key) or 0) + more
+    return built + more
+
+
+def _arguments_heading(pending: PendingApproval, listed: Mapping[str, Any]) -> bool:
+    """
+    The "arguments" heading, and "(none)" under it for a call that has none;
+    False where nothing goes under it.
+    """
+    if not listed and _well_command(pending) is None:
+        _section("arguments")
+        imgui.text_disabled("(none)")
+        return False
+    _section("arguments")
+    return True
+
+
+def _well_command(pending: PendingApproval) -> str | None:
+    """
+    The command a Bash call runs as every approval surface draws it
+    (``review.shown_command``), where it is drawn in a well (``_well``); None
+    for a call with no string command.
+    """
+    if "command" not in pending.args:
+        return None
+    return review.shown_command(pending)
+
+
+# What a Bash call's command is named over its well, as the arguments name theirs.
+_WELL_NAME = "command"
+
+
+def _well(pending: PendingApproval, whole: bool) -> tuple[int, int]:
+    """
+    A Bash call's command, named, in a well of the terminal's ground as a tool
+    card is drawn on (``command_view.command_block``): every line numbered and
+    every row a line was cut into at the pane's edge marked as one, so a break
+    the pane made is never read as one the command has. Escaped as every
+    approval surface escapes it (``review.shown_command``), so what is drawn is
+    what the row draws, and set by ImGui: an approval's text is not the
+    library's (``typeset`` module docstring).
+
+    As far as ``review.SETTLED_LINES`` until ``whole``, as each argument is.
+    Answers the lines left out and how many the command has, as
+    ``lines_past_bound`` does; (0, 0) for a call with no such command.
+    """
+    command = _well_command(pending)
+    if command is None:
+        return 0, 0
+    imgui.text_colored(P.text_dim.vec4, _WELL_NAME)
+    left = command_view.command_block(
+        command,
+        key="approval-command",
+        well=True,
+        limit=None if whole else review.SETTLED_LINES,
+        escaped=True,
+    )
+    if left:
+        imgui.text_colored(P.warn.vec4, _not_set(left))
+    return left, review.SETTLED_LINES + left if left else 0
+
+
+def listed_arguments(pending: PendingApproval) -> Mapping[str, Any]:
+    """
+    The arguments this pane lists under its "arguments" heading: all of them,
+    but a Bash call's command, which is in its well (``_well``).
+    """
+    if _well_command(pending) is None:
+        return pending.args
+    return {name: value for name, value in pending.args.items() if name != "command"}
 
 
 def _may_not_apply(texts: Sequence[DiffText] | None) -> None:
@@ -1919,25 +2000,19 @@ def _arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int
     is one, so a call past it reads the same and waits the same whichever
     renderer is on.
 
-    A Bash command is drawn as ``review.shown_command`` has it, which is how
-    every approval surface draws one; every other value as ``shown_value``.
+    A Bash command is in its well (``_well``); every other value is drawn as
+    ``shown_value`` has it.
     """
-    _section("arguments")
-    args = pending.args
-    if not args:
-        imgui.text_disabled("(none)")
+    args = listed_arguments(pending)
+    if not _arguments_heading(pending, args):
         return 0
     key = (subject, "arguments")
     whole = pane.whole == key
-    more = total = 0
-    command = review.shown_command(pending)
+    more, total = _well(pending, whole)
     for name, value in args.items():
         imgui.text_colored(P.text_dim.vec4, name)
         imgui.indent(12.0)
-        if name == "command" and command is not None:
-            text, rest = bounded(command, whole)
-        else:
-            text, rest = bounded(shown_value(pending.tool_name, name, value), whole)
+        text, rest = bounded(shown_value(pending.tool_name, name, value), whole)
         imgui.text_colored(P.text.vec4, text or "(empty)")
         if rest:
             imgui.text_colored(P.warn.vec4, _not_set(rest))
