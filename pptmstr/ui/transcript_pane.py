@@ -672,6 +672,24 @@ def _literal(text: str) -> str:
 
 
 @dataclass
+class LogRows:
+    """
+    A feed as one log window draws it: its generations' heights at that window's
+    width, the ones it drew last frame, and where its text ended in it, from its top.
+
+    SESSION and CONTEXT can show one node at two widths in the same frame, so each
+    keeps its own: shared, each window's draw would clear the heights the other
+    measured (their epoch holds the width), and every row would be one never drawn.
+    """
+
+    heights: widgets.RowHeights = field(
+        default_factory=lambda: widgets.RowHeights(lines=_GENERATION_LINES)
+    )
+    drawn: list[Hashable] = field(default_factory=list)
+    end: float = 0.0
+
+
+@dataclass
 class TypesetFeed:
     """
     One node's lines as what ``RenderMode.TYPESET`` draws: generations of closed
@@ -705,12 +723,8 @@ class TypesetFeed:
     # The first line not fed whole, and how many of its characters have been.
     next_line: int = 0
     partial: int = 0
-    # Where the text ended in the window when it was last drawn, from its top.
-    end: float = 0.0
-    heights: widgets.RowHeights = field(
-        default_factory=lambda: widgets.RowHeights(lines=_GENERATION_LINES)
-    )
-    drawn: list[Hashable] = field(default_factory=list)
+    # How each log window draws the generations, by the id of its child.
+    logs: dict[int, LogRows] = field(default_factory=dict)
     _serial: int = 0
 
     def advance(self, source: NodeTranscript) -> None:
@@ -2123,8 +2137,9 @@ def _draw_typeset(
 
     show = state.show_reasoning
 
+    rows = feed.logs.setdefault(log, LogRows())
     announced = feed.skipped > 0
-    lost = _trim(feed)
+    lost = _trim(feed, rows)
     top = imgui.get_cursor_pos_y()
     if feed.skipped:
         _earlier(state, feed.skipped, _visible_before(state, cache, feed.skipped))
@@ -2149,16 +2164,16 @@ def _draw_typeset(
             first = feed.open.run
         if first is not None and first < len(cache.run_spans):
             blocks.floor = cache.run_spans[first][0]
-    rows = widgets.virtual_rows(
+    drawn = widgets.virtual_rows(
         feed.generations,
         lambda generation: generation.key,
         lambda generation: _draw_generation(feed.views, generation, show, blocks, snap),
-        feed.heights,
-        reveal=None if moved in feed.drawn else moved,
+        rows.heights,
+        reveal=None if moved in rows.drawn else moved,
     )
-    feed.drawn = feed.heights.keys[rows.start : rows.stop]
-    live = list(feed.heights.keys)
-    _copy_undrawn(feed)
+    rows.drawn = rows.heights.keys[drawn.start : drawn.stop]
+    live = list(rows.heights.keys)
+    _copy_undrawn(feed, rows)
     if shown is not None:
         _draw_run(feed.views, shown, live, blocks, snap)
     feed.views.prune(live)
@@ -2183,27 +2198,33 @@ def _draw_typeset(
         # tail, that is the furthest it could scroll last frame, and however much
         # the text has grown since.
         pinned = following and state.follow_tail
-        base = imgui.get_scroll_max_y() + end - feed.end if pinned else imgui.get_scroll_y()
+        base = imgui.get_scroll_max_y() + end - rows.end if pinned else imgui.get_scroll_y()
         imgui.set_scroll_y(max(0.0, base - lost))
-    feed.end = end - lost
+    rows.end = end - lost
     _end_log(state, log)
 
 
-def _trim(feed: TypesetFeed) -> float:
+def _trim(feed: TypesetFeed, rows: LogRows) -> float:
     """
     Drop the oldest generation once the feed holds more than ``_TYPESET_KEEP`` lines.
-    Returns the room it took in the window last frame, or ``0.0`` if none was dropped.
+    Returns the room it took last frame in the window ``rows`` are drawn in, or
+    ``0.0`` if none was dropped.
 
-    One a frame. A generation the operator has on screen is left until the feed
-    holds twice the bound: taking away what is being read is the worse of the two
-    until then.
+    One a draw. A generation the operator has on screen in any log is left until
+    the feed holds twice the bound: taking away what is being read is the worse of
+    the two until then.
     """
     held = feed.held
     if len(feed.generations) < 2 or held <= _TYPESET_KEEP:
         return 0.0
-    if feed.generations[0].key in feed.drawn and held <= 2 * _TYPESET_KEEP:
+    oldest = feed.generations[0].key
+    if any(oldest in each.drawn for each in feed.logs.values()) and held <= 2 * _TYPESET_KEEP:
         return 0.0
-    return feed.heights.measured.pop(feed.drop_oldest().key, feed.heights.estimate)
+    feed.drop_oldest()
+    for each in feed.logs.values():
+        if each is not rows:
+            each.heights.measured.pop(oldest, None)
+    return rows.heights.measured.pop(oldest, rows.heights.estimate)
 
 
 def _draw_generation(
@@ -2436,7 +2457,7 @@ def _typeset_run(feed: TypesetFeed, key: Hashable, part: int, show: bool) -> int
     return runs[part].run if 0 <= part < len(runs) else None
 
 
-def _copy_undrawn(feed: TypesetFeed) -> None:
+def _copy_undrawn(feed: TypesetFeed, rows: LogRows) -> None:
     """
     Ctrl+C copies the selection of a generation the window did not draw: a view
     reads the chord in its own draw, under the library's conditions.
@@ -2444,8 +2465,8 @@ def _copy_undrawn(feed: TypesetFeed) -> None:
     io = imgui.get_io()
     if io.want_text_input or not io.key_ctrl or not imgui.is_key_pressed(imgui.Key.c, False):
         return
-    for key in feed.heights.keys:
-        if key not in feed.drawn and (selected := feed.views.selected(key)):
+    for key in rows.heights.keys:
+        if key not in rows.drawn and (selected := feed.views.selected(key)):
             imgui.set_clipboard_text(selected)
             return
 

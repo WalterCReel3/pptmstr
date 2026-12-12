@@ -10,7 +10,7 @@ the rig ``tests/test_typeset_views.py`` builds: a context, an atlas, no window.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from typing import Any
 
 import pytest
@@ -23,6 +23,7 @@ from pptmstr.theme import P
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.ui import transcript_pane, typeset, widgets
 from pptmstr.ui.transcript_pane import (
+    LogRows,
     NodeTranscript,
     RenderMode,
     TranscriptState,
@@ -742,13 +743,13 @@ def test_the_oldest_generation_is_dropped_past_the_bound_and_its_lines_counted(
     monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 6)
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 12)
     feed, _, _ = fed(*alternating(13))
-    oldest = feed.generations[0]
-    feed.heights.measured[oldest.key] = 77.0
+    oldest, rows = feed.generations[0], LogRows()
+    rows.heights.measured[oldest.key] = 77.0
     # One a call, and not below the bound.
-    assert transcript_pane._trim(feed) == 77.0
+    assert transcript_pane._trim(feed, rows) == 77.0
     assert feed.skipped == 6 and feed.held == 12
     assert oldest not in feed.generations
-    assert transcript_pane._trim(feed) == 0.0
+    assert transcript_pane._trim(feed, rows) == 0.0
     assert len(feed.generations) == 2
     assert accounted(feed) == feed.next_line
 
@@ -758,25 +759,30 @@ def test_a_generation_on_screen_is_kept_until_the_feed_holds_twice_the_bound(
 ) -> None:
     """
     Dropping the oldest lines takes them from under an operator who scrolled up to
-    read them. That is put off, and not for ever.
+    read them. That is put off, and not for ever. On screen in the other log
+    showing the session is on screen.
     """
     monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 6)
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 8)
     feed, _, _ = fed(*alternating(9))
     assert feed.held == 12
-    feed.drawn = [feed.generations[0].key]
-    assert transcript_pane._trim(feed) == 0.0 and feed.skipped == 0
+    oldest = feed.generations[0].key
+    rows = feed.logs[1] = LogRows()
+    other = feed.logs[2] = LogRows(drawn=[oldest])
+    assert transcript_pane._trim(feed, rows) == 0.0 and feed.skipped == 0
 
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 5)
-    feed.heights.measured[feed.generations[0].key] = 40.0
-    assert transcript_pane._trim(feed) == 40.0 and feed.skipped == 6
+    rows.heights.measured[oldest] = 40.0
+    other.heights.measured[oldest] = 30.0
+    assert transcript_pane._trim(feed, rows) == 40.0 and feed.skipped == 6
+    assert oldest not in other.heights.measured
 
 
 def test_the_only_generation_is_never_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 2)
     feed, _, _ = fed(*alternating(5))
     assert len(feed.generations) == 1 and feed.held > 2
-    assert transcript_pane._trim(feed) == 0.0
+    assert transcript_pane._trim(feed, LogRows()) == 0.0
     assert len(feed.generations) == 1
 
 
@@ -988,6 +994,14 @@ def report() -> Transcript:
 
 def draw(im: Any, snap: Snapshot, state: TranscriptState) -> None:
     rig.frame(im, lambda: transcript_pane.draw(snap, state, ROOT))
+
+
+def only_log(feed: TypesetFeed) -> LogRows:
+    """
+    How the one log a test draws in draws the feed.
+    """
+    (rows,) = feed.logs.values()
+    return rows
 
 
 def is_literal(view: Any) -> bool:
@@ -1747,7 +1761,7 @@ def test_runs_closing_every_frame_leave_one_view_of_their_own_and_their_room(
         draw(seam, snap, state)
         (held,) = feed.generations
         own.append(len(feed.views) - len(feed.generations))
-        extents.append(feed.heights.measured[held.key])
+        extents.append(only_log(feed).heights.measured[held.key])
     assert max(own) == 1
     assert all(later > earlier for earlier, later in zip(extents, extents[1:], strict=False))
 
@@ -1848,7 +1862,7 @@ def test_the_log_draws_the_generations_in_its_window_and_is_as_tall_as_all_of_th
 
     drawn = library_views_drawn(monkeypatch)
     draw(seam, snap, state)
-    left = [each for each in feed.generations if each.key not in feed.drawn]
+    left = [each for each in feed.generations if each.key not in only_log(feed).drawn]
     assert len(left) >= 2, "everything is in the pane: nothing would be tested"
     assert len(drawn) == held - sum(len(feed.views.views(each.key)) for each in left)
     rested = tall[-1]
@@ -1888,6 +1902,60 @@ def test_a_run_closing_into_the_generation_across_the_top_moves_nothing_on_scree
     assert tops[0] < 0.0 and held.lines > lines and tops == [tops[0]] * 4
 
 
+def test_two_logs_of_one_session_at_two_widths_each_hold_what_is_on_screen(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    SESSION and CONTEXT can show one node: one feed, drawn in two windows of
+    different widths in every frame. Drawing it in one must not unmeasure the
+    rows of the other, or a log scrolled up shows other text than it did.
+    """
+    monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
+    transcript = Transcript()
+    for kind, text in alternating(61):
+        transcript.append(kind, text)
+    state, snap = typeset_state(), session(transcript)
+
+    def frame(panes: int) -> None:
+        typeset.pre_frame()
+        seam.new_frame()
+        for name, left, wide in (("##wide", 10.0, 700.0), ("##narrow", 720.0, 420.0))[:panes]:
+            seam.set_next_window_pos(seam.ImVec2(left, 10.0))
+            seam.set_next_window_size(seam.ImVec2(wide, 600.0))
+            seam.begin(name, None, 0)
+            transcript_pane.draw(snap, state, ROOT)
+            seam.end()
+        seam.render()
+
+    for _ in range(3):
+        frame(1)
+    scroll = transcript_pane._handle_scroll
+    # Read down from the top to the middle, so the rows above the window are measured.
+    for at in (0.0, 0.25, 0.5):
+        monkeypatch.setattr(
+            transcript_pane,
+            "_handle_scroll",
+            lambda _, at=at: seam.set_scroll_y(seam.get_scroll_max_y() * at),
+        )
+        frame(1)
+    state.follow_tail, state.held = False, True
+    monkeypatch.setattr(transcript_pane, "_handle_scroll", scroll)
+    real = transcript_pane._draw_generation
+    seen: list[list[tuple[Hashable, float]]] = []
+
+    def spy(views: Any, generation: Any, *rest: Any) -> None:
+        if seam.internal.get_current_window().name.startswith("##wide/"):
+            seen[-1].append((generation.key, seam.get_cursor_screen_pos().y))
+        real(views, generation, *rest)
+
+    monkeypatch.setattr(transcript_pane, "_draw_generation", spy)
+    for panes in (1, 2, 2, 2, 2):
+        seen.append([])
+        frame(panes)
+    assert seen[0][0][0] != state.feeds[ROOT].generations[0].key and not state.follow_tail
+    assert seen == [seen[0]] * 5
+
+
 @pytest.mark.parametrize("following", [True, False])
 def test_dropping_a_generation_moves_nothing_on_screen(
     seam: Any, monkeypatch: pytest.MonkeyPatch, following: bool
@@ -1917,7 +1985,7 @@ def test_dropping_a_generation_moves_nothing_on_screen(
         for _ in range(2):
             draw(seam, snap, state)
         assert state.follow_tail is False
-        assert feed.generations[0].key not in feed.drawn
+        assert feed.generations[0].key not in only_log(feed).drawn
 
     tops = run_tops(monkeypatch, seam)
     for _ in range(2):
@@ -2896,12 +2964,12 @@ def test_find_reaches_a_generation_never_drawn_and_draws_it_to_show_the_match(
     state.find.show()
     state.find.needle = f"paragraph {unseen.runs[0].run},"
     draw(seam, snap, state)
-    assert state.find.count == 1 and unseen.key in feed.drawn
+    assert state.find.count == 1 and unseen.key in only_log(feed).drawn
     (marked,) = state.find.marked.values()
     assert marked[0] is feed.views.views(unseen.key)[0]
     for _ in range(3):
         draw(seam, snap, state)
-    assert unseen.key in feed.drawn and not state.follow_tail
+    assert unseen.key in only_log(feed).drawn and not state.follow_tail
 
 
 def test_ctrl_c_copies_a_selection_scrolled_out_of_the_window(
@@ -2919,14 +2987,14 @@ def test_ctrl_c_copies_a_selection_scrolled_out_of_the_window(
     for _ in range(3):
         draw(seam, snap, state)
     feed = state.feeds[ROOT]
-    key = feed.drawn[-1]
+    key = only_log(feed).drawn[-1]
     selecting = feed.views.views(key)[0]
     selecting.select_all()
     monkeypatch.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(0.0))
     try:
         for _ in range(3):
             draw(seam, snap, state)
-        assert key not in feed.drawn
+        assert key not in only_log(feed).drawn
         io.add_key_event(seam.Key.mod_ctrl, True)
         io.add_key_event(seam.Key.c, True)
         draw(seam, snap, state)
