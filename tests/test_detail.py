@@ -17,7 +17,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
-from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
@@ -44,7 +43,16 @@ from pptmstr.model import (
     Snapshot,
 )
 from pptmstr.transcript import SegmentKind
-from pptmstr.ui import decision_view, detail, inbox, review, session_menu, typeset, widgets
+from pptmstr.ui import (
+    command_view,
+    decision_view,
+    detail,
+    inbox,
+    review,
+    session_menu,
+    typeset,
+    widgets,
+)
 from pptmstr.ui.blocks import BlockKind
 from pptmstr.ui.focus import FocusState, Scope
 from tests import test_typeset_views as views_rig
@@ -104,11 +112,31 @@ def approval(args: dict[str, object], *, diff: str | None = None) -> ApprovalNee
 # -- value rendering -----------------------------------------------------------
 
 
-def test_a_command_marks_its_own_line_breaks_apart_from_the_panes() -> None:
+def _recorder(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Every draw of every module into one fake, its text measured a cell a character."""
+    fake = MagicMock()
+    fake.get_frame_count.return_value = 1
+    fake.button.return_value = False
+    fake.input_text_with_hint.return_value = (False, "")
+    fake.calc_text_size.side_effect = lambda s, *_: MagicMock(x=8.0 * len(s), y=16.0)
+    fake.get_content_region_avail.return_value = MagicMock(x=800.0, y=400.0)
+    fake.get_cursor_pos_x.return_value = 0.0
+    fake.get_cursor_pos_y.return_value = 0.0
+    fake.get_font_size.return_value = 16.0
+    draw_through(monkeypatch, fake)
+    return fake
+
+
+def test_a_command_marks_its_own_line_breaks_apart_from_the_panes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     This pane wraps, so a break the command carries and one the pane made at
     its edge look the same unless the command's is marked. A Write's content
     is a file and keeps `render_value`; the clipboard keeps the raw command.
+
+    In the pane a Bash command is in its well, a line to a numbered row, each
+    line ending in the marker of the break it carries.
     """
     command = "ls # '\ntouch pwned #'"
     assert detail.shown_value("Bash", "command", command) == "ls # '\\n\ntouch pwned #'"
@@ -118,19 +146,42 @@ def test_a_command_marks_its_own_line_breaks_apart_from_the_panes() -> None:
 
     parked = approval({"command": command})
     typeset.configure(typeset=False)
-    fake = MagicMock()
-    fake.get_frame_count.return_value = 1
-    with mock.patch.object(detail, "imgui", fake), mock.patch.object(detail, "widgets"):
-        detail._approval(review.ReviewState(), detail.DetailState(), parked)
+    fake = _recorder(monkeypatch)
+    detail._approval(review.ReviewState(), detail.DetailState(), parked)
     drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
-    assert "ls # '\\n\ntouch pwned #'" in drawn
-    assert command not in drawn
+    at = drawn.index("ls # '\\n")
+    assert drawn[at - 1 : at + 3] == ["1", "ls # '\\n", "2", "touch pwned #'"]
+    assert command not in drawn and "touch pwned #'" not in drawn[:at]
     # And as the library's document: the same text, under either renderer.
     _, value = detail.argument_parts("Bash", {"command": command}, 80)
     assert value.text == "ls # '\\n\ntouch pwned #'"
 
     copied = detail.plain_text(snapshot(record(), needs_you=(parked,)), parked)
     assert f"  command = {command}" in copied
+
+
+def test_a_bash_command_is_set_on_the_terminals_ground_and_the_rest_listed_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The command in a well of the ground a tool card is drawn on, under its
+    name; every other argument listed under it as before, and the command not
+    listed a second time.
+    """
+    typeset.configure(typeset=False)
+    fake = _recorder(monkeypatch)
+    order: list[str] = []
+    fake.push_style_color.side_effect = lambda what, ink: order.append(f"ground:{ink}")
+    fake.begin_child.side_effect = lambda label, *rest: order.append(label) or True
+    parked = approval({"command": "ls -la", "description": "list it"})
+
+    detail._approval(review.ReviewState(), detail.DetailState(), parked)
+
+    well = order.index("##approval-command")
+    assert order[well - 1] == f"ground:{theme_mod.P.terminal_bg.vec4}"
+    drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
+    assert drawn[drawn.index("ls -la") + 1 :][:2] == ["description", "list it"]
+    assert drawn.count("command") == 1 and "ls -la" not in drawn[drawn.index("ls -la") + 1 :]
 
 
 def test_a_string_argument_keeps_its_newlines() -> None:
@@ -1409,9 +1460,12 @@ def test_a_parked_write_is_the_panes_own_diff_and_an_arguments_document(
     assert rig.said.index(heading) < rig.said.index("section:arguments")
 
 
-def test_a_call_with_no_diff_says_so_after_its_arguments(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_call_with_no_diff_heads_no_diff(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A call with no diff is not missing one: its arguments are the whole of it,
+    and the pane spends no heading and no line on what is not there. A Bash
+    call's command is in its well and is the whole of the arguments here.
+    """
     obligation = parked("Bash", {"command": "ls -la"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(seam, monkeypatch)
@@ -1419,8 +1473,10 @@ def test_a_call_with_no_diff_says_so_after_its_arguments(
 
     rig.frame(snap)
 
-    assert set(rig.pane.views.keys()) == {(obligation.key, "arguments")}
-    assert rig.said[-3:] == ["section:arguments", "section:diff", "no diff for this call"]
+    assert [line for line in rig.said if line.startswith("section:")] == ["section:arguments"]
+    assert "no diff for this call" not in rig.said
+    assert rig.said[-4:] == ["section:arguments", "command", "1", "ls -la"]
+    assert "##approval-command" in rig.children
 
 
 def _with_texts(obligation: ApprovalNeeded, **changes: Any) -> ApprovalNeeded:
@@ -1444,11 +1500,8 @@ def test_texts_with_nothing_in_them_are_not_headed_as_a_diff(
     rig.frame(snap)
     rig.frame(snap)
 
-    assert [line for line in rig.said if line.startswith("section:")] == [
-        "section:arguments",
-        "section:diff",
-    ]
-    assert rig.said[-2:] == ["section:diff", "no diff for this call"]
+    assert [line for line in rig.said if line.startswith("section:")] == ["section:arguments"]
+    assert "no diff for this call" not in rig.said
     assert (obligation.key, "diff") not in rig.pane.views
 
 
@@ -1457,8 +1510,7 @@ def test_a_unified_string_with_nothing_in_it_is_not_headed_as_a_diff(
 ) -> None:
     """
     A record carrying a unified string of white space has nothing diff-shaped:
-    a heading over it would head an empty space. Said once, last, as for any
-    call with no diff.
+    a heading over it would head an empty space. It is headed as no diff is.
     """
     obligation = _with_texts(parked("Bash", {"command": "ls"}), texts=None, diff="\n")
     snap = snapshot(record(), needs_you=(obligation,))
@@ -1466,9 +1518,10 @@ def test_a_unified_string_with_nothing_in_it_is_not_headed_as_a_diff(
     rig.focus.move(snap, 0)
 
     for _ in range(2):
+        rig.said.clear()
         rig.frame(snap)
-        assert rig.said[-3:] == ["section:arguments", "section:diff", "no diff for this call"]
-        assert rig.said.count("no diff for this call") == 1
+        assert [line for line in rig.said if line.startswith("section:")] == ["section:arguments"]
+        assert "no diff for this call" not in rig.said
 
 
 _NOWHERE = {"file_path": "nowhere/absent.py", "old_string": "a", "new_string": "b"}
@@ -1731,11 +1784,10 @@ def test_the_native_body_says_may_not_apply_for_a_call_with_no_diff(
 
     rig.frame(snap)
 
-    assert rig.said[-3:] == [
-        "section:diff",
-        "may not apply: file not found",
-        "no diff for this call",
-    ]
+    # Where the diff would be, over the arguments, under no heading of its own.
+    assert rig.said.count("may not apply: file not found") == 1
+    assert rig.said.index("may not apply: file not found") < rig.said.index("section:arguments")
+    assert "section:diff" not in rig.said and "no diff for this call" not in rig.said
 
 
 def _literal_cell(im) -> float:
@@ -1766,20 +1818,43 @@ def test_a_long_path_and_a_long_one_line_command_are_read_to_their_end_without_a
     for _ in range(3):
         rig.frame(snap)
 
-    assert rig.sideways == {"##detail": 0.0}
+    assert rig.sideways == {"##detail": 0.0, "##approval-command": 0.0}
     key = (obligation.key, "arguments")
-    assert rig.pane.views.texts(key) == ("command", command, "file_path", path)
+    assert rig.pane.views.texts(key) == ("file_path", path)
     # Taller than its source lines: the pane broke what did not fit.
-    assert rig.pane.views.height(key) > (4 + 3) * typeset.line_height()
+    assert rig.pane.views.height(key) > 3 * typeset.line_height()
+    # The command in its well: broken into rows, each after the first marked as
+    # continuing, and nothing added, dropped or trimmed.
+    gutters, rows = _well_rows(rig.said)
+    assert len(rows) > 1 and gutters == ["1", *[command_view.CONTINUES] * (len(rows) - 1)]
+    assert "".join(rows) == command
 
 
-def test_an_argument_of_several_lines_is_set_unbroken_and_the_pane_scrolls_to_its_end(
+def _well_rows(said: list[str]) -> tuple[list[str], list[str]]:
+    """
+    The gutters and the rows of the command in a well, from what a frame said:
+    a gutter and its row in turn, after the command's name.
+    """
+    at = said.index("command") + 1
+    gutters: list[str] = []
+    rows: list[str] = []
+    while at + 1 < len(said) and (
+        said[at].strip().isdigit() or said[at].strip() == command_view.CONTINUES
+    ):
+        gutters.append(said[at].strip())
+        rows.append(said[at + 1])
+        at += 2
+    return gutters, rows
+
+
+def test_a_command_of_several_lines_is_numbered_in_its_well_and_a_long_line_continues(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    A command with a heredoc, a file's content: each line is one line, as in the
-    diff above it, and the end of the longest is inside the pane's scroll range --
-    reachable, which is what replaces "inside the pane" for text of several lines.
+    A command with a heredoc: each of its lines under its own number, with the
+    break it carries marked at its end, and a line wider than the well broken
+    into rows marked as continuing it -- so a break the pane made is never read
+    as one the command has, and nothing is out of reach sideways.
     """
     longest = "pytest -q tests/test_tle_parser.py::test_checksum --maxfail=1 --tb=short -p no:x"
     command = f"cd ~/Source/orbital && python - <<'EOF'\n    import  orbital\n\nEOF\n{longest}"
@@ -1791,14 +1866,16 @@ def test_an_argument_of_several_lines_is_set_unbroken_and_the_pane_scrolls_to_it
     for _ in range(3):
         rig.frame(snap)
 
-    key = (obligation.key, "arguments")
+    assert (obligation.key, "arguments") not in rig.pane.views
+    assert rig.sideways["##detail"] == 0.0 and rig.sideways["##approval-command"] == 0.0
+    gutters, rows = _well_rows(rig.said)
+    numbered = [gutter for gutter in gutters if gutter != command_view.CONTINUES]
+    assert numbered == ["1", "2", "3", "4", "5"]
+    # The indentation and the doubled space are kept, and the last line continues.
+    assert "    import  orbital\\n" in rows
+    assert gutters[-1] == command_view.CONTINUES
     shown = gate_rows.command_shown("Bash", "command", command)
-    assert rig.pane.views.texts(key) == ("command", shown)
-    cell = _literal_cell(seam)
-    assert cell == 8.0
-    assert rig.sideways["##detail"] >= len(longest) * cell - 370.0
-    # The name and five lines, none of them broken.
-    assert rig.pane.views.height(key) == pytest.approx(6 * typeset.line_height(), abs=8.0)
+    assert "".join(rows) == shown.replace("\n", "")
 
 
 def test_a_traceback_scrolls_to_the_end_of_its_lines_and_a_one_line_error_wraps(
@@ -2426,7 +2503,8 @@ def test_every_typeset_body_is_in_a_child_that_scrolls_both_ways(
     rig = Pane(seam, monkeypatch)
     rig.focus.move(queued, 0)
     rig.frame(queued)
-    assert rig.children == {"##detail": wanted}
+    # The command's well is ImGui's rows, cut to its width: it never scrolls.
+    assert rig.children == {"##detail": wanted, "##approval-command": 0}
 
     delivered, focus_state = _unselected(_settled("an answer"))
     rig.focus = focus_state
@@ -2592,12 +2670,19 @@ def _held_until_asked(rig: Pane, obligation: ApprovalNeeded, shown, last: str) -
 def test_a_waits_on_an_argument_past_the_bound_until_detail_is_asked_for_it(
     seam: Any, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, object], last: str
 ) -> None:
+    """
+    A Bash call's command is in its well, which ImGui draws, so what the frame
+    put on screen of it is what it said; every other argument is the seam's.
+    """
     obligation = parked(tool, args)
     typeset.configure(typeset=True, panes={typeset.Pane.INBOX: False})  # DETAIL asks its own
     rig = Pane(seam, monkeypatch)
     key = (obligation.key, "arguments")
 
-    _held_until_asked(rig, obligation, lambda: "\n".join(rig.pane.views.texts(key)), last)
+    def shown() -> str:
+        return "\n".join((*rig.pane.views.texts(key), *rig.said))
+
+    _held_until_asked(rig, obligation, shown, last)
 
 
 @pytest.mark.parametrize(
@@ -2663,8 +2748,9 @@ def test_with_typeset_off_an_argument_cut_above_another_says_so_in_place(
 
     rig.frame(snap)
 
-    # A Bash command, so each of its own breaks carries the marker.
-    at = rig.said.index("a\\n\nb\\n\nc\\n")
+    # A Bash command, in its well: each of its own breaks carries the marker.
+    at = rig.said.index("c\\n")
+    assert rig.said[at - 5 : at] == ["1", "a\\n", "2", "b\\n", "3"]
     assert rig.said[at + 1 : at + 4] == ["… 2 more lines not set", "description", "five lines"]
     assert rig.said[at + 4] == (
         "… 2 more lines not set: all 5 would be read and laid out in one frame"

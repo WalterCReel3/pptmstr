@@ -89,10 +89,6 @@ def every_site() -> list[Site]:
 
 # Sites shown not to hide a draw, by file and enclosing def, each with how.
 ALLOWED: dict[tuple[str, str], str] = {
-    ("test_detail.py", "test_a_command_marks_its_own_line_breaks_apart_from_the_panes"): (
-        "detail.widgets is replaced wholesale beside detail.imgui, so nothing the"
-        " approval draws reaches another module (kept deliberately by seams-2)"
-    ),
     ("test_detail.py", "test_the_thread_draws_one_bar_down_each_typeset_text"): (
         "a pass-through spy on widgets' draw list alone, over the real ImGui; every"
         " draw still happens (kept deliberately by seams-2)"
