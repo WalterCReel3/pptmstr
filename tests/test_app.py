@@ -5085,61 +5085,68 @@ def _stub_layouts() -> list[object]:
             "CONTEXT",
             "DETAIL",
             "BOARD",
-            "DIGEST",
+            "OPEN WITH YOU",
             "BRIEF",
             "SESSION",
             "HEALTH",
-            "LOG",
         )
     }
     return [app._triage_layout(panels), app._focus_layout(panels)]
 
 
-def test_both_layouts_dock_digest_in_boards_space_as_the_tab_after_it() -> None:
+def test_both_layouts_dock_open_with_you_in_boards_space_as_the_tab_after_it() -> None:
     layouts = _stub_layouts()
 
     assert [layout.layout_name for layout in layouts] == ["TRIAGE", "FOCUS"]  # type: ignore[attr-defined]
     for layout in layouts:
         windows = [(w.label, w.dock_space_name) for w in layout.dockable_windows]  # type: ignore[attr-defined]
         labels = [label for label, _ in windows]
-        assert labels.count("DIGEST") == 1 and labels.count("BOARD") == 1
+        assert labels.count("OPEN WITH YOU") == 1 and labels.count("BOARD") == 1
         at = labels.index("BOARD")
-        assert labels[at + 1] == "DIGEST", layout.layout_name  # type: ignore[attr-defined]
+        assert labels[at + 1] == "OPEN WITH YOU", layout.layout_name  # type: ignore[attr-defined]
         assert windows[at + 1][1] == windows[at][1] != ""
 
 
-def test_the_digest_tab_draws_the_digest_pane_for_the_frames_snapshot_and_cursor(
+def test_the_open_tab_draws_the_open_pane_for_the_frames_snapshot_and_cursor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    The wiring: the function registered under DIGEST is the pane's draw, handed
-    the frame's one snapshot, the one cursor, the frame's clock, and the inbox's
-    own drafts and command rows for the history it draws; it draws nothing
-    before a snapshot exists. The board tab is handed no digest to draw.
+    The wiring: the function registered under OPEN WITH YOU is the pane's draw,
+    handed the frame's one snapshot, the one cursor, the frame's clock, the
+    inbox's own drafts and command rows for the history it draws, and the app's
+    one list; it draws nothing before a snapshot exists.
     """
     from pptmstr import app
-    from pptmstr.ui import board_pane, digest_pane
+    from pptmstr.ui import board_pane, open_pane
 
     handed: list[tuple[object, ...]] = []
-    monkeypatch.setattr(digest_pane, "draw", lambda *a: handed.append(("digest", *a)))
+    monkeypatch.setattr(open_pane, "draw", lambda *a, **kw: handed.append(("open", *a)))
     monkeypatch.setattr(board_pane, "draw", lambda *a: handed.append(("board", *a)))
 
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
     panels = app._panels(state)
-    panels["DIGEST"]()
+    panels["OPEN WITH YOU"]()
     assert handed == []
 
     state.frame_snap = state.store.snapshot()
-    panels["DIGEST"]()
+    panels["OPEN WITH YOU"]()
     assert handed == [
-        ("digest", state.frame_snap, state.focus, state.frame_now, state.decisions, None)
+        (
+            "open",
+            state.frame_snap,
+            state.focus,
+            state.frame_now,
+            state.decisions,
+            None,
+            state.open_rows,
+        )
     ]
     assert handed[0][4] is state.decisions
     panels["BOARD"]()
     assert handed[-1][0] == "board" and len(handed) == 2
 
 
-def test_main_gives_a_saved_layout_its_digest_entry_before_the_runner_reads_the_file() -> None:
+def test_main_gives_a_saved_layout_its_open_entry_before_the_runner_reads_the_file() -> None:
     """
     Read off ``main``'s source, which opens a window and cannot be run here. The
     entry has to be in the file before ``immapp.run`` loads it, and against the
@@ -5156,7 +5163,7 @@ def test_main_gives_a_saved_layout_its_digest_entry_before_the_runner_reads_the_
     assert inspect.getsource(app).count("_keep_saved_layouts(") == 2
 
 
-def test_a_layout_saved_before_digest_existed_gets_it_in_boards_node(tmp_path: Path) -> None:
+def test_a_layout_saved_before_open_with_you_existed_gets_it_in_boards_node(tmp_path: Path) -> None:
     from pptmstr import app
     from tests.test_layout_ini import FOCUS_ENTRY, SAVED, TRIAGE_ENTRY
 
@@ -5166,16 +5173,18 @@ def test_a_layout_saved_before_digest_existed_gets_it_in_boards_node(tmp_path: P
     app._keep_saved_layouts(ini)
 
     text = ini.read_bytes().decode()
-    assert TRIAGE_ENTRY in text and FOCUS_ENTRY in text
+    assert TRIAGE_ENTRY.replace("DIGEST", "OPEN WITH YOU") in text
+    assert FOCUS_ENTRY.replace("DIGEST", "OPEN WITH YOU") in text
     assert any(
-        "DIGEST added beside BOARD in 2 saved layout(s)" in line for _, line in _app_log_since(mark)
+        "OPEN WITH YOU added beside BOARD in 2 saved layout(s)" in line
+        for _, line in _app_log_since(mark)
     )
 
     # The next launch has nothing to add and says nothing.
     mark = LOG.snapshot()[1]
     app._keep_saved_layouts(ini)
     assert ini.read_bytes().decode() == text
-    assert not any("DIGEST" in line for _, line in _app_log_since(mark))
+    assert not any("OPEN WITH YOU" in line for _, line in _app_log_since(mark))
 
 
 def test_a_saved_layout_that_cannot_be_rewritten_is_said_and_the_app_still_starts(
@@ -5196,7 +5205,7 @@ def test_a_saved_layout_that_cannot_be_rewritten_is_said_and_the_app_still_start
 
     assert ini.read_bytes().decode() == SAVED
     assert any(
-        "could not be given an entry for DIGEST" in line and "PermissionError" in line
+        "could not be given an entry for OPEN WITH YOU" in line and "PermissionError" in line
         for _, line in _app_log_since(mark)
     )
 
@@ -12212,8 +12221,8 @@ def test_focus_docks_the_conversation_alone_in_its_main_space() -> None:
     """
     from pptmstr import app
 
-    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "DIGEST", "BRIEF")
-    panels = {name: (lambda: None) for name in (*names, "SESSION", "HEALTH", "LOG")}
+    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "OPEN WITH YOU", "BRIEF")
+    panels = {name: (lambda: None) for name in (*names, "SESSION", "HEALTH")}
     main = [
         w.label
         for w in app._focus_layout(panels).dockable_windows
@@ -12283,14 +12292,13 @@ _TITLES = (
     "CONTEXT",
     "DETAIL",
     "BOARD",
-    "DIGEST",
+    "OPEN WITH YOU",
     "BRIEF",
     "SESSION",
     "HEALTH",
-    "LOG",
 )
-_TRIAGE = ("FLEET", "NEEDS YOU", "DETAIL", "BOARD", "DIGEST", "BRIEF", "CONTEXT", "LOG")
-_FOCUS = ("FLEET", "SESSION", "HEALTH", "DETAIL", "BOARD", "DIGEST", "BRIEF", "LOG")
+_TRIAGE = ("FLEET", "NEEDS YOU", "DETAIL", "BOARD", "OPEN WITH YOU", "BRIEF", "CONTEXT")
+_FOCUS = ("FLEET", "SESSION", "HEALTH", "DETAIL", "BOARD", "OPEN WITH YOU", "BRIEF")
 
 
 def test_the_panes_are_the_docks_the_app_has_always_drawn() -> None:

@@ -41,7 +41,7 @@ _ASKING = (
     "Ask one question at a time",
     "ids and internal names kept to the evidence",
     "not what you can settle yourself within the going-ahead rule",
-    "end every reply with it in one line",
+    "End every reply, in one line, with Open with you:",
     "re-list a queue",
     "does not repeat it",
     "answer in one line, not a recap",

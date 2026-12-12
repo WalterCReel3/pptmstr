@@ -63,10 +63,10 @@ disclosure triangle, and the kind is derived from the row each frame. The summar
 counts the whole board whatever is hidden, and a line says how many rows the
 filter left when it left fewer than all of them.
 
-**Tasks and concerns, and nothing that is a reading of them.** The session's
-digest is the DIGEST pane's (``digest_pane``), which is docked with this one and
-gates on the same ``shows_board``. It borrows ``Line``, ``tone_colour`` and
-``author`` from here so that a quoted body looks the same in both.
+**Tasks and concerns, and nothing that is a reading of them.** What is open
+with the operator across the fleet is the OPEN WITH YOU pane's (``open_pane``),
+which borrows ``Tone`` and ``tone_colour`` from here so that a quoted text looks the
+same in both.
 
 **A note's ids are glossed** (R6, A.3 of
 ``planning/2026-11-30-decisions-reach-the-operator.md``): under a concern's
@@ -1524,8 +1524,7 @@ class Line:
     """
     One line a pane composes: its text and how it is coloured.
 
-    The lines above this pane's rows are these, and so is every row of the digest
-    (``digest_pane``), which draws them through ``tone_colour`` and ``author``.
+    The lines above this pane's rows are these.
     """
 
     text: str
@@ -1577,11 +1576,11 @@ OFF_FLEET_BOARD = "removed from the fleet — its board is not shown"
 
 def absent_line(snap: Snapshot, session_id: str) -> str | None:
     """
-    What BOARD and DIGEST say in place of a board that is not theirs to draw, or
-    None for a session whose board is.
+    What BOARD says in place of a board that is not its to draw, or None for a
+    session whose board is.
 
-    Asked before ``shows_board`` by both, and the order is the point. For these
-    two sessions ``has_board`` is false, and "not a team" is what the panes say
+    Asked before ``shows_board``, and the order is the point. For these
+    two sessions ``has_board`` is false, and "not a team" is what the pane says
     about a false: of a recalled team that is wrong, and of a removed session's
     board, which stays in the store holding its ids, it would be the line that
     explains rows "this launch is not a team" drawn above them.

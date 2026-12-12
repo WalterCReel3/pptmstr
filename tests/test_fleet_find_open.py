@@ -525,7 +525,7 @@ def _history_fake(monkeypatch: pytest.MonkeyPatch) -> Any:
 def test_an_ended_item_older_than_the_twenty_shown_is_revealed(
     monkeypatch: pytest.MonkeyPatch, kind: Kind
 ) -> None:
-    from pptmstr.ui import decision_view, digest_pane
+    from pptmstr.ui import decision_view, open_pane
 
     snap, oldest_dq, oldest_cmd = _many_closed(22)
     item = oldest_dq if kind is Kind.DECISION else oldest_cmd
@@ -538,7 +538,7 @@ def test_an_ended_item_older_than_the_twenty_shown_is_revealed(
         assert f"closed:{oldest_dq}" in entries and len(entries) == 21
         cut = "... 1 earlier closed decision(s) not shown"
     else:
-        digest_pane.draw_ended_commands(snap, None, "sess-1")
+        open_pane.draw_ended_commands(snap, None, "sess-1")
         entries = [str(c.args[0]) for c in fake.push_id.call_args_list if c.args]
         entries = [e for e in entries if e.startswith("ended:")]
         assert f"ended:{oldest_cmd}" in entries and len(entries) == 21
@@ -552,7 +552,7 @@ def test_an_ended_item_older_than_the_twenty_shown_is_revealed(
 def test_a_reveal_for_an_id_its_history_lacks_is_said_and_let_go(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pptmstr.ui import digest_pane
+    from pptmstr.ui import open_pane
 
     snap, _, _ = _many_closed(2)
     gone = "dq-0000deadbeef"
@@ -561,35 +561,35 @@ def test_a_reveal_for_an_id_its_history_lacks_is_said_and_let_go(
         snap, FocusState(), Hit(ROOT, Kind.DECISION, gone, "", Field.TEXT), set(), None
     )
 
-    digest_pane.draw_history(snap, "sess-1", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-1", 40.0, None, None)
 
     assert fleet_find.to_reveal(Kind.DECISION) is None
     assert any(f"{gone} is not in this session's history" in line for line in _said(fake))
     # Nothing was opened for it, and a later draw opens nothing either.
     assert fake.set_next_item_open.call_count == 0
     fake.reset_mock()
-    digest_pane.draw_history(snap, "sess-1", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-1", 40.0, None, None)
     assert fake.set_next_item_open.call_count == 0
     assert any(f"{gone} is not in this session's history" in line for line in _said(fake))
 
     # Another session's history: the operator has moved on.
-    digest_pane.draw_history(snap, "sess-2", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-2", 40.0, None, None)
     fake.reset_mock()
-    digest_pane.draw_history(snap, "sess-1", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-1", 40.0, None, None)
     assert not any("is not in this session's history" in line for line in _said(fake))
 
 
 def test_a_reveal_in_a_session_with_no_history_at_all_is_said(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pptmstr.ui import digest_pane
+    from pptmstr.ui import open_pane
 
     snap = _snap()
     fake = _history_fake(monkeypatch)
     hit = Hit(OTHER, Kind.COMMAND, "cmd-20261130T130925Z-00000000dead", "", Field.TEXT)
     fleet_find.choose(snap, FocusState(), hit, set(), None)
 
-    digest_pane.draw_history(snap, "sess-2", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-2", 40.0, None, None)
 
     assert fleet_find.to_reveal(Kind.COMMAND) is None
     assert any("is not in this session's history" in line for line in _said(fake))
@@ -598,7 +598,7 @@ def test_a_reveal_in_a_session_with_no_history_at_all_is_said(
 def test_a_reveal_drawn_by_another_sessions_history_is_let_go_unsaid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pptmstr.ui import digest_pane
+    from pptmstr.ui import open_pane
 
     snap, oldest_dq, _ = _many_closed(2)
     fake = _history_fake(monkeypatch)
@@ -606,7 +606,7 @@ def test_a_reveal_drawn_by_another_sessions_history_is_let_go_unsaid(
         snap, FocusState(), Hit(ROOT, Kind.DECISION, oldest_dq, "", Field.TEXT), set(), None
     )
 
-    digest_pane.draw_history(snap, "sess-2", 40.0, None, None)
+    open_pane.draw_history(snap, "sess-2", 40.0, None, None)
 
     assert fleet_find.to_reveal(Kind.DECISION) is None
     assert not any("is not in this session's history" in line for line in _said(fake))
@@ -618,7 +618,7 @@ def test_a_reveal_drawn_by_another_sessions_history_is_let_go_unsaid(
 def test_the_unread_command_lines_hand_delivery_line_the_askers_role(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pptmstr.ui import command_view, digest_pane
+    from pptmstr.ui import command_view, open_pane
 
     snap, _, _ = _many_closed(1)
     roles: list[str] = []
@@ -629,5 +629,5 @@ def test_the_unread_command_lines_hand_delivery_line_the_askers_role(
         return real(command, role, **kw)
 
     monkeypatch.setattr(command_view, "delivery_line", recorded)
-    digest_pane.unread_command_lines(snap, "sess-1")
+    open_pane.unread_command_lines(snap, "sess-1")
     assert roles and all(roles)

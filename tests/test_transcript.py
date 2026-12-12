@@ -231,6 +231,19 @@ def test_turn_prose_starts_at_the_prompt_that_opened_the_turn() -> None:
     assert t.turn_prose() == "and here is the second answer"
 
 
+def test_turn_prose_of_the_last_ended_turn_is_not_the_turn_being_written() -> None:
+    t = Transcript()
+    assert t.turn_prose(ended=True) == ""
+    t.append(SegmentKind.SYSTEM, "> first\n")
+    t.append(SegmentKind.OUTPUT, "partial")
+    assert t.turn_prose(ended=True) == ""
+    t.end_turn()
+    assert t.turn_prose(ended=True) == "partial"
+    t.append(SegmentKind.SYSTEM, "> second\n")
+    t.append(SegmentKind.OUTPUT, "being written")
+    assert (t.turn_prose(ended=True), t.turn_prose()) == ("partial", "being written")
+
+
 def test_turn_prose_joins_several_output_runs_in_the_turn() -> None:
     """Prose interleaved with tool calls is still one turn's worth of speech."""
     t = Transcript()

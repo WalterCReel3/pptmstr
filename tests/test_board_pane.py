@@ -3206,41 +3206,6 @@ def test_in_dear_imgui_typing_after_the_first_press_changes_nothing_that_is_sent
     assert frames.store.snapshot().tasks["t2"].result == "closed by the operator: not wanted"
 
 
-# -- the digest is not this pane's ---------------------------------------------------
-
-
-@pytest.mark.parametrize("seed", [3, 7])
-def test_the_board_pane_draws_no_line_of_the_digest(monkeypatch, seed: int) -> None:
-    """
-    The digest is the DIGEST pane's. With every triangle open, nothing this pane
-    hands imgui is a line the digest composes -- a heading, the lead's mark, an
-    item or an alarm row -- and no triangle is the digest's. The bodies the digest
-    quotes are not counted: a result and a note are on the board's own rows too.
-    """
-    from pptmstr.board.digest import digest, digest_mark
-    from pptmstr.intents import DigestRead
-    from pptmstr.ui import digest_pane
-    from tests.test_digest import S1, generated_round
-
-    store = generated_round(seed)
-    store.apply(DigestRead((S1, None), request_id="g1", at=9.0))
-    snap = store.snapshot()
-    focus = FocusState()
-    focus.to_node(snap, (S1, None), scope=Scope.SESSION)
-    spoken = {line.text for line in _spoken(monkeypatch, snap, focus)}
-
-    mark = digest_mark(snap, S1)
-    rows = digest_pane.rest_rows(digest(snap, S1), mark)
-    composed = {row.text for row in rows if row.tone is not board_pane.Tone.AUTHOR}
-    composed |= {item.text for item in digest_pane.incident_items(digest(snap, S1, mark), mark)}
-    assert len(composed) > 6 and digest_pane.DIGEST_MARK in composed
-    assert composed & spoken == set()
-    assert not any(text.startswith(("digest", "CHANGED", "WAITING ON YOU")) for text in spoken)
-    # The board itself was drawn: this is not a pane that said "not a team".
-    assert any(text.endswith("  completed") for text in spoken)
-    assert not hasattr(board_pane, "rest_rows") and not hasattr(board_pane, "_digest")
-
-
 # -- a closed card shows no board, and a removed session's is not drawn --------------
 #
 # Snapshots from the reducer (``tests/test_ui_text``).

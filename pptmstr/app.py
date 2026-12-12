@@ -156,12 +156,12 @@ from .ui import (
     compose,
     decision_view,
     detail,
-    digest_pane,
     health,
     inbox,
     launcher,
     link_form,
     main_menu,
+    open_pane,
     panes,
     pause_form,
     question_card,
@@ -1048,6 +1048,8 @@ class AppState:
     cards: session_menu.MenuState = field(default_factory=session_menu.MenuState)
     board: board_pane.BoardState = field(default_factory=board_pane.BoardState)
     brief: brief_pane.BriefState = field(default_factory=brief_pane.BriefState)
+    # OPEN WITH YOU's list, kept while the snapshot has not moved (``open_pane.OpenRows``).
+    open_rows: open_pane.OpenRows = field(default_factory=open_pane.OpenRows)
     transcripts: transcript_pane.TranscriptState = field(
         default_factory=transcript_pane.TranscriptState
     )
@@ -6355,14 +6357,25 @@ def _show_task(state: AppState, session_id: str, task_id: str) -> None:
     state.pending_pane = panes.BOARD.title
 
 
-def _show_digest(state: AppState) -> None:
+def _show_open(state: AppState) -> None:
     """
-    Bring DIGEST in front after a decision or command that has left the queue
-    was chosen (``fleet_find.choose``), which has pointed the cursor at its
-    session and kept the item for that session's history to reveal. DIGEST
+    Bring OPEN WITH YOU in front after a decision or command that has left the
+    queue was chosen (``fleet_find.choose``), which has pointed the cursor at its
+    session and kept the item for that session's history to reveal. The pane
     follows the cursor, so the history it draws next is that session's.
     """
-    state.pending_pane = panes.DIGEST.title
+    state.pending_pane = panes.OPEN.title
+
+
+def _show_conversation(state: AppState) -> None:
+    """
+    Bring the session's conversation in front after a click on an ask in OPEN WITH
+    YOU, which has already pointed the cursor at that session: SESSION in FOCUS,
+    where the conversation is the main space, and CONTEXT in TRIAGE. The layout
+    is left as it is.
+    """
+    focus = hello_imgui.current_layout_name() == FOCUS
+    state.pending_pane = (panes.SESSION if focus else panes.CONTEXT).title
 
 
 def _resume_session(state: AppState, node: NodeId) -> None:
@@ -7324,7 +7337,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 obligation_opened=lambda: _show_owed(state),
                 task_opened=lambda session_id, task_id: _show_task(state, session_id, task_id),
                 links_unrecorded=state.channel_writer is None,
-                history_opened=lambda: _show_digest(state),
+                history_opened=lambda: _show_open(state),
             )
 
     def inbox_pane() -> None:
@@ -7394,16 +7407,19 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 state.frame_snap, state.focus, state.board, state.bridge, board_logging(state)
             )
 
-    def digest_pane_fn() -> None:
-        # Follows the cursor, as BOARD does: it is that session's board, read,
-        # and its history, drawn from the inbox's drafts and command state.
+    def open_pane_fn() -> None:
+        # The list is the whole fleet's. Its history follows the cursor, as BOARD
+        # does, and is drawn from the inbox's drafts and command state.
         if state.frame_snap is not None:
-            digest_pane.draw(
+            open_pane.draw(
                 state.frame_snap,
                 state.focus,
                 state.frame_now,
                 state.decisions,
                 _command_rows(state),
+                state.open_rows,
+                obligation_opened=lambda: _show_owed(state),
+                conversation_opened=lambda: _show_conversation(state),
             )
 
     def brief_pane_fn() -> None:
@@ -7490,11 +7506,10 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
         panes.CONTEXT.title: context_pane,
         panes.DETAIL.title: _reviewing(state, panes.DETAIL.title, detail_pane),
         panes.BOARD.title: board_pane_fn,
-        panes.DIGEST.title: digest_pane_fn,
+        panes.OPEN.title: open_pane_fn,
         panes.BRIEF.title: brief_pane_fn,
         panes.SESSION.title: session_pane,
         panes.HEALTH.title: health_pane,
-        panes.LOG.title: _log_panel,
     }
 
 
@@ -7621,18 +7636,14 @@ def _triage_layout(panels: dict[str, Callable[[], None]]) -> hello_imgui.Docking
         # sessions are solo, and the pane draws its own "not a team" line rather
         # than an empty table.
         _window(panes.BOARD.title, "ContextSpace", panels[panes.BOARD.title]),
-        # The tab after BOARD: a reading of that board, organised with it and not
-        # in it. Declared in BOARD's space in both layouts, and ``main`` is what
-        # puts it in BOARD's node for a layout saved before it existed.
-        _window(panes.DIGEST.title, "ContextSpace", panels[panes.DIGEST.title]),
+        # The tab after BOARD. Declared in BOARD's space in both layouts, and
+        # ``main`` is what puts it in BOARD's node for a layout saved before it
+        # existed.
+        _window(panes.OPEN.title, "ContextSpace", panels[panes.OPEN.title]),
         # Behind BOARD. A brief is written once and amended rarely, where the board
         # moves every few minutes -- the resident tab should be the one that changes.
         _window(panes.BRIEF.title, "ContextSpace", panels[panes.BRIEF.title]),
         _window(panes.CONTEXT.title, "ContextSpace", panels[panes.CONTEXT.title]),
-        # Reachable, not resident. LOG is a debugging surface, and its old status as
-        # tab-mate to the review queue -- in front of it, at that -- was precisely
-        # the inversion this layout exists to correct.
-        _window(panes.LOG.title, "ContextSpace", panels[panes.LOG.title]),
     ]
     return params
 
@@ -7665,16 +7676,15 @@ def _focus_layout(panels: dict[str, Callable[[], None]]) -> hello_imgui.DockingP
         # that session in the same class as its cost and its context headroom --
         # which is why it sits with HEALTH here rather than with the queue.
         _window(panes.BOARD.title, "HealthSpace", panels[panes.BOARD.title]),
-        _window(panes.DIGEST.title, "HealthSpace", panels[panes.DIGEST.title]),
+        _window(panes.OPEN.title, "HealthSpace", panels[panes.OPEN.title]),
         _window(panes.BRIEF.title, "HealthSpace", panels[panes.BRIEF.title]),
-        _window(panes.LOG.title, "HealthSpace", panels[panes.LOG.title]),
     ]
     return params
 
 
 def _keep_saved_layouts(ini: Path) -> None:
     """
-    Give a layout saved before DIGEST existed an entry for it, in BOARD's node, so
+    Give a layout saved before OPEN WITH YOU existed an entry for it, in BOARD's node, so
     that hello_imgui does not rebuild the operator's arrangement from code on the
     first launch that declares the pane (``layout_ini``).
 
@@ -7683,29 +7693,16 @@ def _keep_saved_layouts(ini: Path) -> None:
     the cost is that rebuild, which is a layout to drag back and not a session lost.
     """
     try:
-        done = layout_ini.keep_layout_for(ini, panes.DIGEST.title, panes.BOARD.title)
+        done = layout_ini.keep_layout_for(ini, panes.OPEN.title, panes.BOARD.title)
     except (OSError, UnicodeDecodeError) as exc:
         LOG.warn(
             "app",
-            f"the saved layout in {ini} could not be given an entry for DIGEST"
+            f"the saved layout in {ini} could not be given an entry for {panes.OPEN.title}"
             f" ({type(exc).__name__}: {exc}); the layouts may come up as the default ones",
         )
         return
     if done is not None:
         LOG.info("app", done)
-
-
-def _log_panel() -> None:
-    """Orchestrator diagnostics. Agent output belongs in that agent's transcript."""
-    entries, _ = LOG.snapshot()
-    for entry in entries[-400:]:
-        colour = {
-            "DEBUG": P.text_dim,
-            "INFO": P.text_dim,
-            "WARN": P.warn,
-            "ERROR": P.danger,
-        }[entry.level.name]
-        imgui.text_colored(colour.vec4, f"[{entry.source}] {entry.text}")
 
 
 # How much longer than the pool's own bound the draw thread waits for

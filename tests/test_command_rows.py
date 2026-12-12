@@ -73,9 +73,9 @@ from pptmstr.theme import OBLIGATION_GLYPH, STATE_GLYPH
 from pptmstr.ui import (
     command_view,
     detail,
-    digest_pane,
     fleet_view,
     inbox,
+    open_pane,
     rail,
     review,
     widgets,
@@ -1009,17 +1009,19 @@ def _digest(
     given: inbox.CommandRows | None,
 ) -> list[tuple[Any, ...]]:
     """
-    Which ended-command bodies ``digest_pane.draw`` reached, in order, with the
-    pixels stubbed: DIGEST is where a session's ended commands are listed.
+    Which ended-command bodies ``open_pane.draw`` reached, in order, with the
+    pixels stubbed: OPEN WITH YOU is where a session's ended commands are listed.
     """
-    from tests.test_digest_pane import _fake
+    from tests.test_open_pane import _fake
 
     reached: list[tuple[Any, ...]] = []
     fake = _fake(opened=True)
     fake.small_button.return_value = False
     draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
-    monkeypatch.setattr(digest_pane.decision_view, "draw_closed", MagicMock())
+    # What the list quotes behind the bar is not the pane's own words.
+    monkeypatch.setattr(open_pane, "author_inline", MagicMock())
+    monkeypatch.setattr(open_pane.decision_view, "draw_closed", MagicMock())
     monkeypatch.setattr(
         command_view,
         "draw_ended",
@@ -1027,7 +1029,7 @@ def _digest(
             ("ended", command.id, kw["role"], kw["now"], kw["log_path"])
         ),
     )
-    digest_pane.draw(snap, focus, 10.0, None, given)
+    open_pane.draw(snap, focus, 10.0, None, given)
     reached.append(("text", [str(c.args[-1]) for c in fake.text_colored.call_args_list]))
     reached.append(("labels", [str(c.args[0]) for c in fake.tree_node_ex.call_args_list]))
     return reached
@@ -1126,14 +1128,14 @@ def test_the_ended_list_is_drawn_for_the_session_under_a_cursor_that_owes_nothin
 
 def test_a_result_the_asker_has_read_is_no_longer_said_to_be_unread() -> None:
     store = _history()
-    assert len(digest_pane.unread_command_lines(store.snapshot(), S)) == 2
+    assert len(open_pane.unread_command_lines(store.snapshot(), S)) == 2
 
     store.apply(CommandsRead(CHILD, "rq", WALL + 40.0, cid(2)), now=40.0)
 
-    assert digest_pane.unread_command_lines(store.snapshot(), S) == (
+    assert open_pane.unread_command_lines(store.snapshot(), S) == (
         f"ended, not yet read by builder-2: {cid(3)}",
     )
-    assert digest_pane.unread_command_lines(store.snapshot(), "another") == ()
+    assert open_pane.unread_command_lines(store.snapshot(), "another") == ()
 
 
 def test_only_a_command_that_started_a_process_has_a_log_to_point_at(
@@ -1442,10 +1444,10 @@ def test_only_the_application_builds_the_intents_that_act_on_a_command() -> None
     The application builds each of them, in one place each.
     """
     from pptmstr import app
-    from pptmstr.ui import digest_pane
+    from pptmstr.ui import open_pane
 
     for intent in ("CommandApproved", "CommandRefused", "CommandStopAsked"):
-        for module in (inbox, detail, rail, fleet_view, command_view, digest_pane):
+        for module in (inbox, detail, rail, fleet_view, command_view, open_pane):
             assert f"{intent}(" not in inspect.getsource(module), (module.__name__, intent)
         assert inspect.getsource(app).count(f"{intent}(") == 1, intent
 
@@ -1509,10 +1511,10 @@ def test_a_command_read_back_from_files_that_do_not_record_reads_is_not_said_to_
     snap = dataclasses.replace(before, commands={**before.commands, cid(2): old})
     given = dataclasses.replace(rows(), restored=frozenset({cid(2)}))
 
-    assert digest_pane.unread_command_lines(snap, S) == (
+    assert open_pane.unread_command_lines(snap, S) == (
         f"ended, not yet read by builder-2: {cid(3)}",
     )
-    assert len(digest_pane.unread_command_lines(before, S)) == 2
+    assert len(open_pane.unread_command_lines(before, S)) == 2
 
     # The body is told which commands came from a file, and the clipboard is too.
     (row,) = owed_commands(snap)
@@ -1527,7 +1529,7 @@ def test_a_command_read_back_from_files_that_do_not_record_reads_is_not_said_to_
     fake.small_button.return_value = False
     draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)
-    digest_pane.draw_ended_commands(snap, given, S)
+    open_pane.draw_ended_commands(snap, given, S)
     assert told[cid(2)] is True and told[cid(3)] is False
 
     copied = command_view.command_text(snap.commands[cid(2)], "builder", restored=True)
@@ -1636,14 +1638,14 @@ def test_in_dear_imgui_the_queue_detail_and_digest_draw_open_and_ended_commands_
                     real_imgui.end()
                     real_imgui.begin("digest")
                     pane[0] = opened
-                    digest_pane.draw(snap, focus, 100.0, decision_view.DecisionState(), given)
+                    open_pane.draw(snap, focus, 100.0, decision_view.DecisionState(), given)
                     real_imgui.end()
                     real_imgui.end_frame()
     finally:
         real_imgui.destroy_context(context)
 
     assert len(owed_commands(snap)) == 2
-    assert f"{digest_pane.ended_heading(3)}###ended-commands" in opened
+    assert f"{open_pane.ended_heading(3)}###ended-commands" in opened
     assert not any(label.endswith("###ended-commands") for label in in_detail)
     assert sum(1 for label in opened if label.endswith("###body")) >= 3
 
@@ -1955,7 +1957,7 @@ def test_what_an_end_left_is_said_in_detail_and_on_the_clipboard() -> None:
     text = command_view.command_text(command, "builder")
     assert said in text and not said.startswith(("| ", "> ", "= "))
     assert sum("NOT CONFIRMED DEAD" in line for line in text) == 1
-    assert digest_pane.ended_label(store.snapshot(), command, 0.0).endswith(said)
+    assert open_pane.ended_label(store.snapshot(), command, 0.0).endswith(said)
 
     plain = dataclasses.replace(command, end=dataclasses.replace(end, leftover=0, unconfirmed=None))
     assert "leftover" not in command_view.row_state(plain, 0.0).text

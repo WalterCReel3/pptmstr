@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _panels() -> dict[str, Any]:
-    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "DIGEST", "BRIEF")
-    return {name: (lambda: None) for name in (*names, "SESSION", "HEALTH", "LOG")}
+    names = ("FLEET", "NEEDS YOU", "CONTEXT", "DETAIL", "BOARD", "OPEN WITH YOU", "BRIEF")
+    return {name: (lambda: None) for name in (*names, "SESSION", "HEALTH")}
 
 
 def _layouts() -> list[Any]:
@@ -195,9 +195,10 @@ def test_app_sets_no_pending_pane_but_health_session_detail_and_board() -> None:
     HEALTH and SESSION from a card or a row naming a session, DETAIL from a
     card's channel line and, in FOCUS, its badge (``_show_owed``), and BOARD
     from a fleet search hit the operator chose that names a task
-    (``_show_task``, by Enter or a click in ``fleet_find``), and DIGEST from a
+    (``_show_task``, by Enter or a click in ``fleet_find``), OPEN WITH YOU from a
     choice that names a decision or command that has left the queue
-    (``_show_digest``). Nothing that
+    (``_show_open``), and the conversation from a click on an ask in it
+    (``_show_conversation``). Nothing that
     arrives by itself -- an agent's event, a new obligation -- sets it, and a
     new setter is a new reason this list has to state.
     """
@@ -210,7 +211,8 @@ def test_app_sets_no_pending_pane_but_health_session_detail_and_board() -> None:
         "state.pending_pane = panes.DETAIL.title",
         "state.pending_pane = panes.DETAIL.title",
         "state.pending_pane = panes.BOARD.title",
-        "state.pending_pane = panes.DIGEST.title",
+        "state.pending_pane = panes.OPEN.title",
+        "state.pending_pane = (panes.SESSION if focus else panes.CONTEXT).title",
     ]
 
 

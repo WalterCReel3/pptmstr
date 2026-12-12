@@ -183,7 +183,7 @@ def test_the_defaults_are_every_row_at_its_default_and_nothing_to_restore() -> N
         "CONTEXT",
         "BOARD",
         "BRIEF",
-        "DIGEST",
+        "OPEN WITH YOU",
     ]
     assert all(each.on and each.disabled is None for each in model.pane_switches)
     assert model.reasoning.on and model.reasoning.label == "show reasoning"

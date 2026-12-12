@@ -3582,14 +3582,14 @@ def test_detail_draws_no_history_on_an_approval_or_with_no_obligation_at_all(
     """
     A closed decision and an ended command have left the queue: they are not in
     front of the operator, and DIGEST is where they are read
-    (``digest_pane.draw_history``). Neither the cursor on an obligation nor on a
+    (``open_pane.draw_history``). Neither the cursor on an obligation nor on a
     session that owes nothing reaches either list.
     """
-    from pptmstr.ui import digest_pane
+    from pptmstr.ui import open_pane
 
     ended = MagicMock()
-    monkeypatch.setattr(digest_pane, "draw_ended_commands", ended)
-    monkeypatch.setattr(digest_pane, "draw_history", ended)
+    monkeypatch.setattr(open_pane, "draw_ended_commands", ended)
+    monkeypatch.setattr(open_pane, "draw_history", ended)
     parked = approval({"command": "ls"})
     snap = snapshot(record(), needs_you=(parked,))
     on_approval = FocusState()
@@ -3618,7 +3618,7 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
     """
     from pptmstr.intents import AgentSpawned, DecisionAnswered, DecisionRaised, StateChanged
     from pptmstr.store import Store
-    from pptmstr.ui import board_pane, decision_view, digest_pane
+    from pptmstr.ui import board_pane, decision_view, open_pane
 
     store = Store()
     store.apply(
@@ -3655,7 +3655,7 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
     assert not any(line.startswith("d-1 from") for line in own)
 
     fake.text_colored.reset_mock()
-    digest_pane.draw(snap, focus_state, 10.0)
+    open_pane.draw(snap, focus_state, 10.0)
 
     assert quoted == ["Bash  git push --force  (approved)", "  no -- revoke first \n"]
     own = [str(call.args[1]) for call in fake.text_colored.call_args_list if len(call.args) > 1]

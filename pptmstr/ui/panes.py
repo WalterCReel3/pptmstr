@@ -38,11 +38,10 @@ NEEDS_YOU = Dock("NEEDS YOU", "inbox")
 CONTEXT = Dock("CONTEXT", "transcript_pane")
 DETAIL = Dock("DETAIL", "detail")
 BOARD = Dock("BOARD", "board_pane")
-DIGEST = Dock("DIGEST", "digest_pane")
+OPEN = Dock("OPEN WITH YOU", "open_pane")
 BRIEF = Dock("BRIEF", "brief_pane")
 SESSION = Dock("SESSION", "transcript_pane")
 HEALTH = Dock("HEALTH", "health")
-LOG = Dock("LOG", None)
 
 DOCKS: tuple[Dock, ...] = (
     FLEET,
@@ -50,11 +49,10 @@ DOCKS: tuple[Dock, ...] = (
     CONTEXT,
     DETAIL,
     BOARD,
-    DIGEST,
+    OPEN,
     BRIEF,
     SESSION,
     HEALTH,
-    LOG,
 )
 """
 Every dock, in the order ``app._panels`` builds them.
