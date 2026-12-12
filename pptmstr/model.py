@@ -561,6 +561,11 @@ class QuestionPending:
 RATE_LIMIT_REACHED = "rate limit reached"
 
 
+def is_rate_limit(error: str | None) -> bool:
+    """Whether a failure's error text is the API's rate limit (``RATE_LIMIT_REACHED``)."""
+    return (error or "").startswith(RATE_LIMIT_REACHED)
+
+
 @dataclass(frozen=True, slots=True)
 class SessionFailed:
     """
@@ -585,7 +590,7 @@ class SessionFailed:
         """
         Whether the run died on the API's rate limit: one cause, for any number of sessions.
         """
-        return (self.error or "").startswith(RATE_LIMIT_REACHED)
+        return is_rate_limit(self.error)
 
 
 # -- decisions awaiting the operator ----------------------------------------------

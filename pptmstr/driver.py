@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import random
 import re
 import threading
 import time
@@ -132,6 +133,7 @@ from .model import (
     RequestResolution,
     Restart,
     UsageRollup,
+    is_rate_limit,
     written_path,
 )
 from .model_catalog import DEFAULT_MODEL
@@ -195,6 +197,15 @@ _ABANDON_WHY = {
 # Slow on purpose: get_context_usage is a control request, not a push, and the
 # number it returns moves on the scale of turns rather than frames.
 CONTEXT_POLL_S = 20.0
+
+# A root turn that ends on a rate limit is held and retried once at the reset
+# (``AgentSession._hold_for_limit``): the notice that retry sends, how far past the
+# reset it waits (a spread, so sessions limited together do not retry together), and
+# the furthest reset it holds for, beyond which the failure stands as it is.
+LIMIT_RETRY_NOTICE = "The API rate limit has reset. Continue where you left off."
+LIMIT_JITTER_S = (5.0, 60.0)
+LIMIT_HOLD_MAX_S = 6 * 60 * 60
+_sleep = asyncio.sleep
 
 # The failure a run reports when the Claude Code process ends its stream with no
 # failure standing and nobody having asked for the session to close
@@ -2043,6 +2054,11 @@ class AgentSession:
         # ``_emit_taken``, whichever read loop the message came through, and
         # re-asserted at the run's end (``run``).
         self._failure: AgentFinished | None = None
+        # The task that retries a rate-limited turn at the reset, and the reset time
+        # (unix seconds) it was armed for. The time outlives the task, which is what
+        # makes the retry once per limit window (``_hold_for_limit``).
+        self._limit_retry: asyncio.Task[None] | None = None
+        self._limit_retry_for: int | None = None
         # Whether this session's transcript has been marked as ours, and the
         # background task doing it. The task handle is what stops a second one being
         # started and what lets `run` settle it before ending.
@@ -4687,6 +4703,7 @@ class AgentSession:
             # here on is refused (``Sent.DROPPED``) and given back by its
             # sender, rather than held behind a result no stream will bring.
             self._client = None
+            self._cancel_limit_retry()
             self._drop_held()
             self._give_back_unanswered()
             await self._finish_tagging()
@@ -5207,6 +5224,8 @@ class AgentSession:
                 # moment the session actually died rather than moving it to
                 # whenever the stream happened to close.
                 self._failure = intent
+                if self._hold_for_limit(translator):
+                    continue
             self.bridge.emit(intent)
         if isinstance(message, ResultMessage):
             # A completed turn is the first moment the session's file is certain
@@ -5217,6 +5236,62 @@ class AgentSession:
                 # than latched: a session that errored and then answered is an
                 # ordinary session again.
                 self._failure = None
+        if self._failure is not None and self._limit_retry_for != translator._resets_at:
+            # A rejection can arrive after the result it explains.
+            self._hold_for_limit(translator)
+
+    def _hold_for_limit(self, translator: Translator) -> bool:
+        """
+        Hold the standing failure instead of reporting it when it is the rate limit
+        and the reset it named is ahead, within ``LIMIT_HOLD_MAX_S``: say
+        RATE_LIMITED and, once per reset time, arm the retry. False when the failure
+        is to be reported -- not a limit, no usable reset, or the retry for this
+        reset already ran or was cancelled.
+        """
+        failure, resets, now = self._failure, translator._resets_at, time.time()
+        if failure is None or not is_rate_limit(failure.error) or resets is None:
+            return False
+        if not now < resets <= now + LIMIT_HOLD_MAX_S:
+            return False
+        if self._limit_retry_for != resets:
+            self._cancel_limit_retry()
+            self._limit_retry_for = resets
+            delay = resets - now + random.uniform(*LIMIT_JITTER_S)
+            self._limit_retry = asyncio.create_task(self._retry_after_limit(delay))
+        elif self._limit_retry is None or self._limit_retry.done():
+            return False
+        at = time.strftime("%H:%M", time.localtime(resets))
+        self.bridge.emit(
+            StateChanged(
+                self.node_id, AgentState.RATE_LIMITED, f"rate limit reached; retrying at {at}"
+            )
+        )
+        return True
+
+    async def _retry_after_limit(self, delay: float) -> None:
+        """
+        Wait out the limit, then wake the session once if its failure still stands.
+        The failure is reported when the notice cannot be sent.
+        """
+        await _sleep(delay)
+        failure = self._failure
+        if failure is None or self.teardown_requested:
+            return
+        try:
+            sent = await self.wake(LIMIT_RETRY_NOTICE)
+        except Exception as exc:  # noqa: BLE001 - reported below as the failure it is
+            LOG.error("agent", f"rate-limit retry not sent: {type(exc).__name__}: {exc}")
+            sent = False
+        if not sent:
+            self.bridge.emit(failure)
+
+    def _cancel_limit_retry(self) -> bool:
+        """Cancel a retry still waiting. True when there was one."""
+        task, self._limit_retry = self._limit_retry, None
+        if task is None or task.done():
+            return False
+        task.cancel()
+        return True
 
     def _say_supervising(self) -> None:
         """
@@ -5550,6 +5625,8 @@ class AgentSession:
 
     async def interrupt(self) -> None:
         """Stop work without ending the session (design §9: the recoverable lever)."""
+        if self._cancel_limit_retry() and self._failure is not None:
+            self.bridge.emit(self._failure)
         client = self._client
         if client is not None:
             await client.interrupt()
