@@ -716,6 +716,8 @@ def outcome_label(decision: Decision, now: float) -> str:
         return f"answered by you {age} ago"
     if isinstance(outcome, Dismissed):
         return f"dismissed by you {age} ago, with no answer"
+    if outcome.reason:
+        return f"withdrawn {age} ago, with no answer: {board_pane.one_line(outcome.reason)}"
     return f"withdrawn by its asker {age} ago, with no answer"
 
 

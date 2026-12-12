@@ -708,9 +708,12 @@ class Dismissed:
 
 @dataclass(frozen=True, slots=True)
 class Withdrawn:
-    """Its asker took it back. No answer exists."""
+    """
+    Its asker took it back. No answer exists. ``reason`` is why, or "" when none was said.
+    """
 
     at: float
+    reason: str = ""
 
 
 # How a decision ended. A union and not an ``answer`` field beside a state: an

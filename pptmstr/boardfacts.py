@@ -261,7 +261,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                 case Dismissed():
                     ending = boardlog.Dismissed(ended.outcome.at, ended.id)
                 case Withdrawn():
-                    ending = boardlog.Retracted(ended.outcome.at, ended.id)
+                    ending = boardlog.Retracted(ended.outcome.at, ended.id, ended.outcome.reason)
                 case None:
                     return ()
                 case _:

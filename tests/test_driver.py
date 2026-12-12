@@ -33,7 +33,7 @@ from claude_agent_sdk import (
 )
 
 from pptmstr.bridge import Bridge
-from pptmstr.command import Command, CommandState
+from pptmstr.command import Command, CommandState, Withdrawn
 from pptmstr.driver import (
     AgentSession,
     Sent,
@@ -72,6 +72,8 @@ from pptmstr.pool import SessionPool
 from pptmstr.store import Store
 from pptmstr.templates import Role, WorkTemplate
 from pptmstr.transcript import SegmentKind, Transcript
+from pptmstr.ui.command_view import row_state
+from pptmstr.ui.decision_view import outcome_label
 from tests.conftest import flag_value, flag_values, has_flag, without_flag
 from tests.test_store import _decision as _raised
 from tests.test_store import spawn
@@ -5599,6 +5601,12 @@ def test_the_leads_taskstop_cancels_the_subagent_and_withdraws_what_it_asked(
     assert held.nodes[(session.session_id, "sub-2")].state is AgentState.DONE
     assert any(c.state is CommandState.ASKED for c in held.commands.values()) is not stopped
     assert [d.is_open for d in held.decisions.values()] == [not stopped]
+    if stopped:
+        why = "its agent was stopped by the lead"
+        (command,), (decision,) = held.commands.values(), held.decisions.values()
+        assert command.end is not None and command.end.outcome == Withdrawn(why)
+        assert getattr(decision.outcome, "reason", None) == why
+        assert why in row_state(command, 0.0).text and why in outcome_label(decision, 9e9)
 
 
 def test_a_given_up_subagent_that_stops_or_starts_again_is_not_ended_with_the_run() -> None:

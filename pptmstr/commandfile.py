@@ -442,8 +442,8 @@ def _outcome_obj(outcome: Outcome) -> dict[str, Any]:
             return {"kind": "not_started", "reason": reason}
         case Refused(reason=reason):
             return {"kind": "refused", "reason": reason}
-        case Withdrawn():
-            return {"kind": "withdrawn"}
+        case Withdrawn(reason=reason):
+            return {"kind": "withdrawn", "reason": reason}
         case Lapsed():
             return {"kind": "lapsed"}
         case EndUnknown():
@@ -478,7 +478,7 @@ def _outcome(value: object) -> Outcome:
     if kind == "refused":
         return Refused(reason=_need(value, "reason", jsonfields.text))
     if kind == "withdrawn":
-        return Withdrawn()
+        return Withdrawn(reason=_optional(value, "reason", jsonfields.text) or "")
     if kind == "lapsed":
         return Lapsed()
     if kind == "end_unknown":

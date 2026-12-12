@@ -600,6 +600,7 @@ class Retracted:
 
     at: float
     decision_id: str
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1425,7 +1426,9 @@ def _decision_after(decision: RestoredDecision, record: _DecisionRecord) -> Rest
         case Dismissed():
             return dataclasses.replace(decision, outcome=model.Dismissed(at=record.at))
         case Retracted():
-            return dataclasses.replace(decision, outcome=model.Withdrawn(at=record.at))
+            return dataclasses.replace(
+                decision, outcome=model.Withdrawn(at=record.at, reason=record.reason)
+            )
         case AnswerDelivered():
             return dataclasses.replace(decision, first_delivered_at=record.at)
         case _:

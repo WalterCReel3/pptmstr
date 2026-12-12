@@ -122,6 +122,7 @@ from .effects import CommandsDelivered, CommandSettled
 from .grant import Grant
 from .grant import Refused as GrantRefused
 from .intents import (
+    ASKER_TOOK_BACK,
     CommandGrantedRun,
     CommandRequested,
     CommandReviewed,
@@ -886,9 +887,11 @@ def _command_whole(command: Command, now: float, asker: str | None, where: str |
                 MAX_COMMAND_REFUSAL_CHARS,
                 _ANSWER,
             )
-        case Withdrawn():
+        case Withdrawn(reason=reason):
             who = "You" if mine else by
             lines.append(f"{who} withdrew it before the operator acted. Nothing ran.")
+            if reason:
+                lines.append(f"Why: {reason}")
         case Lapsed():
             lines.append(
                 "It LAPSED: it was still only asked when pptmstr stopped, and a request "
@@ -1433,7 +1436,13 @@ async def withdraw_command(
         ),
     )
     bridge.emit(
-        CommandWithdrawn(node_id=node, command_id=command_id, request_id=request_id, at=time.time())
+        CommandWithdrawn(
+            node_id=node,
+            command_id=command_id,
+            request_id=request_id,
+            at=time.time(),
+            reason=ASKER_TOOK_BACK,
+        )
     )
     settled = await future
     why = settled.refusal if isinstance(settled, CommandSettled) else CommandRefusal.NOT_APPLIED
