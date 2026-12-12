@@ -74,8 +74,8 @@ and WRAP are the log as written, and literal text is not glossed.
 over the layout library). OUTPUT and REASONING runs are read as markdown and set
 by the library, wrapped, selectable and culled; a prompt is set as above; every
 other kind is not markdown. A tool call and its result are a tool entry's block
-where the transcript holds the entry (``_Blocks``): its columns are content, so a
-block wider than the pane scrolls sideways inside itself. Every other run -- a
+where the transcript holds the entry (``_Blocks``), and breaks its own lines at
+the pane's edge (``tool_block``'s docstring). Every other run -- a
 notice, an error, a tool line no entry holds, a compaction -- is set as written in
 its ``_KIND_COLOUR``, **broken at the pane's edge, every character kept**
 (``_written``), as the library's code block broken to the measure: selected,
@@ -597,7 +597,8 @@ def _written(text: str, kind: SegmentKind) -> tuple[typeset.Part, ...]:
     for the library to set it (``literal=True``), as a code block broken to the
     measure (``views.literal_unfit``): it is selected, copied and found, and a
     long line of it never widens the log. Only code and a table the library sets,
-    and a tool entry's block, scroll sideways, each within its own block or the log.
+    and a tool block's expanded viewer, scroll sideways, each within its own block
+    or the log.
     """
     text = _literal(text)
     if not text.strip():
@@ -1324,7 +1325,7 @@ class _Blocks:
         for anchor, entry, text in pieces:
             if entry is None:
                 self._bring(anchor)
-                # Broken at the pane's edge: it belongs to no block to scroll in.
+                # Broken at the pane's edge, as a block's own lines are.
                 imgui.push_text_wrap_pos(0.0)
                 imgui.text_colored(ink, text)
                 imgui.pop_text_wrap_pos()
@@ -2152,8 +2153,8 @@ def _draw_typeset(
 ) -> None:
     # Only a table of a markdown run is wider than the pane: the library
     # never breaks one and tells the window how far it reaches, hence the
-    # horizontal scrollbar. A tool entry's block scrolls inside itself; prose,
-    # prompts, notices, errors and untracked tool lines break at the edge.
+    # horizontal scrollbar. Prose, prompts, notices, errors, tool blocks and
+    # untracked tool lines break at the edge.
     log = _begin_log(state, typeset.body_px(), imgui.WindowFlags_.horizontal_scrollbar.value)
     if log is None:
         imgui.end_child()

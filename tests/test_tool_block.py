@@ -85,7 +85,7 @@ def test_a_call_with_no_result_is_running_only_while_its_turn_is() -> None:
 
 @pytest.mark.parametrize(
     ("live", "badge", "ink"),
-    [(True, "running", "accent"), (False, "no result · turn ended", "warn")],
+    [(True, "running", "accent"), (False, "no result · turn ended", "dim")],
 )
 def test_the_badge_says_running_or_no_result_and_draws_only_what_was_asked(
     live: bool, badge: str, ink: str
@@ -2138,3 +2138,248 @@ def test_a_block_out_of_sight_while_the_log_narrows_keeps_its_height(seam: Any) 
         for lead in (0.0, 0.0, 900.0, 900.0, 900.0, 0.0):
             rig.frame(seam, functools.partial(body, selectable, select), lead=lead)
     assert heights[True] == heights[False], heights
+
+
+# -- a block breaks its lines to its width and does not scroll sideways -----------------
+#
+# Every row and the caption are broken at the block's right edge, by the library
+# where it sets the rows (``views.rows`` with ``wrap``) and by ImGui where it does
+# not (``tool_block._flow``); only the expanded viewer, whose clipper takes a row
+# as one line, scrolls sideways in its own well.
+
+NARROW = 360.0
+WIDE = 690.0
+LONG_COMMAND = "gh pr checks 49 -R example/pptmstr --json link,state -q " + " ".join(
+    f"'.[{n}] | select(.state==\"FAILURE\")'" for n in range(6)
+)
+LONG_OUTPUT = "\n".join(
+    f"#{n} OPEN base=ui/l-detail-history MERGEABLE/CLEAN https://example.com/runs/{n}"
+    for n in range(3)
+)
+LONG = entry(
+    "Bash",
+    {"command": LONG_COMMAND, "description": "Show why the PRs failed " * 4},
+    LONG_OUTPUT,
+)
+"""A call whose description, command and every output line are wider than ``NARROW``."""
+
+
+class Card:
+    """
+    One block drawn in a child ``wide`` pixels across (or as wide as ``wide`` says
+    for each frame), for ``frames`` frames: every glyph quad of it as its left,
+    right, top and colour, every quad in the border ink (the rule), the block's
+    rectangle, and how far each child the block opens can scroll sideways, by name.
+    """
+
+    def __init__(
+        self,
+        im: Any,
+        block: tool_block.Layout,
+        select: Any,
+        wide: float | Callable[[int], float],
+        *,
+        frames: int = 3,
+        expanded: bool = False,
+        viewer: Callable[[], Any] | None = None,
+    ) -> None:
+        self.glyphs: list[tuple[float, float, float, int]] = []
+        self.ruled: list[tuple[float, float, float]] = []
+        self.rect = (0.0, 0.0, 0.0, 0.0)
+        self.sideways: dict[str, float] = {}
+        real = im.end_child
+
+        def end_child() -> None:
+            name = str(im.internal.get_current_window().name).rsplit("/", 1)[-1]
+            self.sideways[name.split("_", 1)[0]] = float(im.get_scroll_max_x())
+            real()
+
+        def body(at: int) -> None:
+            width = wide(at) if callable(wide) else wide
+            real_begin("##card-dock", im.ImVec2(width, 560.0))
+            tool_block.draw(
+                block, key="k", faces=_faces(), select=select, expanded=expanded, viewer=viewer
+            )
+            low, high = im.get_item_rect_min(), im.get_item_rect_max()
+            self.rect = (low.x, low.y, high.x, high.y)
+            real()
+
+        real_begin = im.begin_child
+        im.end_child = end_child
+        try:
+            for at in range(frames):
+                self.sideways.clear()
+                rig.frame(im, functools.partial(body, at))
+        finally:
+            im.end_child = real
+        white = im.get_font_tex_uv_white_pixel()
+        border = theme.P.border.u32
+        lists = im.get_draw_data().cmd_lists
+        left, top, right, bottom = self.rect
+        for n in range(lists.size()):
+            buffer = lists[n].vtx_buffer
+            for at in range(0, buffer.size() - 3, 4):
+                corners = [buffer[at + k] for k in range(4)]
+                xs = [c.pos.x for c in corners]
+                ys = [c.pos.y for c in corners]
+                if not (left <= min(xs) < right and top < min(ys) < bottom - 1.0):
+                    continue
+                colour = int(corners[0].col)
+                if all(int(c.col) == border for c in corners):
+                    self.ruled.append((min(xs), max(xs), min(ys)))
+                    continue
+                uv = corners[0].uv
+                if uv.x == white.x and uv.y == white.y:
+                    continue
+                self.glyphs.append((min(xs), max(xs), min(ys), colour))
+        self.glyphs.sort(key=lambda g: (g[2], g[0]))
+
+    @property
+    def tall(self) -> float:
+        return self.rect[3] - self.rect[1]
+
+    def lines(self) -> list[list[tuple[float, float, float, int]]]:
+        """
+        The glyphs a line at a time, top to bottom, each line left to right: a
+        glyph's top is where its own shape starts, so a line is the glyphs whose
+        tops are within a few pixels of the line's first.
+        """
+        lines: list[list[tuple[float, float, float, int]]] = []
+        for glyph in self.glyphs:
+            if lines and glyph[2] - lines[-1][0][2] < 13.0:
+                lines[-1].append(glyph)
+            else:
+                lines.append([glyph])
+        return [sorted(line) for line in lines]
+
+
+def _chars(*texts: str) -> int:
+    return sum(len("".join(text.split())) for text in texts)
+
+
+def _select(on: bool) -> Any:
+    return (typeset.ViewCache(), "b") if on else None
+
+
+@pytest.mark.parametrize("library", [False, True], ids=["imgui", "library"])
+def test_a_block_breaks_every_line_to_its_width_and_does_not_scroll_sideways(
+    seam: Any, library: bool
+) -> None:
+    """
+    The caption, the command and every output line wider than the block are
+    broken inside it: no glyph past its right edge, every glyph drawn, and the
+    block scrolls neither itself nor anything inside it sideways.
+    """
+    block = tool_block.layout(LONG, live=False)
+    card = Card(seam, block, _select(library), NARROW)
+    left, _, right, _ = card.rect
+    assert card.glyphs and max(g[1] for g in card.glyphs) <= right
+    assert min(g[0] for g in card.glyphs) >= left
+    said = [text for _, _, text in block.caption] + [" · "] * (len(block.caption) - 1)
+    assert len(card.glyphs) == _chars(*said, *texts(block.head), *texts(block.body))
+    assert len(card.lines()) > len(block.caption) + len(block.head) + len(block.body)
+    caption = tool_block._ink("dim").u32
+    assert card.lines()[1][0][3] == caption, "the caption is broken onto a second line"
+    assert card.sideways.get("##tool") == 0.0, card.sideways
+
+
+def test_the_librarys_broken_row_hangs_its_continuation_and_copies_as_one_line(
+    seam: Any,
+) -> None:
+    """
+    A command broken by the library: its continuation lines start right of its
+    first, and a copy of it is the command as given, with no break in it.
+    """
+    block = tool_block.layout(entry("Bash", {"command": LONG_COMMAND}, "ok"), live=False)
+    cache = typeset.ViewCache()
+    Card(seam, block, (cache, "b"), NARROW)
+    (view,) = cache.views(("b", "head", 0))
+    lines = view.set_lines()
+    assert len(lines) > 1, "the command is broken"
+    assert all(line.left > lines[0].left for line in lines[1:])
+    view.select_all()
+    assert cache.selected(("b", "head", 0)) == f"$ {LONG_COMMAND}"
+    assert view.copy_as(view) == f"$ {LONG_COMMAND}"
+
+
+def _under(card: Card) -> float:
+    """How far the block reaches under the top of its last glyph, the same glyph however set."""
+    return card.rect[3] - card.lines()[-1][-1][2]
+
+
+@pytest.mark.parametrize("library", [False, True], ids=["imgui", "library"])
+def test_a_block_whose_lines_are_broken_stands_as_tall_as_they_are(
+    seam: Any, library: bool
+) -> None:
+    """
+    The block ends the same distance under its last line whether its rows were
+    broken or not, so nothing under it is drawn over or pushed down, and the log's
+    list measures the height the block draws.
+    """
+    block = tool_block.layout(entry("Bash", {"command": "make"}, LONG_OUTPUT), live=False)
+    narrow = Card(seam, block, _select(library), NARROW)
+    wide = Card(seam, block, _select(library), WIDE)
+    assert len(narrow.lines()) > len(wide.lines()), "the narrow block's rows are broken"
+    assert _under(narrow) == pytest.approx(_under(wide), abs=0.01)
+
+
+@pytest.mark.parametrize("library", [False, True], ids=["imgui", "library"])
+def test_a_block_takes_its_new_height_when_the_log_narrows(seam: Any, library: bool) -> None:
+    """
+    Drawn wide, then narrow: two frames on, the block is as tall as one only ever
+    drawn narrow, its rows broken again at the new width.
+    """
+    block = tool_block.layout(entry("Bash", {"command": "make"}, LONG_OUTPUT), live=False)
+    moved = Card(seam, block, _select(library), lambda at: WIDE if at < 3 else NARROW, frames=5)
+    fresh = Card(seam, block, _select(library), NARROW)
+    assert moved.tall == fresh.tall
+    assert len(moved.lines()) == len(fresh.lines())
+    assert _under(moved) == pytest.approx(_under(fresh), abs=0.01)
+
+
+def test_imgui_hangs_a_rows_last_span_under_itself_past_its_number(seam: Any) -> None:
+    """
+    A Read row is a line number and its text in two inks: broken by ImGui, the
+    text's continuation starts under the text, not under the number.
+    """
+    line = "x = some_function_name(argument_one, argument_two, argument_three) + more(n)"
+    block = tool_block.layout(
+        entry("Read", {"file_path": "/a.py"}, f"     1\t{line}\n"), live=False
+    )
+    card = Card(seam, block, None, NARROW)
+    text, dim = tool_block._ink("text").u32, tool_block._ink("dim").u32
+    _, head, *body = card.lines()
+    assert {g[3] for g in head} == {text}, "the path"
+    (number,) = [g for g in body[0] if g[3] == dim]
+    assert len(body) > 1, "the line is broken"
+    starts = {min(g[0] for g in ln if g[3] == text) for ln in body}
+    assert len(starts) == 1 and starts.pop() > number[1], "every line of it under its first"
+
+
+@pytest.mark.parametrize("library", [False, True], ids=["imgui", "library"])
+def test_a_rule_divides_the_command_from_the_output_and_only_where_there_is_output(
+    seam: Any, library: bool
+) -> None:
+    block = tool_block.layout(entry("Bash", {"command": "make"}, "built\nok"), live=False)
+    card = Card(seam, block, _select(library), WIDE)
+    (rule,) = card.ruled
+    head = [g for g in card.glyphs if g[3] == tool_block._ink("text").u32]
+    body = [g for g in card.glyphs if g[3] == tool_block._ink("dim").u32 and g[2] > rule[2]]
+    assert head and body
+    assert max(g[2] for g in head) < rule[2] < min(g[2] for g in body)
+    assert rule[1] - rule[0] > 0.9 * (card.rect[2] - card.rect[0]), "across the block"
+    running = tool_block.layout(entry("Bash", {"command": "make"}, answered=False), live=True)
+    assert Card(seam, running, _select(library), WIDE).ruled == []
+
+
+def test_the_expanded_viewer_alone_scrolls_sideways_in_its_own_well(seam: Any) -> None:
+    """
+    The viewer's clipper takes every row as one line tall, so its rows are not
+    broken: a long line scrolls the viewer, and the block around it still does not.
+    """
+    held = entry("Bash", {"command": "make"}, "y" * 300)
+    block = tool_block.layout(held, live=False)
+    rows = tool_block.viewer_rows(held)
+    card = Card(seam, block, None, NARROW, expanded=True, viewer=lambda: rows)
+    assert card.sideways.get("##viewer", 0.0) > NARROW, "the line runs on, a well's width past"
+    assert card.sideways.get("##tool") == 0.0, card.sideways

@@ -3,10 +3,10 @@ A line of the log no tool entry holds is broken at the pane's width, and no line
 of a tool scrolls the whole log sideways.
 
 A tool call and its result are a block where the transcript holds the entry, and
-the block scrolls inside itself. Every other literal run -- an error, a tool line
-with no entry, a compaction, the text between a run's blocks -- was set unbroken,
-so a long one made the whole log scroll sideways. It is now broken at the pane's
-edge with every character kept, in the ink of its kind.
+the block breaks its own lines (``tests/test_tool_block.py``). Every other literal
+run -- an error, a tool line with no entry, a compaction, the text between a run's
+blocks -- is broken at the pane's edge with every character kept, in the ink of
+its kind.
 
 A table of a markdown run is never broken by the library and scrolls in a child
 of its own, not the log (``test_a_wide_table_scrolls_in_its_own_child``).
@@ -52,11 +52,15 @@ def told(kind: SegmentKind, text: str = LONG, closed: bool = True) -> Transcript
 
 
 def called(more: tuple[SegmentKind, str] | None = None) -> Transcript:
-    """A session whose long Bash call and result are a tool entry's block."""
+    """
+    A session whose Bash call and result, each three times as wide as the pane,
+    are a tool entry's block: short enough, broken, to leave the rest of the log
+    in the dock.
+    """
     transcript = Transcript()
     transcript.append(SegmentKind.OUTPUT, "Looking.\n")
-    transcript.append_tool_call("tu-1", "Bash", {"command": "echo " + "x" * 400})
-    transcript.append_tool_result("tu-1", "Bash", "y" * 400, is_error=False)
+    transcript.append_tool_call("tu-1", "Bash", {"command": "echo " + "x" * 130})
+    transcript.append_tool_result("tu-1", "Bash", "y" * 130, is_error=False)
     if more is not None:
         transcript.append(*more)
     transcript.append(SegmentKind.OUTPUT, "Done.")
@@ -172,13 +176,13 @@ def test_a_long_line_no_entry_holds_does_not_scroll_the_log_and_every_glyph_is_d
     assert drawn == glyphs(drawable.text(LONG))
 
 
-def test_a_tool_block_scrolls_inside_itself_and_not_the_log(
+def test_a_tool_block_scrolls_neither_itself_nor_the_log(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The line stays readable in full: the block holds all of it, a bar away."""
+    """The line stays readable in full: the block breaks it at the pane's edge."""
     log, blocks, _ = scrolls(seam, monkeypatch, session(called()), typeset_state())
     assert log == 0.0
-    assert blocks and max(blocks) > 0.0
+    assert blocks and set(blocks) == {0.0}
 
 
 def test_the_text_between_a_runs_blocks_is_broken_at_the_edge_too(
@@ -196,7 +200,7 @@ def test_the_text_between_a_runs_blocks_is_broken_at_the_edge_too(
         P.accent,
     )
     assert log == 0.0
-    assert blocks and max(blocks) > 0.0
+    assert blocks and set(blocks) == {0.0}
     assert drawn >= glyphs(drawable.text(LONG))
 
 

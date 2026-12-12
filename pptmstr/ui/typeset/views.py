@@ -387,6 +387,9 @@ class _Segment:
     # How far right the view's text reaches from its left edge, and the view's
     # revision and the measure that was worked out for.
     reach: tuple[int, float, float] | None = None
+    # For a ``rows`` view broken to the measure: how many lines its blocks were
+    # broken into past their first, and the revision and measure that was at.
+    continued: tuple[int, float, int] | None = None
     # Where the last draw put it, top and bottom, in pixels down the screen.
     band: tuple[float, float] = (0.0, 0.0)
     # What the view's last draw answered: false when something in view could
@@ -2770,12 +2773,21 @@ def rows(
     given: tuple[tuple[str, RowInks], ...],
     *,
     role: Role = Role.LITERAL,
+    wrap: bool = False,
 ) -> bool:
     """
     Rows of literal text, each in inks of its own, as one view of the library's
     with one selection across them: a tool block's command or output. True when
     the library drew them, false when nothing was drawn and the caller is to
     draw them itself.
+
+    ``wrap`` breaks a row longer than the window to it, as a ``Kind.WRAPPED_EXACT``
+    part is broken (``literal_unfit``): at a space where the row has one, the
+    continuation hung 1.5 em, every character kept, and a copy of the row as it
+    was given. Each continuation line is one ``themes.literal_line`` lower than
+    the last (``fixed_line_height``), so the rows stand as tall as their first
+    lines would in ImGui and that many pitches more (``_wrapped``). A row that
+    fits is set where it is set unbroken.
 
     **Drawn where ImGui would have drawn the rows** as lines of text in the code
     face (``font(Weight.CODE)``) at the role's size, one under another with the
@@ -2814,12 +2826,13 @@ def rows(
         return False
     entry.frame = frame
     gap = float(im.get_style().item_spacing.y)
-    token = (given, gap, role)
+    token = (given, gap, role, wrap)
     drawn = False
+    kind, overflow = (Kind.WRAPPED_EXACT, "wrap") if wrap else (Kind.LITERAL, "grow")
     try:
         if entry.token != token:
             texts = tuple(text for text, _ in given)
-            unfit = (literal_unfit(Part(text, Kind.LITERAL, role=role)) for text in texts)
+            unfit = (literal_unfit(Part(text, kind, role=role)) for text in texts)
             why = next((said for said in unfit if said is not None), None)
             if why is not None:
                 entry.unset = why
@@ -2827,9 +2840,10 @@ def rows(
             view = entry.view
             if view is None:
                 with _MAKING:
-                    view = gate.literal_view(themes.document_theme())
+                    view = gate.literal_view(themes.document_theme(), overflow)
             style = _row_style(role, gap)
             with _HANDING:
+                view.set_code_overflow(overflow)
                 view.on_link = None
                 view.host_for = None
                 view.separator = "\n"
@@ -2856,7 +2870,10 @@ def rows(
             segment.whole = bool(segment.view.draw(palette=themes.palette(), width_px=wide))
         drawn = True
         right = start.x + _reach(segment, wide)
-        _stand(im, window, start, held, right, len(given) * (roles.px(role) + gap) - gap)
+        tall = len(given) * (roles.px(role) + gap) - gap
+        if wrap:
+            tall += _wrapped(segment, wide) * themes.literal_line(role)
+        _stand(im, window, start, held, right, tall)
         entry.missing = 0
         short = _short(entry, noted)
         if short is not None:
@@ -2866,6 +2883,24 @@ def rows(
         gate.stopped(stopped)
         entry.missing = len(given)
     return drawn
+
+
+def _wrapped(segment: _Segment, wide: float) -> int:
+    """
+    How many lines a ``rows`` view broken to the measure set past one a row, at
+    the measure it was just drawn at: asked of the library once for a revision
+    of the view at a measure, as ``_reach`` asks, since asking lays the rows out.
+    """
+    view = segment.view
+    held = segment.continued
+    with _ASKING:
+        revision = view.revision
+    if held is not None and held[0] == revision and held[1] == wide:
+        return held[2]
+    with _ASKING:
+        count = len(view.set_lines()) - len(view.texts)
+    segment.continued = (revision, wide, max(0, count))
+    return segment.continued[2]
 
 
 def _drop(im: Any, role: Role) -> float:
