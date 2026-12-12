@@ -752,19 +752,26 @@ def draw_command(
         imgui.end_disabled()
 
 
-def command_controls(snap: Snapshot, rows: CommandRows | None, command: Command) -> None:
+def command_controls(
+    snap: Snapshot,
+    rows: CommandRows | None,
+    command: Command,
+    *,
+    pane: typeset.Pane | None = None,
+) -> None:
     """
     The presses ``draw_command`` leaves out with ``controls`` False, for the
     same command in the same frame and after its body: what is drawn under the
     row's body in NEEDS YOU, drawn where the pane that calls this keeps it.
-    Dead where nothing is wired to act through, as the body's are.
+    Dead where nothing is wired to act through, as the body's are. ``pane`` is
+    the one ``draw_command`` was handed (``command_view.draw_choices``).
     """
     if rows is None:
         return
     if not rows.wired:
         imgui.begin_disabled()
     command_view.draw_choices(
-        rows.state, command, where=where(snap, rows, command), actions=rows.actions
+        rows.state, command, where=where(snap, rows, command), actions=rows.actions, pane=pane
     )
     if not rows.wired:
         imgui.end_disabled()

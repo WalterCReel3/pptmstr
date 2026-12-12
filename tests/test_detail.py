@@ -5480,3 +5480,143 @@ def test_a_commands_identity_line_is_proportional_in_detail_and_chrome_in_needs_
     prose = str(typeset.imfont(typeset.Weight.REGULAR).get_debug_name())
     assert faces[typeset.Pane.DETAIL] == {prose}
     assert faces[typeset.Pane.INBOX] and prose not in faces[typeset.Pane.INBOX]
+
+
+def _all_in_the_face(drawn: list[tuple[str, str, float]], prose: str) -> None:
+    """
+    Every character of every line set in the proportional face is one it has: a
+    native line has no fallback, and draws a character it lacks as U+FFFD.
+    """
+    face = typeset.imfont(typeset.Weight.REGULAR)
+    for text, used, _ in drawn:
+        if used == prose:
+            missing = {c for c in text if not face.is_glyph_in_font(ord(c))}
+            assert not missing, (text, missing)
+
+
+def test_a_command_requests_own_sentences_are_proportional_and_the_askers_literals_are_not(
+    seam, monkeypatch
+) -> None:
+    """
+    In DETAIL, pptmstr's sentences in a command request's body -- a warning of
+    its own line, where it runs, the writes and undo headings, a script's
+    heading, and at the foot why Run is held -- are the proportional face; the
+    asker's write target and the command's and script's rows stay the code
+    face. NEEDS YOU's row is all chrome.
+    """
+    import hashlib
+
+    from pptmstr.command import ScriptShown, WriteTarget
+    from pptmstr.intents import CommandRequested
+    from tests import test_command_rows as cr
+
+    content = "".join(f"echo {n}\n" for n in range(30))
+    script = ScriptShown("/work/tree/s.sh", content, hashlib.sha256(content.encode()).hexdigest())
+    asked = dataclasses.replace(
+        cr.asked(1, text="bash s.sh > /tmp/out.md"),
+        writes=(WriteTarget("this machine", "/tmp/out.md"),),
+        undo="rm /tmp/out.md",
+        scripts=(script,),
+    )
+    store = cr.team()
+    store.apply(CommandRequested(cr.CHILD, asked, None, cr.WALL + 5.0), now=5.0)
+    snap = store.snapshot()
+    command = snap.commands[asked.id]
+    rows = cr.rows(opened=command.id, wired=True)
+    where = inbox.where(snap, rows, command)
+    said = command_view.caveats(command, command.asked, where, "builder")
+    heading = command_view.script_heading(0, 1, script).text.strip().removesuffix(" =")
+    ours = [
+        "Uses redirection.",
+        said.where.text,
+        command_view.writes_heading(command, "builder").text,
+        command_view.undo_heading(command, "builder").text,  # type: ignore[union-attr]
+        heading,
+        command_view.cut_line((0,)).text,
+    ]
+    assert "Uses redirection." in [line.text for line in said.others]
+    literal = ["this machine: /tmp/out.md", "bash s.sh > /tmp/out.md", "echo 0\\n"]
+    drawn = _faces(seam, monkeypatch)
+    faces: dict[typeset.Pane, list[tuple[str, str, float]]] = {}
+    for pane in (typeset.Pane.DETAIL, typeset.Pane.INBOX):
+        drawn.clear()
+        seam.new_frame()
+        seam.begin("##request")
+        try:
+            controls = pane is not typeset.Pane.DETAIL
+            inbox.draw_command(snap, rows, command, pane=pane, controls=controls)
+            if not controls:
+                detail._foot(
+                    detail.DetailState(),
+                    lambda: inbox.command_controls(snap, rows, command, pane=typeset.Pane.DETAIL),
+                )
+        finally:
+            seam.end()
+            seam.render()
+        faces[pane] = list(drawn)
+    prose = str(typeset.imfont(typeset.Weight.REGULAR).get_debug_name())
+    chrome = str(seam.get_io().fonts.fonts[0].get_debug_name())
+    detail_drawn = faces[typeset.Pane.DETAIL]
+    for text in ours:
+        assert _face_of(detail_drawn, text)[0] == prose, text
+    for text in literal:
+        assert _face_of(detail_drawn, text)[0] != prose, text
+    _all_in_the_face(detail_drawn, prose)
+    assert prose not in {face for _, face, _ in faces[typeset.Pane.INBOX]}
+    assert chrome in {face for _, face, _ in faces[typeset.Pane.INBOX]}
+
+
+def test_what_a_session_request_starts_is_proportional_but_a_link_keeps_its_arrow(
+    seam, monkeypatch
+) -> None:
+    """
+    In DETAIL, every line ``request_said`` gives and the template line are the
+    proportional face; a link's line turns on an arrow that face has not, so it
+    stays the chrome's. With typesetting off, all of it is the chrome's.
+    """
+    from pptmstr import launchrequest
+    from pptmstr.model import NewWorktree
+
+    plan = NewWorktree(
+        run_in="/repo",
+        main_root="/repo-main",
+        branch="feat-x",
+        path="/home/me/.pptmstr/worktrees/repo/feat-x",
+        base="0123456789abcdef0123456789abcdef01234567",
+    )
+    args = {"branch": "feat-x", "task": "Build X.", "reason": "because", "template": "feature"}
+    obligation = ApprovalNeeded(
+        node=ROOT,
+        since=1.0,
+        summary=launchrequest.QUALIFIED,
+        approval=PendingApproval(
+            id="ask",
+            node=ROOT,
+            tool_name=launchrequest.QUALIFIED,
+            tool_use_id="tu-ask",
+            raw_args=args,
+            summary=launchrequest.QUALIFIED,
+            requested_at=1.0,
+            resolved=plan,
+        ),
+    )
+    snap = snapshot(record(task="rotate the key"), needs_you=(obligation,))
+    said = [text for _, text in inbox.request_said(obligation.approval)]
+    links = [text for _, text in inbox.request_links_said(snap, obligation.approval)]
+    assert said and links and all("→" in text for text in links)
+    rig = Pane(seam, monkeypatch)
+    rig.focus.move(snap, 0)
+    drawn = _faces(seam, monkeypatch)
+    rig.frame(snap, bridge=_Sent())
+
+    prose = str(typeset.imfont(typeset.Weight.REGULAR).get_debug_name())
+    for text in [*said, detail.request_shape(args)]:
+        assert _face_of(drawn, text)[0] == prose, text
+    for text in links:
+        assert _face_of(drawn, text)[0] != prose, text
+    _all_in_the_face(drawn, prose)
+
+    typeset.configure(typeset=False, mono=False)
+    drawn.clear()
+    rig.frame(snap, bridge=_Sent())
+    assert prose not in {_face_of(drawn, text)[0] for text in [*said, *links]}
