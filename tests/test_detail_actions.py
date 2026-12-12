@@ -12,7 +12,9 @@ pane it was drawn in and clicked where it was drawn.
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -65,10 +67,23 @@ class _Bridge:
 class Desk:
     """The queue and DETAIL, or DETAIL alone, a frame at a time."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, *, triage: bool) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+        *,
+        triage: bool,
+        height: float = 1900.0,
+    ) -> None:
         monkeypatch.setattr("pptmstr.settings.config_dir", lambda: tmp_path)
         monkeypatch.setattr("pptmstr.ui.typeset.enabled", lambda pane=None: False)
         self.triage = triage
+        # DETAIL's window: where it starts on the screen, and how tall it is.
+        self.top, self.height = 0.0, height
+        # DETAIL's body as it closed in the last frame: its screen bottom and how
+        # far it was scrolled; and how far DETAIL's own window could be scrolled.
+        self.body_bottom = self.body_scroll = 0.0
+        self.window_scroll_max = 0.0
         self.store: Store = cr.team()
         self.focus = FocusState()
         self.review = review.ReviewState()
@@ -117,6 +132,23 @@ class Desk:
                 desk.texts[desk.pane].append(text)
                 real_imgui.text_disabled(text)
 
+            def text_colored(self, colour: Any, text: str) -> None:
+                desk.texts[desk.pane].append(text)
+                real_imgui.text_colored(colour, text)
+
+            def begin_child(self, label: str, *rest: Any) -> bool:
+                children.append(label)
+                return bool(real_imgui.begin_child(label, *rest))
+
+            def end_child(self) -> None:
+                if desk.pane == DETAIL and children.pop() == "##detail":
+                    desk.body_bottom = float(
+                        real_imgui.get_window_pos().y + real_imgui.get_window_size().y
+                    )
+                    desk.body_scroll = float(real_imgui.get_scroll_y())
+                real_imgui.end_child()
+
+        children: list[str] = []
         real_small = widgets.small_button
 
         def small_button(label: str, *args: Any) -> bool:
@@ -163,8 +195,8 @@ class Desk:
                 # What ``app._reviewing`` says of every draw of the queue.
                 self.review.pane_drew(review.INBOX, int(real_imgui.get_frame_count()), True)
             self.pane = DETAIL
-            real_imgui.set_next_window_pos(real_imgui.ImVec2(1200.0, 0.0))
-            real_imgui.set_next_window_size(real_imgui.ImVec2(1200.0, 1900.0))
+            real_imgui.set_next_window_pos(real_imgui.ImVec2(1200.0, self.top))
+            real_imgui.set_next_window_size(real_imgui.ImVec2(1200.0, self.height))
             real_imgui.begin(DETAIL)
             detail.draw(
                 snap,
@@ -176,6 +208,7 @@ class Desk:
                 self.rows,
                 self.bridge,  # type: ignore[arg-type]
             )
+            self.window_scroll_max = float(real_imgui.get_scroll_max_y())
             real_imgui.end()
             self.review.pane_drew(review.DETAIL, int(real_imgui.get_frame_count()), True)
             real_imgui.end_frame()
@@ -486,3 +519,157 @@ def test_detail_carries_no_copy_of_the_rows_controls() -> None:
 
 def test_a_decision_is_drawn_whole_in_detail_before_it_is_answered_there() -> None:
     assert decision_view.DETAIL_CHARS >= MAX_DECISION_TEXT_CHARS
+
+
+# -- the controls at DETAIL's foot (arm B, items 5, 6 and 7) ---------------------------
+
+
+@pytest.fixture
+def short_desk(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Iterator[Desk]:
+    """FOCUS, with DETAIL as short as the operator's: about 440 px."""
+    desk = Desk(monkeypatch, tmp_path, triage=False, height=440.0)
+    try:
+        yield desk
+    finally:
+        desk.close()
+
+
+def _to(desk: Desk, key: str) -> None:
+    desk.focus.to_obligation(next(o for o in desk.snap.needs_you if o.key == key))
+    desk.frame(3)
+
+
+def _resting_foot(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Every height ``detail._foot_height`` answers, as it answers them."""
+    answered: list[float] = []
+    real = detail._foot_height
+
+    def spy(pane: detail.DetailState) -> float:
+        answered.append(real(pane))
+        return answered[-1]
+
+    monkeypatch.setattr(detail, "_foot_height", spy)
+    return answered
+
+
+def _long_bash(desk: Desk) -> None:
+    """A parked Bash call whose arguments are several screens of DETAIL long."""
+    pending = dataclasses.replace(
+        approval(cr.ROOT, "p1").approval,
+        tool_name="Bash",
+        raw_args={"command": "\n".join(f"echo line {n}" for n in range(120))},
+    )
+    desk.store.apply(ApprovalRequested(cr.ROOT, pending), now=1.0)
+    desk.frame(3)
+
+
+def test_in_focus_every_kinds_controls_are_at_the_foot_under_a_body_of_one_height(
+    short_desk: Desk,
+) -> None:
+    """
+    An approval's, a command's closed and open, and a decision's: each drawn
+    under the body and inside the pane, and the body's bottom edge where it was
+    for the kind before, so moving the cursor between kinds moves nothing.
+    """
+    desk = short_desk
+    _parked(desk)
+    cr.request(desk.store, 1, now=5.0)
+    _decided(desk)
+    command = f"command:{cr.cid(1)}"
+    bottoms: list[float] = []
+    for key, label in (
+        ("approval:p1", "edit"),
+        (command, detail.OPEN_COMMAND),
+        ("decision:d-1", decision_view.DISMISS),
+    ):
+        _to(desk, key)
+        bottoms.append(desk.body_bottom)
+        assert desk.body_bottom < desk.at[(DETAIL, label)][1] < desk.top + desk.height, key
+        assert desk.window_scroll_max == 0.0, key
+    _to(desk, command)
+    desk.click(DETAIL, detail.OPEN_COMMAND)
+    desk.wait()
+    assert desk.body_bottom < desk.at[(DETAIL, command_view.RUN)][1] < desk.top + desk.height
+    assert desk.window_scroll_max == 0.0
+    bottoms.append(desk.body_bottom)
+    assert len(set(bottoms)) == 1, bottoms
+    # And the body is the room left over, not a sliver: most of a 440 px pane.
+    assert desk.body_bottom - desk.top > 0.6 * desk.height
+
+
+def test_the_foot_is_the_height_of_a_decisions_controls_at_rest_armed_or_not(
+    short_desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The one height is the tallest set at rest, measured as drawn: a decision's
+    answer box fills it exactly, before and after its first press, and an
+    approval's and a command's take less of it.
+    """
+    desk = short_desk
+    answered = _resting_foot(monkeypatch)
+    _decided(desk)
+    rest = answered[-1]
+    assert desk.detail.foot_drawn == pytest.approx(rest, abs=0.5)
+    desk.decisions.drafts["d-1"] = "keep it"
+    desk.frame()
+    desk.click(DETAIL, decision_view.SEND)
+    assert desk.decisions.pending("d-1", decision_view.Surface.ROW) is decision_view.Act.SEND
+    assert desk.detail.foot_drawn == pytest.approx(rest, abs=0.5)
+
+    _parked(desk)
+    _to(desk, "approval:p1")
+    assert 0.0 < desk.detail.foot_drawn < rest
+    cr.request(desk.store, 1, now=5.0)
+    _to(desk, f"command:{cr.cid(1)}")
+    desk.click(DETAIL, detail.OPEN_COMMAND)
+    assert command_view.RUN in desk.labels(DETAIL)
+    assert 0.0 < desk.detail.foot_drawn < rest
+    assert answered[-1] == rest
+
+
+def test_a_warning_under_the_controls_grows_the_foot_and_is_never_cut_off(
+    short_desk: Desk,
+) -> None:
+    desk = short_desk
+    _parked(desk)
+    resting = desk.body_bottom
+    desk.review.edit_error = "the edit is not a JSON object: " + "unexpected token " * 60
+    # One frame draws the warning, the next keeps the room it took, and ImGui
+    # reads a window's scroll range from the frame before.
+    desk.frame(3)
+    assert desk.review.edit_error in desk.texts[DETAIL]
+    assert desk.body_bottom < resting
+    assert desk.window_scroll_max == 0.0, "nothing under the foot is past the pane's edge"
+    desk.review.edit_error = None
+    desk.frame(2)
+    assert desk.body_bottom == resting
+
+
+def test_scrolling_the_body_moves_neither_the_heading_nor_the_controls(short_desk: Desk) -> None:
+    desk = short_desk
+    _long_bash(desk)
+    heading, approve = desk.at[(DETAIL, "copy")], desk.at[(DETAIL, "approve")]
+    desk.io.add_mouse_pos_event(1800.0, (desk.top + desk.body_bottom) / 2.0)
+    for _ in range(4):
+        desk.io.add_mouse_wheel_event(0.0, -5.0)
+        desk.frame(2)
+    assert desk.body_scroll > 0.0, "the body scrolled"
+    assert desk.at[(DETAIL, "copy")] == heading
+    assert desk.at[(DETAIL, "approve")] == approve
+    assert desk.window_scroll_max == 0.0
+
+
+@pytest.mark.parametrize("triage", [True, False], ids=["triage", "focus"])
+def test_no_button_carries_a_key_letter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, triage: bool
+) -> None:
+    """The "a / n / r / e" beside approve, reject and edit is gone from both panes."""
+    desk = Desk(monkeypatch, tmp_path, triage=triage)
+    try:
+        _parked(desk)
+        where = QUEUE if triage else DETAIL
+        assert {"approve", "reject", "edit"} <= desk.labels(where)
+        letters = re.compile(r"\b[a-z] / [a-z]\b")
+        assert not [t for said in desk.texts.values() for t in said if letters.search(t)]
+    finally:
+        desk.close()

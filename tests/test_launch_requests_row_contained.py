@@ -263,7 +263,7 @@ def test_detail_draws_the_edited_line_the_row_draws(
     state.editing = parked.approval.id
     state.edits[parked.approval.id] = json.dumps({**ARGS, "policy": "autonomous"})
     fake = _fake(monkeypatch)
-    detail._approval(state, detail.DetailState(), parked, None)
+    detail._approval(state, detail.DetailState(), parked)
     drawn = _drawn(fake)
     assert "as edited, runs: autonomous, sandboxed (autonomous needs it)" in drawn
     assert "runs: strict, not sandboxed" not in drawn

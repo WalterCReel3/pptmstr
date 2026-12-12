@@ -695,6 +695,7 @@ def draw_command(
     wrap: bool = True,
     enabled: bool = True,
     pane: typeset.Pane | None = None,
+    controls: bool = True,
 ) -> None:
     """
     The body of a command that owes a row, through ``command_view`` and
@@ -714,6 +715,9 @@ def draw_command(
     command's own, and the survivor's dead. DETAIL passes it: the row is where
     the operator acts, and two copies of one armed press would be two places a
     second press could land.
+
+    ``controls`` False draws an enabled body without its presses, for a pane
+    that draws them apart, under it (``command_controls``).
     """
     if rows is None:
         imgui.text_disabled(NO_COMMAND_ROWS)
@@ -740,10 +744,29 @@ def draw_command(
         among=among(snap, rows, command),
         restored=command.id in rows.restored,
         presses=enabled,
+        choices=controls,
         snap=snap,
         pane=pane,
     )
     if not live:
+        imgui.end_disabled()
+
+
+def command_controls(snap: Snapshot, rows: CommandRows | None, command: Command) -> None:
+    """
+    The presses ``draw_command`` leaves out with ``controls`` False, for the
+    same command in the same frame and after its body: what is drawn under the
+    row's body in NEEDS YOU, drawn where the pane that calls this keeps it.
+    Dead where nothing is wired to act through, as the body's are.
+    """
+    if rows is None:
+        return
+    if not rows.wired:
+        imgui.begin_disabled()
+    command_view.draw_choices(
+        rows.state, command, where=where(snap, rows, command), actions=rows.actions
+    )
+    if not rows.wired:
         imgui.end_disabled()
 
 
@@ -2068,10 +2091,6 @@ def approval_controls(
     elif imgui.button("edit"):
         state.editing = pending.id
         state.edits.setdefault(pending.id, review.pretty_args(pending))
-    imgui.same_line()
-    _small()
-    imgui.text_colored(P.text_dim.vec4, "a / n / r / e")
-    _normal()
     # Chrome, not the seam's: where the body is the seam's, the seam left it short.
     if unset > 0:
         _warning(_NOT_ON_SCREEN)

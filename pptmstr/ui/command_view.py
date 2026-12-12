@@ -75,7 +75,8 @@ import enum
 import functools
 import posixpath
 import re
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import assert_never
 
@@ -1696,6 +1697,7 @@ def draw_row(
     among: Among | None = None,
     restored: bool = False,
     presses: bool = True,
+    choices: bool = True,
     snap: Snapshot | None = None,
     pane: typeset.Pane | None = None,
 ) -> None:
@@ -1711,7 +1713,10 @@ def draw_row(
     ``among`` is where the command stands among its session's and its asker's
     (``identity_line``), and ``restored`` whether its record came from a file
     (``delivery_line``). ``presses`` False draws the body and no button and no
-    box: DETAIL's copy, which is read and not acted from.
+    box: DETAIL's copy, which is read and not acted from. ``choices`` False
+    with ``presses`` draws the body as it is acted on -- the edit box in its
+    place while one is open -- and leaves the button line to ``draw_choices``,
+    called after this in the same frame.
 
     ``snap`` is what an id in the asker's reason and expectation is resolved
     against, each glossed under its text (``fleet_find.draw_glosses``); None, as
@@ -1727,22 +1732,77 @@ def draw_row(
     imgui.push_id(f"command:{command.id}")
     imgui.push_text_wrap_pos(0.0)
     if not state.is_open(command.id):
-        for line in closed_lines(command, role, among, now):
-            _line(line)
+        with _words(pane):
+            for line in closed_lines(command, role, among, now):
+                _line(line)
         imgui.pop_text_wrap_pos()
         imgui.pop_id()
         return
     match command.state:
         case CommandState.ASKED:
-            _asked(state, command, role, where, actions, wrap, among, now, presses, snap, pane)
+            _asked(
+                state, command, role, where, actions, wrap, among, now, presses, choices, snap, pane
+            )
         case CommandState.RUNNING:
-            _running(state, command, role, where, actions, now, among, presses, snap, pane)
+            _running(state, command, role, where, actions, now, among, presses, choices, snap, pane)
         case CommandState.ENDED:
             _ended(command, role, now, log_path, restored, snap, pane)
         case _:
             assert_never(command.state)
     imgui.pop_text_wrap_pos()
     imgui.pop_id()
+
+
+def draw_choices(
+    state: CommandViewState, command: Command, *, where: Where, actions: Actions
+) -> None:
+    """
+    The presses ``draw_row`` leaves out with ``choices`` False: run, refuse and
+    edit with the reason box and the timeout for a command asked, cancel for
+    one running, nothing for one ended or a row not open. Drawn after that
+    body in the same frame, so the string run would freeze is the one the body
+    just showed (``_shown``) -- the edit box's, while one is open.
+    """
+    if not state.is_open(command.id):
+        return
+    imgui.push_id(f"command:{command.id}")
+    imgui.push_text_wrap_pos(0.0)
+    match command.state:
+        case CommandState.ASKED:
+            _choices(state, command, where, actions, _shown(state, command))
+        case CommandState.RUNNING:
+            if command.run is not None and command.stop_asked_at is None:
+                _cancel(state, command, actions)
+        case CommandState.ENDED:
+            pass
+        case _:
+            assert_never(command.state)
+    imgui.pop_text_wrap_pos()
+    imgui.pop_id()
+
+
+@contextmanager
+def _words(pane: typeset.Pane | None) -> Iterator[None]:
+    """
+    A line of this view's own words in DETAIL's face for them: the typeset
+    family's proportional face where DETAIL is typeset, at the size the chrome
+    draws it, as DETAIL's heading is; the chrome everywhere else. The command,
+    its scripts and its paths are never drawn inside this.
+    """
+    if pane is not typeset.Pane.DETAIL or not typeset.enabled(pane):
+        yield
+        return
+    with typeset.font(typeset.Weight.REGULAR, float(imgui.get_font_size())):
+        yield
+
+
+def _shown(state: CommandViewState, command: Command) -> str:
+    """
+    The string this row shows as the one that runs: the run armed, or else the
+    operator's edit, or what was asked.
+    """
+    frozen = state.frozen_run(command.id)
+    return state.candidate(command) if frozen is None else frozen.text
 
 
 def _asked(
@@ -1755,12 +1815,13 @@ def _asked(
     among: Among | None,
     now: float,
     presses: bool,
+    choices: bool = True,
     snap: Snapshot | None = None,
     pane: typeset.Pane | None = None,
 ) -> None:
-    frozen = state.frozen_run(command.id)
-    text = state.candidate(command) if frozen is None else frozen.text
-    _line(identity_line(command, role, among, now))
+    text = _shown(state, command)
+    with _words(pane):
+        _line(identity_line(command, role, among, now))
     _warnings(
         warnings(command, text, where, role, among),
         f"glass:{command.id}",
@@ -1773,7 +1834,7 @@ def _asked(
     else:
         _body(command, text, role, roots=where.roots, snap=snap, pane=pane)
     _reviews(command, now, pane)
-    if presses:
+    if presses and choices:
         imgui.spacing()
         _choices(state, command, where, actions, text)
 
@@ -1898,6 +1959,7 @@ def _running(
     now: float,
     among: Among | None,
     presses: bool,
+    choices: bool = True,
     snap: Snapshot | None = None,
     pane: typeset.Pane | None = None,
 ) -> None:
@@ -1905,7 +1967,8 @@ def _running(
     if run is None:
         return
     _line(row_state(command, now))
-    _line(identity_line(command, role, among, now))
+    with _words(pane):
+        _line(identity_line(command, role, among, now))
     ran_in = dataclasses.replace(where, shell=run.shell, cwd=run.cwd)
     _warnings(
         warnings(command, run.text, ran_in, role, timeout_s=run.timeout_s),
@@ -1914,9 +1977,14 @@ def _running(
     )
     _body(command, run.text, role, running=True, roots=ran_in.roots, snap=snap, pane=pane)
     _reviews(command, now, pane)
-    if not presses or command.stop_asked_at is not None:
+    if not presses or not choices or command.stop_asked_at is not None:
         return
     imgui.spacing()
+    _cancel(state, command, actions)
+
+
+def _cancel(state: CommandViewState, command: Command, actions: Actions) -> None:
+    """A running command's one press, and its second."""
     if isinstance(state.armed(command.id), Stopping):
         if _second_press(state, CONFIRM_STOP):
             actions.on_stop(command.id)
