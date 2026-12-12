@@ -28,7 +28,7 @@ ended at 11:59:14Z with
     its session died: CLIJSONDecodeError: Failed to decode JSON: JSON message exceeded
     maximum buffer size of 1048576 bytes...
 
-**Measured, from the transcripts under `~/.claude/projects/-<home>-Source-stm32-research/`:**
+**Measured, from the transcripts under `~/.claude/projects/-<home>-Source-project-c/`:**
 
 - At 11:59:14.269Z the reviewer called `Read` on a PDF that `WebFetch` had saved, `pages: "1-6"`.
   The tool result is one line of **1,287,886 bytes**: a text part and six page images as base64

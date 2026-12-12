@@ -32,7 +32,7 @@ def _world() -> Snapshot:
     for session_id, task in (
         (ME, "the requester"),
         (COORDINATOR, "coordinator"),
-        (OTHER, "yamaha"),
+        (OTHER, "project-a"),
     ):
         node: NodeId = (session_id, None)
         store.apply(
@@ -109,7 +109,7 @@ def test_every_link_is_said_with_the_name_the_launch_gives_it() -> None:
 def test_a_session_the_operator_adds_on_the_row_is_said_from_the_edit() -> None:
     draft = json.dumps({**ARGS, "links": ["steward", {"session": OTHER}]})
     text = _text(inbox.request_links_said(_world(), _pending(links=["steward"]), draft))
-    assert f"session {OTHER[:8]}" in text and 'card "yamaha"' in text
+    assert f"session {OTHER[:8]}" in text and 'card "project-a"' in text
     assert "added on this row" in text
 
 
