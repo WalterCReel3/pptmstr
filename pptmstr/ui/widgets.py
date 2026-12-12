@@ -875,6 +875,7 @@ def virtual_rows(
     if shown.start:
         imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[shown.start] - spacing)))
     shift = 0.0
+    placed = False
     for at in shown:
         before = float(imgui.get_cursor_pos_y())
         draw(rows[at])
@@ -888,8 +889,15 @@ def virtual_rows(
                 shift += moved
                 if reveal is None:
                     imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() - moved)
+                    placed = True
     if shown.stop < len(rows):
         imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[-1] - tops[shown.stop] - spacing)))
+    elif placed:
+        # ImGui refuses a window whose cursor was set past its content with no item
+        # after it. One of no height, a spacing up, ends the content where the rows'
+        # tops do and leaves the cursor where the last row's spacing put it.
+        imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() - spacing)
+        imgui.dummy(imgui.ImVec2(0.0, 0.0))
     if shift and reveal is None:
         imgui.set_scroll_y(start + top + shift)
     return shown

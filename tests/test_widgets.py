@@ -168,6 +168,44 @@ def test_visible_is_the_rows_that_meet_the_window() -> None:
     assert widgets.visible([0.0], 0.0, 100.0) == range(0)
 
 
+def test_a_last_row_first_drawn_across_the_top_and_shorter_than_its_estimate_ends_cleanly(
+    imgui: Any,
+) -> None:
+    """
+    A row first drawn across the window's top holds the rows under it where they
+    were, by moving the cursor back by its change. Shorter than its estimate, that
+    moves the cursor down, and as the last row nothing follows to take the cursor:
+    ImGui refuses a child whose cursor was set past its content and left there.
+    The content still ends where the estimate put it, for that frame.
+    """
+    rows = [(0, 20.0), (1, 20.0), (2, 100.0)]  # key, lines estimated; each is 100 px
+    heights = widgets.RowHeights()
+    ended: list[float] = []
+
+    def frame(scroll: float | None) -> None:
+        imgui.new_frame()
+        imgui.set_next_window_pos(imgui.ImVec2(10.0, 10.0))
+        imgui.set_next_window_size(imgui.ImVec2(400.0, 240.0))
+        imgui.begin("##last-row")
+        if scroll is not None:
+            imgui.set_next_window_scroll(imgui.ImVec2(-1.0, scroll))
+        imgui.begin_child("##rows", imgui.ImVec2(0.0, 200.0))
+        draw = lambda row: imgui.dummy(imgui.ImVec2(10.0, 100.0))  # noqa: E731
+        widgets.virtual_rows(rows, lambda row: row[0], draw, heights, lines=lambda row: row[1])
+        child = imgui.internal.get_current_window()
+        ended.append(child.dc.cursor_max_pos.y - child.dc.cursor_start_pos.y)
+        imgui.end_child()
+        imgui.end()
+        imgui.render()
+
+    frame(0.0)
+    assert list(heights.measured) == [0]
+    frame(1000.0)  # Inside the last row, as its estimate places it.
+    tops = heights.tops
+    assert tops[2] < 1000.0 < tops[3] and heights.measured[2] < tops[3] - tops[2]
+    assert ended[-1] == tops[3] - imgui.get_style().item_spacing.y
+
+
 def test_the_stress_board_and_thread_draw_only_the_rows_in_their_window(
     imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
