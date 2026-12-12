@@ -46,6 +46,8 @@ def _branch(monkeypatch: pytest.MonkeyPatch, snap: Snapshot) -> list[str]:
     monkeypatch.setattr(inbox, "_zero_state", lambda snap, now: taken.append("zero"))
     monkeypatch.setattr(inbox, "_row", lambda *a, **k: taken.append("row"))
     monkeypatch.setattr(inbox, "_batch_controls", MagicMock())
+    # A mocked review state has no foot height to read: no foot is drawn.
+    monkeypatch.setattr(inbox, "_foot_room", lambda *a: 0.0)
 
     focus = MagicMock()
     focus.obligation.return_value = None

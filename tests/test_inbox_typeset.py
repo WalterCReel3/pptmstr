@@ -19,6 +19,7 @@ first on ``columns_hold`` and the second on ``own_rows``
 
 from __future__ import annotations
 
+import itertools
 import json
 import unicodedata
 from collections.abc import Iterator, Mapping
@@ -31,13 +32,29 @@ from pptmstr.bridge import Bridge
 from pptmstr.gate import park as gate_park
 from pptmstr.gate.diff import render_texts
 from pptmstr.gate.tools import _BUS_DECLARE, _BUS_POST
-from pptmstr.intents import AgentSpawned, ApprovalRequested, ApprovalResolved, StateChanged
-from pptmstr.model import AgentState, NodeId, PendingApproval, QuestionPending, Snapshot
+from pptmstr.intents import (
+    AgentSpawned,
+    ApprovalRequested,
+    ApprovalResolved,
+    CommandRequested,
+    DecisionRaised,
+    StateChanged,
+)
+from pptmstr.model import (
+    AgentState,
+    DecisionOption,
+    NodeId,
+    PendingApproval,
+    QuestionPending,
+    Snapshot,
+)
 from pptmstr.store import Store
 from pptmstr.transcript import SegmentKind, Transcript
-from pptmstr.ui import decision_view, detail, inbox, review, typeset, widgets
+from pptmstr.ui import command_view, decision_view, detail, inbox, review, typeset, widgets
 from pptmstr.ui.compose import ComposeState
 from pptmstr.ui.focus import FocusState
+from tests import test_command_rows as cr
+from tests import test_decision_view as dv
 from tests import test_typeset_views as rig
 
 ROOT: NodeId = ("sess-1", None)
@@ -121,6 +138,9 @@ class Pane:
         if snap.needs_you:
             self.focus.to_obligation(snap.needs_you[0])
         self.height = 0.0
+        # The pane's own id over its windows: a rows child is a window ImGui keeps,
+        # with its scroll, for as long as the context, which is the module's.
+        self.ident = f"pane-{next(_PANES)}"
 
     @property
     def snap(self) -> Snapshot:
@@ -128,11 +148,17 @@ class Pane:
 
     def draw(self, im: Any, extra: Any = None) -> None:
         """
-        One frame of the pane, recording how much of the window it claimed.
+        One frame of the pane, recording how tall its rows were in their child:
+        what the open row cost the queue.
+
+        With ``extra``, the pane is a child of a fixed share of the window and
+        ``extra`` is drawn under it: NEEDS YOU fills what it is given.
         """
 
         def body() -> None:
-            before = im.get_cursor_pos().y
+            im.push_id(self.ident)
+            if extra is not None:
+                im.begin_child("##needs-you", im.ImVec2(0.0, QUEUE_SHARE * rig.WINDOW[1]))
             inbox.draw(
                 self.snap,
                 self.focus,
@@ -143,11 +169,36 @@ class Pane:
                 1.0,
                 decisions=self.decisions,
             )
-            self.height = im.get_cursor_pos().y - before
+            if extra is not None:
+                im.end_child()
+            im.pop_id()
             if extra is not None:
                 extra()
 
         rig.frame(im, body)
+        self.height = rows_height(im)
+
+
+_PANES = itertools.count()
+
+# The share of the test window NEEDS YOU is given where something is drawn under it.
+QUEUE_SHARE = 0.5
+
+
+def rows_height(im: Any) -> float:
+    """
+    How far NEEDS YOU's rows took the cursor down in their child in the last
+    frame: every row, the open one's body included. 0.0 where no rows were drawn.
+    """
+    found = [
+        w
+        for w in im.get_current_context().windows
+        if w.active and w.name.rsplit("/", 1)[-1].startswith("##rows_")
+    ]
+    if not found:
+        return 0.0
+    (rows,) = found
+    return float(rows.dc.cursor_max_pos.y - rows.dc.cursor_start_pos.y)
 
 
 def key(call: PendingApproval, part: str) -> tuple[str, str]:
@@ -1639,6 +1690,7 @@ def press(pane: Pane, im: Any, *keys: Any) -> None:
         assert all(im.is_key_down(key) for key in keys)
         assert not io.want_capture_keyboard
         review.handle_keys(pane.snap, pane.focus, pane.state, pane.bridge)
+        im.push_id(pane.ident)
         inbox.draw(
             pane.snap,
             pane.focus,
@@ -1649,6 +1701,7 @@ def press(pane: Pane, im: Any, *keys: Any) -> None:
             1.0,
             decisions=pane.decisions,
         )
+        im.pop_id()
 
     rig.frame(im, body)
     for key in keys:
@@ -2960,3 +3013,363 @@ def test_the_column_bound_is_every_name_a_described_tool_declares() -> None:
     assert inbox._KNOWN_FIELDS == {
         name for prose, fields in inbox.DESCRIBED.values() for name in (prose, *fields)
     }
+
+
+# -- the controls at NEEDS YOU's foot (arm B, item 14) ---------------------------------
+
+# NEEDS YOU about as the operator's TRIAGE docks it, a little shorter.
+TRIAGE = (750.0, 500.0)
+Rect = tuple[float, float, float, float]
+
+
+class Foot:
+    """
+    NEEDS YOU alone in a window of ``size``, a real ImGui frame at a time, with
+    where each press and each row's header was drawn in the last frame, the
+    window's rectangle, and how far it could be scrolled.
+    """
+
+    def __init__(
+        self,
+        pane: Pane,
+        im: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        size: tuple[float, float] = TRIAGE,
+        commands: inbox.CommandRows | None = None,
+    ) -> None:
+        self.pane, self.im, self.size, self.commands = pane, im, size, commands
+        self.title = f"##foot-test-{pane.ident}"
+        self.at: dict[str, Rect] = {}
+        # Every press drawn in the last frame, in order, repeats included.
+        self.pressed: list[str] = []
+        self.headers: list[Rect] = []
+        self.window: Rect = (0.0, 0.0, 0.0, 0.0)
+        self.scroll_max = 0.0
+        real_button, real_invisible = im.button, im.invisible_button
+
+        def rect() -> Rect:
+            low, high = im.get_item_rect_min(), im.get_item_rect_max()
+            return (float(low.x), float(low.y), float(high.x), float(high.y))
+
+        def button(label: str, *rest: Any) -> bool:
+            pressed = bool(real_button(label, *rest))
+            self.at[label.split("##")[0]] = rect()
+            self.pressed.append(label.split("##")[0])
+            return pressed
+
+        def invisible_button(label: str, *rest: Any) -> bool:
+            pressed = bool(real_invisible(label, *rest))
+            if label == "##row":
+                self.headers.append(rect())
+            else:
+                self.at[label] = rect()
+            return pressed
+
+        monkeypatch.setattr(im, "button", button)
+        monkeypatch.setattr(im, "invisible_button", invisible_button)
+
+    def _frame(self, keys: tuple[Any, ...]) -> None:
+        im, pane = self.im, self.pane
+        typeset.pre_frame()
+        im.new_frame()
+        self.at.clear()
+        self.pressed.clear()
+        self.headers.clear()
+        im.set_next_window_pos(im.ImVec2(10.0, 10.0))
+        im.set_next_window_size(im.ImVec2(*self.size))
+        im.begin(self.title)
+        try:
+            if keys:
+                assert all(im.is_key_down(key) for key in keys)
+                assert not im.get_io().want_capture_keyboard
+                review.handle_keys(pane.snap, pane.focus, pane.state, pane.bridge)
+            inbox.draw(
+                pane.snap,
+                pane.focus,
+                pane.state,
+                pane.compose,
+                pane.bridge,
+                ACTIONS,
+                1.0,
+                decisions=pane.decisions,
+                commands=self.commands,
+            )
+            low, size = im.get_window_pos(), im.get_window_size()
+            self.window = (low.x, low.y, low.x + size.x, low.y + size.y)
+            self.scroll_max = float(im.get_scroll_max_y())
+        finally:
+            im.end()
+            im.render()
+
+    def frame(self, count: int = 1) -> None:
+        for _ in range(count):
+            self._frame(())
+
+    def press(self, *keys: Any) -> None:
+        """A frame with ``keys`` going down, read before the pane draws, and one to let go in."""
+        io = self.im.get_io()
+        for key in keys:
+            io.add_key_event(key, True)
+        self._frame(keys)
+        for key in keys:
+            io.add_key_event(key, False)
+        self._frame(())
+
+    def click(self, label: str) -> None:
+        """A press of the mouse on ``label`` where the last frame drew it, and its release."""
+        x0, y0, x1, y1 = self.at[label]
+        io = self.im.get_io()
+        io.add_mouse_pos_event((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        self.frame(2)
+        io.add_mouse_button_event(0, True)
+        self.frame()
+        io.add_mouse_button_event(0, False)
+        self.frame(2)
+
+    def child(self, label: str) -> Any:
+        """The window of NEEDS YOU's child ``label`` as the last frame left it, or None."""
+        found = [
+            w
+            for w in self.im.get_current_context().windows
+            if w.active and w.name.startswith(self.title + "/" + label + "_")
+        ]
+        return found[0] if found else None
+
+    def inside(self, label: str) -> bool:
+        """Whether ``label`` was drawn wholly inside the pane's window."""
+        x0, y0, x1, y1 = self.at[label]
+        left, top, right, bottom = self.window
+        return left <= x0 and top <= y0 and x1 <= right + 0.5 and y1 <= bottom + 0.5
+
+
+def tall_bash(ident: str = "p1") -> PendingApproval:
+    return parked("Bash", {"command": "".join(f"echo {n}\n" for n in range(400))}, ident)
+
+
+@pytest.fixture(params=["typeset", "native"])
+def foot_renderer(request: pytest.FixtureRequest, imgui: Any) -> Any:
+    """The pane with typeset text on, and with it off."""
+    if request.param == "typeset":
+        return request.getfixturevalue("seam")
+    typeset.configure(typeset=False)
+    return imgui
+
+
+def test_a_tall_expansion_keeps_approve_and_approve_all_in_the_pane(
+    foot_renderer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A 400-line command under the cursor and a second call behind it, at about
+    TRIAGE's size: the open row is taller than the pane, and every press it is
+    acted on with is in the pane, under the rows, with nothing to scroll to.
+    """
+    im = foot_renderer
+    foot = Foot(Pane(tall_bash(), short_concern("p2")), im, monkeypatch)
+    foot.frame(3)
+
+    rows = foot.child("##rows")
+    assert rows is not None and rows.content_size.y > foot.size[1], "the row is taller"
+    for label in ("approve", "reject", "edit", "approve all 2 pending calls..."):
+        assert foot.inside(label), label
+        assert foot.at[label][1] >= rows.pos.y + rows.size.y, f"{label} is under the rows"
+    assert foot.scroll_max == 0.0, "the pane itself does not scroll"
+    assert foot.pane.state.foot_drawn > 0.0
+
+
+def test_approve_is_drawn_after_the_body_reports_what_it_put_on_screen(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The press is answered from this frame's reading of the body: the row reports
+    it (``ReviewState.body_shown``) before the foot draws approve.
+    """
+    pane = Pane(tall_bash())
+    foot = Foot(pane, seam, monkeypatch)
+    order: list[str] = []
+    real_shown, real_button = pane.state.body_shown, seam.button
+
+    def body_shown(*args: Any, **kwargs: Any) -> None:
+        order.append("body")
+        real_shown(*args, **kwargs)
+
+    def button(label: str, *rest: Any) -> bool:
+        if label == "approve":
+            order.append("approve")
+        return bool(real_button(label, *rest))
+
+    monkeypatch.setattr(pane.state, "body_shown", body_shown)
+    monkeypatch.setattr(seam, "button", button)
+    foot.frame(2)
+    assert order == ["body", "approve", "body", "approve"]
+
+
+def test_keys_still_move_the_cursor_and_act_on_the_open_row(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tall_bash("p1"), tall_bash("p2")
+    pane = Pane(first, second)
+    sent = _sent(pane, monkeypatch)
+    foot = Foot(pane, seam, monkeypatch)
+    foot.frame(2)
+
+    foot.press(seam.Key.j)
+    assert pane.focus.index(pane.snap) == 1
+    foot.press(seam.Key.a)
+    assert sent == ["p2"]
+
+    # ``r`` puts the caret in the reason box, which is in the foot.
+    foot.press(seam.Key.k)
+    foot.press(seam.Key.r)
+    foot.frame()
+    assert seam.get_io().want_text_input
+    assert foot.inside("reject")
+
+
+def test_the_cursors_row_is_scrolled_into_view_once_and_the_wheel_is_left_alone(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = [short_concern(f"p{n}") for n in range(20)]
+    pane = Pane(*calls)
+    foot = Foot(pane, seam, monkeypatch)
+    foot.frame(2)
+    rows = foot.child("##rows")
+    assert rows.scroll.y == 0.0
+
+    for _ in range(19):
+        foot.press(seam.Key.j)
+    assert pane.focus.index(pane.snap) == 19
+    foot.frame(2)
+    rows = foot.child("##rows")
+    top, bottom = rows.pos.y, rows.pos.y + rows.size.y
+    header = foot.headers[19]
+    assert rows.scroll.y > 0.0
+    assert top <= header[1] and header[3] <= bottom, "the cursor's row is in view"
+
+    # The operator wheels back up: the view stays where they put it.
+    io = seam.get_io()
+    io.add_mouse_pos_event((rows.pos.x + 40.0), (top + 40.0))
+    io.add_mouse_wheel_event(0.0, 5.0)
+    foot.frame(4)
+    rows = foot.child("##rows")
+    held = rows.scroll.y
+    assert held < rows.scroll_max.y
+    foot.frame(4)
+    assert foot.child("##rows").scroll.y == held
+
+
+def test_the_foot_is_the_open_rows_own_height(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An approval's presses take less of the pane than a decision's answer box,
+    and the rows have the rest: the foot is not one height for every kind.
+    """
+    pane = Pane(tall_bash())
+    pane.store.apply(DecisionRaised(ROOT, decided()), now=2.0)
+    foot = Foot(pane, seam, monkeypatch)
+    foot.frame(3)
+    approval = foot.child("##rows").size.y
+    # No room kept under the last press for a taller kind's controls.
+    assert foot.window[3] - foot.at["approve all 1 pending calls..."][3] < seam.get_frame_height()
+
+    pane.focus.to_obligation(next(o for o in pane.snap.needs_you if o.key == "decision:d-1"))
+    # The frame the taller foot is first drawn in is a frame late with its
+    # height, and is clipped to the last frame's rather than overrunning the pane.
+    foot.frame()
+    assert foot.scroll_max == 0.0
+    foot.frame(2)
+    decision = foot.child("##rows").size.y
+    assert decision < approval
+    assert foot.inside(decision_view.DISMISS) and foot.inside("approve all 1 pending calls...")
+    assert "approve" not in foot.at, "a row that is not open has no controls"
+    assert foot.scroll_max == 0.0
+
+
+def decided() -> Any:
+    return dv.decision(
+        "d-1",
+        asker=ROOT,
+        blocks=(),
+        body="Two ways to cut the release.",
+        evidence="",
+        recommendation="",
+        options=(DecisionOption("keep it", ""), DecisionOption("drop it", "")),
+        sources=(),
+    )
+
+
+def test_a_card_pressed_in_the_body_arms_the_send_in_the_foot(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = Pane()
+    pane.store.apply(DecisionRaised(ROOT, decided()), now=2.0)
+    pane.focus.to_obligation(pane.snap.needs_you[0])
+    emitted: list[Any] = []
+    monkeypatch.setattr(pane.bridge, "emit", emitted.append)
+    foot = Foot(pane, seam, monkeypatch)
+    foot.frame(3)
+    assert foot.child("##foot") is not None
+    assert foot.pressed.count(decision_view.SEND) == 1, "one answer box, the foot's"
+    assert foot.at[decision_view.SEND][1] >= foot.child("##foot").pos.y
+
+    foot.click("option 2")
+    assert pane.decisions.drafts["d-1"] == "drop it"
+    confirm = decision_view.CONFIRM[decision_view.Act.SEND]
+    assert foot.inside(confirm) and foot.at[confirm][1] >= foot.child("##foot").pos.y
+    foot.click(confirm)
+    assert [(type(e).__name__, e.answer) for e in emitted] == [("DecisionAnswered", "drop it")]
+
+
+def test_a_commands_presses_are_in_the_foot_and_run_from_there(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = Pane()
+    pane.store.apply(CommandRequested(ROOT, cr.asked(1, ROOT), None, cr.WALL + 5.0), now=5.0)
+    pane.focus.to_obligation(pane.snap.needs_you[0])
+    ran: list[Any] = []
+    actions = command_view.Actions(
+        on_run=lambda *a: ran.append(a), on_refuse=lambda *a: None, on_stop=lambda *a: None
+    )
+    commands = cr.rows(wired=True, actions=actions, opened=cr.cid(1))
+    foot = Foot(pane, seam, monkeypatch, commands=commands)
+    foot.frame(3)
+    feet = foot.child("##foot")
+    for label in (command_view.RUN, command_view.REFUSE, command_view.EDIT):
+        assert foot.inside(label) and foot.at[label][1] >= feet.pos.y, label
+        assert foot.pressed.count(label) == 1, f"one {label}, the foot's"
+
+    foot.click(command_view.RUN)
+    foot.frame(int(command_view.ARM_DELAY_S * 60) + 6)
+    foot.click(command_view.CONFIRM_RUN)
+    assert [a[0] for a in ran] == [cr.cid(1)]
+
+
+def test_a_kind_with_no_controls_has_no_foot_unless_calls_are_parked(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pane = asked("Fix it, or only report it?")
+    foot = Foot(pane, seam, monkeypatch)
+    foot.frame(2)
+    assert foot.child("##foot") is None and pane.state.foot_drawn == 0.0
+
+    pane.store.apply(ApprovalRequested(ROOT, short_concern("p1")))
+    foot.frame(2)
+    assert foot.child("##foot") is not None
+    assert foot.inside("approve all 1 pending calls...")
+    assert "approve" not in foot.at and "reject" not in foot.at
+
+
+@pytest.mark.parametrize("width", [300.0, 420.0])
+def test_every_press_in_the_foot_is_in_the_pane_at_a_narrow_width(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, width: float
+) -> None:
+    pane = Pane(tall_bash())
+    foot = Foot(pane, seam, monkeypatch, size=(width, TRIAGE[1]))
+    foot.frame(3)
+    for label in ("approve", "reject", "edit", "approve all 1 from this agent"):
+        assert label in foot.at and foot.inside(label), label
+
+    pane.state.confirming_global = True
+    foot.frame(3)
+    for label in ("yes, approve all", "cancel"):
+        assert foot.inside(label), label
+    assert foot.scroll_max == 0.0

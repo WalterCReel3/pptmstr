@@ -1515,10 +1515,13 @@ def draw_row(
     owed: DecisionOwed,
     *,
     wrap: bool = True,
+    answer: bool = True,
 ) -> None:
     """
     The expanded inbox row: the body in a box that scrolls, its option cards
-    the row's presses, and the answer box under it.
+    the row's presses, and the answer box under it. ``answer`` False leaves the
+    box out, for a pane that draws it apart, after this in the same frame
+    (``draw_answer_box``): a press on a card arms the send that box shows.
     """
     line_h = imgui.get_text_line_height_with_spacing()
     # Sideways scrolling is the box's own: a fenced block or a table wider than the
@@ -1541,8 +1544,9 @@ def draw_row(
         )
         imgui.pop_text_wrap_pos()
     imgui.end_child()
-    imgui.spacing()
-    draw_answer_box(snap, state, bridge, owed, wrap=wrap)
+    if answer:
+        imgui.spacing()
+        draw_answer_box(snap, state, bridge, owed, wrap=wrap)
 
 
 # The ink of each line of a held raise (``gate.rows.DecisionLine``): the asker's
@@ -1713,7 +1717,7 @@ def draw_answer_box(
             state.arm(decision.id, Act.SEND, surface)
         if not ready:
             imgui.end_disabled()
-        imgui.same_line()
+        widgets.flow(widgets.button_width(DISMISS))
         if imgui.button(DISMISS):
             state.arm(decision.id, Act.DISMISS, surface)
         # Nothing said under a sendable draft: that an answer is final is said once,
@@ -1747,7 +1751,7 @@ def draw_answer_box(
             else:
                 bridge.emit(DecisionDismissed(decision_id=decision.id))
             state.disarm(surface)
-        imgui.same_line()
+        widgets.flow(widgets.button_width(BACK))
         if imgui.button(BACK):
             state.disarm(surface)
     imgui.pop_text_wrap_pos()

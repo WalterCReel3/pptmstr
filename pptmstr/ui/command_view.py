@@ -2313,7 +2313,11 @@ def _choices(
     """
     frozen = state.frozen_run(command.id)
     reason = state.reasons.get(command.id, "")
-    imgui.set_next_item_width(_REASON_WIDTH)
+    # As wide as the pane where it is narrower than the box; each press after
+    # it flows onto a line of its own where it does not fit (``widgets.flow``).
+    imgui.set_next_item_width(
+        min(_REASON_WIDTH, max(1.0, float(imgui.get_content_region_avail().x)))
+    )
     with hint_colour(imgui, dialog=False):
         _, typed = imgui.input_text_with_hint("##reason", REASON_HINT, reason)
     # Escape in a text box hands back what it held when the caret entered it;
@@ -2323,7 +2327,7 @@ def _choices(
     refusal = refusal_of_edit(text)
     held = held_line(command, text)
     runnable = not refusal and held is None and not cut and where.shell is not None
-    imgui.same_line()
+    widgets.flow(widgets.button_width(RUN if frozen is None else CONFIRM_RUN))
     if frozen is not None:
         if _second_press(state, CONFIRM_RUN):
             # Read again at the press that runs it, so a script changed while
@@ -2350,7 +2354,7 @@ def _choices(
                 state.editing = None
         if not runnable:
             imgui.end_disabled()
-    imgui.same_line()
+    widgets.flow(widgets.button_width(REFUSE))
     sendable = refusable(reason)
     if not sendable:
         imgui.begin_disabled()
@@ -2359,7 +2363,7 @@ def _choices(
         state.pending = None
     if not sendable:
         imgui.end_disabled()
-    imgui.same_line()
+    widgets.flow(widgets.button_width(CANCEL_EDIT if state.editing == command.id else EDIT))
     if state.editing == command.id:
         if _clicked(CANCEL_EDIT):
             state.edits.pop(command.id, None)
@@ -2368,7 +2372,7 @@ def _choices(
         state.edits.setdefault(command.id, command.asked)
         state.editing = command.id
         state.pending = None
-    imgui.same_line()
+    widgets.flow(float(imgui.calc_text_size(MOUSE_ONLY).x))
     imgui.text_colored(P.text_dim.vec4, MOUSE_ONLY)
     _timeouts(state, command, frozen)
     if refusal:
@@ -2392,9 +2396,16 @@ def _timeouts(state: CommandViewState, command: Command, frozen: FrozenRun | Non
     imgui.text_colored(P.text_dim.vec4, KILLED_AFTER)
     if frozen is not None:
         imgui.begin_disabled()
+    style = imgui.get_style()
     for seconds in TIMEOUT_CHOICES_S:
-        imgui.same_line()
-        chosen = imgui.radio_button(timeout_label(seconds), picked == seconds)
+        label = timeout_label(seconds)
+        # A radio button is its circle, a frame high, the inner gap and its label.
+        widgets.flow(
+            float(imgui.get_frame_height())
+            + float(style.item_inner_spacing.x)
+            + float(imgui.calc_text_size(label).x)
+        )
+        chosen = imgui.radio_button(label, picked == seconds)
         if chosen and frozen is None and imgui.is_mouse_released(imgui.MouseButton_.left):
             state.timeouts[command.id] = seconds
             picked = seconds
@@ -2460,7 +2471,7 @@ def _cancel(state: CommandViewState, command: Command, actions: Actions) -> None
             state.pending = None
     elif _first_press(state, CANCEL):
         _arm(state, Stopping(command.id))
-    imgui.same_line()
+    widgets.flow(float(imgui.calc_text_size(MOUSE_ONLY).x))
     imgui.text_colored(P.text_dim.vec4, MOUSE_ONLY)
 
 

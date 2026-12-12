@@ -1530,7 +1530,9 @@ def _expanded(
     monkeypatch.setattr(
         decision_view,
         "draw_row",
-        lambda snap, state, bridge, owed, *, wrap: bodies.append(("decision", state, owed, wrap)),
+        lambda snap, state, bridge, owed, *, wrap, answer: bodies.append(
+            ("decision", state, owed, wrap, answer)
+        ),
     )
     from pptmstr.ui import review
 
@@ -1564,7 +1566,8 @@ def test_an_expanded_decision_row_draws_the_decision_body_with_the_drafts_it_was
     # Identity and not equality: two empty draft states compare equal, and a fresh
     # one handed to the row each frame is the box that forgets.
     assert body[0] == "decision" and body[1] is drafts
-    assert body[2:] == (owed, False)
+    # Its answer box is the pane's foot's (``inbox._foot``), not the row's.
+    assert body[2:] == (owed, False, False)
 
 
 def test_an_expanded_approval_row_does_not_draw_a_decision_body(
@@ -1600,6 +1603,8 @@ def test_the_inbox_keeps_a_draft_across_frames_and_rows_and_drops_it_once_answer
     monkeypatch.setattr(inbox, "_row", MagicMock())
     monkeypatch.setattr(inbox, "_zero_state", MagicMock())
     monkeypatch.setattr(inbox, "_batch_controls", MagicMock())
+    # A mocked review state has no foot height to read: no foot is drawn.
+    monkeypatch.setattr(inbox, "_foot_room", lambda *a: 0.0)
 
     def frame(focus: FocusState) -> None:
         inbox.draw(
@@ -2173,7 +2178,7 @@ def test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command
 
     command = "ls # '\ntouch pwned #'"
     parked = _bash_approval(command)
-    inbox._expand_approval(MagicMock(), review.ReviewState(), MagicMock(), parked)
+    inbox._expand_approval(MagicMock(), review.ReviewState(), parked)
 
     drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
     rows = inbox.argument_rows("Bash", parked.approval.raw_args)
@@ -2186,7 +2191,7 @@ def test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command
 
     fake.reset_mock()
     long = _bash_approval("\n".join(f"echo {n}" for n in range(60)))
-    inbox._expand_approval(MagicMock(), review.ReviewState(), MagicMock(), long)
+    inbox._expand_approval(MagicMock(), review.ReviewState(), long)
     assert fake.begin_child.call_args.args[1].y == 240.0
     drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
     assert "    echo 59" in drawn, "a line past the cap was not drawn for the child to scroll to"
@@ -2554,10 +2559,12 @@ def _batch_labels(monkeypatch: pytest.MonkeyPatch, snap: Snapshot, state: Any) -
     from unittest.mock import MagicMock
 
     from pptmstr.ui.focus import FocusState, Scope
+    from tests.conftest import draw_through
 
     fake = MagicMock()
     fake.button.return_value = False
-    monkeypatch.setattr(inbox, "imgui", fake)
+    # Through every module: the presses flow (``widgets.flow``), which measures.
+    draw_through(monkeypatch, fake)
     focus = FocusState()
     focus.to_node(snap, ROOT, scope=Scope.SESSION)
     inbox._batch_controls(snap, focus, state, MagicMock())
