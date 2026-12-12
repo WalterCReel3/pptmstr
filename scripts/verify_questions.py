@@ -252,21 +252,21 @@ async def run_case(name: str, mode: str, prompt: str) -> dict[str, Any]:
             entry[key] = value
         seen["hooks"].append(entry)
 
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         note_hook("PreToolUse", data)
         return {
             "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
         }
 
-    async def notification(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def notification(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         note_hook("Notification", data)
         return {}
 
-    async def permission_request(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def permission_request(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         note_hook("PermissionRequest", data)
         return {}
 
-    async def user_prompt_submit(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def user_prompt_submit(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         note_hook("UserPromptSubmit", data)
         return {}
 

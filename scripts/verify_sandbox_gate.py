@@ -128,7 +128,7 @@ class Arm:
 async def run_arm(name: str, settings: dict[str, Any] | None) -> Arm:
     arm = Arm(name)
 
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         if data.get("tool_name") == "Bash":
             arm.pre.append(
                 {
@@ -144,7 +144,7 @@ async def run_arm(name: str, settings: dict[str, Any] | None) -> Arm:
             }
         }
 
-    async def post_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def post_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         if data.get("tool_name") == "Bash":
             arm.post.append(
                 {
@@ -154,7 +154,7 @@ async def run_arm(name: str, settings: dict[str, Any] | None) -> Arm:
             )
         return {}
 
-    async def post_tool_use_failure(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def post_tool_use_failure(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         if data.get("tool_name") == "Bash":
             arm.post_fail.append(
                 {

@@ -70,7 +70,9 @@ MARKDOWN = (
 )
 
 
-def frame(im: Any, body: Callable[[], None], *, lead: float = 0.0, sideways: bool = False) -> None:
+def frame(
+    im: Any, body: Callable[[], object], *, lead: float = 0.0, sideways: bool = False
+) -> None:
     """
     One frame with ``body`` drawn in a fixed window, ``lead`` pixels below its top.
 

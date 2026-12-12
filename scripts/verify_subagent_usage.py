@@ -39,6 +39,7 @@ import asyncio
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ from claude_agent_sdk import (  # noqa: E402
     ResultMessage,
     SystemMessage,
     TextBlock,
+    ToolUseBlock,
 )
 
 PROMPT = (
@@ -73,8 +75,8 @@ events: list[dict[str, Any]] = []
 
 # usage per parent_tool_use_id. None is the root. Question 1 is answered by whether
 # any non-None key accumulates a non-zero input/output count.
-usage_by_parent: dict[Any, Counter] = defaultdict(Counter)
-messages_by_parent: Counter = Counter()
+usage_by_parent: dict[Any, Counter[str]] = defaultdict(Counter)
+messages_by_parent: Counter[Any] = Counter()
 
 # Question 4: the text each parent_tool_use_id actually delivered, and how many
 # messages carried any. usage_by_parent cannot answer this -- every AssistantMessage
@@ -83,7 +85,7 @@ messages_by_parent: Counter = Counter()
 # rests on it (whether a sub-agent's deliverable is already in its own Transcript, and
 # so must not be appended a second time) needs text blocks, not messages.
 text_by_parent: dict[Any, list[str]] = defaultdict(list)
-text_blocks_by_parent: Counter = Counter()
+text_blocks_by_parent: Counter[Any] = Counter()
 
 observed: dict[str, Any] = {
     "subagent_stop_keys": set(),
@@ -110,7 +112,7 @@ def _stamp(name: str, data: dict[str, Any]) -> None:
 
 
 async def main() -> int:
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         name = data.get("tool_name")
         if name in ("Agent", "Task"):
             # The second callback parameter is the one driver.py ignores. If the CLI
@@ -121,12 +123,12 @@ async def main() -> int:
             "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
         }
 
-    async def subagent_start(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_start(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         observed["subagent_start_keys"].update(data.keys())
         _stamp("SubagentStart", {**data, "callback_tool_use_id": tool_use_id})
         return {}
 
-    async def subagent_stop(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_stop(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         observed["subagent_stop_keys"].update(data.keys())
         if data.get("last_assistant_message"):
             observed["last_assistant_message_seen"] = True
@@ -162,7 +164,9 @@ async def main() -> int:
                 # serialises two blocks from one message or the model simply took two
                 # turns, and only the former refutes the cross-attribution defect.
                 spawn_ids = [
-                    b.id for b in message.content if getattr(b, "name", None) in ("Agent", "Task")
+                    b.id
+                    for b in message.content
+                    if isinstance(b, ToolUseBlock) and b.name in ("Agent", "Task")
                 ]
                 if spawn_ids:
                     observed.setdefault("spawn_blocks_per_message", []).append(spawn_ids)
@@ -189,7 +193,7 @@ async def main() -> int:
     return 0
 
 
-async def _drain(client: object, grace: float = 25.0):
+async def _drain(client: Any, grace: float = 25.0) -> AsyncIterator[Any]:
     """
     Yield until the stream goes quiet. See verify_subagents.py for why the parent's
     ResultMessage is the wrong stopping point.

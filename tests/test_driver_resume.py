@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
 
 import pytest
-from claude_agent_sdk import ResultMessage, SystemMessage
+from claude_agent_sdk import ContextUsageResponse, ResultMessage, SystemMessage
 
 from pptmstr.bridge import Bridge
 from pptmstr.driver import AgentSession, LastRan, SessionIdentityError, mode_change_notice
@@ -70,18 +71,20 @@ class _FakeClient:
     async def query(self, prompt: object, session_id: str = "default") -> None:
         return None
 
-    async def get_context_usage(self) -> dict:
+    async def get_context_usage(self) -> ContextUsageResponse:
         # _poll_context logs and drops failures, which keeps ContextPolled out of the
         # intent stream without every test having to filter it.
         raise RuntimeError("no CLI attached")
 
-    async def receive_messages(self):
+    async def receive_messages(self) -> AsyncIterator[object]:
         for message in self._messages:
             self.consumed.append(message)
             yield message
 
 
-def drive(session: AgentSession, messages: list[object], monkeypatch) -> list[object]:
+def drive(
+    session: AgentSession, messages: list[object], monkeypatch: pytest.MonkeyPatch
+) -> list[object]:
     """Run one session to completion against a fake stream; return what it emitted."""
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: _FakeClient(messages))
     # Tagging is a real filesystem append against a session file no test has; stubbed
@@ -148,7 +151,7 @@ def test_the_node_id_is_the_resumed_id_from_construction() -> None:
     assert session.node_id == (RESUMED, None)
 
 
-def test_the_announced_row_carries_the_resumed_id(monkeypatch) -> None:
+def test_the_announced_row_carries_the_resumed_id(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AgentSession(Bridge(), task="carry on", resume=RESUMED)
     emitted = drive(session, [init_frame(RESUMED), result_frame(RESUMED)], monkeypatch)
 
@@ -159,7 +162,7 @@ def test_the_announced_row_carries_the_resumed_id(monkeypatch) -> None:
 # -- the CLI disagreeing -------------------------------------------------------
 
 
-def test_a_different_id_at_init_fails_the_session(monkeypatch) -> None:
+def test_a_different_id_at_init_fails_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The load-bearing failure. A CLI that forked to its own id must not be followed:
     every NodeId is derived from the session id, and the pool's maps are keyed on the
@@ -175,7 +178,7 @@ def test_a_different_id_at_init_fails_the_session(monkeypatch) -> None:
     assert OTHER in (finished.error or "")
 
 
-def test_a_different_id_at_the_result_fails_the_session(monkeypatch) -> None:
+def test_a_different_id_at_the_result_fails_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     ``ResultMessage.session_id`` is checked too, and it is the authoritative reading:
     a required attribute reported after the CLI has settled what it is doing, where
@@ -190,7 +193,7 @@ def test_a_different_id_at_the_result_fails_the_session(monkeypatch) -> None:
 
 
 def test_the_mismatch_stops_the_stream_rather_than_reporting_it_and_continuing(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A message after the bad handshake must never be attributed to this tree."""
     session = AgentSession(Bridge(), task="carry on", resume=RESUMED)
@@ -208,7 +211,7 @@ def test_the_mismatch_stops_the_stream_rather_than_reporting_it_and_continuing(
     assert not [i for i in emitted if getattr(i, "state", None) is AgentState.AWAITING_INPUT]
 
 
-def test_an_init_frame_with_no_id_fails_the_session(monkeypatch) -> None:
+def test_an_init_frame_with_no_id_fails_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A handshake that declines to name an id leaves nothing to check against -- we
     passed no ``session_id``, so there is no fallback. Reported rather than assumed
@@ -222,7 +225,7 @@ def test_an_init_frame_with_no_id_fails_the_session(monkeypatch) -> None:
     assert "no session id" in (finished.error or "")
 
 
-def test_a_stream_that_never_names_an_id_fails_the_session(monkeypatch) -> None:
+def test_a_stream_that_never_names_an_id_fails_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     "The CLI never said" is not "the CLI agreed". A resumed row the operator will
     trust as continued work has to have been confirmed by something.
@@ -258,7 +261,7 @@ def test_the_check_raises_rather_than_returning_a_verdict() -> None:
     assert session._identity_confirmed
 
 
-def test_a_matching_id_finishes_normally(monkeypatch) -> None:
+def test_a_matching_id_finishes_normally(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AgentSession(Bridge(), task="carry on", resume=RESUMED)
     session.teardown_requested = True  # the stream's end is the operator's close
     emitted = drive(session, [init_frame(RESUMED), result_frame(RESUMED)], monkeypatch)
@@ -268,7 +271,7 @@ def test_a_matching_id_finishes_normally(monkeypatch) -> None:
     assert session._identity_confirmed
 
 
-def test_a_fresh_session_is_not_identity_checked(monkeypatch) -> None:
+def test_a_fresh_session_is_not_identity_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Deliberately asymmetric. Whether the CLI honours ``--session-id`` is a separate
     question with its own measurement; checking it here would add a new way for
@@ -285,7 +288,7 @@ def test_a_fresh_session_is_not_identity_checked(monkeypatch) -> None:
 # -- tagging -------------------------------------------------------------------
 
 
-def test_the_session_is_tagged_once_with_its_own_id(monkeypatch) -> None:
+def test_the_session_is_tagged_once_with_its_own_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Not at construction: ``tag_session`` appends without ``O_CREAT`` and raises until
     the CLI has made the file. A completed turn is the first moment it is certainly
@@ -310,7 +313,7 @@ def test_the_session_is_tagged_once_with_its_own_id(monkeypatch) -> None:
     assert session._tag_task is None
 
 
-def test_tagging_does_not_suspend_the_message_loop(monkeypatch) -> None:
+def test_tagging_does_not_suspend_the_message_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The tag is a detached task, not an await in the loop.
 
@@ -323,7 +326,7 @@ def test_tagging_does_not_suspend_the_message_loop(monkeypatch) -> None:
     order: list[str] = []
 
     class _Watching(_FakeClient):
-        async def receive_messages(self):
+        async def receive_messages(self) -> AsyncIterator[object]:
             async for message in super().receive_messages():
                 order.append("message")
                 yield message
@@ -341,7 +344,7 @@ def test_tagging_does_not_suspend_the_message_loop(monkeypatch) -> None:
     assert order == ["message", "message", "tag"]
 
 
-def test_a_failing_tag_never_ends_the_session(monkeypatch) -> None:
+def test_a_failing_tag_never_ends_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The tag buys a picker the ability to say which sessions it recognises. It is never
     a filter -- an untagged session is still listed and still resumable -- so nothing
@@ -366,7 +369,9 @@ def test_a_failing_tag_never_ends_the_session(monkeypatch) -> None:
     assert finished.state is AgentState.DONE
 
 
-def test_a_session_that_finishes_no_turn_is_untagged_and_leaves_no_task(monkeypatch) -> None:
+def test_a_session_that_finishes_no_turn_is_untagged_and_leaves_no_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Accepted, and stated so the next reader does not read it as a defect. It also
     leaves nothing pending: a detached task outliving its loop is destroyed with a
@@ -436,7 +441,7 @@ class _RecordingClient(_FakeClient):
         self.queries.append(prompt)
 
 
-def _drive_recording(session: AgentSession, monkeypatch) -> _RecordingClient:
+def _drive_recording(session: AgentSession, monkeypatch: pytest.MonkeyPatch) -> _RecordingClient:
     client = _RecordingClient([init_frame(RESUMED), result_frame(RESUMED)])
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
@@ -492,7 +497,9 @@ def test_every_change_is_said_as_pptmstrs_and_states_the_whole_arrangement_now(
         assert (words in text) is (policy is now), policy
 
 
-def test_the_notice_is_the_first_thing_a_resumed_session_reads(monkeypatch) -> None:
+def test_the_notice_is_the_first_thing_a_resumed_session_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Sent ahead of the operator's opening text, by ``notify``: its line is a
     notice and not the operator's prompt, and the prompt still follows it.
@@ -516,7 +523,9 @@ def test_the_notice_is_the_first_thing_a_resumed_session_reads(monkeypatch) -> N
     assert kinds == [SegmentKind.NOTICE]
 
 
-def test_the_notice_describes_the_gate_at_connect_and_not_at_construction(monkeypatch) -> None:
+def test_the_notice_describes_the_gate_at_connect_and_not_at_construction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The rung can be moved between the launch and the connect. A session moved
     back to the arrangement its last run had is told nothing.
@@ -534,7 +543,9 @@ def test_the_notice_describes_the_gate_at_connect_and_not_at_construction(monkey
     assert client.queries == ["carry on"]
 
 
-def test_a_session_resumed_under_the_same_arrangement_reads_only_its_opening(monkeypatch) -> None:
+def test_a_session_resumed_under_the_same_arrangement_reads_only_its_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     session = AgentSession(
         Bridge(), task="carry on", resume=RESUMED, last_ran=LastRan(Policy.STRICT, False)
     )
@@ -579,7 +590,9 @@ class _TimedClient(_FakeClient):
         self.asked.append((prompt, len(self.consumed)))
 
 
-def _drive_timed(session: AgentSession, messages: list[object], monkeypatch) -> _TimedClient:
+def _drive_timed(
+    session: AgentSession, messages: list[object], monkeypatch: pytest.MonkeyPatch
+) -> _TimedClient:
     client = _TimedClient(messages)
     monkeypatch.setattr("pptmstr.driver.ClaudeSDKClient", lambda **_: client)
     monkeypatch.setattr("pptmstr.driver.tag_session", lambda *a, **k: None)
@@ -597,7 +610,7 @@ def _resumed_under_a_moved_gate() -> AgentSession:
     )
 
 
-def test_the_opening_waits_for_the_notices_turn_to_end(monkeypatch) -> None:
+def test_the_opening_waits_for_the_notices_turn_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     sb-4's measurement: two queries sent back to back reached the CLI's queue
     together and were recorded as ONE user entry opening with the notice
@@ -625,7 +638,9 @@ def test_the_opening_waits_for_the_notices_turn_to_end(monkeypatch) -> None:
     )
 
 
-def test_a_notice_whose_turn_never_ends_holds_the_opening_back(monkeypatch) -> None:
+def test_a_notice_whose_turn_never_ends_holds_the_opening_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The opening is never queued behind a notice still in flight: a stream that
     ends inside the notice's turn sends no opening at all.
@@ -635,7 +650,7 @@ def test_a_notice_whose_turn_never_ends_holds_the_opening_back(monkeypatch) -> N
     assert [prompt for prompt, _ in client.asked][1:] == []
 
 
-def test_without_a_notice_the_opening_goes_at_once(monkeypatch) -> None:
+def test_without_a_notice_the_opening_goes_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AgentSession(
         Bridge(), task="carry on", resume=RESUMED, last_ran=LastRan(Policy.STRICT, False)
     )

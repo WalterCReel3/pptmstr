@@ -42,6 +42,7 @@ Usage:  .venv/bin/python scripts/verify_rich_render.py
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -201,9 +202,9 @@ def main() -> int:
 
     def make_copy_stage(
         window_title: str,
-        draw_call: object,
+        draw_call: Callable[[], object],
         want_clip: str,
-        hover_check: object | None = None,
+        hover_check: Callable[[Stage], object] | None = None,
         clip_hint: str = "",
     ) -> Stage:
         """

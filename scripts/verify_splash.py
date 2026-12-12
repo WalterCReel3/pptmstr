@@ -54,6 +54,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -429,7 +430,7 @@ def _capture(out: Path) -> int:
     splash_view._art = measured_art  # type: ignore[assignment]
     inbox._no_fleet = no_fleet_then_splash  # type: ignore[assignment]
 
-    def patched_run(runner: object, *rest: object) -> object:
+    def patched_run(runner: Any, *rest: Any) -> Any:
         user_after = runner.callbacks.after_swap  # type: ignore[attr-defined]
 
         def after_swap() -> None:

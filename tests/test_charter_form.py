@@ -101,7 +101,8 @@ def test_a_charter_at_the_limit_or_empty_is_taken() -> None:
 def test_a_link_closed_under_the_form_is_refused() -> None:
     closed, _ = _apply(_linked(), ChannelClosed("k1", 2.0), 2.0)
     form = charter_form.CharterForm("k1", charter="new")
-    assert not charter_form.press(form, closed, NOW, CAP, [].append)
+    emitted: list[LinkCharterEdited] = []
+    assert not charter_form.press(form, closed, NOW, CAP, emitted.append)
     assert form.refused == charter_form.NO_LINK
 
 

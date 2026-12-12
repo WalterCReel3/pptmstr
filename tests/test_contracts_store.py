@@ -21,11 +21,13 @@ from pathlib import Path
 
 import pytest
 
+from pptmstr import boardlog
 from pptmstr.channels import contracts
 from pptmstr.channels import facts as channel_facts
 from pptmstr.channels.facts import LinkKey
 from pptmstr.channels.records import Channel
 from pptmstr.intents import ChannelsRestored, ContractsRead
+from pptmstr.journal.codec import Unrecognised
 from pptmstr.model import (
     Concern,
     ForwardedBehind,
@@ -328,14 +330,14 @@ def test_the_mark_survives_a_restart_and_a_bad_one_is_not_placed() -> None:
     read = channel_facts.decode_message(channel_facts.encode(posted))
     assert read == posted
 
-    clock = channel_facts.boardlog.Clock(wall=10.0, monotonic=10.0)
+    clock = boardlog.Clock(wall=10.0, monotonic=10.0)
     (back,) = channel_facts.conversation(link, (read,), clock).messages  # type: ignore[arg-type]
     assert back.contract == "api@v1"
 
     # A message written before the mark reads as a lead's.
     unmarked = dataclasses.replace(posted, contract=None)
     payload = channel_facts.encode(unmarked)
-    assert isinstance(payload, channel_facts.Unrecognised)
+    assert isinstance(payload, Unrecognised)
     import json
 
     fields = json.loads(payload.text)

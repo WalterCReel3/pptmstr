@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -968,9 +969,12 @@ def test_a_closed_modal_reads_the_disk_again_the_next_time_it_is_opened(
 ) -> None:
     looks: list[NodeId] = []
     real = session_details.look
-    monkeypatch.setattr(
-        session_details, "look", lambda rec, said: (looks.append(rec.node_id), real(rec, said))[1]
-    )
+
+    def look_noting(rec: Any, said: Any) -> Any:
+        looks.append(rec.node_id)
+        return real(rec, said)
+
+    monkeypatch.setattr(session_details, "look", look_noting)
     modal.frame(5)
     assert looks == [], "open, it reads nothing"
 

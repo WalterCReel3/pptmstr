@@ -1390,12 +1390,8 @@ def test_entries_that_are_not_a_sessions_log_are_left_and_named(
 
     migration = boardsync.migrate(sessions, legacy)
 
-    assert [(e.name, type(e)) for e in migration.entries] == [
-        (".hidden", Left),
-        ("a-file", Left),
-        ("a-link", Left),
-        ("dangling", Left),
-    ]
+    assert [type(e) for e in migration.entries] == [Left] * 4
+    assert [e.name for e in migration.left] == [".hidden", "a-file", "a-link", "dangling"]
     reasons = {e.name: e.reason for e in migration.left}
     assert reasons[".hidden"] == "its name is not a session id"
     assert reasons["a-file"] == "it is not a directory"

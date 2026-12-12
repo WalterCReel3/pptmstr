@@ -17,7 +17,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import imscribe
 import pytest
@@ -390,9 +390,11 @@ def _a_library_that_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
     is sized at the load: a theme is sized from the library's own font metrics,
     and what stands in for the library here has none.
     """
+    from pptmstr.ui.typeset import themes
+
     monkeypatch.setattr(typesetter, "module", lambda: object())
     monkeypatch.setattr(gate, "_register", lambda bold, prose: None)
-    monkeypatch.setattr(gate.themes, "document_theme", lambda: None)
+    monkeypatch.setattr(themes, "document_theme", lambda: None)
 
 
 def test_a_font_load_that_raises_leaves_pptmstr_drawing_and_the_reason_said(
@@ -508,7 +510,7 @@ def test_the_application_unloads_the_library_before_its_context_goes(
 
     assert "runner.callbacks.before_exit = _before_exit" in inspect.getsource(app.main)
     called: list[str] = []
-    monkeypatch.setattr(app.typeset, "unload", lambda: called.append("library"))
+    monkeypatch.setattr(typeset, "unload", lambda: called.append("library"))
     app._before_exit()
     assert called == ["library"]
 
@@ -640,7 +642,10 @@ def _scaled(im: Any, main: float, dpi: float, base: float | None = None) -> Iter
         style.font_size_base, style.font_scale_main, style.font_scale_dpi = was
 
 
-def _in_a_frame(im: Any, body: Callable[[], Any]) -> Any:
+_T = TypeVar("_T")
+
+
+def _in_a_frame(im: Any, body: Callable[[], _T]) -> _T:
     im.new_frame()
     im.begin("##scaled")
     try:
@@ -944,10 +949,13 @@ def test_measuring_the_columns_leaves_no_baked_size_on_the_atlas(seam: Any) -> N
     assert _baked(seam) == before, "a load, with its measurement, bakes nothing"
     made: list[dict[int, list[float]]] = []
     real = gate._discard_new
+
+    def discard_new(atlas: Any, had: Any) -> Any:
+        made.append(_baked(seam))
+        return real(atlas, had)
+
     with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(
-            gate, "_discard_new", lambda atlas, had: (made.append(_baked(seam)), real(atlas, had))
-        )
+        patched.setattr(gate, "_discard_new", discard_new)
         found = gate._measured_columns(themes.diff_theme())
     assert found.glyphs == 156 and found.holds
     assert found.size == 16.0
@@ -988,7 +996,12 @@ def test_a_measurement_taken_at_one_display_density_is_not_the_answer_at_another
 
     taken: list[object] = []
     real = gate._measured_columns
-    monkeypatch.setattr(gate, "_measured_columns", lambda theme: (taken.append(1), real(theme))[1])
+
+    def measured(theme: Any) -> Any:
+        taken.append(1)
+        return real(theme)
+
+    monkeypatch.setattr(gate, "_measured_columns", measured)
     assert typeset.load_fonts(BOLD)
     theme_now = themes.diff_theme()
     assert len(taken) == 1, "the load measured, at the density there is"

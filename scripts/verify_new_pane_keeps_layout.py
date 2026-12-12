@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -126,7 +127,7 @@ def _child(ini: Path, declare_new: bool) -> int:
     return 0
 
 
-def _run(saved: Path, base: Path, name: str, *, declare_new: bool, patch: bool) -> dict:
+def _run(saved: Path, base: Path, name: str, *, declare_new: bool, patch: bool) -> dict[str, Any]:
     from pptmstr import layout_ini
 
     work = base / name
@@ -144,10 +145,11 @@ def _run(saved: Path, base: Path, name: str, *, declare_new: bool, patch: bool) 
     )
     if done.returncode != 0:
         raise SystemExit(f"{name} run failed ({done.returncode}):\n{done.stderr[-2000:]}")
-    return json.loads(done.stdout.strip().splitlines()[-1])
+    result: dict[str, Any] = json.loads(done.stdout.strip().splitlines()[-1])
+    return result
 
 
-def _show(name: str, seen: dict) -> None:
+def _show(name: str, seen: dict[str, Any]) -> None:
     for layout, docks in seen.items():
         cells = "  ".join(f"{label}={node:#x}" for label, node in sorted(docks.items()))
         print(f"  {name:8} {layout:7} {cells}")
@@ -190,7 +192,7 @@ def main() -> int:
     for name, seen in (("control", control), ("added", added), ("kept", kept)):
         _show(name, seen)
 
-    def moved(seen: dict) -> list[str]:
+    def moved(seen: dict[str, Any]) -> list[str]:
         return [
             f"{layout}/{label}: {node:#x} -> {seen.get(layout, {}).get(label, -1):#x}"
             for layout, docks in control.items()

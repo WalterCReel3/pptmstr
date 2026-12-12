@@ -642,9 +642,9 @@ def test_leftover_is_only_an_exits_and_unconfirmed_only_a_runs() -> None:
             End(outcome, at=1.0, leftover=0)
     with pytest.raises(ValueError, match="leftover"):
         End(c.Exited(0), at=1.0, leftover=-1)
-    for outcome in (c.NotStarted("x"), c.Refused("x"), c.Withdrawn(), c.Lapsed()):
+    for unstarted in (c.NotStarted("x"), c.Refused("x"), c.Withdrawn(), c.Lapsed()):
         with pytest.raises(ValueError, match="unconfirmed"):
-            End(outcome, at=1.0, unconfirmed="x")
+            End(unstarted, at=1.0, unconfirmed="x")
     with pytest.raises(ValueError, match="unconfirmed"):
         End(c.TimedOut(), at=1.0, unconfirmed="")
 
@@ -1221,7 +1221,7 @@ def test_a_request_that_does_not_say_what_it_writes_is_not_stated_and_not_nothin
     """
     legacy = Command(id="x", asker=("s", None), asked=ASKED, reason="r", expects="e", asked_at=0.0)
     assert legacy.writes is None and legacy.undo is None
-    assert c.NOTHING is not None and c.NOTHING != ()
+    assert c.NOTHING is not None and c.NOTHING != typing.cast(object, ())
     assert "nothing" not in c.WRITES_NOT_STATED.split(": ", 1)[1].split()
     with pytest.raises(ValueError):
         dataclasses.replace(legacy, writes=())

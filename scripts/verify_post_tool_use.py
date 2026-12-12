@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -118,7 +119,7 @@ def _note_closer(name: str, data: dict[str, Any]) -> None:
 
 
 async def main() -> int:
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("PreToolUse", data)
         tool_input = data.get("tool_input") or {}
         command = str(tool_input.get("command", ""))
@@ -155,21 +156,21 @@ async def main() -> int:
             }
         }
 
-    async def post_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def post_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("PostToolUse", data)
         _note_closer("PostToolUse", data)
         return {}
 
-    async def post_tool_use_failure(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def post_tool_use_failure(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("PostToolUseFailure", data)
         _note_closer("PostToolUseFailure", data)
         return {}
 
-    async def subagent_start(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_start(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("SubagentStart", data)
         return {}
 
-    async def subagent_stop(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_stop(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("SubagentStop", data)
         return {}
 
@@ -197,7 +198,7 @@ async def main() -> int:
     return 0
 
 
-async def _drain(client: Any, grace: float = 30.0):
+async def _drain(client: Any, grace: float = 30.0) -> AsyncIterator[Any]:
     """
     Yield until the stream goes quiet, not merely until the first result.
 

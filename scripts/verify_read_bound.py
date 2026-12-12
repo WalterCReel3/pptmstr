@@ -396,7 +396,7 @@ def prompt_for(spec: ArmSpec) -> str:
 async def run_arm(spec: ArmSpec, session_dir: Path) -> ArmResult:
     arm = ArmResult(spec)
 
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         arm.gate_calls.append(
             {
                 "tool": str(data.get("tool_name", "")),
@@ -414,7 +414,7 @@ async def run_arm(spec: ArmSpec, session_dir: Path) -> ArmResult:
             }
         }
 
-    async def capture(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def capture(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         arm.hook_results.append(
             f"{data.get('tool_name')}: "
             f"{str(data.get('tool_response', '') or data.get('error', ''))[:600]}"

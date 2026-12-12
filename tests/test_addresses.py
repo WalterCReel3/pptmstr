@@ -98,10 +98,10 @@ def test_a_sessions_addresses_are_built_once_per_snapshot(
     A board asks for a name per row, so a build per lookup is a build per row: a
     frame's cost grew with the square of the sub-agents ever spawned.
     """
-    from pptmstr import addresses
+    from pptmstr import addresses, naming
 
     calls = 0
-    real = addresses.address_for
+    real = naming.address_for
 
     def counted(*args: object) -> str:
         nonlocal calls

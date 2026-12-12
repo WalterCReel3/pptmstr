@@ -25,7 +25,7 @@ import pytest
 import pptmstr
 from pptmstr import sessions as sessions_mod
 from pptmstr import settings as settings_mod
-from pptmstr.model import Channel
+from pptmstr.channels.records import Channel
 from pptmstr.settings import (
     LEGACY_FACES,
     BoardLogUnread,
@@ -258,13 +258,13 @@ def test_unwritable_target_does_not_raise(tmp_path: Path) -> None:
 
 
 @pytest.mark.real_config_dir
-def test_config_dir_honours_absolute_xdg(monkeypatch) -> None:
+def test_config_dir_honours_absolute_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", "/custom/xdg")
     assert settings_mod.config_dir() == Path("/custom/xdg/pptmstr")
 
 
 @pytest.mark.real_config_dir
-def test_config_dir_ignores_relative_xdg(monkeypatch) -> None:
+def test_config_dir_ignores_relative_xdg(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The spec requires a relative XDG_CONFIG_HOME to be treated as unset. Honouring
     it anyway would scatter config into whatever the working directory happened to be.
@@ -274,7 +274,7 @@ def test_config_dir_ignores_relative_xdg(monkeypatch) -> None:
 
 
 @pytest.mark.real_config_dir
-def test_config_dir_falls_back_when_unset(monkeypatch) -> None:
+def test_config_dir_falls_back_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     assert settings_mod.config_dir() == Path.home() / ".config" / "pptmstr"
 

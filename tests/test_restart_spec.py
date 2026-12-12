@@ -13,11 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from pptmstr import sessionfile
+from pptmstr import sessionfile, tree
 from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy, requires_containment
 from pptmstr.model import Restart
-from pptmstr.ui import launcher
 from pptmstr.ui.launcher import Running, restart_spec
 
 SESSION = "11111111-2222-3333-4444-555555555555"
@@ -122,7 +121,7 @@ def test_it_reads_nothing_from_disk(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("restart_spec read the session file")
 
     monkeypatch.setattr(sessionfile, "read", no)
-    monkeypatch.setattr(launcher.tree, "session_base", no)
+    monkeypatch.setattr(tree, "session_base", no)
     restart_spec(running(), Policy.AUTONOMOUS, recorded_from_request=True)
 
 

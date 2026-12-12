@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -186,7 +187,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     monkeypatch.setattr(mermaid, "_VERSION", ["0.9.1"])
     monkeypatch.setattr(mermaid, "_IMPORTS", [])
     monkeypatch.setattr(mermaid, "_FAILURE", [])
-    monkeypatch.setattr(mermaid.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(host, "_MARKS", type(host._MARKS)())
     return clock
 
@@ -210,7 +211,12 @@ def test_a_failed_or_timed_out_probe_is_asked_again_after_the_interval(
 ) -> None:
     answers = iter(["merman import timed out after 20 s", None])
     asked: list[int] = []
-    monkeypatch.setattr(mermaid, "_import_failure", lambda: asked.append(1) or next(answers))
+
+    def import_failure() -> str | None:
+        asked.append(1)
+        return next(answers)
+
+    monkeypatch.setattr(mermaid, "_import_failure", import_failure)
     assert mermaid.import_probe() is False
     assert mermaid.import_failure() == "merman import timed out after 20 s"
     probe[0] += mermaid.PROBE_RETRY_S - 1

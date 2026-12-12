@@ -718,7 +718,12 @@ def test_a_raising_library_read_in_the_copy_stops_the_library(
     with monkeypatch.context() as patched:
         patched.setattr(type(view), "native_document", property(lambda self: Broken()))
         real = view.selected_text
-        patched.setattr(view, "selected_text", lambda: plain.append(1) or real())
+
+        def counted() -> str:
+            plain.append(1)
+            return str(real())
+
+        patched.setattr(view, "selected_text", counted)
         assert cache.selected("doc") == ""
     assert plain == [], "a library failure does not fall back to the plain copy"
     assert view.native_document is document

@@ -63,16 +63,18 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     calls: list[dict[str, Any]] = []
-    real = driver.classify
+    # Through the module's namespace: `classify` is imported into `driver`, not exported
+    # by it, and the patch has to land where `driver` looks the name up.
+    real = vars(driver)["classify"]
 
     def recorded(tool_name: str, tool_input: Any, *rest: Any, **kw: Any) -> Disposition:
-        disposition = real(tool_name, tool_input, *rest, **kw)
+        disposition: Disposition = real(tool_name, tool_input, *rest, **kw)
         calls.append(
             {"tool": tool_name, "input": dict(tool_input), "disposition": disposition.value}
         )
         return disposition
 
-    driver.classify = recorded  # type: ignore[assignment]
+    vars(driver)["classify"] = recorded
 
     bridge = Bridge()
     bridge.start()

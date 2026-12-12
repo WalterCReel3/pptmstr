@@ -10,7 +10,7 @@ Nothing here has been seen drawn.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, TypeVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,11 +36,12 @@ from tests.test_rail import approval, command, failure, held_wake, peer_question
 
 NOW = 40_000.0
 HOUR = 3600.0
+_O = TypeVar("_O", bound=Obligation)
 
 
-def aged(owed: Obligation, ago: float) -> Obligation:
+def aged(owed: _O, ago: float) -> _O:
     """``owed`` as it was ``ago`` seconds before ``NOW``."""
-    return dataclasses.replace(owed, since=NOW - ago)  # type: ignore[type-var]
+    return dataclasses.replace(owed, since=NOW - ago)
 
 
 def with_rows(store: Store, *rows: Obligation) -> Snapshot:
@@ -155,9 +156,9 @@ def test_sessions_stopped_by_the_rate_limit_are_one_item_naming_them() -> None:
     limited = "rate limit reached (HTTP 429); resets 14:05"
     snap = with_rows(
         store,
-        dataclasses.replace(aged(failure(ROOT), 300.0), error=limited),  # type: ignore[type-var]
-        dataclasses.replace(aged(failure(OTHER), 200.0), error=limited),  # type: ignore[type-var]
-        dataclasses.replace(aged(failure(("s3", None)), 100.0), error="HTTP 529: overloaded"),  # type: ignore[type-var]
+        dataclasses.replace(aged(failure(ROOT), 300.0), error=limited),
+        dataclasses.replace(aged(failure(OTHER), 200.0), error=limited),
+        dataclasses.replace(aged(failure(("s3", None)), 100.0), error="HTTP 529: overloaded"),
     )
 
     shown = attention_banner.banner(snap, None, NOW)

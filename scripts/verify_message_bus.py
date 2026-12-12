@@ -87,9 +87,7 @@ async def ping(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def main() -> int:
-    async def pre_tool_use(
-        data: dict[str, Any], tool_use_id: str | None, ctx: Any
-    ) -> dict[str, Any]:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         name = data.get("tool_name", "")
         if not name.endswith("__ping"):
             return {
