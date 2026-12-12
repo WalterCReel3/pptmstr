@@ -50,7 +50,8 @@ stuck row names it within three. Per session: 12 timer wakes a day. Per question
 Today's worst case is lower in wakes, but costs whole days of idle work (§31).
 
 **What the operator sees.** In OPEN WITH YOU (Lane U's pane): stuck leads, questions whose chase
-failed, and pending timers. Held-wake rows disappear. `read_links` keeps its per-link wake line.
+failed, and pending timers, drawn through `ui/typeset` (imscribe first, the operator's rule of
+2026-12-12). Held-wake rows disappear. `read_links` keeps its per-link wake line.
 
 **What it deletes or replaces** (from the map, code lines):
 - The bound: the chain arms in `_peer_waking`, `_moved` (55), `_owing_wake_chains` (21),
