@@ -23,7 +23,9 @@ from __future__ import annotations
 import collections
 import json
 import math
+import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -1569,6 +1571,30 @@ def test_an_er_entitys_authored_fill_is_on_every_row_its_text_sits_on(
     assert all(i.ground_rgb == 0x000033 for i in labels)
 
 
+def _held_by_decode(wire: bytes, beside: Callable[[], None] | None = None) -> tuple[Any, int]:
+    """
+    What ``D.decode(wire)`` returns and the bytes tracemalloc says it holds, counting
+    only allocations made under a ``displaylist`` frame. tracemalloc counts every
+    thread of the process, and what a test runner's own threads allocate while this
+    measures (xdist's controller messages arrive on one) is no part of the list.
+    ``beside`` runs after tracing starts and before the decode.
+    """
+    import tracemalloc
+
+    D.decode(wire)  # the interpreter's first-use costs, paid before the window
+    tracemalloc.start(10)
+    try:
+        if beside is not None:
+            beside()
+        dl = D.decode(wire)
+        traces = tracemalloc.take_snapshot().filter_traces(
+            [tracemalloc.Filter(True, D.__file__, all_frames=True)]
+        )
+    finally:
+        tracemalloc.stop()
+    return dl, sum(t.size for t in traces.traces)
+
+
 @needs_merman
 @pytest.mark.parametrize("name", ["sequence", "er", "flowchart", "class", "state", "board21"])
 def test_a_held_display_list_costs_about_word_bytes_a_word(
@@ -1578,17 +1604,38 @@ def test_a_held_display_list_costs_about_word_bytes_a_word(
     What the held layouts' budget assumes a word of ``weight`` costs, against what
     the list decoded on arrival takes, by tracemalloc.
     """
-    import tracemalloc
-
-    wire = D.encode(_laid(SOURCES[name], monkeypatch))
-    tracemalloc.start()
-    try:
-        dl = D.decode(wire)
-        held = tracemalloc.get_traced_memory()[0]
-    finally:
-        tracemalloc.stop()
+    dl, held = _held_by_decode(D.encode(_laid(SOURCES[name], monkeypatch)))
     assert isinstance(dl, D.DisplayList)
     assert 0.75 * D.WORD_BYTES <= held / dl.weight() <= 1.25 * D.WORD_BYTES
+
+
+@needs_merman
+def test_what_another_thread_allocates_while_a_list_is_decoded_is_not_held_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire = D.encode(_laid(SOURCES["board21"], monkeypatch))
+    _, alone = _held_by_decode(wire)
+    allocated, release = threading.Event(), threading.Event()
+
+    def other() -> None:
+        kept = [float(i) + 0.5 for i in range(20_000)]  # 480 KB, held until released
+        allocated.set()
+        release.wait()
+        del kept
+
+    def start_other() -> None:
+        thread.start()
+        allocated.wait()
+
+    thread = threading.Thread(target=other)
+    try:
+        _, beside = _held_by_decode(wire, start_other)
+    finally:
+        release.set()
+        thread.join()
+    # The thread holds three times what the list costs. What is left over is the
+    # interpreter's float free list, which the thread empties.
+    assert alone <= beside <= 1.05 * alone
 
 
 PATTERNS: dict[str, tuple[str, list[tuple[str, tuple[float, ...], float]]]] = {
