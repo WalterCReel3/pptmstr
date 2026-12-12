@@ -22,12 +22,12 @@ import asyncio
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
 from .bridge import Bridge
-from .driver import AgentSession, Sent
+from .driver import AgentSession, NotTaken, Sent, Taken
 from .intents import AgentFinished
 from .log import LOG
 from .model import AgentState, NodeId
@@ -57,6 +57,9 @@ SHUTDOWN_GRACE_S = 25.0
 # How long a run cancelled a second time is given before ``shutdown`` returns
 # without it.
 SHUTDOWN_REAP_S = 5.0
+
+# Why a wake for a node with no session was not taken (``SessionPool.wake``).
+NO_SESSION = "there was no session to hand it to"
 
 
 class _Found(Enum):
@@ -357,15 +360,21 @@ class SessionPool:
             return Sent.DROPPED
         return await session.send(text, on_handed)
 
-    async def wake(self, node_id: NodeId, text: str) -> bool:
+    async def wake(
+        self,
+        node_id: NodeId,
+        text: str | Callable[[], Awaitable[str | None]],
+    ) -> Taken | NotTaken:
         """
-        Send a live session pptmstr's own message (``AgentSession.wake``). True
-        when a connected client took it; False, with nothing written, for a
-        session with none -- closed, failed, ended, or not yet connected.
+        Send a live session pptmstr's own message (``AgentSession.wake``),
+        or what writes it at the hand-over. ``Taken`` once the session took it
+        as a turn of its own; ``NotTaken`` for one it did not, with the
+        session's cause, and, with nothing written, for a session with no
+        client -- closed, failed, ended, or not yet connected.
         """
         session = self.session_for(node_id)
         if session is None:
-            return False
+            return NotTaken(NO_SESSION)
         return await session.wake(text)
 
     async def close(self, node_id: NodeId) -> None:

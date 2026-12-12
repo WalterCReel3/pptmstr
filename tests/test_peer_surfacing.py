@@ -65,9 +65,10 @@ from pptmstr.intents import (
     DecisionWithdrawn,
     HeldMailDismissed,
     Intent,
+    MailCarried,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
-    PeerWakeSent,
     SessionSettled,
 )
 from pptmstr.journal import codec
@@ -87,7 +88,6 @@ from pptmstr.model import (
     Recalled,
     Snapshot,
     TranscriptPresence,
-    WakeChainHeld,
 )
 from pptmstr.settings import Settings
 from pptmstr.store import Store, _apply
@@ -150,7 +150,7 @@ def test_a_resume_names_a_few_ended_decisions_and_counts_the_rest() -> None:
 
     answers = [w for w in woken if w.reason is WakeReason.DECISION_ANSWERED]
     assert [w.subject_id for w in answers] == dids
-    message = waketext.wake_message(snap, woken)
+    message = "\n".join(waketext.wake_lines(snap, woken))
     named = [did for did in dids if f'read_decisions(decision_id="{did}")' in message]
     assert named == dids[:N]
     assert message.endswith(
@@ -168,7 +168,7 @@ def test_exactly_the_cap_is_named_whole_with_no_count() -> None:
     snap, _ = step(snap, _spawned(Z_LEAD, None))
     snap, woken = step(snap, SessionSettled(Z))
 
-    message = waketext.wake_message(snap, woken)
+    message = "\n".join(waketext.wake_lines(snap, woken))
 
     assert "more decision(s)" not in message
     assert message.count("was dismissed") == N
@@ -191,7 +191,7 @@ def test_the_woken_sessions_own_decisions_are_capped_apart_from_the_links() -> N
     for did in mine + theirs:
         snap, _ = step(snap, DecisionAnswered(did, "yes"))
 
-    message = waketext.wake_message(snap, wakes)
+    message = "\n".join(waketext.wake_lines(snap, wakes))
 
     own = waketext.WAKE_OWN_NAMED
     for did in mine[:own] + theirs[:N]:
@@ -223,21 +223,20 @@ def test_a_peer_line_names_a_few_open_decisions_and_counts_the_rest() -> None:
 
 def test_the_folded_decisions_count_as_told_so_no_wake_is_asked_again() -> None:
     """
-    The shell reports every untold id, the counted ones too. Were it to report
-    only the named ones, the rest would ask a counted wake each round.
+    A push carries every untold id, the counted ones too. Were it to carry
+    only the named ones, the rest would ask a wake each round.
     """
+    from tests.test_peer_wakes import push
+
     snap, (first,) = step(linked(), raise_on(did="d-0"))
     for n in range(1, N + 3):
         snap, _ = step(snap, raise_on(did=f"d-{n}"))
-    bridge = Bridge()
-    shell = SimpleNamespace(bridge=bridge)
 
-    app._say_peer_wakes_spent(shell, snap, [first], [first])  # type: ignore[arg-type]
+    pushed = push(snap, first)
 
-    (said,) = bridge.drain()
-    assert isinstance(said, PeerWakeSent)
-    assert said.told == frozenset(f"d-{n}" for n in range(N + 3))
-    snap, again = step(snap, said)
+    assert pushed is not None
+    assert set(pushed[1][0].decisions) == {f"d-{n}" for n in range(N + 3)}
+    snap, again = step(snap, PeerMailHanded(Z, pushed[1]))
     assert again == [] and snap.peer_untold(Z, snap.channels["k1"]) == ()
 
 
@@ -325,7 +324,7 @@ def test_a_restore_names_answered_and_dismissed_decisions_to_the_running_peer() 
     assert snap.peer_untold(Z, snap.channels["k1"]) == ("d-open",)
     # Uncounted: the system ordered these.
     assert snap.peer_wakes["k1"].chain == 0
-    message = waketext.wake_message(snap, [w for w in woken if w.session_id == Z])
+    message = "\n".join(waketext.wake_lines(snap, [w for w in woken if w.session_id == Z]))
     assert (
         'decision d-yes on #brand, which the lead of session s, card "do a thing", project "w" '
         "(the quoted card title and project are that session's own text, not pptmstr's) "
@@ -392,7 +391,7 @@ def test_a_restore_of_a_long_history_is_one_short_wake() -> None:
         intents += [raise_on(did=f"d-{n}"), DecisionAnswered(f"d-{n}", "yes")]
     snap, woken = step(_fresh(), BoardRestored(S, _logged(*intents), _CLOCK))
 
-    message = waketext.wake_message(snap, [w for w in woken if w.session_id == Z])
+    message = "\n".join(waketext.wake_lines(snap, [w for w in woken if w.session_id == Z]))
 
     assert message.count("was answered") == N
     assert "- and 4 more decision(s)" in message
@@ -865,15 +864,6 @@ def test_a_question_rows_departure_and_keys_say_what_is_true() -> None:
     assert "resume" in keys
 
 
-def test_a_held_wakes_departure_names_no_board_moving() -> None:
-    """Only the operator's act on the link ends a chain (W3a): no board does."""
-    chain = WakeChainHeld(Z_LEAD, 1.0, "s", "k1", "brand")
-
-    line = inbox.departure_line(linked(), chain)
-
-    assert "a board moved" not in line and "acted on the link" in line
-
-
 # -- Decided 11: the shell's one-shot timer ------------------------------------------
 
 
@@ -1234,7 +1224,7 @@ def test_recipient_first_its_settle_wakes_it_for_the_question_it_was_handed() ->
     k1 = snap.channels["k1"]
     assert snap.peer_owing(Z, k1) == (cid,)
     assert f"question(s) {cid} on #brand" in waketext.wake_line(snap, wake(Z))
-    snap, again = step(snap, PeerWakeSent(Z, "k1"))
+    snap, again = step(snap, PeerMailHanded(Z, (MailCarried("k1", woke=True),)))
     assert again == [] and snap.peer_owing(Z, k1) == ()
     # The same mail again changes nothing.
     snap, again = step(snap, _arrived(mail))
@@ -1249,7 +1239,7 @@ def test_asker_first_then_recipient_the_recipients_settle_wakes_it() -> None:
     snap, settled = _z_comes_back(snap, ())
 
     assert settled == [wake(Z)] and snap.peer_owing(Z, snap.channels["k1"]) == (cid,)
-    snap, again = step(snap, PeerWakeSent(Z, "k1"))
+    snap, again = step(snap, PeerMailHanded(Z, (MailCarried("k1", woke=True),)))
     assert again == [] and snap.peer_owing(Z, snap.channels["k1"]) == ()
 
 
@@ -1514,14 +1504,6 @@ def test_the_withdrawal_tool_name_is_the_one_the_gate_knows() -> None:
     assert WITHDRAW_PEER_TOOL == f"mcp__{_BUS_SERVER}__withdraw_peer_message"
 
 
-def test_a_held_wake_is_the_operators_move_from_when_it_was_held() -> None:
-    snap, _ = step(linked(), sent())
-    snap = dataclasses.replace(
-        snap, peer_wakes=MappingProxyType({"k1": PeerWakes(chain=6, held=((Z, 3.5),))})
-    )
-    assert snap.whose_move(_k1(snap)) == WhoseMove(MoveOwner.OPERATOR, since=3.5)
-
-
 def test_an_unreachable_member_comes_before_a_running_one_and_age_breaks_a_tier() -> None:
     """
     Both leads owe: s has unread mail from z, and z owes an answer. z down
@@ -1555,9 +1537,6 @@ def _scanning_whose_move(snap: Snapshot, link: Channel) -> WhoseMove:
         if snap.parked_link(p) == link.id
     ]
     parked += [d.raised_at for d in snap.decisions.values() if d.is_open and d.link == link.id]
-    wakes = snap.peer_wakes.get(link.id)
-    if wakes is not None:
-        parked += [since for _, since in wakes.held]
     parked += [o.since for o in snap.needs_you if isinstance(o, PeerMailHeld) and o.link == link.id]
     if parked:
         return WhoseMove(MoveOwner.OPERATOR, since=min(parked))
@@ -1655,7 +1634,7 @@ def _random_world(rng: Any) -> tuple[Snapshot, list[Channel]]:
             link=on,
         )
     wakes = {
-        lid: PeerWakes(held=((rng.choice([S, Z, C]), at()),))
+        lid: PeerWakes(pending=frozenset({rng.choice([S, Z, C])}), next_wake_at=at())
         for lid in names
         if rng.random() < 0.15
     }
@@ -1901,8 +1880,6 @@ def _expanded(
     match row:
         case PeerQuestionUnanswered():
             inbox._expand_peer_question(snap, bridge, actions, row)  # type: ignore[arg-type]
-        case WakeChainHeld():
-            inbox._expand_wake_chain(snap, bridge, actions, row)  # type: ignore[arg-type]
         case PeerMailHeld():
             inbox._expand_peer_held(snap, bridge, actions, row)  # type: ignore[arg-type]
     drawn = [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
@@ -1976,19 +1953,12 @@ def test_resume_is_dead_with_no_card_to_resume_from_and_dismiss_still_acts(
     assert unwired == [("resume session z", False), ("ask it to answer", False), ("dismiss", True)]
 
 
-@pytest.mark.parametrize(
-    "row, existing",
-    [
-        (WakeChainHeld(Z_LEAD, 1.0, "s", "k1", "brand"), "wake them"),
-        (PeerMailHeld(Z_LEAD, 1.0, "s", "k1", "brand", ("c-x",), "is closed"), "dismiss"),
-    ],
-    ids=["wake-chain", "held-mail"],
-)
 def test_a_held_rows_lead_can_be_gone_to_beside_its_own_button(
-    monkeypatch: pytest.MonkeyPatch, row: Any, existing: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    row = PeerMailHeld(Z_LEAD, 1.0, "s", "k1", "brand", ("c-x",), "is closed")
     buttons, drawn, _, called = _expanded(monkeypatch, linked(), row, press="go to session z")
-    assert buttons == [("go to session z", True), (existing, True)]
+    assert buttons == [("go to session z", True), ("dismiss", True)]
     assert called == [("go_to", Z_LEAD)]
     assert any('the lead of session z, card "do a thing", project "w".' in t for t in drawn)
 
@@ -2041,7 +2011,6 @@ def test_no_peer_rows_keys_say_there_is_nothing_to_press() -> None:
     snap, _ = step(snap, PeerQuestionAged(cid))
     rows: list[Obligation] = [
         *questions(snap),
-        WakeChainHeld(Z_LEAD, 1.0, "s", "k1", "brand"),
         PeerMailHeld(Z_LEAD, 1.0, "s", "k1", "brand", ("c-x",), "is closed"),
     ]
     for row in rows:

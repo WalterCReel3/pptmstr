@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import types
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from pptmstr.channels import facts as channel_facts
 from pptmstr.channels import log as channel_log
 from pptmstr.channels import text as channel_text
 from pptmstr.channels.records import EVERY_CHANNEL, LinkRefusal
-from pptmstr.driver import AgentSession
+from pptmstr.driver import AgentSession, NotTaken, Taken
 from pptmstr.effects import PeerInboxDelivered, SessionWoken, WakeReason
 from pptmstr.intents import (
     AgentFinished,
@@ -467,9 +468,14 @@ class _Pool:
     def is_live(self, node_id: NodeId) -> bool:
         return True
 
-    async def wake(self, node_id: NodeId, text: str) -> bool:
-        self.woken.append((node_id, text))
-        return True
+    async def wake(
+        self,
+        node_id: NodeId,
+        text: str | Callable[[], Awaitable[str | None]],
+    ) -> Taken | NotTaken:
+        written = text if isinstance(text, str) else await text()
+        self.woken.append((node_id, written or ""))
+        return Taken() if written is not None else NotTaken("not taken")
 
 
 async def _nothing() -> None:
@@ -492,8 +498,10 @@ def shell() -> Any:
         state.frame_now = at
         for intent in intents:
             bridge.emit(intent)
-        app.apply_intents(state)
-        bridge.submit(_nothing()).result(timeout=5)
+        # The push is written from a read of the store, and its fate said after.
+        for _ in range(3):
+            app.apply_intents(state)
+            bridge.submit(_nothing()).result(timeout=5)
         return pool.woken
 
     try:
@@ -1084,11 +1092,11 @@ def test_a_failure_re_asserted_before_its_lead_read_it_is_said_once() -> None:
     The shell has said nothing of the first wake yet, so it is still held,
     and the store cannot tell that from a wake the shell let go of in a frame
     whose word has not reached it: it asks again, and the two held together
-    are one line (``waketext.wake_message``).
+    are one line (``waketext.wake_lines``).
     """
     snap, effects = step(_woken_then_bounced(), _failed_at(9.0), now=11.0)
     assert woken(effects) == [stop_wake()]
-    message = waketext.wake_message(snap, [stop_wake(), *woken(effects)])
+    message = "\n".join(waketext.wake_lines(snap, [stop_wake(), *woken(effects)]))
     assert message.count("#brand: the lead of session z") == 1
     snap, answer = read(snap)
     assert [t.stop.error for t in answer.stopped] == ["boom"]
@@ -1299,7 +1307,7 @@ def _prompted(monkeypatch: Any, how: str) -> tuple[Store, AgentSession]:
 
     async def go() -> None:
         if how == "wake":
-            assert await session.wake("a notice")
+            assert await session.wake("a notice") == Taken()
         else:
             await session.send("hello")
 

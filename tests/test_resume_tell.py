@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from pptmstr import app, boardfacts, boardlog, commandbus, decisiontext, waketex
 from pptmstr.boardlog import Clock
 from pptmstr.bridge import Bridge
 from pptmstr.command import Command, End, EndUnknown, Run
+from pptmstr.driver import NotTaken, Taken
 from pptmstr.effects import SessionWoken, WakeReason
 from pptmstr.intents import (
     AgentFinished,
@@ -224,8 +225,8 @@ def _own(n: int) -> list[SessionWoken]:
 
 def test_a_wake_names_a_few_of_its_own_items_and_counts_the_rest() -> None:
     snap = linked()
-    message = waketext.wake_message(
-        snap, [*_own(4), SessionWoken(S, WakeReason.COMMAND_ENDED, "c")]
+    message = "\n".join(
+        waketext.wake_lines(snap, [*_own(4), SessionWoken(S, WakeReason.COMMAND_ENDED, "c")])
     )
 
     lines = message.splitlines()
@@ -241,17 +242,19 @@ def test_a_wake_names_a_few_of_its_own_items_and_counts_the_rest() -> None:
 
 
 def test_a_wake_at_the_cap_counts_nothing() -> None:
-    message = waketext.wake_message(linked(), _own(waketext.WAKE_OWN_NAMED))
+    message = "\n".join(waketext.wake_lines(linked(), _own(waketext.WAKE_OWN_NAMED)))
 
     assert "more" not in message
     assert len(message.splitlines()) == 1 + waketext.WAKE_OWN_NAMED
 
 
 def test_the_own_cap_leaves_the_links_mail_named() -> None:
-    snap, (mail,) = step(linked(), sent(by=Z_LEAD))
-    message = waketext.wake_message(snap, [*_own(5), mail])
+    from tests.test_peer_wakes import push_text
 
-    assert "unread on #brand" in message
+    snap, (mail,) = step(linked(), sent(by=Z_LEAD))
+    message = push_text(snap, *_own(5), mail)
+
+    assert "- 1 message(s) on #brand are quoted" in message
     assert "and 2 more answered or dismissed" in message
 
 
@@ -286,28 +289,24 @@ def test_once_told_read_pending_no_longer_lists_it() -> None:
 # -- item 5: a wake the pool says no session took is ordered again at the settle -------
 
 
-def test_a_peer_wake_the_pool_dropped_is_ordered_again_at_the_leads_settle() -> None:
+def test_a_push_no_session_took_tells_nothing_and_is_ordered_again() -> None:
+    from tests.test_peer_wakes import line_of
+
     snap, _ = step(linked(), sent())
     snap, _ = step(snap, raise_on(did="d-open"))
-    k1 = snap.channels["k1"]
-    covered = frozenset(c.id for c in snap.peer_unread(Z, k1))
-    told = frozenset(snap.peer_untold(Z, k1))
-    assert covered and told == {"d-open"}
+    assert snap.peer_wakes["k1"].untold_to(Z) == ("d-open",)
 
-    # Handed over, covering the mail and telling the decision; then the pool
-    # says no session took it.
-    snap, again = step(snap, PeerWakeSent(Z, "k1", covered, told))
-    assert again == [] and snap.peer_wakes["k1"].untold_to(Z) == ()
-    snap, _ = step(snap, PeerWakeSent(Z, "k1", dropped="no client", undelivered=True))
-    assert snap.peer_wakes["k1"].untold_to(Z) == ()
+    snap, again = step(snap, PeerWakeSent(Z, "k1"))
+    assert again == [] and snap.peer_wakes["k1"].untold_to(Z) == ("d-open",)
+    snap, again = step(snap, PeerWakeSent(Z, "k1", dropped="no client", undelivered=True))
+    assert again == [wake(Z)] and snap.peer_wakes["k1"].untold_to(Z) == ("d-open",)
 
     snap = _ended(snap, Z)
     snap, settled = _resumed(snap, Z)
 
     assert wake(Z) in settled
-    assert snap.peer_wakes.get("k1", PeerWakes()).untold_to(Z) == ("d-open",)
-    line = waketext.wake_line(snap, wake(Z))
-    assert "1 unread on #brand" in line and "decision d-open was raised on #brand" in line
+    line = line_of(snap, wake(Z))
+    assert "1 message(s) on #brand" in line and "decision d-open was raised on #brand" in line
 
 
 # -- sf-resume-tell2 item 1: the lead's read lets go of a worker's item that can no -----
@@ -491,9 +490,14 @@ class _Pool:
         self.woken: list[tuple[NodeId, str]] = []
         self.takes = True
 
-    async def wake(self, node_id: NodeId, text: str) -> bool:
-        self.woken.append((node_id, text))
-        return self.takes
+    async def wake(
+        self,
+        node_id: NodeId,
+        text: str | Callable[[], Awaitable[str | None]],
+    ) -> Taken | NotTaken:
+        written = text if isinstance(text, str) else await text()
+        self.woken.append((node_id, written or ""))
+        return Taken() if self.takes and written is not None else NotTaken("not taken")
 
 
 async def _nothing() -> None:
@@ -517,10 +521,10 @@ def shell() -> Iterator[Any]:
         state.frame_now = at
         for intent in intents:
             bridge.emit(intent)
-        app.apply_intents(state)
-        bridge.submit(_nothing()).result(timeout=5)
-        # The pool's answer is read on the frame after the hand-over.
-        app.apply_intents(state)
+        # The push is written from a read of the store, and its fate said after.
+        for _ in range(3):
+            app.apply_intents(state)
+            bridge.submit(_nothing()).result(timeout=5)
         snap: Snapshot = state.store.snapshot()
         return snap
 
@@ -625,8 +629,8 @@ def test_read_pendings_empty_operator_sentence_names_the_ended_decisions_across(
     assert (
         "THE OPERATOR'S: nothing. No command or decision of your session is open or "
         "unread, no decision the lead across one of your links raised on it is open, "
-        "or answered or dismissed without your being told, no wake is held on them, "
-        "and no call of yours was given up at the gate."
+        "or answered or dismissed without your being told, no wake is spaced in backoff "
+        "on them, and no call of yours was given up at the gate."
     ) in text
 
 

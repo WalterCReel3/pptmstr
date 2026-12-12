@@ -19,11 +19,11 @@ from pathlib import Path
 import pytest
 
 from pptmstr.bridge import Bridge
-from pptmstr.driver import Sent
+from pptmstr.driver import NotTaken, Sent, Taken
 from pptmstr.intents import AgentFinished, AgentSpawned
 from pptmstr.log import LOG, Level
 from pptmstr.model import AgentState
-from pptmstr.pool import SessionPool
+from pptmstr.pool import NO_SESSION, SessionPool
 from pptmstr.transcript import Transcript
 
 TIMEOUT = 5.0
@@ -46,6 +46,9 @@ class StubSession:
         self.finished = False
         self.interrupted = False
         self.sent: list[str] = []
+        self.woken: list[object] = []
+        # What ``wake`` answers, as ``AgentSession.wake`` does.
+        self.fate: Taken | NotTaken = Taken()
         self.transcript = Transcript()
         self._hold = hold
 
@@ -73,6 +76,10 @@ class StubSession:
 
     # Whether ``send`` hands the text to a client, as ``AgentSession.send`` answers.
     takes = True
+
+    async def wake(self, text: object) -> Taken | NotTaken:
+        self.woken.append(text)
+        return self.fate
 
 
 @pytest.fixture()
@@ -1693,6 +1700,27 @@ def test_send_says_whether_the_text_was_handed_to_a_client(bridge: Bridge) -> No
     assert run_on(bridge, nobody) is Sent.DROPPED
     assert session.sent == ["taken", "dropped"]
     assert handed == ["taken"]
+
+
+def test_wake_answers_the_sessions_fate_and_its_cause(bridge: Bridge) -> None:
+    """
+    A push the session did not take says why through the pool, unchanged; a node
+    with no session says that there was none.
+    """
+    pool = SessionPool(bridge, cap=2)
+    session = StubSession("sess-1", asyncio.Event())
+
+    async def submit() -> None:
+        pool.submit(session)  # type: ignore[arg-type]
+
+    run_on(bridge, submit())
+    assert run_on(bridge, pool.wake(("sess-1", None), "mail")) == Taken()
+    session.fate = NotTaken("the session said why")
+    refused = run_on(bridge, pool.wake(("sess-1", None), "more mail"))
+    assert refused == NotTaken("the session said why")
+    nobody = run_on(bridge, pool.wake(("nobody", None), "nobody there"))
+    assert nobody == NotTaken(NO_SESSION)
+    assert session.woken == ["mail", "more mail"]
 
 
 def test_a_run_is_held_while_it_runs_ends_waits_or_queues_and_not_once_it_is_over(

@@ -80,9 +80,11 @@ from pptmstr.intents import (
     LinkPauseLifted,
     LinkSwept,
     LinkWaitDue,
+    MailCarried,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -103,7 +105,6 @@ from pptmstr.intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from pptmstr.model import (
     AgentState,
@@ -411,7 +412,10 @@ _MAKERS: dict[type, Maker] = {
     ContractsRead: lambda r, s, now: ContractsRead(r.choice(("k1", "k2")), ()),
     # Waking is nothing about a run.
     SessionSettled: lambda r, s, now: SessionSettled(r.choice((A, B, C))),
-    WakeChainReleased: lambda r, s, now: WakeChainReleased(r.choice(("k1", "k2"))),
+    PeerMailHanded: lambda r, s, now: PeerMailHanded(
+        r.choice((A, B, C)),
+        (MailCarried(r.choice(("k1", "k2")), True, tuple(sorted(s.concerns))[:2]),),
+    ),
     PeerWakeSent: lambda r, s, now: PeerWakeSent(r.choice((A, B, C)), r.choice(("k1", "k2"))),
     DecisionWakeSent: lambda r, s, now: DecisionWakeSent(
         r.choice((A, B, C)), frozenset(d for d in sorted(s.decisions) if r.random() < 0.5)

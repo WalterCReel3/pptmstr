@@ -42,7 +42,7 @@ from .channels.records import (
     Pause,
     PeerRefusal,
     ThreadMark,
-    ThreadWakeHeld,
+    ThreadWakeSpaced,
     WhoseMove,
     WriteRequest,
     _channel_refusal,
@@ -456,9 +456,7 @@ class ObligationKind(enum.Enum):
     agent that filed it may be working, and one node can have several open beside
     any of the other three. ``COMMAND`` is a record too -- a break-glass command
     an agent asked the operator to run -- and its asker carries on in the same
-    way. ``WAKE_CHAIN`` is neither: it is pptmstr holding back a wake between
-    two leads that have woken each other too often (``WakeChainHeld``), and
-    the lead it names is idle because of it.
+    way.
 
     ``PEER_QUESTION`` and ``PEER_HELD`` are not owed to an agent at all: they
     tell the operator something about two teams. A lead was handed a question
@@ -479,7 +477,6 @@ class ObligationKind(enum.Enum):
     FAILURE = "failure"
     DECISION = "decision"
     COMMAND = "command"
-    WAKE_CHAIN = "wake chain"
     PEER_QUESTION = "unanswered peer question"
     PEER_HELD = "held peer mail"
     CHECK_IN = "check-in due"
@@ -1489,37 +1486,6 @@ class CommandOwed:
 
 
 @dataclass(frozen=True, slots=True)
-class WakeChainHeld:
-    """
-    A wake for the lead ``node`` on the link ``link`` (named ``channel``) that
-    pptmstr held back: the link had woken its leads ``PEER_WAKE_CHAIN`` times
-    in a row with the operator not acting on it (``Snapshot.peer_wakes``).
-    The messages are not held; the wake is. They wait in the store, and the
-    lead reads them whenever it next calls ``read_peer_messages``.
-
-    ``since`` is when the wake was held, on the store's clock. ``summary`` is
-    composed from structure and holds nothing a lead wrote.
-
-    Ended by the operator acting on the link (``store.waking._moved``: releasing it
-    with ``intents.WakeChainReleased`` among them), by the lead reading its
-    peer mail anyway, or by the lead's session ending or being resumed.
-    """
-
-    node: NodeId
-    since: float
-    summary: str
-    link: str
-    channel: str
-
-    kind: ClassVar[ObligationKind] = ObligationKind.WAKE_CHAIN
-
-    @property
-    def key(self) -> str:
-        """Per link and lead: a lead on two links can have a wake held on each."""
-        return f"{self.kind.value}:{self.link}:{self.node[0]}"
-
-
-@dataclass(frozen=True, slots=True)
 class PeerQuestionUnanswered:
     """
     A ``needs_answer`` message from the lead across a link that the lead
@@ -1615,7 +1581,7 @@ class PeerMailHeld:
 
     @property
     def key(self) -> str:
-        """Per link and lead, as ``WakeChainHeld``'s."""
+        """Per link and lead: a lead on two links can have mail held on each."""
         return f"{self.kind.value}:{self.link}:{self.node[0]}"
 
 
@@ -1626,7 +1592,9 @@ class CheckInDue:
     check-in, and its owner could not be told by a wake (R10 of
     planning/2026-11-20-a-lead-reads-what-is-pending.md): the owner is the
     operator, or a member lead whose session was not running at the check-in,
-    or one whose wake the link's chain held (``store.waking._peer_waking``).
+    or one that set the pause itself while its link is in backoff
+    (``PeerWakes.in_backoff``): a check-in the operator set wakes its owner
+    in backoff too.
     ``node`` is the owner's root, or the paused member's when the operator owns
     it. ``since`` is when the store was told the check-in passed, on the
     store's clock: the check-in itself is wall clock.
@@ -1807,7 +1775,6 @@ Obligation = (
     | SessionFailed
     | DecisionOwed
     | CommandOwed
-    | WakeChainHeld
     | PeerQuestionUnanswered
     | PeerMailHeld
     | CheckInDue
@@ -3300,6 +3267,11 @@ class Concern:
     # to that lead as withdrawn (``Snapshot.withdrawn_untold``). Set by the
     # read that lists it, so each withdrawal is listed once.
     withdrawal_told: bool = field(default=False, kw_only=True)
+    # Whether the operator withdrew it, in this run: not kept in the link's log,
+    # which holds one record of a withdrawal whoever made it. A push taken after
+    # that does not mark such a message delivered, so no lead is told its sender
+    # withdrew it (``store`` 's ``PeerMailHanded`` arm).
+    withdrawn_by_operator: bool = field(default=False, kw_only=True)
     # The sender's statements about a peer message
     # (planning/2026-11-20-a-message-says-what-it-supersedes.md), each None when
     # not stated, and none of them pptmstr's. ``supersedes`` is the id of one of
@@ -3886,28 +3858,31 @@ def approved_write(
 MAX_ID_CHARS = 200
 
 
-# How many wakes in a row one link may give its leads, with the operator not
-# acting on the link in between, before the next is held and the operator is
-# asked (``WakeChainHeld``). Only the operator's own acts on the link start
-# the count again (``store.waking._moved``); a wake the system orders at a resume or
-# a restore is not counted.
-#
-# Only the operator's, because the bound is the backstop on two agents waking
-# each other, and whatever agents alone can produce they can produce every
-# round: a lead can declare, claim and complete a task naming the link with
-# nobody else involved, and either team's workers are busy whether or not the
-# leads are getting anywhere. So no board activity counts, the link's own
-# work done included.
-#
-# Six is three full round trips between two leads. A wake is a turn of one
-# lead, coalesced per link, and a ``quiet`` message gives none, so six counts
-# exchanges that each asked something of the other side. Too low costs a row
-# in NEEDS YOU and one press to release it, and no message: they wait in the
-# store whatever happens to the wake. Too high costs that many turns of two
-# leads before anyone sees it. So the error is taken on the low side. The
-# number is a first guess, not a measurement: it is to be tuned from use, by
-# how often a held row turns out to be two leads working rather than looping.
-PEER_WAKE_CHAIN = 6
+# The hop on a link from which its wakes back off (Decided 14 of
+# planning/2026-10-17-two-leads-in-one-window-share-a-channel.md, step 1 of
+# planning/2026-12-11-a-delivery-sweep.md): a hop is an actionable message
+# sent from a turn that link's own push opened (``PeerWakes.woke``), so the
+# chain counts exchanges two leads keep going between themselves. Any other
+# actionable send, or the operator's act on the link (``store.waking._moved``),
+# starts it again. Below it a link's wakes are spaced ``PEER_WAKE_SPACING_S``;
+# from it the spacing doubles per hop up to ``PEER_WAKE_SPACING_MAX_S``
+# (``wake_spacing``). Nothing is held and no row is raised: mail always goes,
+# only later.
+PEER_WAKE_CHAIN = 8
+PEER_WAKE_SPACING_S = 60.0
+PEER_WAKE_SPACING_MAX_S = 3600.0
+
+
+def wake_spacing(chain: int) -> float:
+    """
+    How long a link waits after a push before its next, at hop ``chain``: one
+    spacing below ``PEER_WAKE_CHAIN``, doubled for that hop and each after it,
+    up to the ceiling.
+    """
+    if chain < PEER_WAKE_CHAIN:
+        return PEER_WAKE_SPACING_S
+    doublings = min(chain - PEER_WAKE_CHAIN + 1, 16)
+    return min(PEER_WAKE_SPACING_S * (1 << doublings), PEER_WAKE_SPACING_MAX_S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3981,7 +3956,8 @@ class WakeReason(enum.Enum):
     COMMAND_ENDED = "command ended"
     CONCERN_TO_LEAD = "concern to the lead"
     # A linked lead's message is waiting on a link (Decided 10). The subject is
-    # the link's id, and the wake carries no message text.
+    # the link's id, and the push that wakes it carries the mail, quoted
+    # (Decided 14).
     PEER_MESSAGE = "peer message"
     # A link's pause reached its check-in and this lead owns it (R10 of
     # planning/2026-11-20-a-lead-reads-what-is-pending.md). The subject is the
@@ -4003,15 +3979,16 @@ class WakeSpent:
     on one link (``Snapshot.wakes_spent``), from ``intents.PeerWakeSent``:
     ``at`` is when, on the store's clock; ``dropped`` is why it did not reach
     the session, None while nothing says so; ``read_at`` is when that
-    session's lead next read the link, None until it has; ``reasons`` are
-    what it was woken for (``WakeReason``): its mail, a stop of the
-    lead across the link, or the link's pause's check-in.
+    session's lead was next handed the link's mail, by a read or by a push the
+    session took (``intents.PeerMailHanded``), None until it has; ``reasons``
+    are what it was woken for (``WakeReason``): its mail, a stop of the lead
+    across the link, or the link's pause's check-in.
 
     ``dropped`` None means handed to its session through the pool
-    (``app._send_wakes``), not that the CLI acted on it. The pool's answer
-    comes after: a wake it had no connected client for is marked dropped
-    then (``PeerWakeSent.undelivered``). What says the lead saw what it was
-    woken for is its read, which is why that is kept beside it.
+    (``app._send_wakes``), not that the CLI acted on it. The push's fate comes
+    after: one its session did not take as a turn of its own is marked dropped
+    then (``PeerWakeSent.undelivered``). pptmstr sees a hand-over, never a
+    reading.
     """
 
     at: float
@@ -4031,23 +4008,25 @@ class PeerWakes:
     (``channels.facts.told_facts``) and restored from it at the next start;
     the rest is this run's, so a restart begins every link with no chain.
 
-    ``chain`` is how many wakes agents' messages have ordered on the link
-    since the operator last acted on it (``store.waking._peer_waking`` says what
-    counts). At ``PEER_WAKE_CHAIN`` the next wake is held instead.
+    ``chain`` is the hops on the link (``PEER_WAKE_CHAIN``), and ``woke`` the
+    member sessions whose turn under way this link's push opened
+    (``intents.PeerMailHanded``), until its root's turn ends, whether it then
+    waits for input or supervises its workers: an actionable message one of
+    them sends on the link is a hop.
+    ``next_wake_at`` is when, on the store's clock, the link's next push may
+    go (``wake_spacing``), set when one is handed to the pool and cleared by
+    the operator's act on it; None when nothing spaces it.
 
-    ``pending`` is every member session woken on this link whose wake the
-    shell has not yet sent (``intents.PeerWakeSent``) and that has not read
-    the link since: a message that arrives meanwhile adds no second wake, and
-    the line the wake is sent with counts what is waiting when it is sent.
-
-    ``held`` is every member session whose wake was held, with when, on the
-    store's clock: one ``WakeChainHeld`` row each.
+    ``pending`` is every member session woken on this link whose push's fate
+    is not yet known and that has not read the link since: a message that
+    arrives meanwhile adds no second wake, and the push carries what is
+    waiting when it is handed over.
 
     ``untold`` is every open decision raised on the link (Decided 12) that a
     member session other than its asker's has not yet been sent a wake
     naming, oldest first: the link's one wake names them beside its unread
-    count, so a raise is coalesced with the link's messages and counted with
-    them. A decision has no read receipt for the lead across the link, so
+    count, so a raise is coalesced with the link's messages, and is no hop.
+    A decision has no read receipt for the lead across the link, so
     what this holds is "not yet woken for", not "not yet read".
 
     ``heard`` is every (member session, decision) where that session's lead
@@ -4064,8 +4043,7 @@ class PeerWakes:
     ``owing`` is every pending session whose wake is to name the questions on
     the link it was handed and has not answered (``Snapshot.owed_answers``,
     ``Snapshot.peer_owing``). Only its ``SessionSettled``, an asker's
-    ``BoardRestored`` that brings back a question it owes, or the operator's
-    act on the link waking its held wake there, adds it
+    ``BoardRestored`` that brings back a question it owes, adds it
     (``store.waking._peer_waking``), and whatever lets go of the session's pending
     wake lets go of it too, so each names what is owed once and nothing
     after it re-arms that. A question is a
@@ -4105,7 +4083,8 @@ class PeerWakes:
 
     chain: int = 0
     pending: frozenset[str] = frozenset()
-    held: tuple[tuple[str, float], ...] = ()
+    next_wake_at: float | None = None
+    woke: frozenset[str] = frozenset()
     untold: tuple[tuple[str, DecisionId], ...] = ()
     heard: frozenset[tuple[str, DecisionId]] = frozenset()
     owing: frozenset[str] = frozenset()
@@ -4125,8 +4104,10 @@ class PeerWakes:
         """The stops on this link ``session_id`` is still to be told of."""
         return tuple(stop for stop in self.stopped if session_id in stop.untold)
 
-    def is_held(self, session_id: str) -> bool:
-        return any(sid == session_id for sid, _ in self.held)
+    @property
+    def in_backoff(self) -> bool:
+        """Whether the link's spacing has grown past one (``wake_spacing``)."""
+        return self.chain >= PEER_WAKE_CHAIN
 
     def untold_to(self, session_id: str) -> tuple[DecisionId, ...]:
         """The decisions ``session_id`` is still to be woken for, oldest first."""
@@ -4134,13 +4115,12 @@ class PeerWakes:
 
     def without(self, session_id: str) -> PeerWakes:
         """
-        This, with ``session_id`` neither pending nor held, and owed nothing.
-        What it was told (``heard``) is kept.
+        This, with ``session_id`` not pending, and owed nothing. What it was
+        told (``heard``) is kept.
         """
         return dataclasses.replace(
             self,
             pending=self.pending - {session_id},
-            held=tuple(h for h in self.held if h[0] != session_id),
             untold=tuple(u for u in self.untold if u[0] != session_id),
             owing=self.owing - {session_id},
         )
@@ -4269,7 +4249,7 @@ class ThreadParked:
     pending: PendingApproval
 
 
-ThreadRow = ThreadMessage | ThreadDecision | ThreadParked | ThreadWakeHeld
+ThreadRow = ThreadMessage | ThreadDecision | ThreadParked | ThreadWakeSpaced
 
 
 @dataclass(frozen=True, slots=True)
@@ -6131,7 +6111,7 @@ class Snapshot:
     def peer_index(self) -> PeerIndex:
         """
         ``PeerIndex`` for this snapshot: one pass over the concerns, plus the
-        parked calls, decisions, held wakes and NEEDS YOU's held-mail rows,
+        parked calls, decisions and NEEDS YOU's held-mail rows,
         each bucketed by link under the rules ``whose_move``'s docstring
         states and the readings it names apply (``awaiting_answer``,
         ``peer_unread``, ``parked_link``).
@@ -6154,9 +6134,6 @@ class Snapshot:
         for d in self.decisions.values():
             if d.is_open:
                 operators(d.link, d.raised_at)
-        for on, wakes in self.peer_wakes.items():
-            for _, at in wakes.held:
-                operators(on, at)
         for o in self.needs_you:
             if isinstance(o, PeerMailHeld | CheckInDue):
                 operators(o.link, o.since)
@@ -6225,8 +6202,7 @@ class Snapshot:
            operator: a call parked for approval that acts across it
            (``parked_link``: a send, a withdrawal, a channel decision, a
            contract published or forwarded onto it, or a pause), an
-           open decision raised on it, a member's wake held by the chain
-           (``PeerWakes.held``), or held mail the link does not hand over that
+           open decision raised on it, or held mail the link does not hand over that
            NEEDS YOU raises a row for (a ``PeerMailHeld`` in ``needs_you``, so
            the mark and the row are one reading: a row dismissed for this run
            is not counted), or a pause whose check-in passed with nobody but
@@ -6254,7 +6230,7 @@ class Snapshot:
 
         Within one tier the oldest instant wins, then the lower session id.
         ``since`` is that oldest instant: when the call was parked, the
-        decision raised or the wake held; when the question was handed over or
+        decision raised; when the question was handed over or
         the mail sent. A question's state is read, never its times alone: a
         message withdrawn after it was read has ``delivered_at`` set and is
         neither owed nor unread.
@@ -6298,11 +6274,12 @@ class Snapshot:
         Every message sent over ``link`` -- by its id, so an earlier link of
         the same name keeps its own -- from both sides, every decision raised
         on it, every call parked on the operator that acts across it
-        (``parked_on``) and every member's wake its chain held, in store
-        order: by the store's clock (a message's ``posted_at``, a decision's
-        ``raised_at``, a call's ``requested_at``, a held wake's instant), at
-        one instant a message, then a decision, then a parked call, then a
-        held wake, then the order the store filed them in. The store's clock
+        (``parked_on``) and, while the link is in backoff, when its next push
+        may go (``ThreadWakeSpaced``), in store order: by the store's clock (a
+        message's ``posted_at``, a decision's ``raised_at``, a call's
+        ``requested_at``, the spacing's end), at one instant a message, then a
+        decision, then a parked call, then the spacing, then the order the
+        store filed them in. The store's clock
         and not the order of its table, because a restore files each side's
         log whole: the table holds one lead's messages and then the other's.
 
@@ -6312,8 +6289,9 @@ class Snapshot:
         order their logs hold them in.
 
         Everything ``whose_move`` counts as the operator's move is a row here:
-        a parked call, an open decision, a held wake, and held mail -- a
-        message marked ``POSTED`` that carries ``held``.
+        a parked call, an open decision, and held mail -- a message marked
+        ``POSTED`` that carries ``held``. A link in backoff is a row too: when
+        its next push may go.
 
         Each message is marked as ``ThreadMark`` says. Nothing here reads a
         message as handed over or marks one: it is a reading of the store.
@@ -6350,8 +6328,10 @@ class Snapshot:
         for at, p in enumerate(self.parked_on(link, index)):
             keyed.append((p.requested_at, 2, at, ThreadParked(p)))
         wakes = self.peer_wakes.get(link.id)
-        for at, (session, since) in enumerate(() if wakes is None else wakes.held):
-            keyed.append((since, 3, at, ThreadWakeHeld(session, since)))
+        if wakes is not None and wakes.in_backoff and wakes.next_wake_at is not None:
+            keyed.append(
+                (wakes.next_wake_at, 3, 0, ThreadWakeSpaced(wakes.next_wake_at, wakes.chain))
+            )
         keyed.sort(key=lambda k: k[:3])
         sides = tuple(
             ThreadSide(

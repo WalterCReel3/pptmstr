@@ -123,6 +123,7 @@ from .intents import (
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -143,7 +144,6 @@ from .intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from .model import (
     CLOSED_BY_OPERATOR,
@@ -322,7 +322,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
             # never a member's board.
             return ()
 
-        case SessionSettled() | WakeChainReleased() | PeerWakeSent() | DecisionWakeSent():
+        case SessionSettled() | PeerMailHanded() | PeerWakeSent() | DecisionWakeSent():
             # Waking is this run's alone (``model.PeerWakes``), and no log
             # holds it.
             return ()

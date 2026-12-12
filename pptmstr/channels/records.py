@@ -366,9 +366,11 @@ class ThreadMark(enum.Enum):
     """
     Where one message on a link stands, as its thread says it
     (``Snapshot.thread``). Read from the message's state first and its times
-    after: a message withdrawn after its lead read it is WITHDRAWN with
-    ``delivered_at`` set, so neither the state alone ("never read") nor the
-    time alone ("still delivered") says which it is.
+    after: a message withdrawn after it was delivered is WITHDRAWN with
+    ``delivered_at`` set, so neither the state alone ("never delivered") nor
+    the time alone ("still delivered") says which it is. Delivered is what
+    pptmstr sees: the message handed to its lead's session, by a read or a
+    push (Decided 14), never that it was read.
 
     ``ANSWERED`` is a message some message from its recipient's session
     answers (``Snapshot.is_answered``), whether or not it asked for one. A
@@ -376,22 +378,22 @@ class ThreadMark(enum.Enum):
     """
 
     POSTED = "posted"
-    READ = "read"
+    READ = "delivered"
     ANSWERED = "answered"
-    WITHDRAWN_UNREAD = "withdrawn before it was read"
-    WITHDRAWN_READ = "read, then withdrawn by its sender"
+    WITHDRAWN_UNREAD = "withdrawn before it was delivered"
+    WITHDRAWN_READ = "delivered, then withdrawn by its sender"
 
 
 @dataclass(frozen=True, slots=True)
-class ThreadWakeHeld:
+class ThreadWakeSpaced:
     """
-    A member's wake the link's chain held (``PeerWakes.held``), since
-    ``since`` on the store's clock: the other thing on a link that is the
-    operator's move without being a message or a decision.
+    A link in backoff (``PeerWakes.in_backoff``): its next push may go at
+    ``until``, on the store's clock, and ``hop`` is its chain. Nothing is
+    held; the operator's act on the link ends the spacing.
     """
 
-    session: str
-    since: float
+    until: float
+    hop: int
 
 
 @dataclass(frozen=True, slots=True)

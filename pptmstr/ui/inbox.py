@@ -66,7 +66,6 @@ from ..intents import (
     AbandonedCallAcknowledged,
     HeldMailDismissed,
     PeerQuestionDismissed,
-    WakeChainReleased,
 )
 from ..model import (
     AbandonCause,
@@ -94,7 +93,6 @@ from ..model import (
     SessionFailed,
     Snapshot,
     TranscriptPresence,
-    WakeChainHeld,
     wait_said,
 )
 from ..theme import OBLIGATION_GLYPH, STATE_GLYPH, P, hint_colour
@@ -836,12 +834,6 @@ def departure_line(snap: Snapshot, left: Obligation, now: float = 0.0) -> str:
                 f"the decision you were on - {one_line(left.decision.id)} from {role} - is no"
                 " longer waiting: it was answered, dismissed or withdrawn"
             )
-        case WakeChainHeld():
-            return (
-                f"the held wake you were on - #{one_line(left.channel)} for {role} - is no"
-                " longer held: you released it or acted on the link, the lead read its"
-                " mail, its session ended or was resumed, or the link closed"
-            )
         case PeerQuestionUnanswered():
             return (
                 f"the unanswered question you were on - #{one_line(left.channel)} for {role}"
@@ -1122,8 +1114,6 @@ def keys_hint(current: Obligation | None) -> str:
             )
         case CommandOwed():
             return COMMAND_KEYS
-        case WakeChainHeld():
-            return "j/k move · go to the lead or wake them with the buttons: no key acts here"
         case PeerQuestionUnanswered():
             return (
                 "j/k move · go to, resume or ask the lead, or dismiss, with the buttons: no key"
@@ -1410,8 +1400,6 @@ def _row(
                 decision_view.draw_row(snap, decisions, bridge, obligation, wrap=wrap)
             case CommandOwed():
                 draw_command(snap, commands, obligation.command, wrap=wrap, pane=typeset.Pane.INBOX)
-            case WakeChainHeld():
-                _expand_wake_chain(snap, bridge, actions, obligation)
             case PeerQuestionUnanswered():
                 _expand_peer_question(snap, bridge, actions, obligation)
             case PeerMailHeld():
@@ -3066,40 +3054,6 @@ def _go_to(snap: Snapshot, actions: InboxActions, node: NodeId) -> None:
     _press(go_to_label(node), actions.go_to, node, snap.get((node[0], None)) is not None)
 
 
-def _expand_wake_chain(
-    snap: Snapshot, bridge: Bridge, actions: InboxActions, obligation: WakeChainHeld
-) -> None:
-    """
-    A held wake: what was held and why, and the act it asks for. Releasing
-    is safe to do in one press -- it wakes leads to read mail that is already
-    theirs -- so it is not armed as a decision's send is. "go to" beside it
-    brings the held lead's session to the front.
-    """
-    imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)
-    imgui.text_colored(
-        P.text.vec4,
-        f"The leads on #{one_line(obligation.channel)} have woken each other many times in"
-        " a row with no act of yours on this link, so pptmstr stopped waking them. Their"
-        " messages are kept and wait to be read; only the wake is held.",
-    )
-    imgui.text_colored(
-        P.text_dim.vec4, f"Held for the lead of {lead_named(snap, obligation.node[0])}."
-    )
-    imgui.pop_text_wrap_pos()
-    imgui.spacing()
-    _go_to(snap, actions, obligation.node)
-    imgui.same_line()
-    if imgui.button("wake them"):
-        bridge.emit(WakeChainReleased(link_id=obligation.link))
-    imgui.same_line()
-    _small()
-    imgui.text_colored(
-        P.text_dim.vec4,
-        "wakes every lead held on this link and starts its count again",
-    )
-    _normal()
-
-
 def peer_question_leads(snap: Snapshot, obligation: PeerQuestionUnanswered) -> str:
     """
     Which two leads a question row is about, each named as every lead is told
@@ -3219,7 +3173,7 @@ def _expand_peer_held(
     """
     Peer mail no link will hand over in this run: what is held and why, and
     the acts the row takes. Dismissing keeps the mail and drops only the
-    row, so it is safe in one press, as releasing a held wake is. "go to"
+    row, so it is safe in one press. "go to"
     beside it brings the lead the mail is for to the front.
     """
     imgui.push_text_wrap_pos(imgui.get_content_region_avail().x)

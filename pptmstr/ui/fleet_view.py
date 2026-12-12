@@ -174,7 +174,6 @@ _OWED: dict[ObligationKind, str] = {
     ObligationKind.FAILURE: "ended FAILED, not acknowledged",
     ObligationKind.DECISION: "decision open",
     ObligationKind.COMMAND: "a command of its is open",
-    ObligationKind.WAKE_CHAIN: "wake held",
     ObligationKind.PEER_QUESTION: "peer question unanswered",
     ObligationKind.PEER_HELD: "peer mail held",
     ObligationKind.CHECK_IN: "check-in due",

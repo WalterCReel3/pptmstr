@@ -8113,8 +8113,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that a move of the helpers they are built with changed none of it.
 _ANNOUNCED_DIGEST = {
-    False: "7c23e1a744ccff71ab31d801bb51932e6a95b157b6a4460424c83641a583eb24",
-    True: "0b65f56af2db277739870e18f62454970fc1ec688f8734a25de31deb0b59f562",
+    False: "886947e90abf9f3613d45f2379137f9936f63a95c96a57f993654ca24d5b962e",
+    True: "d38a2403990cfe89c0ed171806e82d9c4c2a2397f477e99ac5698a69bed71be7",
 }
 
 
@@ -8900,26 +8900,26 @@ _REPLY_DIGESTS: dict[str, str] = {
     "send_to_peer.both_flags": "f0afab26454b3edc",
     "send_to_peer.unknown": "b0e98654014b8c16",
     "send_to_peer.not_member": "60bb2552f0f79a83",
-    "send_to_peer.ok": "21ab0a03099b56c3",
-    "send_to_peer.quiet": "af4a6da492760701",
+    "send_to_peer.ok": "1ee0acd8def77087",
+    "send_to_peer.quiet": "68b3c3ccb2e540b9",
     "read_peer.sub_agent": "9f6a019a8985fb4d",
     "read_peer.bad_name": "227d3bbb75a5dd0f",
     "read_peer.not_on": "de8d47db93b60c81",
     "withdraw_peer.unknown": "3d2bbf7ff5a42c2f",
     "withdraw_peer.not_an_id": "905e37aae71831a5",
     "withdraw_peer.long_reason": "2da6d322bf2eef75",
-    "withdraw_peer.ok": "199d65680f00d27f",
+    "withdraw_peer.ok": "cc12c8ce58ecfc5e",
     "withdraw_peer.again": "a7c1688a38009e7d",
     "read_peer.z": "0049cbde32fa4f48",
     "read_peer.z_again": "e90947d46b867c70",
     "read_peer.lead": "ca789f694d8a2ed4",
-    "send_to_peer.reply": "f878bed2ade9ccfe",
+    "send_to_peer.reply": "1247408b4aad6ac5",
     "read_peer.lead_reply": "7d40f277e63c59db",
     "read_peer_history.lead": "89ed2e110f450021",
     "read_peer_history.sub_agent": "6d322f92fdd5b8dc",
     "read_peer_history.not_on": "5512ad05d00b148a",
     "read_links.lead": "d84496d1f8f7ebbe",
-    "read_pending.lead": "2c98fbe308f8b324",
+    "read_pending.lead": "bd03194ec0b4232c",
     "read_pending.sub_agent": "2ea4ff2250d5cb1a",
     "pause_link.sub_agent": "cbfd98d94a8e724a",
     "pause_link.own_owner": "85a3379931d3c08d",

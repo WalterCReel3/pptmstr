@@ -1839,62 +1839,88 @@ class SessionSettled:
 
 
 @dataclass(frozen=True, slots=True)
-class WakeChainReleased:
-    """
-    The operator let a link's held wakes go (``model.WakeChainHeld``): its
-    chain starts again from nothing, and each lead whose wake was held and has
-    a message on it that is not quiet is woken now. A link with nothing held
-    is left as it is.
-    """
-
-    link_id: ChannelId
-    # No node: an operator's act.
-    node_id: NodeId | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class PeerWakeSent:
     """
     The shell let go of a peer wake it held for ``session_id`` on
-    ``link_id``: sent it, or dropped it as having nothing to read or nobody
-    to read it (``app._send_wakes``). The session is no longer pending on
-    the link, so its next message wakes it again.
+    ``link_id``: handed it to the pool, or dropped it as having nothing to
+    read or nobody to read it (``app._send_wakes``).
 
-    ``covered`` is the mail the sent line counted, by id, and empty for a
-    wake dropped unsent. A message filed between the send and this intent's
-    apply was coalesced into a wake that did not count it, so the store asks
-    a wake for any that is not quiet and not covered.
-
-    ``told`` is the same for the decisions raised on the link that the sent
-    line named (``model.PeerWakes.untold``): each is no longer owed a wake,
-    and one raised between the send and the apply is woken for again.
+    Handed over, it is recorded (``model.WakeSpent``) and starts the link's
+    spacing (``model.PeerWakes.next_wake_at``), and nothing more: the session
+    stays pending on the link until the push's fate is known
+    (``PeerMailHanded``, or this with ``undelivered``), so mail posted while
+    it is out orders no second wake. Dropped, the session is no longer pending
+    on the link, and nothing is ordered again: nothing was left, or the
+    session cannot be woken and its settle wakes it.
 
     ``reasons`` are what the session was woken for on the link
     (``model.WakeReason``): its mail, a stop of the lead across it, or its
     pause's check-in. Only a wake for its mail is the one the store holds
-    pending, so only one among them lets go of what the link owed it; the
-    others are recorded (``model.WakeSpent``) and nothing more.
+    pending.
 
     ``undelivered`` is the pool's later word on a wake an earlier one of
-    these said was handed over: no session took it (``SessionPool.wake``
-    answered False, or raised), and ``dropped`` says why. It marks only what
-    became of that wake, and nothing the link owes.
+    these said was handed over: the session did not take it as a turn of its
+    own (``AgentSession.wake`` answered False, or raised), and ``dropped``
+    says why. It marks that wake dropped, lets go of the pending wake, and
+    orders it again, spaced, while anything the link owes the session
+    remains.
     """
 
     session_id: str
     link_id: ChannelId
-    covered: frozenset[ConcernId] = frozenset()
-    told: frozenset[DecisionId] = frozenset()
     # No node: the shell's, as ``SessionSettled`` is.
     node_id: NodeId | None = None
     # Why the shell let the wake go unsent, in its words, or None when it was
-    # handed to the pool. Said rather than read off ``covered``: a wake sent
-    # only for the questions its lead owes (``PeerWakes.owing``) covers and
-    # tells nothing either, and ``read_links`` says which it was
-    # (``model.WakeSpent``).
+    # handed to the pool.
     dropped: str | None = None
     reasons: frozenset[WakeReason] = frozenset({WakeReason.PEER_MESSAGE})
     undelivered: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MailCarried:
+    """
+    What one push carried on one link (``PeerMailHanded``), as written at its
+    hand-over (``store.peer_view``): the messages it handed over, the
+    withdrawals and the decisions raised it named, and the lift (by the
+    lifted pause's ``set_at``), stops (stopped session and
+    ``model.PeerStop.at``) and runs again it told. ``woke`` says the link's
+    own peer wake rode it. A close is told by a read alone.
+
+    ``digests`` is ``hash`` of each message's body as the push rendered it, in
+    step with ``messages``: kept in memory for the push's fate and never
+    logged. A message whose body has changed since (``ConcernEdited``) was not
+    the text the session took, and is not marked delivered. A message with no
+    position here is not checked.
+    """
+
+    link_id: ChannelId
+    woke: bool = False
+    messages: tuple[ConcernId, ...] = ()
+    digests: tuple[int, ...] = ()
+    withdrawn: tuple[ConcernId, ...] = ()
+    decisions: tuple[DecisionId, ...] = ()
+    lifted: float | None = None
+    stops: tuple[tuple[str, float], ...] = ()
+    again: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PeerMailHanded:
+    """
+    A push pptmstr wrote at its hand-over was taken by ``session_id``'s
+    session as a turn of its own (Decided 14 of
+    planning/2026-10-17-two-leads-in-one-window-share-a-channel.md), and it
+    carried ``carried``. Written from the push's fate, never at its submit:
+    what it carried is now delivered and told, each link whose wake it carried
+    is no longer pending, and that link is ordered again while actionable mail
+    or a decision owed remains on it, so a push that could not carry
+    everything is followed by another, spaced.
+    """
+
+    session_id: str
+    carried: tuple[MailCarried, ...]
+    node_id: NodeId | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2037,7 +2063,7 @@ Intent = (
     | LinkSwept
     | ContractsRead
     | SessionSettled
-    | WakeChainReleased
+    | PeerMailHanded
     | PeerWakeSent
     | DecisionWakeSent
     | PeerQuestionAged

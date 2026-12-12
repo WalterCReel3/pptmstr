@@ -41,7 +41,7 @@ from .channels.text import (
 from .effects import between_quotes, peer_identity, peer_text
 from .gate.tools import PEER_DECISION_TOOL, PEER_MESSAGE_TOOL
 from .model import AbandonedCall, Answered, ForwardedBehind, NodeId, Snapshot, wait_said
-from .pending import Aged, Asked, HeldWake, LinkLine, Newer, Pending, Unread, VersionNote
+from .pending import Aged, Asked, LinkLine, Newer, Pending, SpacedWake, Unread, VersionNote
 from .replies import _QUOTE_LEGEND, _age, _argument, _named
 
 # How many entries one list shows before it counts the rest.
@@ -258,11 +258,11 @@ def _by(asker: NodeId, session_id: str) -> str:
 
 
 def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
-    def wake(h: HeldWake) -> str:
+    def wake(h: SpacedWake) -> str:
         whose = "yours" if h.session == p.session_id else f"{_session(snap, h.session)}'s"
         return (
-            f"{_link(h.link)}: {whose}, held {_age(h.age)} ago; a message sent on it "
-            f"wakes nobody there until the operator acts."
+            f"{_link(h.link)}: {whose}, spaced {_age(h.wait)} more; the link's leads keep "
+            f"waking each other, and the operator's act on it ends the spacing."
         )
 
     def abandoned(c: AbandonedCall) -> str:
@@ -341,8 +341,8 @@ def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
             "read_decisions() lists every one.",
         )
         + _listed(
-            "Wakes held on your links until the operator acts",
-            p.wakes_held,
+            "Wakes spaced on your links in backoff",
+            p.wakes_spaced,
             wake,
             "the operator's queue shows every one.",
         )
@@ -351,8 +351,8 @@ def _the_operators(snap: Snapshot, p: Pending) -> list[str]:
         return [
             "THE OPERATOR'S: nothing. No command or decision of your session is open "
             "or unread, no decision the lead across one of your links raised on it is "
-            "open, or answered or dismissed without your being told, no wake is held on "
-            "them, and no call of yours was given up at the gate."
+            "open, or answered or dismissed without your being told, no wake is spaced in "
+            "backoff on them, and no call of yours was given up at the gate."
         ]
     head = "THE OPERATOR'S:" if health is None else f"THE OPERATOR'S: your session is {health}."
     return [head, *body]

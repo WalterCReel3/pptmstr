@@ -2923,8 +2923,9 @@ def test_a_failed_turn_stays_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     The failure signal survives the rest of the loop.
 
     Both ways of losing it are live: the post-result block's own
-    StateChanged(AWAITING_INPUT), and the AgentFinished(DONE) emitted when the CLI
-    closes the stream behind the error.
+    StateChanged(AWAITING_INPUT), and the AgentFinished(DONE) emitted when the stream
+    closes behind the error (whether the CLI closes it after an error result is not
+    measured; the feed here ends it).
     """
     store, _ = _drive(
         [result(is_error=True, errors=["overloaded"], api_error_status=529)], monkeypatch

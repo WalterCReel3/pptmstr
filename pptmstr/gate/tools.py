@@ -227,7 +227,11 @@ AUTONOMOUS_AUTO = REVIEW
 # operator saw. That is Decided 1's rule -- each side's rung governs its own
 # acts -- and the text is quoted as the peer's and never as an instruction
 # (`channels.text._peer_messages_text`), so it moves nothing onto the reader's board but
-# through a `declare_task` the reader's own rung parks.
+# through a `declare_task` the reader's own rung parks. The same text is also
+# pushed into the lead's next turn under pptmstr's heading (Decided 14 of
+# planning/2026-10-17-two-leads-in-one-window-share-a-channel.md,
+# `waketext.push_message`): there it arrives in a user turn rather than a tool
+# result, quoted and headed the same way, and no rung gates the push itself.
 #
 # `read_peer_history` and `read_links` are here on `read_peer_messages`' grounds:
 # they read the same messages -- each reviewed at its send, on its sender's rung --

@@ -36,7 +36,7 @@ from pptmstr import settings as settings_mod
 from pptmstr.boardlog import Board
 from pptmstr.bridge import Bridge
 from pptmstr.cli_version import BelowFloor, FloorCheck, MeetsFloor, Unreadable
-from pptmstr.driver import AgentSession
+from pptmstr.driver import AgentSession, NotTaken, Taken
 from pptmstr.gate.policy import Policy, requires_containment
 from pptmstr.log import LOG, Level
 from pptmstr.model import BEFORE_RESTART, CommandOwed, Effort, LaunchSpec
@@ -3299,7 +3299,7 @@ class _Relaunching:
     def __init__(self, process: _Process, monkeypatch: pytest.MonkeyPatch) -> None:
         import asyncio
 
-        from pptmstr import driver
+        from pptmstr import driver, model
         from pptmstr.intents import AgentFinished, StateChanged
         from pptmstr.model import AgentState
         from pptmstr.pool import SessionPool
@@ -3329,15 +3329,18 @@ class _Relaunching:
                     process.bridge.emit(end)
                 raise
 
-        async def wake(session: AgentSession, text: str) -> bool:
+        async def wake(session: AgentSession, text: Any) -> Taken | NotTaken:
             if not getattr(session, "_fake_client", False):
-                return False
+                return NotTaken("there was no client")
             outer.woken.append((session, text))
-            return True
+            return Taken()
 
         monkeypatch.setattr(driver.AgentSession, "run", run)
         monkeypatch.setattr(driver.AgentSession, "wake", wake)
         monkeypatch.setattr(process.app, "WAKE_WINDOW_S", 0.0)
+        # The stand-in takes a push without writing it, so it carries nothing
+        # and the mail still waits; and the link's spacing is not under test.
+        monkeypatch.setattr(model, "PEER_WAKE_SPACING_S", 0.0)
         # ``_Process.state`` is typed as its ``state`` parameter's default.
         self.state: Any = cast(Any, process.state)
         self.state.pool = SessionPool(process.bridge)

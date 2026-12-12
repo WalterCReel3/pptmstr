@@ -652,7 +652,7 @@ class SessionWoken:
     """
     An order to the shell: something the session ``session_id`` asked for, or a
     worker's message to it, has arrived, and the session is to be told so with
-    a message of pptmstr's own (``waketext.wake_message``).
+    a message of pptmstr's own (``waketext.push_message``).
 
     ``subject_id`` is what to read: the decision, command or concern id, or
     for ``PEER_MESSAGE`` the id of the link the mail waits on.
