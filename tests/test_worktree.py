@@ -1589,6 +1589,47 @@ def test_preflight_outside_a_repository_is_gits_failure(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _object_inodes(root: Path) -> set[int]:
+    objects = root / ".git" / "objects"
+    return {os.stat(each).st_ino for each in objects.rglob("*") if each.is_file()}
+
+
+def test_a_clone_is_a_separate_repository_that_shares_no_object_file(repo: Path) -> None:
+    """
+    The security property of ``clone=True``: the session's directory has its own
+    ``.git``, is no worktree of the source, and (``--no-hardlinks``) none of its
+    object files is the source's inode, so a write through one cannot reach the
+    other. Made at a base that is not the source's ``HEAD``.
+    """
+    base = made_at(repo)
+    commit(repo, "later.txt")
+    got = create(placed(repo, "feat"), base, clone=True)
+    assert isinstance(got, Created), got
+    where = Path(got.path)
+    assert (where / ".git").is_dir()
+    assert git(where, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/feat"
+    assert git(where, "rev-parse", "HEAD").stdout.strip() == base == got.commit
+    assert not (where / "later.txt").exists() and (where / "tracked.txt").exists()
+    assert str(where) not in git(repo, "worktree", "list").stdout and not has_branch(repo, "feat")
+    assert _object_inodes(repo) and not _object_inodes(repo) & _object_inodes(where)
+
+
+def test_a_clone_whose_checkout_fails_is_left_and_named(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = worktree._git
+
+    def refuse_checkout(directory: str, *args: str, **kw: object) -> worktree._Ran:
+        if "checkout" in args:
+            return worktree._Ran(1, "", "hook said no")
+        return real(directory, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worktree, "_git", refuse_checkout)
+    got = create(placed(repo, "feat"), "main", clone=True)
+    assert isinstance(got, AddFailedWorktreeLeft), got
+    assert (Path(got.path) / ".git").is_dir()
+
+
 def test_create_makes_the_worktree_on_a_new_branch_at_the_base(repo: Path) -> None:
     first = git(repo, "rev-parse", "HEAD").stdout.strip()
     commit(repo, "second.txt")

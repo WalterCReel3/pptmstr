@@ -4840,9 +4840,9 @@ async def _measure_request(
     ``cwd`` in no repository is held with words that name ``repo``
     (``_no_repository``). A named repository is no more trusted than ``cwd``:
     the requester chose it, so everything below runs in it exactly as it would
-    in ``cwd``. Whichever it is, a rung that writes unattended is held when its
-    main repository is pptmstr's own (``_own_repository_refusal``, asked again
-    at release of the rung as released).
+    in ``cwd``. Whichever it is, a rung that writes unattended is planned as a
+    clone when its main repository is pptmstr's own (``_own_repository_plan``,
+    asked again at release of the rung as released), held if that is unreadable.
 
     **The git it runs**, on a worker and inside ``worktree.untrusted``
     (``_untrusted``), in that checkout:
@@ -4927,9 +4927,10 @@ async def _measure_request(
         if isinstance(read.checkout, worktree.NotARepository):
             return RequestHeld(_no_repository(read.directory, asked.repo is not None))
         return RequestHeld(_no_worktree(plan))
-    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
-    if own is not None:
-        return RequestHeld(f"the request would be refused: {own}")
+    cloned = await asyncio.to_thread(_own_repository_plan, plan, asked.policy)
+    if isinstance(cloned, str):
+        return RequestHeld(f"the request would be refused: {cloned}")
+    plan = cloned
     reading = await asyncio.to_thread(_untrusted, _project_reading, plan)
     if isinstance(reading, str):
         return RequestHeld(reading)
@@ -5038,7 +5039,7 @@ def _own_repository() -> tuple[str, ...] | None:
     pptmstr's own trees: ``launcher.OWN_CHECKOUT`` and, when git reads it as a
     checkout, its main repository's checkout; just the first for an installed
     package, which git finds in no repository. None when git answers otherwise,
-    which ``_own_repository_refusal`` takes as unknown. **Blocking**, so for a
+    which ``_own_repository_plan`` takes as unknown. **Blocking**, so for a
     worker; under ``worktree.untrusted`` like every other git call on the
     request path.
 
@@ -5065,40 +5066,36 @@ def _own_repository() -> tuple[str, ...] | None:
     return own
 
 
-def _own_repository_refusal(policy: Policy, main_root: str) -> str | None:
+def _own_repository_plan(plan: NewWorktree, policy: Policy) -> NewWorktree | str:
     """
-    Why a request at ``policy`` may not make its worktree from the repository
-    whose main checkout is ``main_root``, or None: the request path's form of
-    ``driver.OwnCheckoutRefused``. **Blocking** (``_own_repository``, and
-    ``tree.lies_inside_checkout`` resolves on the disk), so for a worker.
+    ``plan`` as a request at ``policy`` may make it, or why it may not: the
+    request path's form of ``driver.OwnCheckoutRefused``. **Blocking**
+    (``_own_repository``, and ``tree.lies_inside_checkout`` resolves on the
+    disk), so for a worker.
 
-    The worktree a request makes is placed under ``~/.pptmstr/worktrees``, so
-    ``launcher.refusal_for`` and ``AgentSession._own_checkout_refusal`` pass it
-    wherever it was made from. But a contained ``Bash`` in a linked worktree
-    writes its main repository's git directory (D2 of
-    planning/2026-10-07-a-session-can-run-in-its-own-worktree.md): refs,
-    ``HEAD``, index, objects, and every other worktree's admin directory, the
-    one pptmstr runs from among them. So a rung that writes unattended
-    (``requires_containment``) is refused when ``main_root`` lies in one of
-    pptmstr's own trees, or when those cannot be read; a lower rung is not,
-    because each of its writes is reviewed. ``main_root`` is git's common
-    directory's parent (``worktree.classify_checkout``), so it is the repository
-    the session would write, whichever checkout of it was named. Inside rather
-    than equal, as ``lies_inside_checkout`` asks, which also answers yes to a
-    path it cannot resolve.
+    A contained ``Bash`` in a linked worktree writes its main repository's git
+    directory (D2 of planning/2026-10-07-a-session-can-run-in-its-own-worktree.md):
+    refs, ``HEAD``, index, objects, and every other worktree's admin directory,
+    the one pptmstr runs from among them. So a rung that writes unattended
+    (``requires_containment``) whose ``plan.main_root`` lies inside one of
+    pptmstr's own trees gets a clone of it (``NewWorktree.clone``), with no
+    object file shared. The source is ``main_root``, git's answer for the checkout
+    read, never a path the agent chose. A lower rung's plan is returned as it is,
+    because each of its writes is reviewed; unreadable trees are a refusal.
     """
     if not requires_containment(policy):
-        return None
+        return plan
     own = _own_repository()
-    if own is not None and not any(tree.lies_inside_checkout(main_root, each) for each in own):
-        return None
-    return (
-        f"the worktree would be made from {main_root}, which is pptmstr's own "
-        f"repository, or which cannot be resolved at all, and a session under the "
-        f"{policy.value} policy writes that repository's git directory without "
-        "asking, so it was not started; ask for a lower rung, whose writes are each "
-        "reviewed"
-    )
+    if own is None:
+        return (
+            f"whether {plan.main_root} is pptmstr's own repository could not be read, "
+            f"and a session under the {policy.value} policy writes that repository's "
+            "git directory without asking if it is, so it was not started; ask for a "
+            "lower rung, whose writes are each reviewed"
+        )
+    if any(tree.lies_inside_checkout(plan.main_root, each) for each in own):
+        return dataclasses.replace(plan, clone=True)
+    return plan
 
 
 def _unusable_repo(read: launcher.CheckoutRead, cwd: str | None = None) -> str | None:
@@ -5274,10 +5271,11 @@ async def _launch_from_request(
             "the worktree this request records is not the one planned for its launch"
         )
     # Asked again of the rung as released, which an operator's edit may have
-    # raised since the park asked it.
-    own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
-    if own is not None:
-        return launchrequest.Refused(own)
+    # raised since the park asked it, and so whether the plan is a clone.
+    cloned = await asyncio.to_thread(_own_repository_plan, plan, asked.policy)
+    if isinstance(cloned, str):
+        return launchrequest.Refused(cloned)
+    plan = cloned
     # The shell's own refusals of a link, asked here rather than left to
     # ``_start_launch``, whose words name the link: one the operator added is
     # said to the requester without its name, its peer or why.

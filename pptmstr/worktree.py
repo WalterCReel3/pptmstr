@@ -86,8 +86,8 @@ ones.
 
 - *Delete a worktree, ever*, or a branch it did not create in the same call (the
   record's D8 keeps removal an operator action). No ``remove``, no ``prune``, no ``gc``.
-- *Fetch.* Every child runs with ``GIT_ALLOW_PROTOCOL`` empty, which denies every
-  transport, so a checkout in a partial clone fails on its first missing object
+- *Fetch.* Every child but a clone's runs with ``GIT_ALLOW_PROTOCOL`` empty, which
+  denies every transport, so a checkout in a partial clone fails on its first missing object
   instead of contacting the promisor remote. That covers git itself and nothing git
   starts: a hook or a filter command (above) reaches the network as any program
   does, so "never fetches" is a property of this module's git and not of a call.
@@ -507,13 +507,14 @@ def failed_on_filter(stderr: str, drivers: tuple[str, ...]) -> bool:
     )
 
 
-def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT) -> _Ran:
+def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT, allow: str = "") -> _Ran:
     """
     Run ``git -C directory args``, under ``untrusted``'s overrides when this thread is
     in it. **Blocking.** Never raises. A child that fails on a filter it was run
-    without is noted on the block's ``Untrusted`` and answered as it failed.
+    without is noted on the block's ``Untrusted`` and answered as it failed. ``allow``
+    is the one transport it may use: none, but for ``_clone``.
     """
-    env = _child_env()
+    env = {**_child_env(), "GIT_ALLOW_PROTOCOL": allow}
     drivers: tuple[str, ...] = ()
     if _UNTRUSTED.get():
         guarded = _without_programs(directory, env)
@@ -1725,11 +1726,13 @@ CreateOutcome = (
 )
 
 
-def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) -> CreateOutcome:
+def create(
+    placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT, clone: bool = False
+) -> CreateOutcome:
     """
-    Make a linked worktree at ``placement.path`` on a new branch at ``base``.
-    **Blocking**, for as long as a checkout and the operator's ``post-checkout`` hook
-    take.
+    Make a linked worktree at ``placement.path`` on a new branch at ``base``, or
+    with ``clone`` a separate clone there (``_clone``). **Blocking**, for as long as
+    a checkout and the operator's ``post-checkout`` hook take.
 
     ``base`` has no default. It is resolved to a commit once, by ``preflight``, and
     the branch is created at that object id: what was checked is what is used, and a
@@ -1766,6 +1769,8 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     if not isinstance(cleared, Cleared):
         return cleared
     run_in, branch, path = placement.run_in, placement.branch, placement.path
+    if clone:
+        return _clone(placement, cleared.commit, timeout)
 
     limit = _REF_WRITE_TIMEOUT
     made = _git(run_in, "branch", "--no-track", branch, cleared.commit, timeout=limit)
@@ -1802,6 +1807,37 @@ def create(placement: Placement, base: str, *, timeout: float = _ADD_TIMEOUT) ->
     if kept is not None:
         return AddFailedBranchLeft(path, branch, added.returncode, detail, kept)
     return AddFailed(path, branch, added.returncode, detail)
+
+
+def _clone(placement: Placement, commit: str, timeout: float) -> CreateOutcome:
+    """
+    Make ``placement.path`` a clone of ``placement.main_root`` with ``branch``
+    checked out at ``commit``. **Blocking.** The session gets its own ``.git``.
+
+    The source is ``main_root``, which a requested launch plans a clone of only
+    when it is pptmstr's own (``app._own_repository_plan``), never a path the
+    agent names. ``--no-hardlinks``: a local clone otherwise hardlinks the
+    source's object files, and a write through one is a write to the source's.
+    A refused clone is ``GitFailed``; a failed checkout is
+    ``AddFailedWorktreeLeft``, left and never removed here.
+    """
+    run_in, branch, path = placement.run_in, placement.branch, placement.path
+    cloned = _git(
+        run_in,
+        *("clone", "--no-hardlinks", "--no-checkout", "--quiet", "--", placement.main_root, path),
+        timeout=timeout,
+        allow="file",
+    )
+    if cloned.timed_out:
+        return AddTimedOut(path, branch, timeout)
+    if cloned.returncode != 0:
+        return GitFailed("clone", cloned.returncode, _words(cloned))
+    checked = _git(path, "checkout", "-q", "-b", branch, commit, timeout=timeout)
+    if checked.timed_out:
+        return AddTimedOut(path, branch, timeout)
+    if checked.returncode != 0:
+        return AddFailedWorktreeLeft(path, branch, commit, checked.returncode, _words(checked))
+    return Created(path, branch, commit)
 
 
 def _drop_branch(
