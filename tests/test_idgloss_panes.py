@@ -321,7 +321,7 @@ def _draw_generation(
 ) -> tuple[typeset.Part, ...]:
     documents = _Documents()
     monkeypatch.setattr(typeset, "document", documents)
-    transcript_pane._draw_generation(feed, feed.generations[0], True, [], None, snap=snap)
+    transcript_pane._draw_generation(feed.views, feed.generations[0], True, None, snap=snap)
     [parts] = documents.parts
     return parts
 

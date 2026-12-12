@@ -838,7 +838,8 @@ def virtual_rows(
     scrolls: ``draw`` each row that meets the window and hold room for the rest.
     Returns which were drawn. A drawn row's cursor delta is its height from then
     on and the rows under it follow in the same frame, so the scroll range is never
-    an estimate's; one above the window that changed height moves the scroll with it.
+    an estimate's; one that ends above the window and changed height moves the scroll
+    with it, and one across the window's top keeps its top where it was.
     ``reveal`` is a row's key, scrolled to the window's top and drawn in that frame.
     """
     estimate = heights.lines * float(imgui.get_text_line_height_with_spacing())
@@ -870,7 +871,7 @@ def virtual_rows(
         height = float(imgui.get_cursor_pos_y()) - before
         if heights.measured.get(keys[at]) != height:
             heights.measured[keys[at]], heights.moved = height, True
-            if tops[at] < top:
+            if tops[at + 1] <= top:
                 shift += height - (tops[at + 1] - tops[at])
     if shown.stop < len(rows):
         imgui.dummy(imgui.ImVec2(0.0, max(0.0, tops[-1] - tops[shown.stop] - spacing)))
