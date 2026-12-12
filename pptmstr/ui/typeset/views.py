@@ -204,6 +204,7 @@ from __future__ import annotations
 import math
 import time
 import unicodedata
+import weakref
 from collections.abc import Callable, Collection, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -615,6 +616,17 @@ class ViewCache:
                     continue
                 with _ASKING:
                     block = view.block_under_mouse()
+                    if block is None:
+                        # The mouse over a hosted table is its child's to answer.
+                        block = next(
+                            (
+                                n
+                                for n in view.hosts
+                                if isinstance(widget := view.hosted(n), TableChild)
+                                and widget.inner.block_under_mouse() is not None
+                            ),
+                            None,
+                        )
                     text = "" if block is None else str(view.texts[block])
                 if block is None:
                     continue
@@ -1978,12 +1990,91 @@ def _fences() -> _Fences:
     return _FENCES[0]
 
 
+class TableChild:
+    """
+    A table in a child of its own that scrolls sideways, so one wider than the
+    measure does not widen the window it is in: the library's ``Hosted``, with
+    the table as the only block of a view of its own (``inner``).
+
+    The library draws no find mark on a hosted block, so a pane marks a match
+    of the table in ``inner`` (``find.inside``) and ``reveal`` scrolls to it.
+    """
+
+    __slots__ = ("__weakref__", "block", "ident", "inner", "owner", "span")
+
+    def __init__(self, outer: Any, block: Any) -> None:
+        from imscribe import TypesetView
+
+        self.block = block
+        with _MAKING:
+            self.inner = TypesetView((block,), theme=outer.theme, on_link=outer.on_link)
+        self.owner = weakref.ref(outer)
+        self.ident = f"##table{id(self)}"
+        self.span: tuple[int, int] | None = None
+
+    @property
+    def text(self) -> str:
+        with _ASKING:
+            return str(self.inner.block_text(0))
+
+    def _right(self) -> float:
+        with _ASKING:
+            geometry = self.inner.table_geometry(0)
+        return 0.0 if geometry is None else float(geometry.max[0])
+
+    def height_for(self, width_px: float) -> float:
+        with _ASKING:
+            tall = float(self.inner.layout_for(width_px))
+        if self._right() > width_px + 0.5:
+            tall += float(_imgui().get_style().scrollbar_size)
+        return tall
+
+    def reveal(self, start: int, end: int) -> None:
+        """
+        Scroll the child sideways to ``[start, end)``, in the first draw that can.
+        """
+        self.span = (start, end)
+
+    def draw(self, *, palette: Any = None, width_px: float | None = None) -> object:
+        im = _imgui()
+        wide = float(width_px or im.get_content_region_avail().x)
+        owner = self.owner()
+        if owner is not None:
+            self.inner.autoscroll = bool(owner.autoscroll)
+            self.inner.on_link = owner.on_link
+        im.begin_child(
+            self.ident,
+            im.ImVec2(wide, self.height_for(wide)),
+            0,
+            im.WindowFlags_.horizontal_scrollbar.value,
+        )
+        try:
+            with _DRAWING:
+                whole = bool(self.inner.draw(palette=palette, width_px=wide))
+            right = self._right()
+            if right > wide + 0.5:
+                # Glyphs are not items: the child is told how far the table reaches.
+                at = im.get_cursor_pos()
+                im.dummy(im.ImVec2(right, 0.0))
+                im.set_cursor_pos(at)
+            if self.span is not None:
+                with _ASKING:
+                    rects = self.inner.span_rects(0, *self.span)
+                if rects:
+                    self.span = None
+                    im.set_scroll_x(max(0.0, rects[0][0] - wide / 3.0))
+        finally:
+            im.end_child()
+        return whole
+
+
 class _Hosts:
     """
     What a markdown view's ``host_for`` is, in a settled document and a stream
     alike: a block ``_captioned`` marked as a figure goes to the figure host
-    (``figure_host.figure_for``), and where ``diffs`` a block it marked for a
-    diff view goes to ``_Fences``. Nothing else is hosted.
+    (``figure_host.figure_for``), where ``diffs`` a block it marked for a diff
+    view goes to ``_Fences``, and a table goes to a ``TableChild``. Nothing else
+    is hosted.
 
     ``diffs`` is the diff rule as it was: a settled document's views where the
     diff view is adopted, a stream's only once it is closed (``Stream._ink``).
@@ -1997,10 +2088,21 @@ class _Hosts:
         self.diffs = diffs
 
     def __call__(self, view: Any, number: int, block: Any) -> Any:
+        from imscribe import MarkdownTable
+
         from . import figure_host as figures_host
 
         if isinstance(getattr(block, "language", None), figures_host.FigureMark):
             return figures_host.figure_for(view, number, block)
+        if isinstance(block, MarkdownTable):
+            was = view.hosted(number)
+            if isinstance(was, TableChild) and was.inner.theme is view.theme:
+                if was.block != block:
+                    was.block = block
+                    with _HANDING:
+                        was.inner.set_document((block,))
+                return was
+            return TableChild(view, block)
         if self.diffs:
             return _fences()(view, number, block)
         return None
@@ -2050,9 +2152,16 @@ def _ink(entry: _Entry, frame: int) -> None:
             texts = [str(text) for text in view.texts]
             hosted = set(view.hosts)
         for block, index in enumerate(segment.owner):
+            target, at = view, block
             if block in hosted:
-                # A diff view's inks are its own.
-                continue
+                with _INKING:
+                    widget = view.hosted(block)
+                    if isinstance(widget, TableChild) and only is None:
+                        widget.inner.clear_colours()
+                if not isinstance(widget, TableChild):
+                    # A diff view's inks are its own.
+                    continue
+                target, at = widget.inner, 0
             if only is not None and block not in only:
                 continue
             ink = _colour(entry.parts[index].colour)
@@ -2072,7 +2181,7 @@ def _ink(entry: _Entry, frame: int) -> None:
             spans = _warned(spans, segment.warned.get(block))
             if spans:
                 with _INKING:
-                    view.set_colours(block, spans)
+                    target.set_colours(at, spans)
     entry.pending = pending
     entry.inked = current
 

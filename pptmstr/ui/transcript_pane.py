@@ -2384,6 +2384,8 @@ def _hand_marks(bar: FindBar, found: Sequence[Any]) -> None:
         if isinstance(item, BlockHit):
             continue
         _, view, match = item
+        if (inside := typeset.find_inside(view, match)) is not None:
+            view, match = inside[0].inner, inside[1]
         held, matches, current = grouped.get(id(view), (view, [], None))
         if number == bar.current:
             current = len(matches)
@@ -2424,6 +2426,8 @@ def _reveal(state: TranscriptState, feed: TypesetFeed, found: Sequence[Any]) -> 
         return _run_key(item.run)
     key, view, match = item
     view.scroll_to(match.block, match.start, align=1.0 / 3.0)
+    if (inside := typeset.find_inside(view, match)) is not None:
+        inside[0].reveal(inside[1].start, inside[1].end)
     return cast(Hashable, key)
 
 

@@ -20,7 +20,8 @@ those answers live here once.
 - ``views``: ``ViewCache``, and the calls a pane's typeset branch makes;
   ``follow_links``, what a click on a link in any markdown view calls.
 - ``find``: the matches of a needle in a ``ViewCache``'s views
-  (``find_matches``), and the marks a view is handed (``find_marks``).
+  (``find_matches``), the marks a view is handed (``find_marks``), and where a
+  match in a hosted table is (``find_inside``).
 - ``diffs``: the diff model of a parked call, a view of it, which fences are
   honest diffs, and who draws a diff (``diff_adopted``, and of one diff
   ``diffs.unfit``).
@@ -86,6 +87,7 @@ from .diffs import adopted as diff_adopted
 from .diffs import draws as diff_draws
 from .diffs import own_rows_warning as diff_own_rows_warning
 from .diffs import renderer as diff_renderer
+from .find import inside as find_inside
 from .find import marks as find_marks
 from .find import matches as find_matches
 from .gate import (
@@ -216,6 +218,7 @@ __all__ = [
     "escape_markdown",
     "face_font",
     "figure_fonts",
+    "find_inside",
     "find_marks",
     "find_matches",
     "follow_links",

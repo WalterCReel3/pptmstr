@@ -1262,6 +1262,21 @@ def test_the_frame_the_library_stops_in_says_so_and_the_next_is_wrapped_lines(
     assert LAST_LINE in block_texts(state.feeds[ROOT])[-1]
 
 
+def test_the_right_click_target_over_a_hosted_table_is_the_table_and_its_run(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The table's child answers, once ImGui's hover (the frame before's) has caught up.
+    """
+    state = typeset_state(follow_tail=False, held=True)
+    seam.get_io().add_mouse_pos_event(80.0, 140.0)
+    monkeypatch.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(1e9))
+    for _ in range(5):
+        draw(seam, session(report()), state)
+    run, block = state.typeset_target or (0, "")
+    assert block.startswith("Input\tLines") and "NOAA 19" in state.caches[ROOT].run_text(run or 0)
+
+
 def test_a_right_click_offers_the_block_and_the_run_under_the_mouse_and_the_selection(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
