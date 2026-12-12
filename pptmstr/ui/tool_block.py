@@ -11,10 +11,11 @@ What is built here is those proofs:
   never a fixed near-black), with an outline where the theme asks for one.
 - **A caption line** in small proportional type: the tool's word in accent (Bash
   has none: it is the terminal), its details dim, and the state last -- dim for
-  done, accent for running, warn for no result, danger for an error.
+  done and for no result, accent for running, danger for an error.
 - **A head**, what the call asked, and **a body**, what came back (or what a write
-  carries). Each tool shows its own: a ``$`` command and the last lines of the
-  output for Bash, a numbered excerpt for Read, a diff for Edit, and so on.
+  carries), two sections with a thin rule between them. Each tool shows its own:
+  a ``$`` command and the last lines of the output for Bash, a numbered excerpt
+  for Read, a diff for Edit, and so on.
 - **An error** is a 3 px danger rule down the left edge (the operator: "Errors
   getting a red rule is fine and works well to my eyes").
 
@@ -27,15 +28,22 @@ entry holds -- rows left out, a line cut at ``LINE_CUT``, an argument cut to one
 line -- its affordance (``Layout.more``) opens **the viewer** in place: every
 input field and every line of the output, a long line in ``LINE_CUT`` pieces,
 in a scrolling well of its own drawn through a clipper, so a 1 MiB result is
-never handed to one text call. What is drawn collapsed may still be wider than
-the pane; the block scrolls sideways to it, as a code block does.
+never handed to one text call.
+
+**A block does not scroll sideways; its lines are broken to it.** Every row and
+the caption are broken at the block's right edge, a row at a space where it has
+one, and a row's continuation hangs under it: a command or a line of output is
+read whole in the pane however narrow. The viewer alone is not broken: its
+clipper takes every row as one line tall, so it scrolls sideways within its own
+well (``_viewer``).
 
 **A block's rows are selectable in TYPESET.** The rows of the head and the body
 that are all in the code face are set by the layout library where it will set
-them (``draw``'s ``select``, ``typeset.views.rows``), each glyph where ImGui put
-it and in the same ink, so a drag selects them and the log's menu copies them.
-The caption, the footer, a row with a tooltip or in prose, and the viewer stay
-ImGui's (notes/2026-10-17-tool-blocks-and-selection.md).
+them (``draw``'s ``select``, ``typeset.views.rows`` with ``wrap``), each glyph of
+a row that fits where ImGui put it and in the same ink, so a drag selects them
+and the log's menu copies them, a broken row as one line. The caption, the
+footer, a row with a tooltip or in prose, and the viewer stay ImGui's
+(notes/2026-10-17-tool-blocks-and-selection.md), broken by ImGui (``_flow``).
 
 **Verbatim in, drawable out.** ``ToolEntry.name``, ``.input`` and
 ``ToolResult.output`` are held as the SDK sent them (``transcript``'s
@@ -99,8 +107,9 @@ INKS = ("text", "dim", "add", "del", "ctx", "accent", "link", "ok", "warn", "dan
 LINE_CUT = 400
 """
 The longest line a collapsed block draws; the viewer draws a longer one in pieces
-of this many characters. A terminal block does not wrap, and a line can be the
-whole 1 MiB (a minified file, an MCP ``repr``).
+of this many characters. A collapsed block breaks its lines to its width, and a
+line can be the whole 1 MiB (a minified file, an MCP ``repr``): cut here, a line
+is a few broken lines of the block and not thousands.
 """
 
 COMMAND_LINES = 3
@@ -546,7 +555,7 @@ def _badge(state: State, word: str | None = None) -> Span:
         State.RUNNING: "accent",
         State.DONE: "dim",
         State.ERROR: "danger",
-        State.NO_RESULT: "warn",
+        State.NO_RESULT: "dim",
     }[state]
     text = word or ("no result · turn ended" if state is State.NO_RESULT else state.value)
     return ("caption", ink, text)
@@ -1221,29 +1230,55 @@ class Faces:
     caption: Callable[[], Any]
 
 
-def _span(faces: Faces, face: str, colour: Color, text: str, wrap: bool) -> None:
-    with getattr(faces, face)():
-        if face == "mono" or not wrap:
-            imgui.text_colored(colour.vec4, text)
-        else:
-            imgui.push_style_color(imgui.Col_.text, colour.vec4)
-            imgui.text_wrapped(text)
-            imgui.pop_style_color()
+_HANG_ROOM = 1.0 / 3.0
+"""
+The least of the block's width a row's last span is broken into beside the spans
+before it; with less room left on the line, it starts the next line instead.
+"""
 
 
-def _row(faces: Faces, row: Row) -> None:
+def _flow(faces: Faces, spans: Sequence[tuple[str, Color, str]], wrap: bool = True) -> None:
     """
-    One row of spans on one line. A ``tip`` span is not drawn: it underlines the
-    row in its ink, and is the row's tooltip.
+    Spans one after another, each in its face and ink, as one group.
+
+    Without ``wrap``, on one line however long. With it, nothing runs past the
+    window's right edge: a span starts the next line where it does not fit the
+    rest of this one, and is broken by ImGui at the edge where it is wider than
+    a line. The last span is broken beside the spans before it where at least
+    ``_HANG_ROOM`` of the width is left, so a row's text hangs under its own
+    first line, past a line number or a location. ImGui breaks at a space or
+    after punctuation, and anywhere in a run with neither.
     """
-    drawn = [span for span in row if span[0] != "tip"]
-    tip = next((span for span in row if span[0] == "tip"), None)
     imgui.begin_group()
-    for n, (face, ink, text) in enumerate(drawn):
-        if n:
-            imgui.same_line(0.0, 0.0)
-        _span(faces, face, _ink(ink), text, wrap=len(drawn) == 1 and tip is None)
+    right = imgui.get_cursor_screen_pos().x + imgui.get_content_region_avail().x
+    width = imgui.get_content_region_avail().x
+    single = True
+    for n, (face, colour, text) in enumerate(spans):
+        with getattr(faces, face)():
+            if n:
+                end = imgui.get_item_rect_max().x
+                room = right - end
+                fits = imgui.calc_text_size(text).x <= room
+                hangs = n == len(spans) - 1 and room >= width * _HANG_ROOM
+                if not wrap or (single and (fits or hangs)):
+                    imgui.same_line(0.0, 0.0)
+            if wrap:
+                imgui.push_text_wrap_pos(0.0)
+            imgui.text_colored(colour.vec4, text)
+            if wrap:
+                imgui.pop_text_wrap_pos()
+                single = imgui.get_item_rect_size().y < 1.5 * imgui.get_text_line_height()
     imgui.end_group()
+
+
+def _row(faces: Faces, row: Row, wrap: bool = True) -> None:
+    """
+    One row of spans, broken to the window where ``wrap`` (``_flow``). A ``tip``
+    span is not drawn: it underlines the row in its ink, and is the row's tooltip.
+    """
+    drawn = [(face, _ink(ink), text) for face, ink, text in row if face != "tip"]
+    tip = next((span for span in row if span[0] == "tip"), None)
+    _flow(faces, drawn, wrap)
     if tip is not None:
         low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
         imgui.get_window_draw_list().add_line(
@@ -1300,7 +1335,7 @@ def _rows(faces: Faces, rows: Sequence[Row], select: Select | None, part: str) -
         if not run:
             return
         given = tuple(_inked(row) for row in run)
-        if not views.rows(cache, (key, part, runs), given):
+        if not views.rows(cache, (key, part, runs), given, wrap=True):
             for row in run:
                 _row(faces, row)
         runs += 1
@@ -1316,12 +1351,26 @@ def _rows(faces: Faces, rows: Sequence[Row], select: Select | None, part: str) -
 
 
 def _caption(faces: Faces, spans: Sequence[Span]) -> None:
+    """
+    The caption's spans with `` · `` between them, broken to the block (``_flow``):
+    a separator ends its line, and the span after it starts the next.
+    """
+    drawn: list[tuple[str, Color, str]] = []
     for n, (face, ink, text) in enumerate(spans):
         if n:
-            imgui.same_line(0.0, 0.0)
-            _span(faces, face, P.terminal_dim, " · ", wrap=False)
-            imgui.same_line(0.0, 0.0)
-        _span(faces, face, _ink(ink), text, wrap=False)
+            drawn.append((face, P.terminal_dim, " · "))
+        drawn.append((face, _ink(ink), text))
+    _flow(faces, drawn)
+
+
+def _rule() -> None:
+    """A thin rule across the block between its head and its body, in the border ink."""
+    at = imgui.get_cursor_screen_pos()
+    wide = imgui.get_content_region_avail().x
+    imgui.get_window_draw_list().add_line(
+        imgui.ImVec2(at.x, at.y + 2.0), imgui.ImVec2(at.x + wide, at.y + 2.0), P.border.u32, 1.0
+    )
+    imgui.dummy(imgui.ImVec2(0.0, 5.0))
 
 
 def _viewer(faces: Faces, rows: Sequence[Row], mark: Mark | None = None) -> None:
@@ -1344,7 +1393,7 @@ def _viewer(faces: Faces, rows: Sequence[Row], mark: Mark | None = None) -> None
         clipper.include_item_by_index(mark.row)
     while clipper.step():
         for index in range(clipper.display_start, clipper.display_end):
-            _row(faces, rows[index])
+            _row(faces, rows[index], wrap=False)
             if mark is not None and index == mark.row:
                 low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
                 right = imgui.get_window_pos().x + imgui.get_window_size().x
@@ -1402,9 +1451,7 @@ def draw(
     if outline:
         flags |= imgui.ChildFlags_.borders
     pressed = False
-    imgui.begin_child(
-        "##tool", imgui.ImVec2(0.0, 0.0), flags, imgui.WindowFlags_.horizontal_scrollbar.value
-    )
+    imgui.begin_child("##tool", imgui.ImVec2(0.0, 0.0), flags)
     # Inside the block only: the block itself is spaced from what follows it as
     # every item of the log is.
     imgui.push_style_var(imgui.StyleVar_.item_spacing, imgui.ImVec2(*_SPACING))
@@ -1416,7 +1463,7 @@ def draw(
         _caption(faces, block.caption)
         _rows(faces, block.head, select, "head")
         if block.body or block.more:
-            imgui.dummy(imgui.ImVec2(0.0, 2.0))
+            _rule()
         if expanded and viewer is not None:
             pressed = widgets.link(COLLAPSE, inks=link_inks(), ident=f"{COLLAPSE}##more")
             _viewer(faces, viewer(), mark)
