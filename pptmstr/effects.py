@@ -674,6 +674,8 @@ class SessionWoken:
     subject_id: str
     sender: NodeId | None = None
     request_id: str = ""
+    # For ``PEER_WAITING``: how long the lead had waited, on the store's clock.
+    waited_s: float = 0.0
 
 
 # Explicit union, for the same reason ``Intent`` is one: the app loop matches over

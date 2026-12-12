@@ -78,6 +78,7 @@ from pptmstr.intents import (
     LinkPaused,
     LinkPauseLifted,
     LinkSwept,
+    LinkWaitDue,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
@@ -732,6 +733,7 @@ _MAKERS: dict[type, Maker] = {
     ),
     LinkPauseLifted: lambda r, s, now: LinkPauseLifted(r.choice(("k1", "k2")), now),
     LinkCheckInDue: lambda r, s, now: LinkCheckInDue(r.choice(("k1", "k2")), now, now + 60.0),
+    LinkWaitDue: lambda r, s, now: LinkWaitDue(r.choice(("k1", "k2")), S, "c-none"),
     ChannelsRestored: lambda r, s, now: ChannelsRestored(()),
     # A relink's sweep closed an earlier link: its log is the link's own.
     LinkSwept: lambda r, s, now: LinkSwept(
@@ -847,6 +849,7 @@ _SURFACING: tuple[type, ...] = (
     ConnectorCallEnded,
     EffortApplied,
     CommandReviewed,
+    LinkWaitDue,
 )
 _SURFACING_EVERY = 11
 # Prunes a record, after which the node is one the board has no name for. Rare,
