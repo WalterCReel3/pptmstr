@@ -204,7 +204,7 @@ class _Git:
         self.read: list[str] = []
         self.planned: list[tuple[Any, str]] = []
 
-        def read_checkout(directory: str) -> Any:
+        def read_checkout(directory: str, base_ref: str = "HEAD") -> Any:
             self.read.append(directory)
             return launcher.CheckoutRead(directory, worktree.MainCheckout(directory))
 

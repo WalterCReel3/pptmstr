@@ -87,7 +87,18 @@ ASKED_KEY = "_asked"
 
 # The arguments the tool takes. Every other key an agent or an edit can put in
 # the call is refused (``stated``), but for the gate's stamps.
-ARGUMENTS = ("branch", "task", "reason", "template", "model", "effort", "policy", "links", "repo")
+ARGUMENTS = (
+    "branch",
+    "task",
+    "reason",
+    "template",
+    "model",
+    "effort",
+    "policy",
+    "links",
+    "repo",
+    "base",
+)
 
 # Every key ``driver.AgentSession._stamp_bus_call`` writes into a released call of
 # this tool: ``bus.FROM_KEY``, ``bus.EDITED_KEY`` and ``bus.CALLED_AT_KEY``,
@@ -242,6 +253,8 @@ class Asked:
     path, or None for the requester's own directory (``checkout_of``). It names
     a source and never a destination: pptmstr still places the worktree
     (``worktree.place``), so a request still names no path the session runs in.
+    ``base`` is the commit-ish in that checkout the branch is made at, or None
+    for its ``HEAD``.
     """
 
     branch: str
@@ -253,6 +266,7 @@ class Asked:
     policy: Policy = Policy.STRICT
     links: tuple[Named, ...] | None = None
     repo: str | None = None
+    base: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +372,13 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
                 "repo must be an absolute path, on one line: the top level of the git "
                 "checkout the new worktree is made from. Omit it to use your own directory."
             )
+    base = _optional(args, "base")
+    if isinstance(base, _Bad):
+        return base.said
+    if base is not None and (
+        len(base) > MAX_BRANCH_CHARS or any(c.isspace() or not c.isprintable() for c in base)
+    ):
+        return f"base must be one name with no spaces, at most {MAX_BRANCH_CHARS} characters."
     return Asked(
         branch=branch,
         task=task,
@@ -368,6 +389,7 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
         policy=policy,
         links=links,
         repo=repo,
+        base=base,
     )
 
 

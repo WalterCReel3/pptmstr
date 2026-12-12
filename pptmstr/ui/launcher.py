@@ -1477,7 +1477,7 @@ class CheckoutRead:
 
     For a checkout a worktree can be made from, the rest is everything
     ``plan_worktree`` needs so that the draw touches no disk: ``head``, the commit
-    its ``HEAD`` named; ``entries``, the worktrees git had registered;
+    ``base_ref`` named; ``entries``, the worktrees git had registered;
     ``placed_in``, ``worktree.placed_under`` resolved, so a placed path is the
     spelling git lists; ``shared``, the main repository's ``.git`` resolved; and
     ``below``, the part of ``directory`` under the checkout's root when the field
@@ -1491,15 +1491,16 @@ class CheckoutRead:
     placed_in: str | None = None
     shared: str | None = None
     below: str | None = None
+    base_ref: str = "HEAD"
 
 
 CheckoutReader = Callable[[str], CheckoutRead]
 
 
-def read_checkout(directory: str) -> CheckoutRead:
+def read_checkout(directory: str, base_ref: str = "HEAD") -> CheckoutRead:
     """
     ``worktree.detect`` of ``directory`` and, for a checkout a worktree can be made
-    from, its ``HEAD`` as a commit and the worktrees git has registered.
+    from, ``base_ref`` as a commit and the worktrees git has registered.
     **Blocking**; for a worker only.
 
     **No** ``status``. This is asked as soon as a branch is typed, before any press,
@@ -1520,11 +1521,12 @@ def read_checkout(directory: str) -> CheckoutRead:
     return CheckoutRead(
         directory,
         checkout,
-        head=worktree_mod.head_commit(checkout.root),
+        head=worktree_mod.resolve_commit(checkout.root, base_ref),
         entries=worktree_mod.list_worktrees(checkout.root),
         placed_in=os.path.realpath(worktree_mod.placed_under(checkout)),
         shared=os.path.realpath(os.path.join(main_root, ".git")),
         below=None if here == checkout.root else os.path.relpath(here, checkout.root),
+        base_ref=base_ref,
     )
 
 
@@ -1668,10 +1670,11 @@ def plan_worktree(
     head, entries = read.head, read.entries
     if isinstance(head, worktree_mod.BaseNotACommit):
         return WorktreeHeld(
-            "the checkout's HEAD is not a commit -- a repository with no commits reads this way"
+            f"the checkout's {read.base_ref} is not a commit -- no such ref, or a repository "
+            "with no commits"
         )
     if isinstance(head, worktree_mod.GitFailed):
-        return WorktreeHeld(f"the checkout's HEAD could not be read: {head.detail}")
+        return WorktreeHeld(f"the checkout's {read.base_ref} could not be read: {head.detail}")
     if isinstance(entries, worktree_mod.GitFailed):
         return WorktreeHeld(f"the worktrees git has registered could not be read: {entries.detail}")
     if head is None or read.placed_in is None:
@@ -1686,6 +1689,7 @@ def plan_worktree(
         branch=placed.branch,
         path=path,
         base=head,
+        base_ref=read.base_ref,
     )
 
 
@@ -2113,12 +2117,12 @@ def _checked(
     cleared = worktree_mod.preflight(placement, plan.base)
     if not isinstance(cleared, worktree_mod.Cleared):
         return _refused(cleared, plan)
-    head = worktree_mod.head_commit(plan.run_in)
+    head = worktree_mod.resolve_commit(plan.run_in, plan.base_ref)
     if head != plan.base:
         now = head[:_SHORT_OID] if isinstance(head, str) else worktree_refusal(head, "", "")
         return WorktreeRefused(
-            f"the HEAD of {plan.run_in} is no longer {plan.base[:_SHORT_OID]}, the commit the "
-            f"modal showed (now: {now}) -- {_READ_AGAIN}",
+            f"the {plan.base_ref} of {plan.run_in} is no longer {plan.base[:_SHORT_OID]}, the "
+            f"commit the modal showed (now: {now}) -- {_READ_AGAIN}",
             moved_to=now,
         )
     if not plan.uncommitted_accepted:

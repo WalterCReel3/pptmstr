@@ -66,7 +66,7 @@ the directory, which is the record's ground (R1) for running what it configures.
 
 **Blocking, and split the way ``tree.py`` and ``cli_version.py`` split.** The
 subprocess sits behind six names -- ``detect``, ``list_worktrees``, ``uncommitted``,
-``head_commit``, ``preflight`` and ``create`` -- and none of them may be called from the
+``resolve_commit``, ``preflight`` and ``create`` -- and none of them may be called from the
 reducer, a draw call or the asyncio loop. What is decided from git's answer is pure and
 takes text: ``classify_checkout``, ``parse_worktree_list``, ``place``, ``placed_under``,
 ``collision``.
@@ -181,12 +181,12 @@ __all__ = [
     "create",
     "detect",
     "foreign_includes",
-    "head_commit",
     "list_worktrees",
     "parse_worktree_list",
     "place",
     "placed_under",
     "preflight",
+    "resolve_commit",
     "sanitised",
     "slug_for",
     "uncommitted",
@@ -1089,39 +1089,33 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     return bool(ran.stdout)
 
 
-def head_commit(
-    directory: str, *, timeout: float = _QUERY_TIMEOUT
+def resolve_commit(
+    directory: str, ref: str, *, timeout: float = _QUERY_TIMEOUT
 ) -> str | BaseNotACommit | GitFailed:
     """
-    The object id the ``HEAD`` of the working tree ``directory`` is in names, or
-    ``BaseNotACommit`` when it names none -- a repository with no commits. **Blocking.**
+    ``ref`` -- ``HEAD``, a branch, a tag, an object id -- as one commit's object id
+    in the working tree ``directory``, or ``BaseNotACommit`` when it names none (a
+    repository with no commits reads this way for ``HEAD``). **Blocking.**
 
-    The same question ``preflight`` asks of a base, so a commit read here is one
-    ``create`` takes as its base unchanged.
+    ``preflight``'s step 4 and the question the launcher asks of a base, so a
+    commit read here is one ``create`` takes as its base unchanged.
     """
-    return _resolve_commit(directory, "HEAD", timeout=timeout)
-
-
-def _resolve_commit(
-    run_in: str, base: str, *, timeout: float = _QUERY_TIMEOUT
-) -> str | BaseNotACommit | GitFailed:
-    """``preflight``'s step 4: ``base`` as one commit's object id. **Blocking.**"""
     resolved = _git(
-        run_in,
+        directory,
         "rev-parse",
         "--verify",
         "--quiet",
         "--end-of-options",
-        f"{base}^{{commit}}",
+        f"{ref}^{{commit}}",
         timeout=timeout,
     )
     if resolved.returncode == 1:
-        return BaseNotACommit(base)
+        return BaseNotACommit(ref)
     if resolved.returncode != 0:
         return GitFailed("rev-parse", resolved.returncode, _words(resolved))
     commit = resolved.stdout.strip()
     if not _OBJECT_ID.fullmatch(commit):
-        return BaseNotACommit(base)
+        return BaseNotACommit(ref)
     return commit
 
 
@@ -1568,7 +1562,7 @@ def preflight(placement: Placement, base: str) -> Cleared | Refusal | GitFailed:
     if symbolic.returncode != 1:
         return GitFailed("symbolic-ref", symbolic.returncode, _words(symbolic))
 
-    commit = _resolve_commit(run_in, base)
+    commit = resolve_commit(run_in, base)
     if not isinstance(commit, str):
         return commit
 

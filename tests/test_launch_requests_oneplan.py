@@ -342,7 +342,9 @@ def test_a_checkout_git_cannot_classify_is_held_with_one_prefix(
     monkeypatch.setattr(
         launcher,
         "read_checkout",
-        lambda directory: launcher.CheckoutRead(directory, worktree.Unclassified(reason)),
+        lambda directory, base_ref="HEAD": launcher.CheckoutRead(
+            directory, worktree.Unclassified(reason)
+        ),
     )
     state = AppState(store=Store(), bridge=None, settings=Settings())  # type: ignore[arg-type]
 

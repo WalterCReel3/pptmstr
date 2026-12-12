@@ -5317,9 +5317,18 @@ REQUEST_SESSION = Tool(
                 "description": (
                     "The absolute path of the top level of the git checkout to make "
                     "the worktree from, when it is not your own directory: the "
-                    "repository the work belongs to. Its HEAD is the base. pptmstr "
-                    "still places the worktree, and the operator sees the checkout on "
-                    "the row. Omit it to use your own directory."
+                    "repository the work belongs to. Its HEAD is the base unless you "
+                    "give base. pptmstr still places the worktree, and the operator "
+                    "sees the checkout on the row. Omit it to use your own directory."
+                ),
+            },
+            "base": {
+                "type": "string",
+                "description": (
+                    "A branch, tag or commit in that checkout for the new branch to "
+                    "start from instead of its HEAD, e.g. another session's branch to "
+                    "stack on. If it moves before approval, the launch is refused. "
+                    "Omit it for HEAD."
                 ),
             },
         },

@@ -1161,25 +1161,28 @@ def test_uncommitted_outside_a_repository_is_git_failed(tmp_path: Path) -> None:
     assert isinstance(got, GitFailed) and got.step == "status" and got.returncode == 128
 
 
-def test_head_commit_is_the_launching_trees_head_as_an_object_id(repo: Path) -> None:
+def test_resolve_commit_of_head_is_the_launching_trees_head_as_an_object_id(repo: Path) -> None:
     linked = repo.parent / "linked"
     git(repo, "worktree", "add", "-q", "-b", "side", str(linked), "main")
     side = commit(linked, "side.txt")
-    assert worktree.head_commit(str(repo)) == made_at(repo)
-    assert worktree.head_commit(str(linked)) == side != made_at(repo)
+    assert worktree.resolve_commit(str(repo), "HEAD") == made_at(repo)
+    assert worktree.resolve_commit(str(linked), "HEAD") == side != made_at(repo)
+    assert worktree.resolve_commit(str(repo), "side") == side
 
 
-def test_head_commit_of_a_repository_with_no_commits_is_not_a_commit(tmp_path: Path) -> None:
+def test_resolve_commit_of_head_in_a_repository_with_no_commits_is_not_a_commit(
+    tmp_path: Path,
+) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
     git(empty, "init", "-q", "-b", "main")
-    assert worktree.head_commit(str(empty)) == BaseNotACommit("HEAD")
+    assert worktree.resolve_commit(str(empty), "HEAD") == BaseNotACommit("HEAD")
 
 
-def test_head_commit_outside_a_repository_is_git_failed(tmp_path: Path) -> None:
+def test_resolve_commit_outside_a_repository_is_git_failed(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
-    got = worktree.head_commit(str(plain))
+    got = worktree.resolve_commit(str(plain), "HEAD")
     assert isinstance(got, GitFailed) and got.step == "rev-parse"
 
 
