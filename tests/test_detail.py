@@ -29,6 +29,7 @@ from pptmstr.gate.diff import DiffText, render_texts
 from pptmstr.gate.park import summarize
 from pptmstr.gate.tools import _BUS_DECLARE, _BUS_POST
 from pptmstr.model import (
+    PEER_WAKE_CHAIN,
     AgentRecord,
     AgentState,
     ApprovalNeeded,
@@ -4094,7 +4095,8 @@ def _waiting_on_you() -> Snapshot:
         _parked(5, LEAD_A, "raise_decision", 4.6, question="inside the team?"),
     )
     return dataclasses.replace(
-        snap, peer_wakes=MappingProxyType({"k1": PeerWakes(held=(("sb", 6.0),))})
+        snap,
+        peer_wakes=MappingProxyType({"k1": PeerWakes(chain=PEER_WAKE_CHAIN, next_wake_at=1e9)}),
     )
 
 
@@ -4138,7 +4140,7 @@ def test_what_waits_on_the_operator_is_a_row_in_the_thread_in_time_order() -> No
     wake, is a row at its instant; the calls that act across no link, or
     another, are not. One reading for both (``parked_on``).
     """
-    from pptmstr.channels.records import MoveOwner, ThreadWakeHeld
+    from pptmstr.channels.records import MoveOwner, ThreadWakeSpaced
     from pptmstr.model import ThreadMessage, ThreadParked
 
     snap = _waiting_on_you()
@@ -4150,8 +4152,8 @@ def test_what_waits_on_the_operator_is_a_row_in_the_thread_in_time_order() -> No
             return row.message.id
         if isinstance(row, ThreadParked):
             return row.pending.id
-        assert isinstance(row, ThreadWakeHeld)
-        return f"wake:{row.session}"
+        assert isinstance(row, ThreadWakeSpaced)
+        return f"spaced:{row.hop}"
 
     assert [key(r) for r in rows] == [
         f"c-{1:012x}",
@@ -4159,7 +4161,7 @@ def test_what_waits_on_the_operator_is_a_row_in_the_thread_in_time_order() -> No
         "ap-2",
         "ap-3",
         "ap-1",
-        "wake:sb",
+        f"spaced:{PEER_WAKE_CHAIN}",
     ]
     parked = [r.pending for r in rows if isinstance(r, ThreadParked)]
     assert sorted(p.id for p in parked) == sorted(p.id for p in snap.parked_on(link))
@@ -4481,10 +4483,11 @@ def test_every_message_is_drawn_with_its_sender_time_state_and_what_it_answers(
         f"message {q[2]} · from session sb to session sa · 8s ago · posted",
         "decision d-1 · raised by session sb · 7s ago · answered by you",
         f"message {q[3]} · from session sa to session sb · 7s ago · "
-        "read, then withdrawn by its sender",
+        "delivered, then withdrawn by its sender",
         f"message {q[4]} · from session sa to session sb · 6s ago · "
-        "read, then withdrawn by its sender",
-        f"message {q[5]} · from session sa to session sb · 5s ago · withdrawn before it was read",
+        "delivered, then withdrawn by its sender",
+        f"message {q[5]} · from session sa to session sb · 5s ago · "
+        "withdrawn before it was delivered",
     ]
     assert f"answers message {q[1]}" in said
     assert f"answered by message {q[2]}" in said
@@ -4526,7 +4529,7 @@ def test_all_peer_text_is_behind_the_bar_and_none_is_the_panes(
     assert said.count("its sender gave no reason") == 1
     at = said.index(
         f"message c-{5:012x} · from session sa to session sb · 5s ago · "
-        "withdrawn before it was read"
+        "withdrawn before it was delivered"
     )
     assert "its sender gave no reason" in said[at:]
     assert "its reason is not kept across a restart" not in said[at:]
@@ -4598,22 +4601,34 @@ def test_what_waits_on_the_operator_is_drawn_with_where_to_act_and_its_text_quot
     view = Thread(imgui, monkeypatch, snap)
     said = view.frame(snap)
 
-    heads = [s for s in said if s.startswith(("waiting for your approval", "wake held"))]
-    assert heads == [
+    heads = [s for s in said if s.startswith(("waiting for your approval", "wake spaced"))]
+    assert heads[:3] == [
         "waiting for your approval · a decision on this link from session sa · 7s ago",
         f"waiting for your approval · withdrawing message c-{1:012x} from session sa · 6s ago",
         "waiting for your approval · a message from session sa · 5s ago",
-        "wake held for session sb · 4s ago · this link woke its leads too many times in a"
-        " row without you acting on it",
     ]
+    assert heads[3].startswith("wake spaced ") and heads[3].endswith(
+        f" · hop {PEER_WAKE_CHAIN} · this link's leads keep waking each other"
+    )
     assert said.count(detail.PARKED_FROM_ROW) == 3
-    assert said.count(detail.WAKE_FROM_ROW) == 1
+    assert said.count(detail.WAKE_SPACED_ENDS) == 1
     assert said[said.index(heads[1]) + 2] == "its reason:"
     for text in ("s5", "b5", "ship it?", "r4"):
         assert text in view.quoted, text
         assert text not in said, text
     # The whose-move line and the rows are one reading.
     assert said[said.index("section:whose move") + 1] == "waiting on you"
+
+
+def test_the_backoff_line_says_when_the_spacing_has_run_out_and_not_a_time_gone_by() -> None:
+    from pptmstr.channels.records import ThreadWakeSpaced
+
+    row = ThreadWakeSpaced(until=100.0, hop=PEER_WAKE_CHAIN)
+
+    assert detail.thread_wake_line(row, 40.0, None).startswith("wake spaced for ")
+    gone = detail.thread_wake_line(row, 100.0, 1_700_000_000.0)
+    assert gone.startswith("wake spacing over") and "until" not in gone
+    assert gone.endswith(f"hop {PEER_WAKE_CHAIN} · this link's leads keep waking each other")
 
 
 def test_a_parked_pause_quotes_its_words_under_whose_they_are(

@@ -17,7 +17,7 @@ import pytest
 from pptmstr import launchrequest
 from pptmstr.intents import AgentFinished, AgentSpawned, StateChanged
 from pptmstr.launchrequest import Recorded
-from pptmstr.model import AgentState, NodeId, PeerWakes
+from pptmstr.model import PEER_WAKE_CHAIN, AgentState, NodeId, PeerWakes
 from pptmstr.store import Store
 from tests.test_launch_requests import ROOT
 from tests.test_launch_requests_count import _asking, _launched, _on_disk, _park
@@ -82,8 +82,11 @@ def test_an_idle_root_with_a_call_parked_counts() -> None:
 
 @pytest.mark.parametrize(
     "wakes",
-    [PeerWakes(pending=frozenset({"s"})), PeerWakes(held=(("s", 1.0),))],
-    ids=["pending", "held"],
+    [
+        PeerWakes(pending=frozenset({"s"})),
+        PeerWakes(chain=PEER_WAKE_CHAIN, pending=frozenset({"s"}), next_wake_at=1e9),
+    ],
+    ids=["pending", "spaced"],
 )
 def test_an_idle_root_a_peer_wake_is_on_its_way_to_counts(wakes: PeerWakes) -> None:
     snap = _world(s=AgentState.AWAITING_INPUT).snapshot()

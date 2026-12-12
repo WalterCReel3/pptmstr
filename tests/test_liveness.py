@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from pptmstr import app
 from pptmstr.bridge import Bridge
 from pptmstr.channels import text as channel_text
 from pptmstr.channels.records import EVERY_CHANNEL, Channel
+from pptmstr.driver import NotTaken, Taken, not_taken
 from pptmstr.effects import PeerInboxDelivered, SessionWoken, WakeReason
 from pptmstr.intents import (
     AgentFinished,
@@ -35,8 +36,10 @@ from pptmstr.intents import (
     ChannelsRestored,
     ContextPolled,
     Intent,
+    MailCarried,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerSent,
     PeerWakeSent,
     SessionSettled,
@@ -46,6 +49,7 @@ from pptmstr.intents import (
 from pptmstr.model import (
     MID_TURN,
     PEER_WAKE_CHAIN,
+    PEER_WAKE_SPACING_S,
     AgentState,
     ContextSnapshot,
     NodeId,
@@ -178,20 +182,18 @@ def test_a_wake_ordered_for_a_peer_between_turns_is_said_not_yet_sent() -> None:
     assert "wake: ordered, not yet sent" in links(snap, now=11.0)
 
 
-def test_a_wake_sent_is_said_sent_then_read() -> None:
+def test_a_push_is_said_pushed_then_handed_over_once_taken() -> None:
     snap = sent_to_z(linked(), 10.0)
-    snap, _ = step(snap, PeerWakeSent(Z, "k1", frozenset({"c-000000000001"})), 12.0)
-    assert snap.wake_spent("k1", Z) is not None
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"), 12.0)
+    assert "wake: pushed to its session, whether it took it is not yet known" in links(
+        snap, now=60.0
+    )
+    taken = PeerMailHanded(Z, (MailCarried("k1", True, ("c-000000000001",)),))
+    snap, _ = step(snap, taken, 14.0)
     assert (
-        "wake: handed to its session 48 second(s) ago (for mail on this link), not read since"
-    ) in links(snap, now=60.0)
-    snap, _ = read_by(snap, Z_LEAD, 70.0)
-    said = links(snap, now=100.0)
-    assert (
-        "wake: handed to its session 1 minute(s) ago (for mail on this link); its lead read "
-        "the link 30 second(s) ago"
-    ) in said
-    assert "sent 1 minute(s)" not in said
+        "wake: handed to its session 1 minute(s) ago (for mail on this link); its lead was "
+        "handed the link's mail 1 minute(s) ago"
+    ) in links(snap, now=100.0)
 
 
 def test_a_wake_dropped_is_said_not_sent_with_the_reason() -> None:
@@ -200,10 +202,9 @@ def test_a_wake_dropped_is_said_not_sent_with_the_reason() -> None:
         snap, PeerWakeSent(Z, "k1", dropped="its session was not there to be woken"), 12.0
     )
     said = links(snap, now=20.0)
-    # The mail is still unread, so the store orders the wake again, and both are said.
     assert (
-        "wake: ordered, not yet sent; the one before it was NOT SENT 8 second(s) ago "
-        "(for mail on this link): its session was not there to be woken"
+        "wake: NOT SENT 8 second(s) ago (for mail on this link): its session was not there "
+        "to be woken"
     ) in said
 
 
@@ -304,16 +305,25 @@ def test_a_stop_after_the_resume_replaces_the_running_again_tell() -> None:
 # -- the shell says why a wake went unsent ------------------------------------------
 
 
+POOL_SAID = "the pool had no word for it"
+
+
 class _Pool:
     def __init__(self) -> None:
         self.woken: list[tuple[NodeId, str]] = []
         # What ``SessionPool.wake`` answers: False for a session with no
         # connected client, which writes nothing.
         self.takes = True
+        self.why = POOL_SAID
 
-    async def wake(self, node_id: NodeId, text: str) -> bool:
-        self.woken.append((node_id, text))
-        return self.takes
+    async def wake(
+        self,
+        node_id: NodeId,
+        text: str | Callable[[], Awaitable[str | None]],
+    ) -> Taken | NotTaken:
+        written = text if isinstance(text, str) else await text()
+        self.woken.append((node_id, written or ""))
+        return Taken() if self.takes and written is not None else NotTaken(self.why)
 
 
 async def _nothing() -> None:
@@ -337,10 +347,11 @@ def shell() -> Iterator[Any]:
         state.frame_now = at
         for intent in intents:
             bridge.emit(intent)
-        app.apply_intents(state)
-        bridge.submit(_nothing()).result(timeout=5)
-        # The shell's PeerWakeSent is applied on the frame after it is emitted.
-        app.apply_intents(state)
+        # A push reads the store when it is written, and the shell's word and
+        # the push's fate are applied on the frames after.
+        for _ in range(3):
+            app.apply_intents(state)
+            bridge.submit(_nothing()).result(timeout=5)
         snap: Snapshot = state.store.snapshot()
         return snap
 
@@ -359,7 +370,9 @@ def test_the_shell_says_a_wake_it_sent_was_sent(shell: Any) -> None:
     frame(10.0, _message(10.0))
     snap = frame(10.0 + app.WAKE_WINDOW_S)
     assert state.pool.woken
-    assert snap.wake_spent("k1", Z) == WakeSpent(12.0, reasons=frozenset({WakeReason.PEER_MESSAGE}))
+    assert snap.wake_spent("k1", Z) == WakeSpent(
+        12.0, None, 12.0, frozenset({WakeReason.PEER_MESSAGE})
+    )
 
 
 def test_the_shell_says_a_wake_whose_mail_was_read_first_was_not_sent(shell: Any) -> None:
@@ -411,16 +424,34 @@ def test_a_wake_the_pool_drops_reads_as_not_sent_with_why(shell: Any) -> None:
     snap = frame(10.0 + app.WAKE_WINDOW_S)
     assert state.pool.woken
     spent = snap.wake_spent("k1", Z)
-    assert spent is not None and spent.dropped == app._NO_CLIENT
+    assert spent is not None and spent.dropped == POOL_SAID
     said = channel_text.links_text(snap, S, now=20.0)
     assert "handed to its session" not in said
-    assert f"NOT SENT 8 second(s) ago (for mail on this link): {app._NO_CLIENT}" in said
+    assert f"NOT SENT 8 second(s) ago (for mail on this link): {POOL_SAID}" in said
+
+
+def test_a_wake_the_session_did_not_take_reads_as_not_sent_with_the_cause_it_gave(
+    shell: Any,
+) -> None:
+    state, frame = shell
+    cause = not_taken("the turn was cut short")
+
+    async def refuses(node_id: NodeId, text: Any) -> NotTaken:
+        return NotTaken(cause)
+
+    state.pool.wake = refuses
+    frame(10.0, _message(10.0))
+    snap = frame(10.0 + app.WAKE_WINDOW_S)
+    spent = snap.wake_spent("k1", Z)
+    assert spent is not None and spent.dropped == cause
+    said = channel_text.links_text(snap, S, now=20.0)
+    assert f"NOT SENT 8 second(s) ago (for mail on this link): {cause}" in said
 
 
 def test_a_wake_whose_send_raised_reads_as_not_known_delivered(shell: Any) -> None:
     state, frame = shell
 
-    async def raises(node_id: NodeId, text: str) -> bool:
+    async def raises(node_id: NodeId, text: str) -> Taken | NotTaken:
         raise ConnectionError("pipe closed")
 
     state.pool.wake = raises
@@ -441,29 +472,33 @@ def test_the_store_marks_only_a_wake_it_holds_as_handed() -> None:
     assert spent is not None and spent.dropped == "nothing"
 
 
-def test_a_late_drop_does_not_relabel_a_newer_wake(shell: Any) -> None:
+def test_a_session_with_a_push_out_is_sent_no_other_until_its_fate(shell: Any) -> None:
     state, frame = shell
-    gate: list[asyncio.Event] = []
+    gate = asyncio.Event()
+    written: list[str] = []
 
-    async def slow_then_dropped(node_id: NodeId, text: str) -> bool:
-        if gate:
-            return True
-        gate.append(asyncio.Event())
-        await gate[0].wait()
-        return False
+    async def held_then_not_taken(node_id: NodeId, text: Any) -> Taken | NotTaken:
+        written.append(await text())
+        if len(written) == 1:
+            await gate.wait()
+            return NotTaken(POOL_SAID)
+        return Taken()
 
-    state.pool.wake = slow_then_dropped
+    state.pool.wake = held_then_not_taken
     frame(10.0, _message(10.0))
     frame(10.0 + app.WAKE_WINDOW_S)
-    assert gate  # the first wake is handed over and its answer not yet in
     second = PeerSent(S_LEAD, "rq2", "c-000000000002", "brand", "subject", "body", 13.0)
     frame(13.0, second)
-    snap = frame(13.0 + app.WAKE_WINDOW_S)
-    newer = snap.wake_spent("k1", Z)
-    assert newer is not None and newer.at == 15.0 and newer.dropped is None
-    state.bridge.loop.call_soon_threadsafe(gate[0].set)
-    snap = frame(16.0)
-    assert snap.wake_spent("k1", Z) == newer
+    frame(13.0 + app.WAKE_WINDOW_S)
+    assert len(written) == 1
+    state.bridge.loop.call_soon_threadsafe(gate.set)
+    spent = frame(16.0).wake_spent("k1", Z)
+    assert spent is not None and spent.dropped == POOL_SAID
+
+    # Ordered again, after the link's spacing from the push not taken.
+    frame(12.0 + PEER_WAKE_SPACING_S)
+
+    assert len(written) == 2 and "- 2 message(s) on #brand are quoted" in written[1]
 
 
 # -- sf-a5c: resumes are not stops ----------------------------------------------------
@@ -512,18 +547,11 @@ def test_a_wake_for_a_peer_still_starting_is_said_held_until_it_has_started() ->
     assert "wake: held until its session has started" in links(snap, now=11.0)
 
 
-def test_a_wake_past_the_chain_is_said_held_for_the_operator() -> None:
-    snap = linked()
-    for i in range(1, PEER_WAKE_CHAIN + 2):
-        cid = f"c-{i:012d}"
-        at = 10.0 * i
-        snap, _ = step(snap, PeerSent(S_LEAD, f"rq{i}", cid, "brand", "s", "b", at), at)
-        if snap.peer_wakes["k1"].is_held(Z):
-            break
-        snap, _ = step(snap, PeerWakeSent(Z, "k1", frozenset({cid})), at + 1)
-    assert snap.peer_wakes["k1"].is_held(Z)
-    said = links(snap, now=at + 60.0)
-    assert "wake: held for the operator for 1 minute(s)" in said
+def test_a_wake_on_a_link_in_backoff_is_said_spaced_with_its_hop() -> None:
+    from tests.test_peer_wakes import _chained
+
+    said = links(_chained(), now=60.0)
+    assert f"(hop {PEER_WAKE_CHAIN + 2}: this link's leads keep waking each other)" in said
 
 
 # -- sf-a5c: last active is what the CLI reported ------------------------------------
@@ -533,7 +561,7 @@ def test_a_wake_into_a_silent_peer_leaves_its_last_activity_alone() -> None:
     snap = linked()
     snap, _ = step(snap, TopicChanged(Z_LEAD, "reading"), 10.0)
     snap = sent_to_z(snap, 20.0)
-    snap, _ = step(snap, PeerWakeSent(Z, "k1", frozenset({"c-000000000001"})), 22.0)
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"), 22.0)
     # What the driver says once the wake is handed over: pptmstr's expectation.
     snap, _ = step(
         snap,
@@ -560,7 +588,7 @@ def test_pptmstrs_announce_and_ends_are_not_the_peers_activity() -> None:
 
 def test_a_closed_links_wakes_are_still_said() -> None:
     snap = sent_to_z(linked(), 10.0)
-    snap, _ = step(snap, PeerWakeSent(Z, "k1", frozenset({"c-000000000001"})), 12.0)
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"), 12.0)
     snap, _ = step(snap, ChannelClosed("k1", 13.0), 13.0)
     assert not snap.channels["k1"].live
     said = links(snap, now=20.0)

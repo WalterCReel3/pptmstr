@@ -1625,6 +1625,97 @@ class _Prompt:
     handed: bool = False
 
 
+@dataclass(slots=True, eq=False)
+class _Notice:
+    """
+    A wake of pptmstr's from its hand-over to its fate (``AgentSession.wake``):
+    ``fate`` is True once it is known to run as a turn of its own and False
+    once it is known not to. ``alone`` is set as ``_Prompt.alone`` is, by where
+    the outbox counted it (``Outbox._count``): handed between turns, it is
+    settled at its hand-over; handed during one, by what follows it (rule D,
+    ``Outbox``, ``AgentSession._answered`` and ``AgentSession._observe``).
+    ``retry_for`` is set on the limit retry's own wake
+    (``AgentSession._retry_after_limit``) to the failure standing when the
+    retry wakes: the one push an error result standing for the run does not
+    withhold, and only while that failure is the one standing
+    (``AgentSession._error_stands``). A failure read while the retry sleeps is
+    already the one standing at its wake, so it is not told apart from the one
+    the retry was armed for, unless its own hold cancels the retry.
+    ``text`` is the plain text it carries, when it is one that is kept for
+    another offer after an error (``AgentSession._keep``).
+    """
+
+    fate: asyncio.Future[bool]
+    alone: bool = True
+    handed: bool = False
+    retry_for: AgentFinished | None = None
+    text: str | None = None
+    why: str = ""
+
+    def settle_taken(self) -> None:
+        """Answer the fate once: the session took it as a turn of its own."""
+        if not self.fate.done():
+            self.fate.set_result(True)
+
+    def settle_not_taken(self, why: str) -> bool:
+        """
+        Answer the fate once: it did not run as a turn of its own, and ``why``
+        is the cause (``not_taken`` or one of pptmstr's own), kept for the one
+        who asked (``AgentSession.wake``). An empty ``why`` raises. True when
+        this call answered it, False when it was already answered (a waiter
+        cancelled, say).
+        """
+        if not why:
+            raise ValueError("a push not taken is settled with its cause")
+        if self.fate.done():
+            return False
+        self.why = why
+        self.fate.set_result(False)
+        return True
+
+
+def not_taken(cause: str) -> str:
+    """Why a push its session did not take was not: ``cause`` says what happened."""
+    return f"its session did not take it as a turn of its own: {cause}"
+
+
+_NO_CLIENT = not_taken("there was no client")
+_JOINED = not_taken("it joined a turn beside a tool result")
+_ERROR_RESULT = "pptmstr read an error result after it handed it over"
+
+# pptmstr's own causes: what it did or saw, and nothing about what the session does.
+_CUT_SHORT = (
+    "pptmstr counts it not taken: the turn it was queued into was interrupted, and "
+    "whether its session then ran it is not known"
+)
+_RUN_ENDED = "pptmstr counts it not taken: the run ended before the turn it was queued for opened"
+_WITHHELD = "pptmstr withheld it: its session's last turn ended in an error result"
+_HANDED_INTO_ERROR = (
+    "pptmstr handed it over after an error result had ended its session's last turn"
+)
+_NOT_YET_HANDED = "pptmstr was still handing it over when the turn under way returned a result"
+_NOT_YET_HANDED_TOOL = (
+    "pptmstr was still handing it over when the turn under way read a tool result"
+)
+NOTHING_TO_SAY = "nothing was left for it to carry when it was handed over"
+
+
+@dataclass(frozen=True, slots=True)
+class Taken:
+    """The session took the push as a turn of its own."""
+
+
+@dataclass(frozen=True, slots=True)
+class NotTaken:
+    """
+    The push did not run as a turn of its own, and ``why``: pptmstr's account of
+    what happened, to be shown to whoever the push was for. A value rather than
+    a bool because its caller records the cause (``app._wake``).
+    """
+
+    why: str
+
+
 @dataclass(frozen=True, slots=True)
 class _Held:
     """
@@ -1632,7 +1723,7 @@ class _Held:
     operator's text, so a prompt that never went can say so in the log, and
     whom to tell once it is handed over (``AgentSession.send``'s ``on_handed``).
     ``prompt`` is an operator's prompt's receipt bookkeeping; None for a
-    notice of pptmstr's.
+    notice of pptmstr's. ``notice`` is a wake's (``_Notice``); None otherwise.
     """
 
     author: Author
@@ -1640,6 +1731,7 @@ class _Held:
     text: str | None
     on_handed: Callable[[], None] | None = None
     prompt: _Prompt | None = None
+    notice: _Notice | None = None
 
 
 def _answers_a_prompt(result: ResultMessage) -> bool:
@@ -1848,6 +1940,8 @@ class Outbox:
         (self._unjoined if self.under_way else self._next).append(token)
         if isinstance(token, _Held) and token.prompt is not None:
             token.prompt.alone = not self.under_way
+        if isinstance(token, _Held) and token.notice is not None:
+            token.notice.alone = not self.under_way
 
 
 def _usage_from(usage: Mapping[str, Any]) -> UsageRollup:
@@ -1962,6 +2056,17 @@ class AgentSession:
         # The lines of pptmstr's notices handed during the turn under way, while
         # nothing yet shows whether they joined it (rule D, ``Outbox``).
         self._mid_turn_notices: list[int] = []
+        # Wakes handed during the turn under way whose fate that turn settles
+        # (``_Notice``): registered before their ``query``, as an operator's
+        # prompt is (``_send_now``), so a tool result read meanwhile is seen.
+        self._notices_out: list[_Notice] = []
+        # Those among them whose turn's result showed they run next on their
+        # own: settled True when that turn opens (``_observe``), since a
+        # result says only that one is queued. An error result never queues one:
+        # it settles every wake counted into its turn (``_answered``).
+        self._notices_next: list[_Notice] = []
+        # Every wake not yet settled, so the run's end settles each (``run``).
+        self._notices: set[_Notice] = set()
         # The lines of prompts and notices that run as the next turn of their
         # own (rule D): the transcript opens that turn at its first message,
         # its ``init``, and not where they were written.
@@ -2059,6 +2164,12 @@ class AgentSession:
         # makes the retry once per limit window (``_hold_for_limit``).
         self._limit_retry: asyncio.Task[None] | None = None
         self._limit_retry_for: int | None = None
+        # The plain texts a wake offered while an error stood did not hand over
+        # (``_withhold``) or that an error result settled not taken (``_keep``),
+        # sent once after the state the next good result sets is said
+        # (``_send_withheld``), and the tasks sending them.
+        self._withheld: list[str] = []
+        self._resends: set[asyncio.Task[None]] = set()
         # Whether this session's transcript has been marked as ours, and the
         # background task doing it. The task handle is what stops a second one being
         # started and what lets `run` settle it before ending.
@@ -4463,12 +4574,14 @@ class AgentSession:
                     # states the run before from the ``Restart`` itself.
                     told = restart_notice(restart, self.policy, self.contained, region, tools)
                     self._policy_told = self.policy
+                    opened = self._new_notice()
                     await self._offer(
                         _Held(
                             Author.PPTMSTR,
-                            lambda: self._wake_now(told),
+                            lambda: self._wake_now(opened, told),
                             None,
                             self._say_started,
+                            notice=opened,
                         )
                     )
                 else:
@@ -4531,6 +4644,7 @@ class AgentSession:
                     if isinstance(message, ResultMessage) and self._failure is None:
                         if self._live_subagents:
                             self._say_supervising()
+                            self._send_withheld()
                             if going is not None:
                                 to_hand, going = going, None
                                 await self._deliver(to_hand)
@@ -4561,6 +4675,9 @@ class AgentSession:
                         self.bridge.emit(
                             StateChanged(self.node_id, AgentState.AWAITING_INPUT, topic=topic)
                         )
+                        # After the state, so a resent turn's THINKING is not
+                        # overwritten by it.
+                        self._send_withheld()
                     if isinstance(message, ResultMessage):
                         # The turn is over, including the drain above for any
                         # sub-agent still reporting, so nothing admitted during it is
@@ -4584,8 +4701,8 @@ class AgentSession:
                         "id, so there is nothing confirming this is that conversation"
                     )
 
-                # Only reached if the CLI closed the stream on us -- which is one of
-                # the things it does after an error result.
+                # Only reached if the CLI closed the stream on us. Whether it does
+                # so after an error result is not measured.
                 #
                 # A standing failure is *re-asserted*, not merely left alone. Between
                 # the error and here, any StateChanged for this node moves the record
@@ -4706,6 +4823,14 @@ class AgentSession:
             self._cancel_limit_retry()
             self._drop_held()
             self._give_back_unanswered()
+            # A wake still unsettled is not known to have run, wherever the run
+            # lost it (out, queued behind a result, or popped and never
+            # handed over): its waker hears so (``wake``).
+            for unsettled in list(self._notices):
+                unsettled.settle_not_taken(_RUN_ENDED)
+            self._notices_out.clear()
+            self._notices_next.clear()
+            self._withheld.clear()
             await self._finish_tagging()
 
     async def _read(self, client: ClaudeSDKClient) -> AsyncIterator[object]:
@@ -4815,10 +4940,12 @@ class AgentSession:
         hands a prompt over without telling.
 
         A prompt the client did not take owes no result (``Outbox.uncount``).
-        One whose hand-over raised lets go what was held behind it if nothing
-        else is owed, and that goes before the raise carries on: no result will
-        come to let it go. Not on a cancel, which is the run ending, and the
-        run's end gives back what is still held (``_drop_held``).
+        One whose hand-over raised, or that a connected client was not handed
+        (a wake with nothing left to say, or one withheld: ``_error_stands``),
+        lets go what was held behind it if
+        nothing else is owed, and that goes before this returns: no result will
+        come to let it go. Not on a cancel or with no client, which is the run
+        ending, and the run's end gives back what is still held (``_drop_held``).
         """
         try:
             took = await prompt.deliver()
@@ -4828,7 +4955,9 @@ class AgentSession:
                 await self._deliver_freed(freed)
             raise
         if not took:
-            self._outbox.uncount(prompt, release=False)
+            freed = self._outbox.uncount(prompt, release=self._client is not None)
+            if freed is not None:
+                await self._deliver_freed(freed)
             return Sent.DROPPED
         told = prompt.on_handed
         if told is not None:
@@ -4837,6 +4966,19 @@ class AgentSession:
             except Exception as exc:  # noqa: BLE001 - the prompt went; its bookkeeping did not
                 LOG.error("agent", f"on_handed raised: {type(exc).__name__}: {exc}")
         return Sent.HANDED
+
+    def _error_stands(self, notice: _Notice) -> bool:
+        """
+        Whether ``notice`` is withheld: an error result stands for the run
+        (``_failure``, until the next good result clears it) and ``notice`` is
+        not the limit retry's own wake for the failure standing when it woke.
+        A failure read after the retry woke withholds it, whichever of a rate
+        limit's rejection and result is read first. One read while the retry
+        slept is the one the wake carries, unless its own hold cancelled the
+        retry.
+        """
+        failure = self._failure
+        return failure is not None and notice.retry_for is not failure
 
     async def _deliver_freed(self, freed: _Held) -> None:
         """
@@ -4868,6 +5010,10 @@ class AgentSession:
                     if not prompt.alone:
                         self._mark(prompt, Receipt.JOINED)
             self._mid_turn_notices.clear()
+            # Joined beside the tool result: not a turn of its own.
+            for notice in self._notices_out:
+                notice.settle_not_taken(_JOINED if notice.handed else _NOT_YET_HANDED_TOOL)
+            self._notices_out.clear()
         elif _the_model_went_on(message):
             for prompt in self._unanswered:
                 prompt.went_on = prompt.went_on or prompt.tool_result
@@ -4877,6 +5023,10 @@ class AgentSession:
             for line in self._runs_next:
                 self.transcript.hand_prompt(line)
             self._runs_next.clear()
+            # The turn they were queued for has opened.
+            for notice in self._notices_next:
+                notice.settle_taken()
+            self._notices_next.clear()
         return self._outbox.observe(message)
 
     def _answered(self, result: ResultMessage) -> None:
@@ -4933,6 +5083,22 @@ class AgentSession:
             for line in self._mid_turn_notices:
                 self._run_next(line)
         self._mid_turn_notices.clear()
+        # A wake handed during the turn that no tool result joined runs next
+        # on its own, unless the turn was cut short (rule D) or the result is
+        # an error, which settles every wake counted into it as not taken,
+        # handed or not. It is settled when that turn opens (``_observe``); one
+        # not yet handed goes between turns (``_wake_now``).
+        for notice in self._notices_out:
+            if result.is_error:
+                if notice.settle_not_taken(_ERROR_RESULT if notice.handed else _NOT_YET_HANDED):
+                    self._keep(notice)
+            elif not notice.handed:
+                notice.alone = True
+            elif cut:
+                notice.settle_not_taken(_CUT_SHORT)
+            else:
+                self._notices_next.append(notice)
+        self._notices_out.clear()
         if result.is_error:
             self._failed.extend(covered)
             return
@@ -4973,11 +5139,13 @@ class AgentSession:
         """
         The run is over with prompts still held: none of them will go, and no
         ``on_handed`` of theirs is called. An operator's opens no turn, says so
-        under its line and is marked not sent.
+        under its line and is marked not sent; a wake's waker hears it was not.
         """
         while self._outbox.held:
             held = self._outbox.held.popleft()
             prompt = held.prompt
+            if held.notice is not None:
+                held.notice.settle_not_taken(_RUN_ENDED)
             if prompt is None:
                 LOG.warn("agent", "a notice of pptmstr's was held and never sent")
                 continue
@@ -5040,11 +5208,30 @@ class AgentSession:
         )
         return True
 
-    async def wake(self, text: str) -> bool:
+    async def wake(self, text: str | Callable[[], Awaitable[str | None]]) -> Taken | NotTaken:
         """
-        Send the session a message of pptmstr's own (``waketext.wake_message``): that
-        something it was waiting for has arrived. True when a connected client
-        took it, False when there was none, and then nothing is written.
+        Send the session a message of pptmstr's own (``waketext.push_message``): that
+        something it was waiting for has arrived. ``text`` is the message, or
+        what writes it at the hand-over, which answers None when nothing is
+        left to say and then nothing is handed over.
+
+        **Answers the message's fate, not its admission** (Decided 14 of
+        planning/2026-10-17-two-leads-in-one-window-share-a-channel.md):
+        ``Taken`` once it is known to run as a turn of its own -- handed between
+        turns, or handed during one whose result shows no tool result joined it
+        and that was not cut short or an error (rule D, ``Outbox``), and then
+        once the turn it runs as opens -- and ``NotTaken`` when it was joined
+        beside a tool result, cut short, never handed over, or not settled when
+        the run ended: held, out, or lost between the outbox and the client. One the
+        outbox holds is answered once it goes or is dropped. An error result
+        never lets one count as taken, handed or not (``_answered``,
+        ``_wake_now``), and none is handed while one stands, except the
+        limit retry's own (``_error_stands``); a plain ``text`` so withheld, or
+        settled not taken by an error result, is kept and offered once after
+        the state of the next good result is said (``_keep``). A
+        ``text`` that raised is logged and answers ``NotTaken``; a ``query``
+        that raised raises here.
+        ``NotTaken.why`` is the cause recorded where it happened.
 
         **Never the operator's prompt.** The line is ``SegmentKind.NOTICE``, not
         ``SYSTEM``, so every reader of the transcript tells the two apart by what
@@ -5059,17 +5246,136 @@ class AgentSession:
         """
         if self._client is None:
             LOG.warn("agent", "no wake sent: session is not connected")
-            return False
-        sent = await self._offer(_Held(Author.PPTMSTR, lambda: self._wake_now(text), None))
-        return sent is not Sent.DROPPED
+            return NotTaken(_NO_CLIENT)
+        notice = self._new_notice()
+        if text == LIMIT_RETRY_NOTICE:
+            notice.retry_for = self._failure
+        elif isinstance(text, str):
+            notice.text = text
+        sent = await self._offer(
+            _Held(Author.PPTMSTR, lambda: self._wake_now(notice, text), None, notice=notice)
+        )
+        if sent is Sent.DROPPED:
+            notice.settle_not_taken(_NO_CLIENT)
+        return Taken() if await notice.fate else NotTaken(notice.why)
 
-    async def _wake_now(self, text: str) -> bool:
-        client = self._client
-        if client is None:
-            LOG.warn("agent", "no wake sent: session is not connected")
+    def _withhold(self, notice: _Notice) -> None:
+        """
+        Settle ``notice`` withheld (``_error_stands``). A push is written at its
+        hand-over and the store orders it again when it was not taken, so it is
+        let go. A plain text (the operator's ask to answer, a charter edit) has
+        no order behind it, so it is kept (``_keep``).
+        """
+        if notice.settle_not_taken(_WITHHELD):
+            self._keep(notice)
+
+    def _keep(self, notice: _Notice) -> None:
+        """
+        Keep a plain text whose notice an error result settled not taken, to be
+        sent once after the next good result (``_send_withheld``): a hold of
+        hours does not lose it. The error read after the hand-over is kept too,
+        so the text may then be sent twice, the direction link mail takes. A
+        text kept again moves to the end, so each distinct text is sent once and
+        the last one sent is the newest: a charter edited back to an earlier
+        wording is not followed by the wording it replaced.
+        """
+        if notice.text is None:
+            return
+        if notice.text in self._withheld:
+            self._withheld.remove(notice.text)
+        self._withheld.append(notice.text)
+
+    def _send_withheld(self) -> None:
+        """
+        A good result stands: offer each text kept while an error stood
+        (``_keep``, by ``_withhold`` and the error settles) again, once, in the
+        order kept, each as the wake it was. One withheld again by a later error
+        is kept again.
+        """
+        texts, self._withheld = self._withheld, []
+        for text in texts:
+            task = asyncio.create_task(self._resend(text))
+            self._resends.add(task)
+            task.add_done_callback(self._resends.discard)
+
+    async def _resend(self, text: str) -> None:
+        """One text ``_send_withheld`` offers again; a raise is logged, as the retry's is."""
+        try:
+            await self.wake(text)
+        except Exception as exc:  # noqa: BLE001 - nobody waits on it
+            LOG.error("agent", f"a withheld wake was not sent: {type(exc).__name__}: {exc}")
+
+    def _new_notice(self) -> _Notice:
+        """
+        A wake's ``_Notice``, kept until it is settled so that the run's end
+        can settle it wherever it was lost: held, popped and not yet handed
+        over, or out.
+        """
+        notice = _Notice(asyncio.get_running_loop().create_future())
+        self._notices.add(notice)
+        notice.fate.add_done_callback(lambda _: self._notices.discard(notice))
+        return notice
+
+    async def _wake_now(
+        self, notice: _Notice, text: str | Callable[[], Awaitable[str | None]]
+    ) -> bool:
+        """
+        ``wake``'s hand-over. A wake counted during a turn is among those that
+        turn settles (``_notices_out``) from before its text is written, so a
+        result or tool result read while it is written or taken is seen. Its
+        fate is True here only once the client has taken it as a turn of its
+        own; a result read before then makes it one. Writing the text is
+        inside the ``try``: a cancel there settles it not taken, and a raise does
+        too and is logged, not raised: the run goes on. While an error stands
+        for the run, nothing but the limit retry's wake is handed
+        (``_error_stands``): checked before the text is written, again right
+        before the query with no await between, and once the client has taken it.
+        """
+        if self._error_stands(notice):
+            self._withhold(notice)
             return False
-        await client.query(text)
-        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{text}\n"))
+        if not notice.alone:
+            self._notices_out.append(notice)
+        try:
+            try:
+                said = text if isinstance(text, str) else await text()
+            except Exception as exc:  # noqa: BLE001 - not the run's end
+                notice.settle_not_taken(f"writing the push raised {type(exc).__name__}")
+                LOG.error("agent", f"a wake's text raised: {type(exc).__name__}: {exc}")
+                return False
+            client = self._client
+            if said is not None and client is not None and notice.alone and self._outbox.under_way:
+                # A turn opened while the text was written: settled by that turn.
+                notice.alone = False
+                self._notices_out.append(notice)
+            if said is None or client is None or notice.fate.done():
+                if client is None:
+                    LOG.warn("agent", "no wake sent: session is not connected")
+                notice.settle_not_taken(_NO_CLIENT if client is None else NOTHING_TO_SAY)
+                return False
+            # No await between this check and the query: an error read while the
+            # text was written is seen here, and nothing is handed into it.
+            if self._error_stands(notice):
+                self._withhold(notice)
+                return False
+            await client.query(said)
+        except asyncio.CancelledError:
+            notice.settle_not_taken(_RUN_ENDED)
+            raise
+        except BaseException as exc:
+            notice.settle_not_taken(f"handing it over raised {type(exc).__name__}")
+            raise
+        finally:
+            if notice.fate.done() and notice in self._notices_out:
+                self._notices_out.remove(notice)
+        notice.handed = True
+        if notice.alone:
+            if self._error_stands(notice):
+                if notice.settle_not_taken(_HANDED_INTO_ERROR):
+                    self._keep(notice)
+            else:
+                notice.settle_taken()
+        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{said}\n"))
         self.bridge.emit(
             StateChanged(
                 self.node_id,
@@ -5271,7 +5577,8 @@ class AgentSession:
     async def _retry_after_limit(self, delay: float) -> None:
         """
         Wait out the limit, then wake the session once if its failure still stands.
-        The failure is reported when the notice cannot be sent.
+        The failure is reported when the wake is not taken and it still stands: a
+        newer failure has its own report or hold, and a good result has cleared it.
         """
         await _sleep(delay)
         failure = self._failure
@@ -5281,8 +5588,8 @@ class AgentSession:
             sent = await self.wake(LIMIT_RETRY_NOTICE)
         except Exception as exc:  # noqa: BLE001 - reported below as the failure it is
             LOG.error("agent", f"rate-limit retry not sent: {type(exc).__name__}: {exc}")
-            sent = False
-        if not sent:
+            sent = NotTaken(f"handing it over raised {type(exc).__name__}")
+        if isinstance(sent, NotTaken) and self._failure is failure:
             self.bridge.emit(failure)
 
     def _cancel_limit_retry(self) -> bool:
@@ -5376,6 +5683,7 @@ class AgentSession:
                     # read here stands.
                     if self._failure is None and self._live_subagents:
                         self._say_supervising()
+                        self._send_withheld()
                     self._forget_pending_spawns()
                 # The root takes prompts while its workers run, and their turns'
                 # results let held prompts go as the main loop's do, once the

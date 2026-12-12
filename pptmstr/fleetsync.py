@@ -155,6 +155,7 @@ from .intents import (
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -175,7 +176,6 @@ from .intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from .log import LOG
 from .model import (
@@ -353,7 +353,7 @@ def changes(
             | LinkSwept()
             | ContractsRead()
             | SessionSettled()
-            | WakeChainReleased()
+            | PeerMailHanded()
             | PeerWakeSent()
             | DecisionWakeSent()
             | PeerQuestionAged()

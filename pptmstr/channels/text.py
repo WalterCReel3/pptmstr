@@ -453,26 +453,33 @@ def _wake_said(snap: Snapshot, peer: str, link_id: ChannelId, now: float) -> str
     One ordered and not sent while its session is mid-turn is said held until
     the turn ends: the shell keeps a session's wakes while its root is in
     ``model.MID_TURN`` or starting (``app._send_wakes``), and the store keeps
-    it pending until the shell lets go of it, so the two read together are
-    the shell's hold.
+    it pending until the push's fate is known, so the two read together are
+    the shell's hold. A push handed over whose fate is not yet known is said
+    so, and one the link's spacing holds says how long (Decided 14).
     """
     owed = snap.peer_wakes.get(link_id)
     root = snap.nodes.get((peer, None))
+    spent = snap.wake_spent(link_id, peer)
     now_said: str | None = None
-    if owed is not None and owed.is_held(peer):
-        at = next(at for sid, at in owed.held if sid == peer)
-        now_said = (
-            f"held for the operator for {_age(now - at)}: the link's wakes reached their "
-            "bound, and the operator's act on it sends it"
-        )
-    elif owed is not None and peer in owed.pending:
-        if root is not None and root.state in MID_TURN:
+    if owed is not None and peer in owed.pending:
+        if (
+            spent is not None
+            and WakeReason.PEER_MESSAGE in spent.reasons
+            and spent.dropped is None
+            and spent.read_at is None
+        ):
+            now_said = "pushed to its session, whether it took it is not yet known"
+            spent = None
+        elif owed.next_wake_at is not None and owed.next_wake_at > now:
+            now_said = f"spaced for {_age(owed.next_wake_at - now)} more"
+            if owed.in_backoff:
+                now_said += f" (hop {owed.chain}: this link's leads keep waking each other)"
+        elif root is not None and root.state in MID_TURN:
             now_said = f"held until its turn ends ({_STATE_SAID[root.state]})"
         elif root is not None and root.state is AgentState.SPAWNING:
             now_said = "held until its session has started"
         else:
             now_said = "ordered, not yet sent"
-    spent = snap.wake_spent(link_id, peer)
     if spent is None:
         last = None
     else:
@@ -482,11 +489,14 @@ def _wake_said(snap: Snapshot, peer: str, link_id: ChannelId, now: float) -> str
             last = f"NOT SENT {_age(now - spent.at)} ago{why}: {spent.dropped}"
         elif spent.read_at is not None:
             last = (
-                f"handed to its session {_age(now - spent.at)} ago{why}; its lead read the "
-                f"link {_age(now - spent.read_at)} ago"
+                f"handed to its session {_age(now - spent.at)} ago{why}; its lead was handed "
+                f"the link's mail {_age(now - spent.read_at)} ago"
             )
         else:
-            last = f"handed to its session {_age(now - spent.at)} ago{why}, not read since"
+            last = (
+                f"handed to its session {_age(now - spent.at)} ago{why}, the link's mail not "
+                "handed over since"
+            )
     if now_said is None:
         # Only what is recorded: a wake for a stop or a check-in the shell still
         # holds is in no record until it lets go of it.
@@ -1082,12 +1092,17 @@ def _peer_wake_said(quiet: bool) -> str:
     not.
     """
     if quiet:
-        return "It was sent quiet, so it wakes nobody; they read it with their next read."
+        return (
+            "It was sent quiet, so it wakes nobody; it rides the next message pptmstr "
+            "sends that lead, or their next read."
+        )
     return (
-        "If their session is running, pptmstr wakes that lead to read it, unless a "
-        "wake on this channel is already on its way to them or is held for the "
-        "operator. If it is not running, nothing wakes it now: the message waits, "
-        "and they are woken for it when their session is next resumed."
+        "If their session is running, pptmstr pushes it to that lead, quoted, in a "
+        "message that opens their next turn, with whatever else is waiting for them "
+        "on this channel; a channel's pushes are at least a minute apart, and further "
+        "when its two leads keep waking each other. If it is not running, nothing "
+        "wakes it now: the message waits, and is pushed when their session is next "
+        "resumed."
     )
 
 

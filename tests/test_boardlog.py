@@ -2376,6 +2376,10 @@ _NOT_PERSISTED: dict[type, dict[str, str]] = {
             "whether this run has listed the withdrawal to its lead: a restore lists "
             "it once more, since the resumed lead still holds the question"
         ),
+        "withdrawn_by_operator": (
+            "who withdrew a message whose push was out, kept in the run only: a link's "
+            "log holds one record of a withdrawal, and a restore holds no push in flight"
+        ),
         **{
             name: (
                 "a peer message's statement, kept in its link's log "

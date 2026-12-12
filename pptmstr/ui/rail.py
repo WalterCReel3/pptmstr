@@ -235,19 +235,17 @@ def _stopped_on(owed: Sequence[Obligation]) -> list[Obligation]:
     """
     The obligations that mean their node has stopped until the operator acts.
 
-    Every kind but a decision, a command, a held wake and the two about two
+    Every kind but a decision, a command and the two about two
     teams. An approval, a question and a failure are read off a node that is
     parked or dead; a decision and a command are records their asker filed, and
-    the asker was told to carry on and may be working while either waits. A
-    held wake is a wake its lead was not given, and an unanswered peer question
-    or held peer mail is news about two teams: none says what that lead is
-    doing.
+    the asker was told to carry on and may be working while either waits. An
+    unanswered peer question or held peer mail is news about two teams: neither
+    says what that lead is doing.
     """
     return [o for o in owed if o.kind not in _ASKER_CARRIES_ON]
 
 
-# The kinds that are not a state their node is in: a record an agent filed, a
-# wake pptmstr held back from a lead that may be busy with anything else, or
+# The kinds that are not a state their node is in: a record an agent filed, or
 # what the operator is told about two teams -- a question left unanswered past
 # its age, mail held on a link that is not live, a pause's check-in due -- or a
 # call the CLI gave up at the gate, after which its agent carries on.
@@ -255,7 +253,6 @@ _ASKER_CARRIES_ON = frozenset(
     {
         ObligationKind.DECISION,
         ObligationKind.COMMAND,
-        ObligationKind.WAKE_CHAIN,
         ObligationKind.PEER_QUESTION,
         ObligationKind.PEER_HELD,
         ObligationKind.CHECK_IN,
@@ -470,16 +467,15 @@ def _health(rec: AgentRecord) -> None:
 # The order a card's badges are drawn in, left to right: what stops work first --
 # a parked call, then a dead session, then a turn that ended, then a decision its
 # asker may be working past, then a command, which stops nothing either and is
-# said again in words under the title (``commands_mark``), then a held wake,
-# then the two that tell the operator about two teams, then a link's due
-# check-in, then a call given up at the gate.
+# said again in words under the title (``commands_mark``), then the two that tell
+# the operator about two teams, then a link's due check-in, then a call given up at
+# the gate.
 _BADGE_ORDER = (
     ObligationKind.APPROVAL,
     ObligationKind.FAILURE,
     ObligationKind.QUESTION,
     ObligationKind.DECISION,
     ObligationKind.COMMAND,
-    ObligationKind.WAKE_CHAIN,
     ObligationKind.PEER_QUESTION,
     ObligationKind.PEER_HELD,
     ObligationKind.CHECK_IN,

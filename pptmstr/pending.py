@@ -41,7 +41,7 @@ version's story differently from another.
 lead: it is ``read_digest``'s and ``read_board``'s.
 
 **Times.** ``now`` is on the store's clock, the one ``Concern.posted_at``,
-``delivered_at``, ``Decision.raised_at`` and a held wake's instant are read from,
+``delivered_at``, ``Decision.raised_at`` and a link's ``next_wake_at`` are read from,
 and every ``age`` here is ``now`` less one of them. ``Command.asked_at`` is a
 wall-clock time, so a command carries no age.
 
@@ -215,12 +215,15 @@ class Asked:
 
 
 @dataclass(frozen=True, slots=True)
-class HeldWake:
-    """A member's wake the link's chain held (``PeerWakes.held``), and since when."""
+class SpacedWake:
+    """
+    A member's wake on a link in backoff (``PeerWakes.in_backoff``) that waits
+    out its spacing, and for how much longer: ``wait``, in seconds.
+    """
 
     link: Channel
     session: str
-    age: float
+    wait: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,8 +265,9 @@ class Pending:
     (answered or dismissed, not read by id), ``decisions_across`` (open
     decisions the lead across one of the lead's links raised on it),
     ``decisions_across_ended`` (those the operator answered or dismissed and
-    this lead has not been told of, ``_across_ended``) and ``wakes_held``
-    (either member's, on the lead's links).
+    this lead has not been told of, ``_across_ended``) and ``wakes_spaced``
+    (either member's, on the lead's links in backoff, which the operator's
+    act on the link ends).
 
     *Your links*: ``links``, live ones and closed ones that still hold mail.
 
@@ -284,7 +288,7 @@ class Pending:
     decisions_unread: tuple[Decision, ...]
     decisions_across: tuple[Decision, ...]
     decisions_across_ended: tuple[Decision, ...]
-    wakes_held: tuple[HeldWake, ...]
+    wakes_spaced: tuple[SpacedWake, ...]
     links: tuple[LinkLine, ...]
     inbox: int
 
@@ -393,14 +397,17 @@ def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
         key=lambda d: (d.raised_at, d.id),
     )
 
-    held_wakes = sorted(
+    spaced_wakes = sorted(
         (
-            HeldWake(link, sid, now - at)
+            SpacedWake(link, sid, wakes.next_wake_at - now)
             for link in links
             if (wakes := snap.peer_wakes.get(link.id)) is not None
-            for sid, at in wakes.held
+            and wakes.in_backoff
+            and wakes.next_wake_at is not None
+            and wakes.next_wake_at > now
+            for sid in sorted(wakes.pending)
         ),
-        key=lambda h: (-h.age, h.link.id, h.session),
+        key=lambda h: (-h.wait, h.link.id, h.session),
     )
 
     held = snap.peer_held()
@@ -434,7 +441,7 @@ def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
         ),
         decisions_across=tuple(across),
         decisions_across_ended=_across_ended(snap, session_id),
-        wakes_held=tuple(held_wakes),
+        wakes_spaced=tuple(spaced_wakes),
         links=tuple(lines),
         inbox=len(snap.inbox_of(lead)),
     )

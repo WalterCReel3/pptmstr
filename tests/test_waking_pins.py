@@ -42,6 +42,7 @@ PEER_WAKING_HANDLED = frozenset(
         "LinkWaitDue",
         "LinkSwept",
         "PeerInboxRead",
+        "PeerMailHanded",
         "PeerSent",
         "PeerWakeSent",
         "SessionSettled",
@@ -51,7 +52,7 @@ PEER_WAKING_HANDLED = frozenset(
 
 # Wakes come only from mail, a decision, a settle, a restore, a link closed with mail
 # left on it, a linked lead's stop or a pause's check-in coming due, and end only at a
-# send or a read; a stop is let go of at its session's settle, or when its failed run
+# send, a read or a push taken; a stop is let go of at its session's settle, or when its failed run
 # takes up work again (a root's StateChanged, or a call parked or resolved on it, off
 # FAILED). A
 # pause or its lift orders and ends none: wakes are ordered as on an unpaused link (R8
@@ -114,7 +115,6 @@ PEER_WAKING_IGNORED = frozenset(
         "TaskWithdrawn",
         "TopicChanged",
         "UsageAccrued",
-        "WakeChainReleased",
     }
 )
 
@@ -128,7 +128,6 @@ MOVED_HANDLED = frozenset(
         "LinkCharterEdited",
         "LinkPauseLifted",
         "LinkPaused",
-        "WakeChainReleased",
     }
 )
 
@@ -183,6 +182,7 @@ MOVED_IGNORED = frozenset(
         "ModelReported",
         "ParkAbandoned",
         "PeerInboxRead",
+        "PeerMailHanded",
         "PeerQuestionAged",
         "PeerQuestionDismissed",
         "PeerSent",

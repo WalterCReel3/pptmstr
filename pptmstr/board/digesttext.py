@@ -182,7 +182,7 @@ def _waiting_line(owed: Owed) -> str:
     """
     One thing the operator owes, as an agent is told of it: who and what kind.
 
-    A decision, a command, a held wake, an unanswered peer question, held
+    A decision, a command, an unanswered peer question, held
     peer mail and a pause's check-in due are each worded apart from the rest:
     none of them says the node it names is waiting.
     An approval, a question and a failure each stop the node they name, so "is
@@ -197,11 +197,6 @@ def _waiting_line(owed: Owed) -> str:
     if owed.kind is ObligationKind.COMMAND:
         return (
             f"- {owed.kind.value}: {who} asked the operator to run it; it is {owed_standing(owed)}"
-        )
-    if owed.kind is ObligationKind.WAKE_CHAIN:
-        return (
-            f"- {owed.kind.value}: a wake for {who} on a channel is held until the operator "
-            "releases it; read_peer_messages reads what waits there now"
         )
     if owed.kind is ObligationKind.PEER_QUESTION:
         return (

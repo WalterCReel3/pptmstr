@@ -23,9 +23,10 @@ from __future__ import annotations
 import dataclasses
 import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from types import MappingProxyType
-from typing import assert_never
+from typing import TypeGuard, assert_never
 
 from .. import drawable
 from ..board.digest import digest
@@ -35,6 +36,7 @@ from ..channels.records import (
     THE_OPERATOR,
     Channel,
     ChannelId,
+    ChannelScope,
     Lift,
     Pause,
     PauseParty,
@@ -128,6 +130,7 @@ from ..intents import (
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -148,7 +151,6 @@ from ..intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from ..model import (
     MAX_CLOSE_REASON_CHARS,
@@ -236,7 +238,7 @@ from .tasks import (
     _withdrawer_refusal,
     launch_dir,
 )
-from .waking import _owing_check_ins, _owing_peer_mail, _owing_wake_chains, _peer_waking
+from .waking import _owing_check_ins, _owing_peer_mail, _peer_waking
 
 # What a run says about its own node: where it is, what it is doing, what it
 # spent, that it ended. Dropped for a recalled record (``AgentRecord.recalled``),
@@ -591,6 +593,125 @@ def _messages_changed(
     if len(concerns) != len(was.concerns):
         return True
     return any(was.concerns.get(cid) is not c for cid, c in concerns.items())
+
+
+def _mail_to(c: Concern | None, link_id: ChannelId, session_id: str) -> TypeGuard[Concern]:
+    """Whether ``c`` is mail on ``link_id`` to ``session_id``'s session."""
+    return c is not None and c.link == link_id and c.recipient[0] == session_id
+
+
+def peer_view(
+    snap: Snapshot,
+    reader_node: NodeId,
+    channel: ChannelScope | None,
+    at: float,
+    now: float,
+    request_id: str = "",
+    told_on: ChannelId | None = None,
+) -> PeerInboxDelivered:
+    """
+    What a read of ``channel`` by ``reader_node`` hands over and tells, with
+    nothing marked: ``PeerInboxRead``'s arm applies it at once, and a push
+    (Decided 14) renders it at its hand-over and marks what it carried once
+    the session has taken it (``intents.PeerMailHanded``). Only what a live
+    link hands over now is handed, as delivered at ``at``; the rest waits,
+    counted as held.
+
+    ``channel`` None hands nothing over. ``told_on`` limits what is told once
+    -- closes, lifts, stops, runs again -- to that link; a read, with None,
+    tells every one, whatever channel it names.
+    """
+    lead = reader_node[1] is None
+    reader = reader_node[0]
+    waiting = () if channel is None else snap.peer_inbox_named(reader_node, channel)
+    handed = tuple(
+        dataclasses.replace(c, state=ConcernState.DELIVERED, delivered_at=at)
+        for c in waiting
+        if snap.peer_deliverable(c)
+    )
+    handed_ids = {c.id for c in handed}
+    links = snap.channels_of(reader) if lead else ()
+    # By the links the read covers, as ``_peer_waking`` lets go of the wake
+    # naming them, so a question is listed wherever that is; listed only.
+    covered = (
+        frozenset()
+        if channel is None
+        else frozenset(c.id for c in _read_covers(snap, reader, channel))
+    )
+    owed = (
+        tuple(c for c in snap.owed_answers(reader, EVERY_CHANNEL) if c.link in covered)
+        if lead
+        else ()
+    )
+    # Listed once in a run: what lists one marks it told. Past the bound
+    # they are counted and left untold, for the next to list.
+    untold = snap.withdrawn_untold(reader, covered) if lead else ()
+    withdrawn = untold[:MAX_WITHDRAWALS_LISTED]
+
+    def told(lid: ChannelId) -> bool:
+        return lead and told_on in (None, lid)
+
+    closed = tuple(
+        left
+        for lid in snap.closed_untold_to(reader)
+        if told(lid) and (left := snap.closed_left(lid, reader)) is not None
+    )
+    stopped = tuple(
+        StopTold(lid, snap.channels[lid].name, stop, now - stop.at)
+        for lid, stop in snap.stops_untold_to(reader)
+        if told(lid) and lid in snap.channels
+    )
+    again = tuple(
+        StopTold(lid, snap.channels[lid].name, stop, now - stop.running_since)
+        for lid, stop in snap.again_untold_to(reader)
+        if told(lid) and lid in snap.channels and stop.running_since is not None
+    )
+    # Each other session the reply names, once, in the order it first names
+    # them: the links' other members, then the messages' senders.
+    others = dict.fromkeys(
+        [m for link in links for m in sorted(link.members) if m != reader]
+        + [posted.sender[0] for posted in (*handed, *owed, *withdrawn)]
+        + [left.peer for left in closed]
+        + [each.stop.session_id for each in (*stopped, *again)]
+    )
+    return PeerInboxDelivered(
+        request_id=request_id,
+        concerns=handed,
+        held=tuple(c for c in waiting if c.id not in handed_ids),
+        links=links,
+        peers=tuple(peer_identity(snap, session) for session in others),
+        owed=owed,
+        withdrawn=withdrawn,
+        withdrawn_more=len(untold) - len(withdrawn),
+        closed=closed,
+        pauses=tuple(
+            (link.id, pause) for link in links if (pause := snap.pause_on(link.id)) is not None
+        ),
+        lifted=tuple((lid, p) for lid, p in snap.lifts_untold_to(reader) if told(lid)),
+        stopped=stopped,
+        again=again,
+    )
+
+
+def _lifts_told(
+    lift_untold: Mapping[ChannelId, frozenset[str]],
+    reader: str,
+    on: AbstractSet[ChannelId] | None,
+) -> Mapping[ChannelId, frozenset[str]]:
+    """
+    ``lift_untold`` with ``reader`` told of the lifts on ``on``, or on every
+    link: a read tells every one, so a lift on a link closed or paused again
+    since is not kept owed.
+    """
+    if not any(reader in m for lid, m in lift_untold.items() if on is None or lid in on):
+        return lift_untold
+    return MappingProxyType(
+        {
+            lid: rest
+            for lid, members in lift_untold.items()
+            if (rest := members - {reader} if on is None or lid in on else members)
+        }
+    )
 
 
 def _read_by_whom_it_reaches(snap: Snapshot, asker: NodeId, reader: NodeId) -> bool:
@@ -1200,109 +1321,56 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
 
         case PeerInboxRead():
             # Read from the pre-apply view, then mark, as ``InboxRead`` does.
-            # Only what a live link hands over now is marked; the rest stays
-            # waiting, and the reply counts it as held.
-            waiting = snap.peer_inbox_named(intent.node_id, intent.channel)
-            handed = tuple(c for c in waiting if snap.peer_deliverable(c))
-            handed_ids = {c.id for c in handed}
-            for posted in handed:
-                concerns[posted.id] = dataclasses.replace(
-                    posted, state=ConcernState.DELIVERED, delivered_at=intent.at
-                )
-            reader = intent.node_id[0]
-            links = snap.channels_of(reader) if intent.node_id[1] is None else ()
-            # From the pre-apply view too, so what this read hands over is not
-            # also listed as owed. Listed only: nothing about them is marked.
-            # By the links the read covers, as ``_peer_waking`` lets go of the
-            # wake naming them, so a question is listed wherever that is.
-            covered = frozenset(link.id for link in _read_covers(snap, reader, intent.channel))
-            owed = (
-                tuple(c for c in snap.owed_answers(reader, EVERY_CHANNEL) if c.link in covered)
-                if intent.node_id[1] is None
-                else ()
+            view = peer_view(
+                snap, intent.node_id, intent.channel, intent.at, now, intent.request_id
             )
-            # Listed once in a run: this read marks each it lists told, and
-            # nothing else does. Past the bound they are counted and left untold,
-            # for the next read to list.
-            untold = snap.withdrawn_untold(reader, covered) if intent.node_id[1] is None else ()
-            withdrawn = untold[:MAX_WITHDRAWALS_LISTED]
-            for gone in withdrawn:
+            for posted in view.concerns or ():
+                concerns[posted.id] = posted
+            for gone in view.withdrawn:
                 concerns[gone.id] = dataclasses.replace(gone, withdrawal_told=True)
-            # Every link closed with mail left on it, or swept closed with its
-            # mail unknown, that this lead is still to be told of, whatever the
-            # read names: told here, and let go of by ``_peer_waking``.
-            closed = (
-                tuple(
-                    left
-                    for lid in snap.closed_untold_to(reader)
-                    if (left := snap.closed_left(lid, reader)) is not None
-                )
-                if intent.node_id[1] is None
-                else ()
-            )
-            # Every lift this lead is still to be told of, whatever the read
-            # names: told here, and the reader let go of on every link, so a
-            # lift on a link closed or paused again since is not kept owed.
-            lifts_told = snap.lifts_untold_to(reader) if intent.node_id[1] is None else ()
-            if intent.node_id[1] is None and any(reader in m for m in lift_untold.values()):
-                lift_untold = MappingProxyType(
-                    {
-                        lid: rest
-                        for lid, members in lift_untold.items()
-                        if (rest := members - {reader})
-                    }
-                )
-            # Every stop of a peer this lead is still to be told of, whatever the
-            # read names: told here, and let go of by ``_peer_waking``.
-            stopped = (
-                tuple(
-                    StopTold(lid, snap.channels[lid].name, stop, now - stop.at)
-                    for lid, stop in snap.stops_untold_to(reader)
-                    if lid in snap.channels
-                )
-                if intent.node_id[1] is None
-                else ()
-            )
-            # And, apart from them, every peer told stopped that is running
-            # again since (``Snapshot.again``), its age from when it settled.
-            again = (
-                tuple(
-                    StopTold(lid, snap.channels[lid].name, stop, now - stop.running_since)
-                    for lid, stop in snap.again_untold_to(reader)
-                    if lid in snap.channels and stop.running_since is not None
-                )
-                if intent.node_id[1] is None
-                else ()
-            )
-            # Each other session the reply names, once, in the order it first
-            # names them: the link's other members, then the messages' senders.
-            others = dict.fromkeys(
-                [m for link in links for m in sorted(link.members) if m != reader]
-                + [posted.sender[0] for posted in (*handed, *owed, *withdrawn)]
-                + [left.peer for left in closed]
-                + [told.stop.session_id for told in (*stopped, *again)]
-            )
-            effects = (
-                PeerInboxDelivered(
-                    request_id=intent.request_id,
-                    concerns=tuple(concerns[posted.id] for posted in handed),
-                    held=tuple(c for c in waiting if c.id not in handed_ids),
-                    links=links,
-                    peers=tuple(peer_identity(snap, session) for session in others),
-                    owed=owed,
-                    withdrawn=withdrawn,
-                    withdrawn_more=len(untold) - len(withdrawn),
-                    closed=closed,
-                    pauses=tuple(
-                        (link.id, pause)
-                        for link in links
-                        if (pause := snap.pause_on(link.id)) is not None
-                    ),
-                    lifted=lifts_told,
-                    stopped=stopped,
-                    again=again,
-                ),
-            )
+            if intent.node_id[1] is None:
+                lift_untold = _lifts_told(lift_untold, intent.node_id[0], None)
+            effects = (view,)
+
+        case PeerMailHanded():
+            # What a push carried, now that the session took it (Decided 14):
+            # each message still waiting is delivered, and one withdrawn since
+            # it was written is given the delivery its withdrawal is told by
+            # (``Snapshot.withdrawn_untold``), unless the operator withdrew it:
+            # its words are not its sender's to be told, and nothing marks it.
+            # Only the session's own mail on the link named is marked, and
+            # only if its body is the one the push rendered: one edited since
+            # stays posted and is pushed again. ``_peer_waking`` marks the rest.
+            for carried in intent.carried:
+                rendered = dict(zip(carried.messages, carried.digests, strict=False))
+                for cid in carried.messages:
+                    handed_was = concerns.get(cid)
+                    if (
+                        _mail_to(handed_was, carried.link_id, intent.session_id)
+                        and rendered.get(cid, hash(handed_was.body)) == hash(handed_was.body)
+                        and handed_was.delivered_at is None
+                        and not handed_was.withdrawn_by_operator
+                        and handed_was.state
+                        in (
+                            ConcernState.POSTED,
+                            ConcernState.WITHDRAWN,
+                        )
+                    ):
+                        concerns[cid] = dataclasses.replace(
+                            handed_was,
+                            state=(
+                                ConcernState.DELIVERED
+                                if handed_was.state is ConcernState.POSTED
+                                else handed_was.state
+                            ),
+                            delivered_at=now,
+                        )
+                for cid in carried.withdrawn:
+                    if _mail_to(told_was := concerns.get(cid), carried.link_id, intent.session_id):
+                        concerns[cid] = dataclasses.replace(told_was, withdrawal_told=True)
+                lifted = snap.pauses.get(carried.link_id)
+                if lifted is not None and lifted.set_at == carried.lifted:
+                    lift_untold = _lifts_told(lift_untold, intent.session_id, {carried.link_id})
 
         case ConcernEdited():
             c = concerns.get(intent.concern_id)
@@ -1321,7 +1389,10 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             if intent.node_id is None:
                 if c is not None and c.state is ConcernState.POSTED:
                     concerns[intent.concern_id] = dataclasses.replace(
-                        c, state=ConcernState.WITHDRAWN, withdrawn_reason=reason
+                        c,
+                        state=ConcernState.WITHDRAWN,
+                        withdrawn_reason=reason,
+                        withdrawn_by_operator=True,
                     )
             else:
                 stays = _message_withdrawal_refusal(snap, intent.node_id, c)
@@ -2248,7 +2319,6 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
 
         case (
             SessionSettled()
-            | WakeChainReleased()
             | PeerWakeSent()
             | DecisionWakeSent()
             | LinkCheckInDue()
@@ -2376,9 +2446,7 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
     return (
         _back_on_fleet(
             _owing_peer_mail(
-                _owing_check_ins(
-                    _owing_wake_chains(_owing_commands(_owing_decisions(_owing_abandoned(world))))
-                )
+                _owing_check_ins(_owing_commands(_owing_decisions(_owing_abandoned(world))))
             )
         ),
         effects + woken,

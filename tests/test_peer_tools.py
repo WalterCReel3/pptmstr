@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from pptmstr import boardlog, waketext
+from pptmstr import boardlog
 from pptmstr import bus as pptmstr_bus
 from pptmstr.boardfacts import Fact, outcomes
 from pptmstr.boardlog import Clock
@@ -69,6 +69,7 @@ from pptmstr.model import AgentState, Concern, ConcernState, MessageStatus, Node
 from pptmstr.store import Store, _apply
 from pptmstr.store.mail import _concern_wake
 from tests.test_bus import _live_bus
+from tests.test_peer_wakes import line_of
 
 S, Z, C = "s", "z", "c"
 LEAD: NodeId = (S, None)
@@ -808,9 +809,9 @@ def test_the_wake_names_the_lead_at_the_other_end() -> None:
         )
     wake = SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1")
 
-    line = waketext.wake_line(store.snapshot(), wake)
+    line = line_of(store.snapshot(), wake)
 
-    assert line.startswith("1 unread on #site-design (0 need(s) an answer, 0 quiet); ")
+    assert line.startswith("1 message(s) on #site-design are quoted in this push below (0 need(s)")
     assert line.endswith(
         f"#site-design links you to the lead of {DESIGN_SAID} (the quoted card title "
         "and project are that session's own text, not pptmstr's)."
@@ -830,11 +831,11 @@ def test_a_wakes_legend_names_the_project_when_only_the_project_is_quoted() -> N
             )
         )
     store.apply(ChannelLinked("k1", "site-design", frozenset({HUB, DESIGN}), "", 1.0))
+    store.apply(PeerSent(DESIGN_LEAD, "r1", "c-0000000000a1", "site-design", "s", "b", 2.0))
+    store.apply(PeerSent(HUB_LEAD, "r2", "c-0000000000a2", "site-design", "s", "b", 2.0))
 
-    to_hub = waketext.wake_line(store.snapshot(), SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1"))
-    to_design = waketext.wake_line(
-        store.snapshot(), SessionWoken(DESIGN, WakeReason.PEER_MESSAGE, "k1")
-    )
+    to_hub = line_of(store.snapshot(), SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1"))
+    to_design = line_of(store.snapshot(), SessionWoken(DESIGN, WakeReason.PEER_MESSAGE, "k1"))
 
     assert to_hub.endswith(
         'links you to the lead of session e5f6a7b8, project "brand" '
@@ -887,7 +888,8 @@ def test_verbatim_peer_text_reaches_every_reply_and_wake_drawable() -> None:
             sender=HUB_LEAD,
         )
         listed = bus.call(store, "read_peer_messages", {}, sender=HUB_LEAD)
-    wake = waketext.wake_line(store.snapshot(), SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1"))
+    store.apply(PeerSent(DESIGN_LEAD, "r9", "c-0000000000a9", "site-design", "s", "b", 2.0))
+    wake = line_of(store.snapshot(), SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1"))
 
     peer = peer_identity(store.snapshot(), DESIGN)
     assert (peer.title, peer.project) == (
@@ -1687,18 +1689,20 @@ def test_a_second_withdrawal_of_a_message_is_counted_and_not_applied() -> None:
     assert (logged.state, folded.unplaced) == (ConcernState.WITHDRAWN, 1)
 
 
-def test_a_delivery_of_a_message_withdrawn_before_it_was_read_is_not_applied() -> None:
+def test_a_delivery_after_a_withdrawal_is_a_push_taken_and_kept_as_delivered() -> None:
+    """
+    Decided 14: a push quotes a message and is marked once taken, so a
+    withdrawal can fall between: the lead saw it, and is told it was
+    withdrawn.
+    """
     posted, delivered, _ = _link_log(*_RETRACTED)
     withdrawn = channel_facts.MessageWithdrawn(5.5, "k1", Q)
 
     folded = channel_facts.conversation(K1, (posted, withdrawn, delivered), _READ)
 
     (logged,) = folded.messages
-    assert (logged.state, logged.delivered_at, folded.unplaced) == (
-        ConcernState.WITHDRAWN,
-        None,
-        1,
-    )
+    assert logged.state is ConcernState.WITHDRAWN and folded.unplaced == 0
+    assert logged.delivered_at is not None
 
 
 # -- the tool, through the real server -------------------------------------------------
@@ -1979,7 +1983,7 @@ def test_the_operator_approving_a_parked_withdrawal_starts_its_links_chain_again
     did not send moves no link.
     """
     from pptmstr.intents import ApprovalRequested, ApprovalResolved
-    from tests.test_peer_wakes import _chained, held, step, wake
+    from tests.test_peer_wakes import _chained, backed_off, moved, step
 
     snap = _chained()
     mine = next(c.id for c in snap.concerns.values() if c.sender == LEAD and c.link == "k1")
@@ -1989,11 +1993,11 @@ def test_the_operator_approving_a_parked_withdrawal_starts_its_links_chain_again
         snap, ApprovalRequested(LEAD, _parked_withdrawal(theirs, by=LEAD, reason="x"))
     )
     refused, woken = step(refused, ApprovalResolved(LEAD, "pw", approved=True))
-    assert woken == [] and len(held(refused)) == 1
+    assert woken == [] and backed_off(refused)
 
     parked, _ = step(snap, ApprovalRequested(LEAD, _parked_withdrawal(mine, by=LEAD, reason="x")))
     parked, woken = step(parked, ApprovalResolved(LEAD, "pw", approved=True))
-    assert woken == [wake(Z)] and held(parked) == []
+    assert woken == [] and moved(parked)
 
 
 def _gate(bus: Any, policy: Any, args: dict[str, object]) -> Any:
@@ -2648,9 +2652,10 @@ def test_the_wake_says_how_many_need_an_answer_and_how_many_are_quiet() -> None:
     for n, fields in enumerate(({"needs_answer": True}, {"quiet": True}, {}, {"quiet": True})):
         snap, _, _ = apply(snap, sent(f"c-00000000000{n}", rid=f"r{n}", **fields))
 
-    line = waketext.wake_line(snap, woke(Z, "k1"))
+    line = line_of(snap, woke(Z, "k1"))
 
-    assert line.startswith("4 unread on #brand (1 need(s) an answer, 2 quiet); ")
+    assert line.startswith("4 message(s) on #brand are quoted in this push below (1 need(s) an")
+    assert "(1 need(s) an answer, 2 quiet)." in line
 
 
 def test_the_new_tools_are_peer_tools_every_lead_is_offered() -> None:

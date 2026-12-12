@@ -2,15 +2,14 @@
 One line above the pinned question: what else waits on the operator, and for how long.
 
 The question card (``ui/question_card``) is the one open question of the focused
-session. Everything else the operator owes is a row in NEEDS YOU, and a held wake or
+session. Everything else the operator owes is a row in NEEDS YOU, and a check-in due or
 a parked approval that nobody opens NEEDS YOU to see can wait a night (§19 of the
 2026-11-25 dogfood feedback). This is the line that says so where the composer is.
 See ``planning/2026-12-03-the-operator-keeps-one-question-in-view.md`` Part 6.
 
 **It reads ``Snapshot.needs_you``**, the one projection of what the operator owes,
 and not ``pending.pending``, which is a lead's own view composed for the agent. A
-held wake is a ``WakeChainHeld`` row there; a call parked for hours is an
-``ApprovalNeeded`` with its ``since``.
+call parked for hours is an ``ApprovalNeeded`` with its ``since``.
 
 **What it counts is every row but what the focused session already shows.** Its
 decisions are the card's (the card's "N more waiting" counts the rest) and its ended
@@ -54,7 +53,6 @@ from .focus import FocusState
 # what is held for the operator first, which is what goes unseen longest.
 _NAMES: tuple[tuple[ObligationKind, str, str], ...] = (
     (ObligationKind.APPROVAL, "approval", "approvals"),
-    (ObligationKind.WAKE_CHAIN, "link wake held", "link wakes held"),
     (ObligationKind.PEER_HELD, "link with mail held", "links with mail held"),
     (ObligationKind.CHECK_IN, "link check-in due", "link check-ins due"),
     (ObligationKind.COMMAND, "command to run", "commands to run"),
@@ -103,7 +101,7 @@ def banner(snap: Snapshot, session_id: str | None, now: float) -> Banner | None:
     waits. ``now`` is on the store's clock, as every row's ``since`` is.
 
     Each kind is a count and the age of the oldest of it: "3 approvals, oldest 8h45m ·
-    1 link wake held, oldest 12m00s". The sessions the API's rate limit stopped are one
+    1 link check-in due, oldest 12m00s". The sessions the API's rate limit stopped are one
     item, whatever their number, naming them: one cause is not N failed sessions.
     """
     rows = counted(snap, session_id)

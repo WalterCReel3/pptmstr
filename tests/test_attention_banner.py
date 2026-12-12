@@ -25,14 +25,13 @@ from pptmstr.model import (
     PeerMailHeld,
     QuestionPending,
     Snapshot,
-    WakeChainHeld,
 )
 from pptmstr.store import Store
 from pptmstr.ui import attention_banner, widgets
 from tests.conftest import draw_through
 from tests.test_decision_view import OTHER, ROOT, team
 from tests.test_question_card import raised
-from tests.test_rail import approval, command, failure, held_wake, peer_question
+from tests.test_rail import approval, check_in_due, command, failure, peer_question
 
 NOW = 40_000.0
 HOUR = 3600.0
@@ -87,17 +86,17 @@ def _age(store: Store) -> str:
     return widgets.format_elapsed(NOW - owed.since)
 
 
-def test_the_overnight_approvals_and_the_held_wake_are_said_with_their_age() -> None:
+def test_the_overnight_approvals_and_the_check_in_are_said_with_their_age() -> None:
     held = 8 * HOUR + 45 * 60
     snap = with_rows(
         team(),
         aged(approval(ROOT), held),
         aged(approval(OTHER), 600.0),
         aged(approval(OTHER), 30.0),
-        aged(held_wake(ROOT), 5 * HOUR),
+        aged(check_in_due(ROOT), 5 * HOUR),
     )
 
-    assert line(snap) == "3 approvals, oldest 8h45m · 1 link wake held, oldest 5h00m"
+    assert line(snap) == "3 approvals, oldest 8h45m · 1 link check-in due, oldest 5h00m"
 
 
 def test_the_focused_sessions_ended_turn_is_its_composers_and_another_sessions_is_counted() -> None:
@@ -126,7 +125,6 @@ def test_each_kind_is_counted_once_in_the_line() -> None:
     raised(store, "d-o", at=NOW - 10.0, raised_at=5.0, asker=OTHER)
     rows = (
         aged(approval(ROOT), 50.0),
-        aged(held_wake(ROOT), 50.0),
         aged(command(ROOT), 50.0),
         aged(peer_question(ROOT), 50.0),
         aged(failure(OTHER), 50.0),
@@ -138,15 +136,15 @@ def test_each_kind_is_counted_once_in_the_line() -> None:
     shown = attention_banner.banner(snap, "s1", NOW)
 
     assert shown is not None
-    assert shown.count == len(snap.needs_you) == 8
-    assert shown.text.count(" · ") == 7
-    assert shown.text.startswith("1 approval, oldest 50s · 1 link wake held")
+    assert shown.count == len(snap.needs_you) == 7
+    assert shown.text.count(" · ") == 6
+    assert shown.text.startswith("1 approval, oldest 50s · 1 link with mail held")
 
 
 def test_the_held_things_come_before_the_ordinary_ones_in_the_line() -> None:
-    snap = with_rows(team(), aged(failure(OTHER), 900.0), aged(held_wake(ROOT), 10.0))
+    snap = with_rows(team(), aged(failure(OTHER), 900.0), aged(check_in_due(ROOT), 10.0))
 
-    assert line(snap) == "1 link wake held, oldest 10s · 1 failed session, oldest 15m00s"
+    assert line(snap) == "1 link check-in due, oldest 10s · 1 failed session, oldest 15m00s"
 
 
 def test_sessions_stopped_by_the_rate_limit_are_one_item_naming_them() -> None:
@@ -171,7 +169,7 @@ def test_sessions_stopped_by_the_rate_limit_are_one_item_naming_them() -> None:
 
 
 def test_a_click_target_is_the_oldest_row_counted_whatever_its_kind() -> None:
-    old = aged(held_wake(ROOT), 7 * HOUR)
+    old = aged(check_in_due(ROOT), 7 * HOUR)
     snap = with_rows(team(), aged(approval(ROOT), 60.0), old, aged(failure(OTHER), 10.0))
 
     shown = attention_banner.banner(snap, "s1", NOW)
@@ -206,7 +204,7 @@ def test_the_line_quotes_nothing_an_agent_wrote() -> None:
     raised(store, "d-o", at=5.0, raised_at=5.0, asker=OTHER)
     snap = with_rows(
         store,
-        WakeChainHeld(ROOT, 1.0, "AGENT-WORDS in a summary", "k1", "AGENT-CHANNEL"),
+        CheckInDue(ROOT, 1.0, "AGENT-WORDS in a summary", "k1", "AGENT-CHANNEL"),
     )
 
     text = line(snap)
@@ -236,7 +234,7 @@ def test_nothing_is_drawn_when_nothing_counts(fake_imgui: MagicMock) -> None:
 def test_one_selectable_with_a_fixed_id_is_drawn_and_a_click_moves_the_cursor(
     fake_imgui: MagicMock,
 ) -> None:
-    old = aged(held_wake(ROOT), 3 * HOUR)
+    old = aged(check_in_due(ROOT), 3 * HOUR)
     snap = with_rows(team(), old)
     focus = MagicMock()
     opened = MagicMock()
@@ -245,13 +243,13 @@ def test_one_selectable_with_a_fixed_id_is_drawn_and_a_click_moves_the_cursor(
     attention_banner.draw(snap, focus, "s1", NOW, opened)
 
     [call] = fake_imgui.selectable.call_args_list
-    assert call.args[0] == "1 link wake held, oldest 3h00m###attention-banner"
+    assert call.args[0] == "1 link check-in due, oldest 3h00m###attention-banner"
     focus.to_obligation.assert_called_once_with(old)
     opened.assert_called_once_with()
 
 
 def test_no_click_moves_nothing(fake_imgui: MagicMock) -> None:
-    snap = with_rows(team(), aged(held_wake(ROOT), 60.0))
+    snap = with_rows(team(), aged(check_in_due(ROOT), 60.0))
     focus = MagicMock()
     opened = MagicMock()
     fake_imgui.selectable.return_value = (False, False)
@@ -263,7 +261,7 @@ def test_no_click_moves_nothing(fake_imgui: MagicMock) -> None:
 
 
 def test_a_line_wider_than_the_pane_is_clipped_with_its_cut_marked(fake_imgui: MagicMock) -> None:
-    snap = with_rows(team(), aged(held_wake(ROOT), 60.0))
+    snap = with_rows(team(), aged(check_in_due(ROOT), 60.0))
     fake_imgui.get_content_region_avail.return_value.x = 12.0
     fake_imgui.selectable.return_value = (False, False)
 
@@ -298,7 +296,7 @@ def test_drawn_by_the_real_imgui_it_is_one_line_empty_or_not_and_no_click_moves_
         return used
 
     empty = height(team().snapshot())
-    held = height(with_rows(team(), aged(held_wake(ROOT), 3 * HOUR)))
+    held = height(with_rows(team(), aged(check_in_due(ROOT), 3 * HOUR)))
 
     assert 0.0 < held <= imgui.get_text_line_height_with_spacing() + 8.0
     assert empty == held, "the line is kept when nothing counts, so the composer does not move"

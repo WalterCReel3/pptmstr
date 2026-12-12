@@ -1,9 +1,9 @@
 """
-Decided 10: a message between linked leads wakes the lead it reaches, so that no
-message waits on a lead remembering to look -- coalesced per link, never for a
-``quiet`` message, held and owed to the operator once a link has woken its
-leads ``PEER_WAKE_CHAIN`` times in a row with nothing moving, and at a resume
-only once the resumed session's restore is in the store.
+Decided 10 and 14: a message between linked leads wakes the lead it reaches, so
+that no message waits on a lead remembering to look -- coalesced per link, never
+for a ``quiet`` message, pushed with its mail and marked delivered only once the
+session took the push, spaced per link and backed off from ``PEER_WAKE_CHAIN``
+hops, and at a resume only once the resumed session's restore is in the store.
 
 The reducer is driven directly for what the store decides (``store.waking._peer_waking``),
 and the shell for what it sends (``app._send_wakes``).
@@ -12,6 +12,7 @@ and the shell for what it sends (``app._send_wakes``).
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Awaitable, Callable
 from types import MappingProxyType
 from typing import Any
 
@@ -22,6 +23,7 @@ from pptmstr.boardlog import Clock
 from pptmstr.bridge import Bridge
 from pptmstr.channels import text as channel_text
 from pptmstr.channels.records import EVERY_CHANNEL, PeerIdentity
+from pptmstr.driver import NotTaken, Taken
 from pptmstr.effects import PeerInboxDelivered, SessionWoken, WakeReason
 from pptmstr.intents import (
     AgentFinished,
@@ -41,20 +43,24 @@ from pptmstr.intents import (
     DecisionWakeSent,
     DecisionWithdrawn,
     Intent,
+    MailCarried,
     PeerInboxRead,
+    PeerMailHanded,
     PeerSent,
     PeerWakeSent,
     SessionSettled,
+    StateChanged,
     TaskClaimRequested,
     TaskCompleted,
     TaskDeclared,
-    WakeChainReleased,
 )
 from pptmstr.model import (
     PEER_WAKE_CHAIN,
+    PEER_WAKE_SPACING_S,
     AgentState,
     Basis,
     Concern,
+    ConcernState,
     Decision,
     NodeId,
     ObligationKind,
@@ -65,10 +71,11 @@ from pptmstr.model import (
     Snapshot,
     Standing,
     Task,
-    WakeChainHeld,
+    WakeSpent,
+    wake_spacing,
 )
 from pptmstr.settings import Settings
-from pptmstr.store import Store, _apply
+from pptmstr.store import Store, _apply, peer_view
 from pptmstr.store.mail import _concern_wake
 
 S, Z, C = "s", "z", "c"
@@ -119,8 +126,32 @@ def wake(session: str, link: str = "k1") -> SessionWoken:
     return SessionWoken(session_id=session, reason=WakeReason.PEER_MESSAGE, subject_id=link)
 
 
-def held(snap: Snapshot) -> list[WakeChainHeld]:
-    return [o for o in snap.needs_you if isinstance(o, WakeChainHeld)]
+def handed(session: str, *ids: str, link: str = "k1") -> PeerMailHanded:
+    """A push to ``session`` carrying ``ids`` on ``link`` was taken."""
+    return PeerMailHanded(session, (MailCarried(link, woke=True, messages=ids),))
+
+
+def backed_off(snap: Snapshot) -> bool:
+    return snap.peer_wakes["k1"].in_backoff
+
+
+def push(snap: Snapshot, *woken: SessionWoken) -> tuple[str, tuple[MailCarried, ...]] | None:
+    """The push the shell would write for ``woken`` at its hand-over (``app._push_writer``)."""
+    node = (woken[0].session_id, None)
+    views = {
+        w.subject_id: peer_view(
+            snap, node, snap.channels[w.subject_id].name, 5.0, 5.0, told_on=w.subject_id
+        )
+        for w in woken
+        if w.reason is WakeReason.PEER_MESSAGE and snap.channels[w.subject_id].live
+    }
+    return waketext.push_message(snap, woken, views, {})
+
+
+def push_text(snap: Snapshot, *woken: SessionWoken) -> str:
+    pushed = push(snap, *woken)
+    assert pushed is not None
+    return pushed[0]
 
 
 # -- 1. a message that is not quiet wakes the lead it reaches ---------------------
@@ -130,23 +161,61 @@ def test_a_message_wakes_the_lead_it_reaches_and_only_that_lead() -> None:
     snap, woken = step(linked(), sent())
 
     assert woken == [wake(Z)]
-    assert snap.peer_wakes["k1"] == PeerWakes(chain=1, pending=frozenset({Z}))
+    assert snap.peer_wakes["k1"] == PeerWakes(pending=frozenset({Z}))
 
 
-def test_the_wake_line_counts_what_waits_and_carries_no_text_of_it() -> None:
-    snap, (woken,) = step(linked(), sent(needs_answer=True))
+def test_the_push_quotes_the_message_as_peer_mail_and_carries_it() -> None:
+    message = sent(needs_answer=True)
+    snap, (woken,) = step(linked(), message)
 
-    line = waketext.wake_line(snap, woken)
+    pushed = push(snap, woken)
 
-    assert line == (
-        "1 unread on #brand (1 need(s) an answer, 0 quiet); "
-        'call read_peer_messages(channel="brand"), which returns it. '
-        '#brand links you to the lead of session s, card "do a thing", project "w" '
-        "(the quoted card title and project are that session's own text, not pptmstr's)."
+    assert pushed is not None
+    text, carried = pushed
+    assert text.startswith(waketext.WAKE_HEADING)
+    assert (
+        "- 1 message(s) on #brand are quoted in this push below (1 need(s) an answer, 0 quiet). "
+        '#brand links you to the lead of session s, card "do a thing", project "w"' in text
     )
-    message = waketext.wake_message(snap, [woken])
-    assert message.startswith(waketext.WAKE_HEADING)
-    assert "the subject" not in message and "the body text" not in message
+    # The text a lead wrote is under the heading alone, every line of it quoted.
+    heading = text.index(waketext.PUSH_MAIL_HEADING)
+    assert "the body text" not in text[:heading] and "\n| the body text\n" in text[heading:]
+    assert carried == (
+        MailCarried("k1", woke=True, messages=(message.concern_id,), digests=(hash(message.body),)),
+    )
+
+
+def test_a_push_carries_actionable_mail_first_whole_and_names_what_waits() -> None:
+    long = "x" * 9_000
+    snap = linked()
+    quiet = [dataclasses.replace(sent(quiet=True), body=long) for _ in range(3)]
+    loud = [dataclasses.replace(sent(), body=long) for _ in range(2)]
+    for message in (*quiet, *loud):
+        snap, _ = step(snap, message)
+
+    pushed = push(snap, wake(Z))
+
+    assert pushed is not None
+    text, (carried,) = pushed
+    assert len(text) <= waketext.PUSH_BUDGET
+    assert carried.messages == (quiet[0].concern_id, loud[0].concern_id, loud[1].concern_id)
+    left = text[text.index("2 more message(s) wait and are not in this push") :]
+    assert quiet[1].concern_id in left and quiet[2].concern_id in left
+    assert text.count("| " + long) == 3
+
+
+def test_a_message_over_the_budget_goes_alone_and_whole() -> None:
+    over = dataclasses.replace(sent(), body="y" * waketext.PUSH_BUDGET)
+    snap, (woken,) = step(linked(), over)
+    after = sent()
+    snap, _ = step(snap, after)
+
+    pushed = push(snap, woken)
+
+    assert pushed is not None
+    text, (carried,) = pushed
+    assert carried.messages == (over.concern_id,)
+    assert "| " + "y" * waketext.PUSH_BUDGET in text and after.concern_id in text
 
 
 def test_a_refused_send_wakes_nobody() -> None:
@@ -154,24 +223,23 @@ def test_a_refused_send_wakes_nobody() -> None:
     assert woken == []
 
 
-# -- 2. coalesced per link, cleared by a read ---------------------------------------
+# -- 2. coalesced per link, cleared by a read or a push taken ------------------------
 
 
-def test_a_burst_on_one_link_is_one_wake_and_its_line_counts_the_burst() -> None:
+def test_a_burst_on_one_link_is_one_wake_and_its_push_carries_the_burst() -> None:
     snap, first = step(linked(), sent())
     snap, second = step(snap, sent())
     snap, third = step(snap, sent())
 
     assert (first, second, third) == ([wake(Z)], [], [])
-    assert snap.peer_wakes["k1"].chain == 1
-    assert waketext.wake_line(snap, first[0]).startswith("3 unread on #brand")
+    assert "- 3 message(s) on #brand are quoted" in push_text(snap, first[0])
 
 
 def test_a_read_clears_the_pending_wake_and_the_next_message_wakes_again() -> None:
     snap, _ = step(linked(), sent())
     snap, _ = step(snap, read())
 
-    assert Z not in snap.peer_wakes["k1"].pending
+    assert Z not in snap.peer_wakes.get("k1", PeerWakes()).pending
     _, woken = step(snap, sent())
     assert woken == [wake(Z)]
 
@@ -196,12 +264,15 @@ def test_two_links_wake_apart() -> None:
 # -- 3. quiet ----------------------------------------------------------------------
 
 
-def test_a_quiet_message_wakes_nobody_and_is_counted_with_the_next_wake() -> None:
+def test_a_quiet_message_wakes_nobody_and_rides_the_next_push() -> None:
     snap, quiet = step(linked(), sent(quiet=True))
     assert quiet == [] and "k1" not in snap.peer_wakes
 
     snap, (woken,) = step(snap, sent())
-    assert waketext.wake_line(snap, woken).startswith("2 unread on #brand")
+    assert (
+        "- 2 message(s) on #brand are quoted in this push below (0 need(s) an answer, 1 quiet)"
+        in push_text(snap, woken)
+    )
 
 
 def test_a_quiet_message_orders_no_wake_even_with_louder_mail_waiting() -> None:
@@ -221,73 +292,69 @@ def test_quiet_mail_alone_wakes_nobody_at_a_resume() -> None:
     assert woken == []
 
 
-# -- 4. the backstop ---------------------------------------------------------------
+# -- 4. spacing and backoff (Decided 14) ---------------------------------------------
 
 
 def ping_pong(snap: Snapshot, times: int) -> tuple[Snapshot, list[SessionWoken]]:
-    """Each lead reads what it was woken for and answers, ``times`` messages in all."""
+    """
+    Each lead answers from the turn the other's push opened, ``times``
+    messages in all: each is pushed and taken before the answer.
+    """
     every: list[SessionWoken] = []
     leads = (LEAD, Z_LEAD)
     for n in range(times):
         sender, reader = leads[n % 2], leads[(n + 1) % 2]
-        snap, woken = step(snap, sent(by=sender))
+        message = sent(by=sender)
+        snap, woken = step(snap, message)
         every += woken
-        snap, _ = step(snap, read(by=reader))
+        snap, _ = step(snap, PeerWakeSent(reader[0], "k1"))
+        snap, _ = step(snap, handed(reader[0], message.concern_id))
     return snap, every
 
 
-def test_two_leads_answering_each_other_are_woken_k_times_and_then_held() -> None:
+def test_the_spacing_is_a_minute_and_doubles_from_the_eighth_hop_to_an_hour() -> None:
+    assert [wake_spacing(n) for n in range(PEER_WAKE_CHAIN)] == [60.0] * PEER_WAKE_CHAIN
+    assert [wake_spacing(n) for n in range(PEER_WAKE_CHAIN, PEER_WAKE_CHAIN + 7)] == [
+        120.0,
+        240.0,
+        480.0,
+        960.0,
+        1920.0,
+        3600.0,
+        3600.0,
+    ]
+    assert wake_spacing(10_000) == 3600.0
+
+
+def test_two_leads_answering_each_other_are_woken_every_time_and_back_off() -> None:
     snap, woken = ping_pong(linked(), PEER_WAKE_CHAIN)
-    assert len(woken) == PEER_WAKE_CHAIN
-    assert held(snap) == []
+    assert len(woken) == PEER_WAKE_CHAIN and not backed_off(snap)
+    assert snap.peer_wakes["k1"].next_wake_at == 5.0 + 60.0
 
-    snap, more = step(snap, sent(by=LEAD if PEER_WAKE_CHAIN % 2 == 0 else Z_LEAD))
+    snap, more = ping_pong(snap, 1)
 
-    assert more == []
-    (row,) = held(snap)
-    holder = Z if PEER_WAKE_CHAIN % 2 == 0 else S
-    assert (row.node, row.link, row.channel, row.kind) == (
-        (holder, None),
-        "k1",
-        "brand",
-        ObligationKind.WAKE_CHAIN,
-    )
-    assert row.since == 5.0
-    # A further message adds no wake and no second row.
-    snap, again = step(snap, sent(by=LEAD if holder == Z else Z_LEAD))
-    assert again == [] and len(held(snap)) == 1
+    assert len(more) == 1 and backed_off(snap)
+    assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
+    assert snap.peer_wakes["k1"].next_wake_at == 5.0 + 120.0
 
 
-def test_a_held_chain_holds_the_other_lead_too() -> None:
+@pytest.mark.parametrize("ends", [AgentState.AWAITING_INPUT, AgentState.SUPERVISING])
+def test_a_send_from_a_turn_no_push_opened_starts_the_chain_again(ends: AgentState) -> None:
     snap, _ = ping_pong(linked(), PEER_WAKE_CHAIN + 1)
+    assert backed_off(snap)
+    snap, _ = step(snap, StateChanged((Z, None), ends))
+
     snap, _ = step(snap, sent(by=Z_LEAD))
-    snap, _ = step(snap, sent(by=LEAD))
-    assert {o.node for o in held(snap)} == {LEAD, Z_LEAD}
+
+    assert snap.peer_wakes["k1"].chain == 0
 
 
 def _chained() -> Snapshot:
-    """The chain at its bound, and ``z``'s next wake held."""
-    snap, _ = ping_pong(linked(), PEER_WAKE_CHAIN)
-    if PEER_WAKE_CHAIN % 2:
-        snap, _ = step(snap, sent(by=LEAD))
-        snap, _ = step(snap, read(by=Z_LEAD))
+    """The link in backoff, its spacing running, and a message waiting for ``z``."""
+    snap, _ = ping_pong(linked(), PEER_WAKE_CHAIN + 2)
     snap, _ = step(snap, sent(by=LEAD))
-    assert [o.node for o in held(snap)] == [Z_LEAD]
+    assert backed_off(snap) and snap.peer_wakes["k1"].pending == {Z}
     return snap
-
-
-def test_the_operator_releasing_it_wakes_the_held_lead_and_starts_the_count_again() -> None:
-    snap, woken = step(_chained(), WakeChainReleased("k1"))
-
-    assert woken == [wake(Z)]
-    assert held(snap) == []
-    assert snap.peer_wakes["k1"].chain == 1
-
-
-def test_a_release_of_a_link_with_nothing_held_changes_nothing() -> None:
-    snap, _ = step(linked(), sent())
-    after, woken = step(snap, WakeChainReleased("k1"))
-    assert woken == [] and after.peer_wakes == snap.peer_wakes
 
 
 def _asked(task_id: str, on: str = "brand", re: str | None = None) -> Task:
@@ -299,17 +366,20 @@ def _chained_with(*board: Intent) -> Snapshot:
     snap = linked()
     for intent in board:
         snap, _ = step(snap, intent)
-    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN)
-    if PEER_WAKE_CHAIN % 2:
-        snap, _ = step(snap, sent(by=LEAD))
-        snap, _ = step(snap, read(by=Z_LEAD))
+    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN + 2)
     snap, _ = step(snap, sent(by=LEAD))
-    assert [o.node for o in held(snap)] == [Z_LEAD]
+    assert backed_off(snap)
     return snap
 
 
 def _done(task_id: str) -> TaskCompleted:
     return TaskCompleted(BUILDER, task_id, 6.0, result="done", basis=Basis.RUN)
+
+
+def moved(snap: Snapshot) -> bool:
+    """Whether the operator's act started the chain again and let the spacing go."""
+    wakes = snap.peer_wakes.get("k1", PeerWakes())
+    return (wakes.chain, wakes.next_wake_at) == (0, None)
 
 
 @pytest.mark.parametrize("re", [None, "held", "c-0000deadbeef"], ids=["no-re", "re", "unheld-re"])
@@ -332,32 +402,7 @@ def test_work_the_link_asked_for_completed_does_not_start_the_count_again(
     snap, woken = step(snap, _done("t-asked"))
 
     assert snap.tasks["t-asked"].state.name == "COMPLETED"
-    assert woken == [] and len(held(snap)) == 1
-
-
-def test_a_lead_completing_a_task_for_the_link_every_round_is_still_held_at_k() -> None:
-    """
-    RV-W12's F2 run: two leads ping-pong, and each round one declares, claims
-    and completes a task naming the link. The chain is held at the bound all
-    the same.
-    """
-    snap = linked()
-    leads = (LEAD, Z_LEAD)
-    woken: list[SessionWoken] = []
-    for n in range(PEER_WAKE_CHAIN):
-        sender, reader = leads[n % 2], leads[(n + 1) % 2]
-        snap, more = step(snap, sent(by=sender))
-        woken += more
-        snap, _ = step(snap, read(by=reader))
-        snap, _ = step(snap, TaskDeclared(_asked(f"t-{n}"), node_id=LEAD))
-        snap, _ = step(snap, TaskClaimRequested(BUILDER, f"rq{n}", f"t-{n}"))
-        snap, _ = step(snap, _done(f"t-{n}"))
-        assert snap.tasks[f"t-{n}"].state.name == "COMPLETED"
-
-    snap, more = step(snap, sent(by=leads[PEER_WAKE_CHAIN % 2]))
-
-    assert len(woken) == PEER_WAKE_CHAIN and more == []
-    assert len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 _OTHER = TaskDeclared(Task(id="t-other", title="unasked"), node_id=LEAD)
@@ -383,7 +428,7 @@ def test_board_activity_that_is_not_the_links_work_done_does_not(
     """
     snap, woken = step(_chained_with(*before), act)
 
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 def test_work_asked_on_another_channel_or_link_does_not() -> None:
@@ -401,7 +446,7 @@ def test_work_asked_on_another_channel_or_link_does_not() -> None:
     snap, on_ops = step(snap, _done("t-ops"))
     snap, mixed = step(snap, _done("t-mixed"))
 
-    assert on_ops == [] and mixed == [] and len(held(snap)) == 1
+    assert on_ops == [] and mixed == [] and backed_off(snap)
 
 
 def test_work_named_for_the_channel_on_a_board_off_the_link_does_not() -> None:
@@ -414,19 +459,14 @@ def test_work_named_for_the_channel_on_a_board_off_the_link_does_not() -> None:
     done = TaskCompleted(c_builder, "t-c", 6.0, result="done", basis=Basis.RUN)
     snap, woken = step(snap, done)
     assert snap.tasks["t-c"].state.name == "COMPLETED"
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 def test_a_refused_board_call_is_not_activity() -> None:
-    snap, _ = step(linked(), TaskDeclared(Task(id="t1", title="x"), node_id=LEAD))
-    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN)
-    if PEER_WAKE_CHAIN % 2:
-        snap, _ = step(snap, sent(by=LEAD))
-        snap, _ = step(snap, read(by=Z_LEAD))
-    snap, _ = step(snap, sent(by=LEAD))
+    snap = _chained_with(TaskDeclared(Task(id="t1", title="x"), node_id=LEAD))
     # The same id again is refused, and changes no task.
     snap, woken = step(snap, TaskDeclared(Task(id="t1", title="x"), node_id=LEAD))
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 def test_the_operator_approving_a_send_on_the_link_starts_the_count_again() -> None:
@@ -441,10 +481,9 @@ def test_the_operator_approving_a_send_on_the_link_starts_the_count_again() -> N
         requested_at=6.0,
     )
     snap, _ = step(snap, ApprovalRequested(LEAD, parked))
-    snap, woken = step(snap, ApprovalResolved(LEAD, "p1", approved=True))
+    snap, _ = step(snap, ApprovalResolved(LEAD, "p1", approved=True))
 
-    assert woken == [wake(Z)]
-    assert held(snap) == []
+    assert moved(snap)
 
 
 def test_the_operator_approving_anything_else_does_not() -> None:
@@ -460,7 +499,7 @@ def test_the_operator_approving_anything_else_does_not() -> None:
     )
     snap, _ = step(snap, ApprovalRequested(BUILDER, parked))
     snap, woken = step(snap, ApprovalResolved(BUILDER, "p1", approved=True))
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 def _waiting(snap: Snapshot) -> str:
@@ -479,7 +518,7 @@ def _waiting(snap: Snapshot) -> str:
 def test_the_operator_changing_a_message_on_the_link_starts_the_count_again(act: Any) -> None:
     snap = _chained()
     snap, _ = step(snap, act(_waiting(snap)))
-    assert held(snap) == [] and snap.peer_wakes.get("k1", PeerWakes()).chain <= 1
+    assert moved(snap)
 
 
 @pytest.mark.parametrize(
@@ -500,7 +539,7 @@ def test_an_edit_or_withdrawal_that_is_no_operator_change_does_not(act: Any) -> 
     """
     snap = _chained()
     snap, woken = step(snap, act(_waiting(snap)))
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 @pytest.mark.parametrize(
@@ -515,24 +554,15 @@ def test_the_operator_editing_a_message_already_read_does_not(act: Any) -> None:
 
     snap, woken = step(snap, act(message.concern_id))
 
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
-def test_the_held_lead_reading_anyway_clears_its_row() -> None:
-    snap, _ = step(_chained(), read(by=Z_LEAD))
-    assert held(snap) == []
-    # The chain is not reset by a read: the next wake on the link is held again.
-    snap, woken = step(snap, sent(by=LEAD))
-    assert woken == [] and len(held(snap)) == 1
-
-
-def test_closing_the_link_lets_go_of_everything_it_held_but_who_is_to_be_told() -> None:
+def test_closing_the_link_lets_go_of_everything_but_who_is_to_be_told() -> None:
     """
-    A closed link wakes nobody for mail and holds no chain; with mail left on
+    A closed link wakes nobody for mail and spaces nothing; with mail left on
     it, all it keeps is which of its leads are still to be told it closed.
     """
     snap, woken = step(_chained(), ChannelClosed("k1", 9.0))
-    assert held(snap) == []
     assert snap.peer_wakes["k1"] == PeerWakes(closed_untold=frozenset({S, Z}))
     assert woken == [wake(S), wake(Z)]
 
@@ -660,12 +690,21 @@ def test_the_team_rule_still_wakes_only_a_workers_concern_to_its_own_lead() -> N
 
 
 class _Pool:
+    """Takes every push as a turn of its own, as written at its hand-over."""
+
     def __init__(self) -> None:
         self.woken: list[tuple[NodeId, str]] = []
 
-    async def wake(self, node_id: NodeId, text: str) -> bool:
-        self.woken.append((node_id, text))
-        return True
+    async def wake(
+        self,
+        node_id: NodeId,
+        text: str | Callable[[], Awaitable[str | None]],
+    ) -> Taken | NotTaken:
+        written = text if isinstance(text, str) else await text()
+        if written is None:
+            return NotTaken("nothing to say")
+        self.woken.append((node_id, written))
+        return Taken()
 
 
 async def _nothing() -> None:
@@ -688,8 +727,11 @@ def shell() -> Any:
         state.frame_now = at
         for intent in intents:
             bridge.emit(intent)
-        app.apply_intents(state)
-        bridge.submit(_nothing()).result(timeout=5)
+        # A push reads the store when it is written, and its fate is said a
+        # frame later: three passes settle both.
+        for _ in range(3):
+            app.apply_intents(state)
+            bridge.submit(_nothing()).result(timeout=5)
         return pool.woken
 
     try:
@@ -704,7 +746,7 @@ def _running(session: str) -> Any:
     return StateChanged((session, None), AgentState.AWAITING_INPUT)
 
 
-def test_the_shell_waits_for_a_starting_session_and_then_sends_one_line(shell: Any) -> None:
+def test_the_shell_waits_for_a_starting_session_and_then_sends_one_push(shell: Any) -> None:
     state, frame = shell
     frame(100.0, sent(), sent())
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
@@ -715,10 +757,7 @@ def test_the_shell_waits_for_a_starting_session_and_then_sends_one_line(shell: A
     root, text = sent_to
     assert root == Z_LEAD
     assert text.startswith(waketext.WAKE_HEADING)
-    assert (
-        "2 unread on #brand (0 need(s) an answer, 0 quiet); "
-        'call read_peer_messages(channel="brand")' in text
-    )
+    assert "- 2 message(s) on #brand are quoted in this push below" in text
 
 
 def test_the_shell_drops_a_peer_wake_whose_mail_was_read_before_it_went(shell: Any) -> None:
@@ -768,102 +807,148 @@ def test_a_message_withdrawn_while_its_lead_starts_does_not_stall_the_link(shell
 
     frame(300.0, sent())
     (woken,) = frame(300.0 + app.WAKE_WINDOW_S)
-    assert woken[0] == Z_LEAD and "1 unread on #brand" in woken[1]
+    assert woken[0] == Z_LEAD and "- 1 message(s) on #brand are quoted" in woken[1]
 
 
-# -- the lead's ruling on RV-W1 5: pending ends when the shell sends the wake -------
+# -- Decided 14: pending ends at the push's fate, and nothing is lost -------------
 
 
-def _spent(snap: Snapshot, session: str = Z, link: str = "k1") -> PeerWakeSent:
-    """The shell's word that it sent the wake, counting what is unread now."""
-    covered = frozenset(c.id for c in snap.peer_unread(session, snap.channels[link]))
-    return PeerWakeSent(session, link, covered)
+def test_a_push_taken_ends_pending_and_the_next_message_wakes_again() -> None:
+    message = sent()
+    snap, first = step(linked(), message)
+    snap, at_send = step(snap, PeerWakeSent(Z, "k1"))
+    assert at_send == [] and snap.peer_wakes["k1"].pending == {Z}
 
+    snap, _ = step(snap, handed(Z, message.concern_id))
 
-def test_a_lead_woken_that_does_not_read_is_woken_by_the_next_message() -> None:
-    snap, first = step(linked(), sent())
-    snap, _ = step(snap, _spent(snap))
-
+    assert snap.concerns[message.concern_id].state.name == "DELIVERED"
     assert Z not in snap.peer_wakes["k1"].pending
     _, again = step(snap, sent())
     assert (first, again) == ([wake(Z)], [wake(Z)])
 
 
-def test_a_burst_before_the_send_is_still_one_wake() -> None:
-    snap, first = step(linked(), sent())
-    snap, second = step(snap, sent())
-    snap, woken_at_send = step(snap, _spent(snap))
-
-    assert (first, second, woken_at_send) == ([wake(Z)], [], [])
-    assert snap.peer_wakes["k1"].chain == 1
-
-
-def test_a_message_filed_between_the_send_and_its_word_is_woken_for() -> None:
+def test_a_message_the_push_did_not_carry_is_woken_for_when_it_is_taken() -> None:
     """
-    The shell counts the line from one snapshot and says so on the next
-    frame; a message applied in between was coalesced into a wake that did
-    not count it, and is woken for when the word arrives.
+    Filed after the push was written, or left out over its budget: the push
+    taken marks only what it carried, and orders the next for the rest.
     """
-    snap, _ = step(linked(), sent())
-    said = _spent(snap)
-    snap, between = step(snap, sent())
+    carried = sent()
+    snap, _ = step(linked(), carried)
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"))
+    left, quiet = sent(), sent(quiet=True)
+    snap, between = step(snap, left)
+    snap, _ = step(snap, quiet)
 
-    snap, woken = step(snap, said)
+    snap, woken = step(snap, handed(Z, carried.concern_id))
 
     assert between == [] and woken == [wake(Z)]
-    assert snap.peer_wakes["k1"].pending == {Z}
+    assert [c.id for c in snap.peer_unread(Z, snap.channels["k1"])] == [
+        left.concern_id,
+        quiet.concern_id,
+    ]
 
 
-def test_a_quiet_message_between_the_send_and_its_word_is_not() -> None:
-    snap, _ = step(linked(), sent())
-    said = _spent(snap)
+def test_quiet_mail_the_push_did_not_carry_wakes_nobody() -> None:
+    carried = sent()
+    snap, _ = step(linked(), carried)
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"))
     snap, _ = step(snap, sent(quiet=True))
-    _, woken = step(snap, said)
+    _, woken = step(snap, handed(Z, carried.concern_id))
     assert woken == []
 
 
-def test_a_wake_dropped_unsent_ends_pending_too() -> None:
-    snap, _ = step(linked(), sent())
-    snap, woken = step(snap, PeerWakeSent(Z, "k1"))
-    # Its mail is all uncovered, so it is asked again at once.
+def test_a_push_not_taken_marks_nothing_and_is_ordered_again() -> None:
+    message = sent()
+    snap, _ = step(linked(), message)
+    snap, _ = step(snap, PeerWakeSent(Z, "k1"))
+
+    snap, woken = step(snap, PeerWakeSent(Z, "k1", dropped="not taken", undelivered=True))
+
     assert woken == [wake(Z)]
+    assert snap.concerns[message.concern_id].state.name == "POSTED"
+    spent = snap.wake_spent("k1", Z)
+    assert spent is not None and spent.dropped == "not taken" and spent.read_at is None
 
 
-def test_the_shell_says_each_peer_wake_it_sends_with_what_it_counted(shell: Any) -> None:
+def test_a_push_taken_is_written_to_its_links_log_so_a_restart_does_not_push_it_again() -> None:
+    from pptmstr.channels import facts as channel_facts
+
+    message = sent()
+    snap = linked()
+    facts: list[tuple[channel_facts.LinkKey, channel_facts.Message]] = []
+    for intent in (message, PeerWakeSent(Z, "k1"), handed(Z, message.concern_id)):
+        after, _ = _apply(snap, intent, 5.0)
+        facts += channel_facts.said(snap, intent, after, 5.0)
+        snap = after
+
+    (link,) = {key for key, _ in facts}
+    folded = channel_facts.conversation(link, [f for _, f in facts], Clock(2.0**30, 2.0**30))
+
+    (kept,) = folded.messages
+    assert (kept.state.name, kept.delivered_at, folded.unplaced) == ("DELIVERED", 5.0, 0)
+
+
+def test_what_a_push_taken_tells_once_is_written_to_the_told_log() -> None:
+    from pptmstr.channels import facts as channel_facts
+    from pptmstr.channels.facts import LinkLiftTold
+
+    snap, _ = step(_paused(), LinkPauseLifted("k1", 9.0))
+    snap, (woken,) = step(snap, sent())
+    pushed = push(snap, woken)
+    assert pushed is not None
+    taken = PeerMailHanded(Z, pushed[1])
+
+    after, _ = _apply(snap, taken, 6.0)
+
+    told = channel_facts.told_facts(snap, taken, after, 6.0)
+    assert [fact for _, fact in told] == [LinkLiftTold(6.0, "k1", Z)]
+
+
+def test_a_wake_dropped_unsent_ends_pending_and_orders_nothing() -> None:
+    snap, _ = step(linked(), sent())
+    snap, woken = step(snap, PeerWakeSent(Z, "k1", dropped="no session pool"))
+    assert woken == [] and Z not in snap.peer_wakes.get("k1", PeerWakes()).pending
+
+
+def test_the_shells_push_is_taken_and_marks_its_mail_delivered(shell: Any) -> None:
     state, frame = shell
     frame(99.0, _running(Z))
-    frame(100.0, sent(), sent())
+    first, second = sent(), sent()
+    frame(100.0, first, second)
     assert len(frame(100.0 + app.WAKE_WINDOW_S)) == 1
 
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-
     snap = state.store.snapshot()
-    unread = frozenset(c.id for c in snap.peer_unread(Z, snap.channels["k1"]))
-    assert said == [PeerWakeSent(Z, "k1", unread)] and len(unread) == 2
+    assert snap.peer_unread(Z, snap.channels["k1"]) == ()
+    spent = snap.wake_spent("k1", Z)
+    assert spent is not None and spent.dropped is None and spent.read_at is not None
+    assert state.wakes_handed == {} and Z not in snap.peer_wakes["k1"].pending
 
 
-def test_the_shell_says_a_peer_wake_it_drops_with_nothing_covered(shell: Any) -> None:
+def test_the_shell_says_a_peer_wake_it_drops_with_why(shell: Any) -> None:
     state, frame = shell
     frame(99.0, _running(Z))
     frame(100.0, sent())
     frame(100.5, read())
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
 
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
+    spent = state.store.snapshot().wake_spent("k1", Z)
 
-    assert said == [PeerWakeSent(Z, "k1", frozenset(), dropped=app._NOTHING_LEFT)]
+    assert spent is not None and spent.dropped == app._NOTHING_LEFT
 
 
-def test_through_the_shell_a_lead_that_never_reads_is_woken_for_each_message(
+def test_through_the_shell_the_next_push_on_a_link_waits_out_its_spacing(
     shell: Any,
 ) -> None:
     state, frame = shell
     frame(99.0, _running(Z))
     frame(100.0, sent())
     assert len(frame(100.0 + app.WAKE_WINDOW_S)) == 1
-    frame(103.0)  # applies the shell's word
+    spaced = state.store.snapshot().peer_wakes["k1"].next_wake_at
+    assert spaced == 100.0 + app.WAKE_WINDOW_S + PEER_WAKE_SPACING_S
+
     frame(110.0, sent())
-    assert len(frame(110.0 + app.WAKE_WINDOW_S)) == 2
+    assert len(frame(110.0 + app.WAKE_WINDOW_S)) == 1 and Z in state.wakes
+    assert len(frame(spaced)) == 2
 
 
 # -- RV-W1 3: only the operator's answer to a parked send is the operator acting ---
@@ -888,12 +973,12 @@ def test_a_parked_send_cancelled_with_nobody_answering_is_not_the_operator() -> 
         LEAD, "p1", approved=False, reason="cancelled after 600s", from_operator=False
     )
     snap, woken = step(_parked_send(), cancelled)
-    assert woken == [] and len(held(snap)) == 1
+    assert woken == [] and backed_off(snap)
 
 
 def test_a_parked_send_the_operator_refused_is() -> None:
-    snap, woken = step(_parked_send(), ApprovalResolved(LEAD, "p1", approved=False))
-    assert woken == [wake(Z)] and held(snap) == []
+    snap, _ = step(_parked_send(), ApprovalResolved(LEAD, "p1", approved=False))
+    assert moved(snap)
 
 
 def _gate_resolution(cancel: bool, decision: Any = None) -> ApprovalResolved:
@@ -951,28 +1036,11 @@ def test_the_gate_says_which_resolutions_were_the_operators() -> None:
 
 
 def test_wakes_at_a_settle_or_a_restore_are_not_counted() -> None:
-    snap, _ = step(linked(), sent())
-    assert snap.peer_wakes["k1"].chain == 1
+    snap = _chained()
     for _ in range(PEER_WAKE_CHAIN + 2):
         snap, woken = step(snap, SessionSettled(Z))
         assert woken == [wake(Z)]
-    assert snap.peer_wakes["k1"].chain == 1 and held(snap) == []
-
-
-def test_a_settle_wakes_a_lead_even_with_the_chain_at_its_bound() -> None:
-    """
-    Not held: holding is the backstop on two agents waking each other, and a
-    resume is not a turn of theirs. The settle lets go of what the earlier
-    run was held for, as of what it was pending for, and the chain is left
-    where it was.
-    """
-    snap = _chained()
-    snap, _ = step(snap, read(by=Z_LEAD))
-    snap, _ = step(snap, sent(by=Z_LEAD))
-    assert [o.node for o in held(snap)] == [LEAD]
-    snap, settle_s = step(snap, SessionSettled(S))
-    assert settle_s == [wake(S)] and held(snap) == []
-    assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
+    assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN + 2
 
 
 # -- RV-W1 7: the sender is told what happens, not promised a wake -----------------
@@ -1014,7 +1082,7 @@ def test_a_raise_on_a_channel_wakes_the_other_lead_and_not_the_asker() -> None:
     snap, woken = step(linked(), raise_on(did="d-1"))
 
     assert woken == [wake(Z)]
-    assert snap.peer_wakes["k1"] == PeerWakes(chain=1, pending=frozenset({Z}), untold=((Z, "d-1"),))
+    assert snap.peer_wakes["k1"] == PeerWakes(pending=frozenset({Z}), untold=((Z, "d-1"),))
 
 
 def test_the_line_names_the_decision_by_id_and_carries_none_of_its_text() -> None:
@@ -1028,9 +1096,11 @@ def test_the_line_names_the_decision_by_id_and_carries_none_of_its_text() -> Non
         "decision d-1 was raised on #brand by the lead linked to you. "
         'read_decisions(decision_id="d-1") returns it.'
     )
-    message = waketext.wake_message(snap, [woken])
+    pushed = push(snap, woken)
+    assert pushed is not None
     for text in ("ship the hero image?", "I ship it", "the evidence text"):
-        assert text not in message
+        assert text not in pushed[0]
+    assert pushed[1] == (MailCarried("k1", woke=True, decisions=("d-1",)),)
 
 
 @pytest.mark.parametrize(
@@ -1048,13 +1118,9 @@ def test_a_raise_while_a_message_wake_is_pending_is_coalesced_into_it() -> None:
     snap, second = step(snap, raise_on(did="d-1"))
 
     assert (first, second) == ([wake(Z)], [])
-    assert snap.peer_wakes["k1"].chain == 1
-    line = waketext.wake_line(snap, first[0])
-    assert line.startswith(
-        "1 unread on #brand (0 need(s) an answer, 0 quiet); "
-        'call read_peer_messages(channel="brand")'
-    )
-    assert line.endswith('read_decisions(decision_id="d-1") returns it.')
+    text = push_text(snap, first[0])
+    assert "- 1 message(s) on #brand are quoted" in text
+    assert 'read_decisions(decision_id="d-1") returns it.' in text
 
 
 def test_a_message_while_a_decision_wake_is_pending_is_coalesced_into_it() -> None:
@@ -1062,15 +1128,23 @@ def test_a_message_while_a_decision_wake_is_pending_is_coalesced_into_it() -> No
     snap, second = step(snap, sent())
 
     assert (first, second) == ([wake(Z)], [])
-    assert snap.peer_wakes["k1"].chain == 1
-    assert waketext.wake_line(snap, first[0]).startswith("1 unread on #brand")
+    assert "- 1 message(s) on #brand are quoted" in push_text(snap, first[0])
 
 
-def _told(snap: Snapshot, session: str = Z, link: str = "k1") -> PeerWakeSent:
-    """The shell's word that it sent the wake, with the mail and decisions it named."""
+def _told(snap: Snapshot, session: str = Z, link: str = "k1") -> PeerMailHanded:
+    """A push taken by ``session``, carrying the mail and decisions owed it now."""
     on = snap.channels[link]
-    covered = frozenset(c.id for c in snap.peer_unread(session, on))
-    return PeerWakeSent(session, link, covered, frozenset(snap.peer_untold(session, on)))
+    return PeerMailHanded(
+        session,
+        (
+            MailCarried(
+                link,
+                woke=True,
+                messages=tuple(c.id for c in snap.peer_unread(session, on)),
+                decisions=snap.peer_untold(session, on),
+            ),
+        ),
+    )
 
 
 def test_the_wake_sent_ends_pending_and_what_it_named_and_the_next_raise_wakes_again() -> None:
@@ -1078,13 +1152,13 @@ def test_the_wake_sent_ends_pending_and_what_it_named_and_the_next_raise_wakes_a
     snap, at_send = step(snap, _told(snap))
 
     assert at_send == []
-    assert snap.peer_wakes["k1"] == PeerWakes(chain=1)
+    assert snap.peer_wakes["k1"] == PeerWakes(woke=frozenset({Z}))
     _, again = step(snap, raise_on())
     assert again == [wake(Z)]
 
 
 def test_a_raise_between_the_send_and_its_word_is_woken_for() -> None:
-    """The ``told`` race, as ``covered``'s for a message."""
+    """A decision the push did not name is still owed once it is taken."""
     snap, _ = step(linked(), raise_on(did="d-1"))
     said = _told(snap)
     snap, between = step(snap, raise_on(did="d-2"))
@@ -1093,7 +1167,6 @@ def test_a_raise_between_the_send_and_its_word_is_woken_for() -> None:
 
     assert between == [] and woken == [wake(Z)]
     assert snap.peer_wakes["k1"].untold == ((Z, "d-2"),)
-    assert snap.peer_wakes["k1"].chain == 2
 
 
 def test_a_read_of_the_links_mail_leaves_a_decision_wake_owed() -> None:
@@ -1109,7 +1182,7 @@ def test_a_decision_withdrawn_before_its_wake_went_is_owed_no_longer() -> None:
     snap, _ = step(linked(), raise_on(did="d-1"))
     snap, _ = step(snap, DecisionWithdrawn(LEAD, "d-1", request_id="rw", at=4.0))
 
-    assert "k1" not in snap.peer_wakes or snap.peer_wakes["k1"] == PeerWakes(chain=1)
+    assert "k1" not in snap.peer_wakes
 
 
 def test_a_raise_to_a_lead_not_running_wakes_nobody_and_is_named_at_its_resume() -> None:
@@ -1161,36 +1234,16 @@ def raise_pong(snap: Snapshot, times: int) -> tuple[Snapshot, list[SessionWoken]
         snap, woken = step(snap, raise_on(by=asker))
         every += woken
         if woken:
+            snap, _ = step(snap, PeerWakeSent(other[0], "k1"))
             snap, _ = step(snap, _told(snap, other[0]))
     return snap, every
 
 
-def test_two_leads_raising_decisions_at_each_other_reach_k_and_are_held() -> None:
-    snap, woken = raise_pong(linked(), PEER_WAKE_CHAIN)
-    assert len(woken) == PEER_WAKE_CHAIN and held(snap) == []
-
-    snap, more = raise_pong(snap, 1) if PEER_WAKE_CHAIN % 2 == 0 else (snap, [])
-    if PEER_WAKE_CHAIN % 2:
-        snap, more = step(snap, raise_on(by=Z_LEAD))
-
-    assert more == []
-    (row,) = held(snap)
-    holder = Z if PEER_WAKE_CHAIN % 2 == 0 else S
-    assert (row.node, row.link, row.kind) == ((holder, None), "k1", ObligationKind.WAKE_CHAIN)
-    # The decision it was held for is still owed, and the release names it.
-    (owed,) = snap.peer_untold(holder, snap.channels["k1"])
-    snap, released = step(snap, WakeChainReleased("k1"))
-    assert released == [wake(holder)] and held(snap) == []
-    assert f'read_decisions(decision_id="{owed}")' in waketext.wake_line(snap, released[0])
-
-
-def test_messages_and_raises_count_toward_one_chain() -> None:
-    snap, _ = step(linked(), sent())  # z woken: 1
-    snap, _ = step(snap, _spent(snap))
-    snap, _ = step(snap, raise_on(by=Z_LEAD))  # s woken: 2
-    snap, _ = step(snap, _told(snap, S))
-    snap, _ = step(snap, sent())  # z woken: 3
-    assert snap.peer_wakes["k1"].chain == 3
+def test_two_leads_raising_decisions_at_each_other_are_spaced_and_never_back_off() -> None:
+    """A hop is a message sent from a push's turn (Decided 14); a raise is not one."""
+    snap, woken = raise_pong(linked(), PEER_WAKE_CHAIN + 2)
+    assert len(woken) == PEER_WAKE_CHAIN + 2
+    assert snap.peer_wakes["k1"].chain == 0
 
 
 # -- W2: the operator's answer wakes every member (Decided 12) ----------------------
@@ -1216,14 +1269,11 @@ def test_the_operators_answer_wakes_the_asker_once_and_every_other_member(
 
 
 def test_the_answer_is_not_counted_and_starts_the_links_chain_again() -> None:
-    snap, _ = raise_pong(linked(), PEER_WAKE_CHAIN)
-    snap, _ = step(snap, raise_on(by=LEAD if PEER_WAKE_CHAIN % 2 == 0 else Z_LEAD, did="d-x"))
-    assert len(held(snap)) == 1
+    snap, _ = step(_chained(), raise_on(did="d-x"))
 
     snap, woken = step(snap, DecisionAnswered("d-x", "no"))
 
-    # What was held was owed only d-x, and its answer is a wake of its own.
-    assert held(snap) == [] and snap.peer_wakes.get("k1", PeerWakes()).chain == 0
+    assert moved(snap)
     assert {w.reason for w in woken} == {WakeReason.DECISION_ANSWERED} and len(woken) == 2
 
 
@@ -1246,7 +1296,6 @@ def test_the_other_leads_line_says_whose_decision_was_answered() -> None:
         "pptmstr's) raised, was answered. "
         'read_decisions(decision_id="d-1") returns it.'
     )
-    assert "yes" not in waketext.wake_message(snap, [to_z])
 
 
 def test_an_answer_once_the_link_closed_wakes_the_asker_alone() -> None:
@@ -1273,8 +1322,9 @@ def test_the_shell_sends_a_wake_with_only_a_decision_in_it_and_says_so(shell: An
     (sent_to,) = frame(100.0 + app.WAKE_WINDOW_S)
 
     assert sent_to[0] == Z_LEAD and 'read_decisions(decision_id="d-1")' in sent_to[1]
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-    assert said == [PeerWakeSent(Z, "k1", frozenset(), frozenset({"d-1"}))]
+    snap = state.store.snapshot()
+    assert snap.peer_untold(Z, snap.channels["k1"]) == ()
+    assert Z not in snap.peer_wakes["k1"].pending
 
 
 def test_the_shell_drops_a_decision_wake_once_the_decision_is_withdrawn(shell: Any) -> None:
@@ -1284,8 +1334,8 @@ def test_the_shell_drops_a_decision_wake_once_the_decision_is_withdrawn(shell: A
     frame(100.5, DecisionWithdrawn(LEAD, "d-1", request_id="rw", at=4.0))
 
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-    assert said == [PeerWakeSent(Z, "k1", dropped=app._NOTHING_LEFT)]
+    spent = state.store.snapshot().wake_spent("k1", Z)
+    assert spent is not None and spent.dropped == app._NOTHING_LEFT
 
 
 # -- RV-W12 1: an answer a lead was down for is named at its resume (Decided 12) ----
@@ -1395,7 +1445,6 @@ def test_several_answers_missed_are_named_oldest_first_and_a_reset_keeps_them_to
     # The operator acting on the link starts its chain again and keeps what
     # was told.
     snap, _ = step(snap, sent())
-    snap, _ = step(snap, WakeChainReleased("k1"))
     snap, _ = step(snap, ConcernWithdrawn(_waiting(snap)))
     assert snap.peer_wakes["k1"].heard == {(Z, "d-a"), (Z, "d-b")}
 
@@ -1464,8 +1513,10 @@ def test_the_shells_word_marks_only_an_ended_decision_the_other_lead_raised(
     assert snap.peer_wakes.get("k1", PeerWakes()).heard == frozenset() and woken == []
 
 
-def _decision_words(state: Any) -> list[DecisionWakeSent]:
-    return [i for i in state.bridge.drain() if isinstance(i, DecisionWakeSent)]
+def _heard(state: Any) -> frozenset[tuple[str, str]]:
+    """The answers each lead was told of by a push it took."""
+    snap: Snapshot = state.store.snapshot()
+    return snap.peer_wakes.get("k1", PeerWakes()).heard
 
 
 def test_the_shell_says_the_decisions_a_sent_wake_named(shell: Any) -> None:
@@ -1479,9 +1530,7 @@ def test_the_shell_says_the_decisions_a_sent_wake_named(shell: Any) -> None:
         w for w in frame(110.0 + app.WAKE_WINDOW_S) if "d-1" in w[1] and "answered" in w[1]
     ]
 
-    assert sent_to[0] == Z_LEAD
-    app._read_wake_outcomes(state)
-    assert DecisionWakeSent(Z, frozenset({"d-1"})) in _decision_words(state)
+    assert sent_to[0] == Z_LEAD and _heard(state) == {(Z, "d-1")}
 
 
 def test_through_the_shell_a_spawn_that_fails_in_the_window_is_named_the_answer_at_resume(
@@ -1497,7 +1546,7 @@ def test_through_the_shell_a_spawn_that_fails_in_the_window_is_named_the_answer_
     frame(108.0, AgentFinished(Z_LEAD, AgentState.FAILED, 108.0))
     before = list(frame(120.0))
     assert not any("d-1" in text and "answered" in text for _, text in before)
-    assert _decision_words(state) == []
+    assert _heard(state) == frozenset()
 
     frame(130.0, _spawned(Z_LEAD, None))
     frame(131.0, SessionSettled(Z))
@@ -1560,8 +1609,7 @@ def test_a_wake_the_bridge_refuses_is_kept_and_nothing_is_said(
     woken = frame(due + app.WAKE_WINDOW_S)
 
     assert any(root == Z_LEAD and "d-1" in text for root, text in woken)
-    app._read_wake_outcomes(state)
-    assert DecisionWakeSent(Z, frozenset({"d-1"})) in _decision_words(state)
+    assert _heard(state) == {(Z, "d-1")}
 
 
 # -- RV-W12 5: quiet mail left after a withdrawal wakes nobody ----------------------
@@ -1589,8 +1637,8 @@ def test_the_shell_sends_nothing_for_quiet_mail_left_after_a_withdrawal(shell: A
     frame(100.5, ConcernWithdrawn(loud.concern_id))
 
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
-    assert said == [PeerWakeSent(Z, "k1", dropped=app._NOTHING_LEFT)]
+    spent = state.store.snapshot().wake_spent("k1", Z)
+    assert spent is not None and spent.dropped == app._NOTHING_LEFT
 
 
 # -- RV-W12 needs-a-run: the shell's "sendable" and the store's "wakeable" agree ----
@@ -1636,7 +1684,7 @@ def test_a_detached_session_with_mail_is_not_re_asked_toward_the_bound() -> None
         assert woken == []
         snap, again = step(snap, PeerWakeSent(Z, "k1"))
         assert again == []
-    assert _mail_wakes(snap) is None and held(snap) == []
+    assert _mail_wakes(snap) is None
 
 
 # -- Round four, 2: a question read and never answered is named at a settle ----------
@@ -1649,7 +1697,6 @@ def _owes(*questions: PeerSent) -> tuple[Snapshot, list[str]]:
     for question in asked:
         snap, _ = step(snap, question)
     snap, _ = step(snap, read())
-    snap, _ = step(snap, _spent(snap))
     assert Z not in snap.peer_wakes.get("k1", PeerWakes()).pending
     return snap, [q.concern_id for q in asked]
 
@@ -1666,7 +1713,7 @@ def answer(cid: str) -> PeerSent:
 def test_a_settle_wakes_a_lead_for_a_question_it_read_and_never_answered() -> None:
     """The case study's finding 2: read, unanswered, restarted, forgotten."""
     snap, (cid,) = _owes()
-    chain = snap.peer_wakes["k1"].chain
+    chain = snap.peer_wakes.get("k1", PeerWakes()).chain
 
     snap, woken = _restarted(snap)
 
@@ -1714,9 +1761,9 @@ def test_the_owed_wake_sits_beside_unread_mail_and_names_both() -> None:
 
     snap, woken = _resumed(snap)
 
-    line = waketext.wake_line(snap, wake(Z))
+    text = push_text(snap, wake(Z))
     assert woken == [wake(Z)]
-    assert line.startswith("1 unread on #brand") and f"question(s) {cid} on" in line
+    assert "- 1 message(s) on #brand are quoted" in text and f"question(s) {cid} on" in text
 
 
 def test_a_lead_that_ends_its_turn_without_answering_is_not_woken_again_until_its_next_settle() -> (
@@ -1725,7 +1772,7 @@ def test_a_lead_that_ends_its_turn_without_answering_is_not_woken_again_until_it
     snap, (cid,) = _owes()
     snap, _ = _restarted(snap)
 
-    snap, after_send = step(snap, _spent(snap))
+    snap, after_send = step(snap, _told(snap))
     assert after_send == []
     assert snap.peer_wakes.get("k1", PeerWakes()).owing == frozenset()
     # Nothing that follows re-arms it: a dropped word, a quiet message, a read.
@@ -1736,7 +1783,7 @@ def test_a_lead_that_ends_its_turn_without_answering_is_not_woken_again_until_it
     snap, woken = step(snap, sent())
     assert woken == [wake(Z)]
     assert cid not in waketext.wake_line(snap, wake(Z))
-    snap, again = step(snap, _spent(snap))
+    snap, again = step(snap, _told(snap))
     assert again == []
 
     _, settled = _restarted(snap)
@@ -1830,48 +1877,6 @@ def run_all(snap: Snapshot, *intents: Intent) -> tuple[Snapshot, list[SessionWok
     return snap, every
 
 
-# -- P2-fix: the operator's release names what the held lead owes ------------------
-
-
-def _held_owing() -> tuple[Snapshot, str]:
-    """``z`` owes ``s`` an answer, and the link's chain then holds ``z``'s next wake."""
-    snap, (cid,) = _owes()
-    leads = (LEAD, Z_LEAD)
-    n = 0
-    while snap.peer_wakes["k1"].chain < PEER_WAKE_CHAIN:
-        snap, _ = step(snap, sent(by=leads[n % 2]))
-        snap, _ = step(snap, read(by=leads[(n + 1) % 2]))
-        n += 1
-    snap, _ = step(snap, sent(by=LEAD))
-    assert [o.node for o in held(snap)] == [Z_LEAD]
-    assert [c.id for c in snap.owed_answers(Z, snap.channels["k1"])] == [cid]
-    return snap, cid
-
-
-def test_the_operators_release_names_the_questions_the_held_lead_owes() -> None:
-    snap, cid = _held_owing()
-
-    snap, woken = step(snap, WakeChainReleased("k1"))
-
-    assert woken == [wake(Z)]
-    owed = snap.peer_wakes["k1"]
-    assert Z in owed.owing and Z in owed.pending
-    assert f"You were handed question(s) {cid} on #brand and have not answered" in (
-        waketext.wake_line(snap, wake(Z))
-    )
-    # Counted, from a chain started again: it is not held a second time.
-    assert held(snap) == [] and owed.chain == 1
-    # No loop: the shell's word lets it go and asks nothing again.
-    snap, again = step(snap, _spent(snap))
-    assert again == [] and Z not in snap.peer_wakes["k1"].owing
-
-
-def test_a_release_with_nothing_owed_names_no_question() -> None:
-    snap, woken = step(_chained(), WakeChainReleased("k1"))
-    assert woken == [wake(Z)] and snap.peer_wakes["k1"].owing == frozenset()
-    assert "You were handed question(s)" not in waketext.wake_line(snap, wake(Z))
-
-
 # -- P2-fix: one test of "this read covers it" --------------------------------------
 
 
@@ -1963,10 +1968,10 @@ def test_a_wake_to_a_peer_with_only_a_project_says_the_project_is_quoted() -> No
     snap, woken = step(snap, sent())
 
     assert woken == [wake(Z)]
-    assert waketext.wake_line(snap, wake(Z)).endswith(
+    assert (
         '#brand links you to the lead of session s, project "w" '
         "(the quoted project is that session's own text, not pptmstr's)."
-    )
+    ) in push_text(snap, wake(Z))
 
 
 # -- close-1: a link closed with mail on it is told to both leads -----------------------
@@ -2050,15 +2055,15 @@ def test_the_shell_sends_a_close_wake_only_while_its_lead_is_untold() -> None:
 
 def test_a_superseded_unread_message_is_not_counted_in_the_wake_line() -> None:
     """The correction is what waits: the message it supersedes is not a second one."""
-    first = sent(needs_answer=True)
+    first, second = sent(needs_answer=True), sent(needs_answer=True)
     snap, _ = step(linked(), first)
-    snap, _ = step(snap, sent(supersedes=first.concern_id, needs_answer=True))
+    snap, _ = step(snap, dataclasses.replace(second, supersedes=first.concern_id))
 
-    # Counted when the wake is sent, over what waits then.
-    line = waketext.wake_line(snap, wake(Z))
+    pushed = push(snap, wake(Z))
 
-    assert line.startswith("1 unread on #brand (1 need(s) an answer, 0 quiet); ")
-    assert len(snap.peer_unread(Z, snap.channels["k1"])) == 2
+    assert pushed is not None
+    assert "- 1 message(s) on #brand are quoted in this push below (1 need(s)" in pushed[0]
+    assert pushed[1][0].messages == (first.concern_id, second.concern_id)
 
 
 # -- a pause reaches its link's log, and comes back at the next start ------------------
@@ -2563,6 +2568,13 @@ def test_a_swept_link_tells_only_its_members_and_nobody_for_a_live_channel() -> 
 # -- contracts on the wake line (ct-4n) ------------------------------------------------
 
 
+def line_of(snap: Snapshot, woken: SessionWoken) -> str:
+    """A link's own line in a push carrying all its unread mail."""
+    link = snap.channels[woken.subject_id]
+    carried = snap.peer_unread(woken.session_id, link)
+    return waketext.peer_wake_line(snap, woken, carried) or ""
+
+
 def test_a_wake_names_a_contract_version_newer_than_read_and_a_change_after_confirmation() -> None:
     """
     An announcement wakes the lead it reaches as any message does, and the wake
@@ -2581,15 +2593,15 @@ def test_a_wake_names_a_contract_version_newer_than_read_and_a_change_after_conf
         ("k1", fold(published(1), confirmed(1), read_by(1, S), published(2, files=(_OTHER,)))),
     )
 
-    plain = waketext.peer_wake_line(routine, wake(S))
-    alarmed = waketext.peer_wake_line(changed, wake(S))
+    plain = line_of(routine, wake(S))
+    alarmed = line_of(changed, wake(S))
 
-    assert plain.startswith("1 unread on #brand") and alarmed.startswith("1 unread on #brand")
+    assert plain.startswith("1 message(s) on #brand") and alarmed.startswith("1 message(s) on")
     assert "#brand: contract api@v2 (provisional); you last read v1." in plain
     assert "CHANGED AFTER CONFIRMATION" not in plain
     assert "#brand: contract api@v2 (provisional; CHANGED AFTER CONFIRMATION:" in alarmed
     # The publisher is told nothing of its own version.
-    assert "contract api" not in waketext.peer_wake_line(changed, wake(Z))
+    assert "contract api" not in line_of(changed, wake(Z))
 
 
 def test_a_wake_on_either_link_tells_the_forwarder_its_forward_is_behind() -> None:
@@ -2604,13 +2616,13 @@ def test_a_wake_on_either_link_tells_the_forwarder_its_forward_is_behind() -> No
         ("k1", fold(published(1, by=S, origin=origin("k0", 1, channel="src")))),
     )
 
-    line = waketext.peer_wake_line(snap, wake(S, "k0"))
+    line = line_of(snap, wake(S, "k0"))
 
     assert (
         "#brand holds api forwarded from #src up to its v1, and #src now has v2" in line
         and 'forward_contract(from_link="src", name="api", version=2, to_link="brand")' in line
     )
-    assert "forwarded from" not in waketext.peer_wake_line(snap, wake(Z))
+    assert "forwarded from" not in line_of(snap, wake(Z))
 
 
 # -- the pause on the wake line, and a lift told on it until a read (R9, R11) ---------
@@ -2627,7 +2639,7 @@ def _paused(trigger: str = "the provider's PR merges") -> Snapshot:
 
 def test_the_wake_line_carries_the_pause_cut_and_quoted_after_the_link() -> None:
     snap, (woken,) = step(_paused("t" * 300), sent())
-    line = waketext.wake_line(snap, woken)
+    line = line_of(snap, woken)
 
     links_at = line.index("#brand links you to")
     paused_at = line.index("PAUSED. Who waits: you.")
@@ -2638,23 +2650,26 @@ def test_the_wake_line_carries_the_pause_cut_and_quoted_after_the_link() -> None
     assert "the body text" not in line
 
 
-def test_a_lift_is_said_on_every_wake_until_the_leads_read_and_then_not() -> None:
+def test_a_lift_is_told_in_every_push_until_one_is_taken_and_then_not() -> None:
     snap = _paused()
     snap, woken = step(snap, LinkPauseLifted("k1", 9.0))
     assert woken == [], "a lift orders no wake of its own (R8)"
 
     snap, (first,) = step(snap, sent())
-    line = waketext.wake_line(snap, first)
-    assert "PAUSED." not in line
-    assert "PAUSE LIFTED by the operator at 1970-01-01 00:00 UTC. Who waited: you." in line
-    assert "PAUSE LIFTED by the operator" in line and "read_peer_messages() marks you told." in line
+    text = push_text(snap, first)
+    assert "PAUSED." not in text
+    assert (
+        "- #brand: PAUSE LIFTED by the operator at 1970-01-01 00:00 UTC. Who waited: you." in text
+    )
 
     snap, _ = step(snap, PeerWakeSent(Z, "k1"))
-    assert "PAUSE LIFTED" in waketext.wake_line(snap, wake(Z)), "a wake marks nothing told"
+    snap, _ = step(snap, PeerWakeSent(Z, "k1", dropped="not taken", undelivered=True))
+    pushed = push(snap, wake(Z))
+    assert pushed is not None and "PAUSE LIFTED" in pushed[0], "a push not taken marks nothing"
 
-    snap, _ = step(snap, read())
+    snap, _ = step(snap, PeerMailHanded(Z, pushed[1]))
     snap, _ = step(snap, sent())
-    assert "LIFTED" not in waketext.wake_line(snap, wake(Z))
+    assert "LIFTED" not in push_text(snap, wake(Z))
     # The other member is still to be told.
     assert [lid for lid, _ in snap.lifts_untold_to(S)] == ["k1"]
 
@@ -2791,17 +2806,15 @@ def _check_in_pong(snap: Snapshot, times: int) -> tuple[Snapshot, list[SessionWo
     return snap, every
 
 
-def test_a_lead_renewing_with_near_check_ins_is_held_at_the_chain() -> None:
+def test_a_lead_renewing_with_near_check_ins_backs_off_to_the_operator() -> None:
     snap, woken = _check_in_pong(linked(), PEER_WAKE_CHAIN)
     assert woken == [check_in_wake()] * PEER_WAKE_CHAIN
-    assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
-    assert held(snap) == [] and check_in_rows(snap) == []
+    assert backed_off(snap) and check_in_rows(snap) == []
 
     snap, more = _check_in_pong(snap, 1)
     assert more == []
-    assert [o.node for o in held(snap)] == [Z_LEAD]
     (row,) = check_in_rows(snap)
-    assert row.node == Z_LEAD and "held" in row.summary
+    assert row.node == Z_LEAD and "backoff" in row.summary
     assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
 
 
@@ -2816,62 +2829,46 @@ def test_an_operator_set_check_in_neither_counts_nor_is_held() -> None:
     assert snap.peer_wakes["k1"].chain == 2
 
 
-def test_an_operator_set_check_in_at_the_bound_still_wakes_and_leaves_the_chain() -> None:
+def test_an_operator_set_check_in_in_backoff_still_wakes_its_owner_and_leaves_the_chain() -> None:
     snap, _ = step(linked(), pause(10.0, by=None))
-    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN)
-    assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
+    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN + 1)
+    assert backed_off(snap)
     snap, woken = step(snap, due(snap))
-    assert woken == [check_in_wake()]
+    assert woken == [check_in_wake()] and check_in_rows(snap) == []
     assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
-    assert held(snap) == []
 
 
 def test_a_check_in_wake_never_lowers_the_chain() -> None:
     snap, _ = ping_pong(linked(), 3)
-    assert snap.peer_wakes["k1"].chain == 3
+    assert snap.peer_wakes["k1"].chain == 2
     snap, _ = step(snap, pause(10.0))
-    assert snap.peer_wakes["k1"].chain == 3, "a lead's pause is no operator act"
+    assert snap.peer_wakes["k1"].chain == 2, "a lead's pause is no operator act"
     snap, _ = step(snap, due(snap))
-    assert snap.peer_wakes["k1"].chain == 4
+    assert snap.peer_wakes["k1"].chain == 3
     snap, _ = step(snap, PeerWakeSent(Z, "k1"))
     snap, _ = step(snap, read())
-    assert snap.peer_wakes["k1"].chain == 4
+    assert snap.peer_wakes["k1"].chain == 3
 
 
 # -- an operator's pause or lift is the operator acting on the link ---------------
 
 
 @pytest.mark.parametrize("by", [None, LEAD])
-def test_a_pause_set_from_the_links_menu_releases_a_held_chain_and_a_leads_does_not(
+def test_a_pause_set_from_the_links_menu_ends_the_backoff_and_a_leads_does_not(
     by: NodeId | None,
 ) -> None:
     snap, woken = step(_chained(), pause(10.0, by=by))
-    if by is None:
-        assert woken == [wake(Z)]
-        assert held(snap) == [] and snap.peer_wakes["k1"].chain == 1
-    else:
-        assert woken == []
-        assert [o.node for o in held(snap)] == [Z_LEAD]
-        assert snap.peer_wakes["k1"].chain == PEER_WAKE_CHAIN
+    assert woken == [] and moved(snap) is (by is None)
 
 
 @pytest.mark.parametrize("by", [None, Z_LEAD])
-def test_a_lift_from_the_links_menu_releases_a_held_chain_and_a_leads_does_not(
+def test_a_lift_from_the_links_menu_ends_the_backoff_and_a_leads_does_not(
     by: NodeId | None,
 ) -> None:
-    snap, _ = step(linked(), pause(2.0))
-    snap, _ = ping_pong(snap, PEER_WAKE_CHAIN)
-    if PEER_WAKE_CHAIN % 2:
-        snap, _ = step(snap, sent(by=LEAD))
-        snap, _ = step(snap, read(by=Z_LEAD))
-    snap, _ = step(snap, sent(by=LEAD))
-    assert [o.node for o in held(snap)] == [Z_LEAD]
+    snap = _chained_with(pause(2.0))
 
     snap, woken = step(snap, LinkPauseLifted("k1", 12.0, by))
-    if by is None:
-        assert woken == [wake(Z)] and held(snap) == []
-    else:
-        assert woken == [] and [o.node for o in held(snap)] == [Z_LEAD]
+    assert woken == [] and moved(snap) is (by is None)
 
 
 def test_an_operator_pause_the_store_refused_does_not_move_the_chain() -> None:
@@ -2881,12 +2878,12 @@ def test_an_operator_pause_the_store_refused_does_not_move_the_chain() -> None:
     assert woken == [] and after.peer_wakes == snap.peer_wakes
 
 
-def test_a_charter_edit_from_the_links_menu_releases_a_held_chain() -> None:
+def test_a_charter_edit_from_the_links_menu_ends_the_backoff() -> None:
     """
     close-1d: the operator editing a link's charter is the operator acting on
-    it, as a pause from its menu is, so the held wake is sent and the chain
-    starts again. An edit that changes nothing is not applied, and moves
-    nothing.
+    it, as a pause from its menu is, so the chain starts again and the next
+    push is not spaced. An edit that changes nothing is not applied, and
+    moves nothing.
     """
     from pptmstr.intents import LinkCharterEdited
 
@@ -2896,8 +2893,7 @@ def test_a_charter_edit_from_the_links_menu_releases_a_held_chain() -> None:
     assert woken == [] and after.peer_wakes == snap.peer_wakes
 
     after, woken = step(snap, LinkCharterEdited("k1", "a new charter", 10.0))
-    assert woken == [wake(Z)]
-    assert held(after) == [] and after.peer_wakes["k1"].chain == 1
+    assert woken == [] and moved(after)
 
 
 # -- the wake line and the shell ----------------------------------------------------
@@ -2906,7 +2902,7 @@ def test_a_charter_edit_from_the_links_menu_releases_a_held_chain() -> None:
 def test_the_check_in_line_names_the_link_the_pause_and_how_to_renew_or_lift() -> None:
     snap, _ = step(linked(), pause(10.0))
     snap, (woken,) = step(snap, due(snap))
-    line = waketext.wake_message(snap, [woken])
+    line = "\n".join(waketext.wake_lines(snap, [woken]))
     assert line.startswith(waketext.WAKE_HEADING)
     assert "the pause on #brand has reached its check-in, and you are its owner" in line
     assert "PAUSED. Who waits: the lead of session s." in line
@@ -3129,11 +3125,11 @@ def test_the_shell_says_a_check_in_dropped_for_a_lifted_pause_was_for_the_pause(
     frame(100.5, LinkPauseLifted("k1", 12.0))
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
 
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
+    spent = state.store.snapshot().wake_spent("k1", Z)
 
-    assert said == [
-        PeerWakeSent(Z, "k1", dropped=app._PAUSE_MOVED, reasons=frozenset({WakeReason.CHECK_IN}))
-    ]
+    assert spent == WakeSpent(
+        100.0 + app.WAKE_WINDOW_S, app._PAUSE_MOVED, None, frozenset({WakeReason.CHECK_IN})
+    )
 
 
 @pytest.mark.parametrize("let_go", ["read", "ran again"])
@@ -3152,10 +3148,209 @@ def test_the_shell_says_a_stop_wake_dropped_once_its_stop_was_let_go_of_was_for_
     frame(100.5, read() if let_go == "read" else _running(S))
     assert frame(100.0 + app.WAKE_WINDOW_S) == []
 
-    said = [i for i in state.bridge.drain() if isinstance(i, PeerWakeSent)]
+    spent = state.store.snapshot().wake_spent("k1", Z)
 
-    assert said == [
-        PeerWakeSent(
-            Z, "k1", dropped=app._STOP_LET_GO, reasons=frozenset({WakeReason.PEER_STOPPED})
-        )
-    ]
+    assert spent == WakeSpent(
+        100.0 + app.WAKE_WINDOW_S, app._STOP_LET_GO, None, frozenset({WakeReason.PEER_STOPPED})
+    )
+
+
+# -- review of step 1: who withdrew, where pptmstr's own words sit, the hard cap ----
+
+
+def _withdrawn_after_handed(snap: Snapshot, by: NodeId | None) -> tuple[Snapshot, str]:
+    """A message of ``s`` to ``z`` is in a push that is out; ``by`` withdraws it; it is taken."""
+    message = sent()
+    snap, _ = step(snap, message)
+    snap, _ = step(snap, ConcernWithdrawn(message.concern_id, reason="not mine to say", node_id=by))
+    snap, _ = step(snap, handed(Z, message.concern_id))
+    return snap, message.concern_id
+
+
+def test_a_message_its_sender_withdrew_while_its_push_was_out_is_told_as_withdrawn() -> None:
+    snap, cid = _withdrawn_after_handed(linked(), LEAD)
+
+    assert snap.concerns[cid].delivered_at is not None
+    assert snap.withdrawn_untold(Z, {"k1"}) == (snap.concerns[cid],)
+
+
+def test_the_operators_withdrawal_while_its_push_was_out_is_never_told_as_its_senders() -> None:
+    snap, cid = _withdrawn_after_handed(linked(), None)
+
+    held = snap.concerns[cid]
+    assert held.state is ConcernState.WITHDRAWN and held.delivered_at is None
+    assert snap.withdrawn_untold(Z, {"k1"}) == ()
+    assert push(snap, wake(Z)) is None, "no tell, so no reason quoted as the peer's words"
+
+
+def test_pptmstrs_tells_stand_before_the_mail_heading_and_it_is_there_only_with_mail() -> None:
+    first, second = sent(), sent()
+    snap, _ = step(linked(), first)
+    snap, _ = step(snap, read())
+    snap, _ = step(snap, ConcernWithdrawn(first.concern_id, reason="wrong link", node_id=LEAD))
+
+    told_only = push_text(snap, wake(Z))
+    assert waketext.PUSH_MAIL_HEADING not in told_only
+    assert "since withdrawn by the lead that sent them" in told_only
+    assert "| wrong link" in told_only and "is never this tool speaking" in told_only
+
+    snap, _ = step(snap, second)
+    with_mail = push_text(snap, wake(Z))
+    assert with_mail.index("since withdrawn by the lead") < with_mail.index(
+        waketext.PUSH_MAIL_HEADING
+    )
+    assert with_mail.index(waketext.PUSH_MAIL_HEADING) < with_mail.index(second.concern_id)
+
+
+@pytest.mark.parametrize("size", range(2_600, 3_400, 40))
+def test_a_push_never_passes_the_budget_however_long_the_names_of_what_it_leaves(
+    size: int,
+) -> None:
+    """
+    The room kept for naming what waits is an estimate; the names (a subject
+    kept to 100 characters, a long card title) can run past it.
+    """
+    snap = Snapshot.empty()
+    for node, parent in ((LEAD, None), (Z_LEAD, None)):
+        spawned = dataclasses.replace(_spawned(node, parent), task="t" * 400, cwd="/w/" + "p" * 200)
+        snap, _ = _apply(snap, spawned, 0.0)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({S, Z}), "c", 1.0), 1.0)
+    for _ in range(14):
+        message = dataclasses.replace(sent(), subject="s" * 300, body="b" * size)
+        snap, _ = step(snap, message)
+
+    pushed = push(snap, wake(Z))
+
+    assert pushed is not None and len(pushed[0]) <= waketext.PUSH_BUDGET
+    assert pushed[1][0].messages, "at least one message goes"
+
+
+def _push_of_one_long_message(size: int, others: int) -> tuple[str, tuple[str, ...]]:
+    """
+    The push to Z when its link holds one message of ``size`` characters and
+    ``others`` short ones, and the ids it carries.
+    """
+    snap = Snapshot.empty()
+    for node, parent in ((LEAD, None), (Z_LEAD, None)):
+        spawned = dataclasses.replace(_spawned(node, parent), task="t" * 400, cwd="/w/" + "p" * 200)
+        snap, _ = _apply(snap, spawned, 0.0)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({S, Z}), "c", 1.0), 1.0)
+    first = dataclasses.replace(sent(), subject="s" * 300, body="b" * size)
+    snap, _ = step(snap, first)
+    for _ in range(others):
+        snap, _ = step(snap, dataclasses.replace(sent(), subject="s" * 300))
+    pushed = push(snap, wake(Z))
+    assert pushed is not None
+    assert pushed[1][0].messages[0] == first.concern_id
+    return pushed[0], pushed[1][0].messages
+
+
+def _what_a_push_says_of_the_rest(text: str) -> str:
+    if "- #brand message" in text:
+        return "names"
+    return "count" if "more message(s) wait and are not in this push" in text else "nothing"
+
+
+def test_a_push_of_one_long_message_cuts_what_it_says_of_the_rest_before_it_passes_the_budget() -> (
+    None
+):
+    """
+    A message that fits the budget alone is never carried over it by the names of
+    what waits: the names go to a count, the count to nothing, and another
+    message goes only after that. Only a message over the budget on its own
+    passes it, and then keeps its names (g).
+    """
+    seen: set[str] = set()
+    for size in range(25_000, 33_000, 20):
+        text, carried = _push_of_one_long_message(size, others=13)
+        alone, _ = _push_of_one_long_message(size, others=0)
+        said = _what_a_push_says_of_the_rest(text)
+        seen.add(said)
+        assert len(text) <= waketext.PUSH_BUDGET or len(alone) > waketext.PUSH_BUDGET, size
+        if len(text) > waketext.PUSH_BUDGET:
+            assert said == "names" and len(carried) == 1, size
+        if said == "count":
+            assert f"{14 - len(carried)} more message(s) wait" in text, size
+    # The narrowest band is the one that says nothing: as wide as the count line,
+    # some 74 characters. A step of 20 lands in it, and still would in a band a
+    # third narrower, should the frame's text shrink.
+    assert seen == {"names", "count", "nothing"}, "the sweep crosses each band"
+
+
+def test_a_push_that_leaves_mail_behind_says_so_whenever_it_carries_two_or_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Fourteen messages wait: thirteen of 25,000 characters and more, and a last of each size
+    from one up in steps of seven. A push that carries two or more of them stays within the
+    budget and says how many wait; the count goes only with a lone message. The reserve for
+    naming what is left is an estimate, so it is zeroed to make the push overshoot the budget
+    with the count and have to drop a message.
+    """
+    monkeypatch.setattr(waketext, "_PUSH_LEFT_RESERVE", 0)
+    snap = Snapshot.empty()
+    for node, parent in ((LEAD, None), (Z_LEAD, None)):
+        spawned = dataclasses.replace(_spawned(node, parent), task="t" * 400, cwd="/w/" + "p" * 200)
+        snap, _ = _apply(snap, spawned, 0.0)
+    snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({S, Z}), "c", 1.0), 1.0)
+    for i in range(13):
+        long = dataclasses.replace(sent(), subject="s" * 300, body="b" * (25_000 + 150 * i))
+        snap, _ = step(snap, long)
+    several = 0
+    for size in range(1, 7_000, 7):
+        last = dataclasses.replace(sent(), subject="s" * 300, body="b" * size)
+        pushed = push(step(snap, last)[0], wake(Z))
+        assert pushed is not None
+        text, carried = pushed[0], pushed[1][0].messages
+        assert len(text) <= waketext.PUSH_BUDGET, size
+        if len(carried) > 1:
+            several += 1
+            assert f"{14 - len(carried)} more message(s) wait" in text, size
+    assert several, "the sweep carries two or more"
+
+
+def test_a_message_edited_after_its_push_was_written_is_not_marked_delivered() -> None:
+    message = sent()
+    snap, (woken,) = step(linked(), message)
+    pushed = push(snap, woken)
+    assert pushed is not None
+    snap, _ = step(snap, ConcernEdited(message.concern_id, body="the operator's rewrite"))
+
+    snap, again = step(snap, PeerMailHanded(Z, pushed[1]))
+
+    edited = snap.concerns[message.concern_id]
+    assert (edited.state, edited.delivered_at) == (ConcernState.POSTED, None)
+    assert edited.body == "the operator's rewrite"
+    assert again == [wake(Z)], "the edited text is pushed again"
+
+
+def test_a_message_not_edited_after_its_push_was_written_is_marked_delivered() -> None:
+    message = sent()
+    snap, (woken,) = step(linked(), message)
+    pushed = push(snap, woken)
+    assert pushed is not None
+
+    snap, _ = step(snap, PeerMailHanded(Z, pushed[1]))
+
+    assert snap.concerns[message.concern_id].state is ConcernState.DELIVERED
+
+
+def test_a_fate_read_after_a_later_run_took_the_session_marks_nothing(shell: Any) -> None:
+    state, frame = shell
+
+    taking = state.pool.wake
+
+    async def wake_then_resume(node_id: NodeId, text: Any) -> Taken | NotTaken:
+        took: Taken | NotTaken = await taking(node_id, text)
+        state.ran[Z] = object()
+        return took
+
+    state.pool.wake = wake_then_resume
+    frame(99.0, _running(Z))
+    message = sent()
+    frame(100.0, message)
+    assert len(frame(100.0 + app.WAKE_WINDOW_S)) == 1
+
+    snap = state.store.snapshot()
+    assert snap.concerns[message.concern_id].delivered_at is None
+    assert state.wakes_handed == {}

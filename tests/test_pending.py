@@ -27,6 +27,7 @@ from pptmstr.intents import (
     PeerSent,
 )
 from pptmstr.model import (
+    PEER_WAKE_CHAIN,
     AgentState,
     Answered,
     Concern,
@@ -320,16 +321,18 @@ def test_an_open_decision_raised_across_one_of_the_leads_links_is_listed_and_no_
     assert "question of dq-across" not in text
 
 
-def test_a_wake_held_on_a_link_is_listed_for_either_member() -> None:
-    snap = linked()
-    snap = dataclasses.replace(
-        snap, peer_wakes=MappingProxyType({"k1": PeerWakes(held=((Z, 4.0), (S, 2.0)))})
-    )
+def test_a_wake_spaced_on_a_link_in_backoff_is_listed_for_either_member() -> None:
+    spaced = PeerWakes(chain=PEER_WAKE_CHAIN, pending=frozenset({S, Z}), next_wake_at=70.0)
+    snap = dataclasses.replace(linked(), peer_wakes=MappingProxyType({"k1": spaced}))
     p = pending(snap, S, 10.0)
-    assert [(h.session, h.age) for h in p.wakes_held] == [(S, 8.0), (Z, 6.0)]
+    assert [(h.session, h.wait) for h in p.wakes_spaced] == [(S, 60.0), (Z, 60.0)]
     text = pending_text(snap, p, now=10.0)
-    assert "#brand: yours, held 8 second(s) ago" in text
-    assert "#brand: session z's, held 6 second(s) ago" in text
+    assert "#brand: yours, spaced 1 minute(s) more" in text
+    assert "#brand: session z's, spaced 1 minute(s) more" in text
+    # Out of backoff the spacing is a minute's wait, and nothing to list.
+    calm = dataclasses.replace(spaced, chain=PEER_WAKE_CHAIN - 1)
+    snap = dataclasses.replace(snap, peer_wakes=MappingProxyType({"k1": calm}))
+    assert pending(snap, S, 10.0).wakes_spaced == ()
 
 
 # -- your links ----------------------------------------------------------------------------------
@@ -520,7 +523,14 @@ def test_every_list_full_and_every_field_at_its_worst_stays_under_the_reply_boun
     worst_pause = '"\\' * (MAX_PAUSE_TEXT_CHARS // 2)
     snap = dataclasses.replace(
         snap,
-        peer_wakes=MappingProxyType({f"k{i}": PeerWakes(held=((Z, 4.0),)) for i in range(12)}),
+        peer_wakes=MappingProxyType(
+            {
+                f"k{i}": PeerWakes(
+                    chain=PEER_WAKE_CHAIN, pending=frozenset({Z}), next_wake_at=4_000.0
+                )
+                for i in range(12)
+            }
+        ),
         pauses=MappingProxyType(
             {
                 f"k{i}": Pause(
@@ -572,7 +582,7 @@ def test_every_list_full_and_every_field_at_its_worst_stays_under_the_reply_boun
             p.decisions_open,
             p.decisions_unread,
             p.decisions_across,
-            p.wakes_held,
+            p.wakes_spaced,
             p.links,
         )
     )

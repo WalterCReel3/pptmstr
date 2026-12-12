@@ -92,7 +92,7 @@ from ..channels.records import (
     Pause,
     PauseParty,
     ThreadMark,
-    ThreadWakeHeld,
+    ThreadWakeSpaced,
 )
 from ..channels.text import charter_edit_lines, message_marks, wall_said
 from ..checkin import check_in_said
@@ -135,7 +135,6 @@ from ..model import (
     ThreadMessage,
     ThreadParked,
     ThreadRow,
-    WakeChainHeld,
     Withdrawn,
     contract_marked,
     stated_flag,
@@ -216,7 +215,6 @@ _KIND_LABEL: dict[ObligationKind, str] = {
     ObligationKind.FAILURE: "failed",
     ObligationKind.DECISION: "wants a decision",
     ObligationKind.COMMAND: "asks you to run a command",
-    ObligationKind.WAKE_CHAIN: "has a wake held",
     ObligationKind.PEER_QUESTION: "has a peer question unanswered",
     ObligationKind.PEER_HELD: "has peer mail held",
     ObligationKind.CHECK_IN: "has a pause's check-in due",
@@ -243,7 +241,11 @@ PARKED_FROM_ROW = "approve or refuse it from its row in the inbox: nothing here 
 # An open decision's state in its thread row: the operator answers it in NEEDS
 # YOU, since nothing in the thread acts.
 DECISION_OPEN = "open, waiting on you; answer it in NEEDS YOU"
-WAKE_FROM_ROW = "release it from its row in the inbox: nothing here acts"
+# A link in backoff's thread line: what ends its spacing, since nothing here acts.
+WAKE_SPACED_ENDS = (
+    "your act on this link ends the spacing: a call across it, a decision raised on "
+    "it, an edit or withdrawal of a message on it, its pause, or its charter"
+)
 # What a parked call across a link is, by the name the gate was handed. A
 # withdrawal is said with the message it names (``thread_parked_line``).
 _PARKED_KIND = {
@@ -597,10 +599,6 @@ def draw(
                 )
             case CommandOwed():
                 _command(snap, commands, obligation, acts, wrap=wrap)
-            case WakeChainHeld():
-                # Released from its row in NEEDS YOU (``inbox._expand_wake_chain``).
-                widgets.section("held wake")
-                imgui.text(obligation.summary)
             case PeerQuestionUnanswered():
                 # Nothing acts on it, here or in NEEDS YOU: an answer ends it.
                 widgets.section("unanswered peer question")
@@ -714,7 +712,7 @@ def thread(
     (``channels.text.charter_edit_lines``), whose move it is and the pause in
     force on it (``_thread_pause``), then every message sent over it,
     every decision raised on it, every call parked on the operator that acts
-    across it and every wake its chain held, in store order. What the
+    across it and, in backoff, when its next push may go, in store order. What the
     whose-move line calls the operator's is a row here, and the rows that wait
     on the operator say where to act on them: from their rows in the inbox,
     since nothing here acts.
@@ -802,9 +800,9 @@ def thread(
                 _thread_decision(quote, row.decision, now)
             case ThreadParked():
                 _thread_parked(quote, row.pending, now)
-            case ThreadWakeHeld():
-                imgui.text_colored(P.text.vec4, thread_wake_line(row, now))
-                imgui.text_disabled(WAKE_FROM_ROW)
+            case ThreadWakeSpaced():
+                imgui.text_colored(P.text.vec4, thread_wake_line(row, now, now_wall))
+                imgui.text_disabled(WAKE_SPACED_ENDS)
             case _:
                 assert_never(row)
 
@@ -821,8 +819,8 @@ def _row_key(row: ThreadRow) -> Hashable:
             | ThreadParked(pending=shown)
         ):
             return shown.id
-        case ThreadWakeHeld():
-            return (row.session, row.since)
+        case ThreadWakeSpaced():
+            return ("spaced", row.hop)
         case _:
             assert_never(row)
 
@@ -1104,13 +1102,28 @@ def _thread_parked(quote: _ThreadQuote, pending: PendingApproval, now: float) ->
         quote.text((pending.id, "reason"), str(reason), "")
 
 
-def thread_wake_line(row: ThreadWakeHeld, now: float) -> str:
-    """The pane's own line for a member's wake the link's chain held."""
+def thread_wake_line(row: ThreadWakeSpaced, now: float, now_wall: float | None) -> str:
+    """
+    The pane's own line for a link in backoff: when its next push may go, on
+    the wall clock where the frame read one, and its hop. Nothing is held:
+    the mail goes, later. Once the spacing has run out it says so, and does not
+    name a time already past.
+    """
+    left = row.until - now
+    if left <= 0:
+        spaced = "wake spacing over"
+    else:
+        until = (
+            f"for {format_elapsed(left)} more"
+            if now_wall is None
+            else f"until {wall_said(now_wall + left)}"
+        )
+        spaced = f"wake spaced {until}"
     return " · ".join(
         (
-            f"wake held for session {_head(row.session)}",
-            f"{format_elapsed(max(0.0, now - row.since))} ago",
-            "this link woke its leads too many times in a row without you acting on it",
+            spaced,
+            f"hop {row.hop}",
+            "this link's leads keep waking each other",
         )
     )
 
@@ -2164,13 +2177,7 @@ def plain_text(
             parts += command_view.command_text(
                 command, inbox.command_role(snap, command), restored=command.id in restored
             )
-        case (
-            WakeChainHeld()
-            | PeerQuestionUnanswered()
-            | PeerMailHeld()
-            | CheckInDue()
-            | CallAbandoned()
-        ):
+        case PeerQuestionUnanswered() | PeerMailHeld() | CheckInDue() | CallAbandoned():
             parts.append(obligation.summary)
         case _:
             assert_never(obligation)

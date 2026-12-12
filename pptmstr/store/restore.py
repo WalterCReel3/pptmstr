@@ -729,4 +729,5 @@ def _timeless_concern(concern: Concern) -> Concern:
         delivered_at=None if concern.delivered_at is None else 0.0,
         withdrawn_reason=None,
         withdrawal_told=False,
+        withdrawn_by_operator=False,
     )

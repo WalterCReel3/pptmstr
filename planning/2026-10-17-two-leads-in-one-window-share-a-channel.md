@@ -342,7 +342,8 @@ with or without the channel.
      - unlinking closes a channel and doesn't delete it;
      - a channel name can't be renamed, because the name is its directory;
      - peer messages are never pushed when a session comes up, only read
-       (run, Q5 B: a session's announce can land before its restore).
+       (run, Q5 B: a session's announce can land before its restore). **Superseded by
+       Decided 14:** the settle pushes mail, and still waits for the restore.
    - **The SQLite seam.** The channel log sits behind a narrow interface shaped by what the
      SQLite research found any backend must keep. That is an **append-only, ordered sequence of
      typed facts**, keyed by channel, with three operations:
@@ -385,18 +386,23 @@ with or without the channel.
     1. **Every delivered peer message wakes its recipient by default.** A *wake* is pptmstr
        starting a turn in that lead's session with a short line, such as "N unread on #channel;
        call read_peer_messages". The text itself is fetched by the read, never pushed in the wake.
+       **Superseded by Decided 14.**
     2. **Wakes are coalesced per channel.** While a recipient has an unread wake pending for a
        channel, a new message updates that wake's line and adds no second wake. A burst costs one
        turn.
     3. **`quiet=True` is the sender's opt-out**, for acknowledgements and status. A quiet message
        doesn't wake; it's picked up on the next wake or read. Forgetting to mark one quiet costs an
        extra turn, the safe direction. `quiet` and `needs_answer` can't both be set.
+       **Superseded by Decided 14**, by the approval of the note it cites (`actionable` replaces
+       `quiet` in its step 2).
     4. **Events from the operator always wake**: an answered decision, an approved parked send.
        They can't start an agent-to-agent loop.
     5. **Backstop:** after K wakes in a row on one channel with no board or operator activity, the
        next wake is held and the channel surfaces in NEEDS YOU. K is set in the build.
+       **Superseded by Decided 14**, by the approval of the note it cites: nothing is held and no
+       row is raised; a link's pushes are spaced, and back off from its 8th hop.
     6. **At resume,** a member with non-quiet unread messages is woken only after its restore has
-       settled (Q5 B), with a wake line and no message text.
+       settled (Q5 B), with a wake line and no message text. **Superseded by Decided 14.**
     7. **Decided 11's timer** still surfaces a question that was read and never answered.
 
     The flows and pseudocode the operator reviewed are in the lead's message of 2026-10-18, and
@@ -463,6 +469,18 @@ with or without the channel.
       option needed that, and `boardlog.py` already reserves the kind.
     - **Consequence, as with messages under Decided 6:** while the asker's session isn't resumed,
       its decisions aren't in the store, so the other member can't read them.
+14. **Peer mail is pushed into the recipient's next turn** (operator, 2026-12-12, quoted in
+    [`2026-12-11-a-delivery-sweep.md`](2026-12-11-a-delivery-sweep.md), which holds the design).
+    Supersedes 10.1, 10.6 and Decided 9's rule that peer messages are never pushed when a session
+    comes up, and records 10.3 and 10.5 as superseded by that note's approval. The text arrives
+    quoted under pptmstr's heading, as the CLI delivers a background agent's result. It counts as
+    delivered when pptmstr hands it to the CLI between turns, or when the turn it arrived in ends
+    and it runs next on its own and that turn opens; pptmstr sees the hand-over, not a reading. A
+    push handed while, or after, a turn ends in an error result counts as not taken, a rate limit
+    too unless a retry is armed; whether the CLI
+    runs a queued prompt after an error result is unmeasured (a live probe is the operator's to
+    arrange). A recipient's pending wake clears when the push's fate is known, and a push not taken
+    is pushed again.
 
 ## Questions the research raised, and where each was settled
 

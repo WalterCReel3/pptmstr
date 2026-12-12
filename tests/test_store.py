@@ -107,6 +107,7 @@ from pptmstr.intents import (
     LinkSwept,
     ModelReported,
     PeerSent,
+    PeerWakeSent,
     SessionDetached,
     SessionRecalled,
     SessionSettled,
@@ -123,7 +124,6 @@ from pptmstr.intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from pptmstr.journal import codec
 from pptmstr.model import (
@@ -8612,7 +8612,7 @@ def test_an_early_return_hands_back_the_snapshot_it_was_given(arm: str) -> None:
 
 def _tail_only(name: str) -> tuple[Snapshot, Intent]:
     """
-    A world and one of the four intents the match does nothing for, built so that
+    A world and one of the three intents the match does nothing for, built so that
     what the tail does with it changes ``peer_wakes``.
     """
     from tests import test_peer_wakes as pw
@@ -8621,11 +8621,9 @@ def _tail_only(name: str) -> tuple[Snapshot, Intent]:
         case "SessionSettled":
             snap, _ = pw.step(pw.linked(), pw.sent())
             return snap, SessionSettled(pw.Z)
-        case "WakeChainReleased":
-            return pw._chained(), WakeChainReleased("k1")
         case "PeerWakeSent":
             snap, _ = pw.step(pw.linked(), pw.sent())
-            return snap, pw._spent(snap)
+            return snap, PeerWakeSent(pw.Z, "k1")
         case "DecisionWakeSent":
             snap, _ = pw.step(pw.linked(), pw.raise_on(did="d-1"))
             snap, _ = pw.step(snap, DecisionAnswered("d-1", "yes"))
@@ -8633,12 +8631,10 @@ def _tail_only(name: str) -> tuple[Snapshot, Intent]:
     raise AssertionError(name)
 
 
-@pytest.mark.parametrize(
-    "name", ["SessionSettled", "WakeChainReleased", "PeerWakeSent", "DecisionWakeSent"]
-)
+@pytest.mark.parametrize("name", ["SessionSettled", "PeerWakeSent", "DecisionWakeSent"])
 def test_an_intent_the_match_does_nothing_for_still_runs_the_tail(name: str) -> None:
     """
-    The match's ``pass`` for these four exists for the tail: ``_peer_waking`` acts
+    The match's ``pass`` for these three exists for the tail: ``_peer_waking`` acts
     on exactly them, and ``Snapshot.peer_wakes`` is written nowhere else.
     """
     before, intent = _tail_only(name)

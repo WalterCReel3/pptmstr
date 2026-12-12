@@ -93,6 +93,7 @@ from ..intents import (
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -113,7 +114,6 @@ from ..intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from ..journal import codec
 from ..journal.codec import RecordingStopped, Unrecognised
@@ -1127,7 +1127,7 @@ def outcomes(
             | LinkSwept()
             | ContractsRead()
             | SessionSettled()
-            | WakeChainReleased()
+            | PeerMailHanded()
             | PeerWakeSent()
             | DecisionWakeSent()
             | PeerQuestionAged()
@@ -1195,22 +1195,41 @@ def said(
             if gone.state is not ConcernState.WITHDRAWN:
                 return ()
             return ((LinkKey(gone.channel, gone.link), MessageWithdrawn(now, gone.link, gone.id)),)
-        case PeerInboxRead():
+        case PeerInboxRead() | PeerMailHanded():
             handed: dict[LinkKey, list[str]] = {}
-            for waiting in before.peer_inbox_named(intent.node_id, intent.channel):
-                now_is = after.concerns.get(waiting.id)
+            # What a push carried, as what a read handed over (Decided 14):
+            # written, or a restart restores it waiting and pushes it again.
+            ids = (
+                [c.id for c in before.peer_inbox_named(intent.node_id, intent.channel)]
+                if isinstance(intent, PeerInboxRead)
+                else [cid for carried in intent.carried for cid in carried.messages]
+            )
+            for cid in ids:
+                now_is = after.concerns.get(cid)
                 if (
                     now_is is None
-                    or now_is is waiting
-                    or now_is.state is not ConcernState.DELIVERED
+                    or now_is is before.concerns.get(cid)
+                    or now_is.delivered_at is None
                     or now_is.link is None
                     or now_is.channel is None
                 ):
                     continue
                 handed.setdefault(LinkKey(now_is.channel, now_is.link), []).append(now_is.id)
+            # A push's time is the one its store wrote.
             return tuple(
-                (link, MessagesDelivered(intent.at, link.link_id, tuple(ids)))
-                for link, ids in handed.items()
+                (
+                    link,
+                    MessagesDelivered(
+                        (
+                            intent.at
+                            if isinstance(intent, PeerInboxRead)
+                            else after.concerns[handed_ids[0]].delivered_at or now
+                        ),
+                        link.link_id,
+                        tuple(handed_ids),
+                    ),
+                )
+                for link, handed_ids in handed.items()
             )
         case _:
             return ()
@@ -1383,11 +1402,16 @@ def conversation(link: LinkKey, read: Iterable[Said], clock: boardlog.Clock) -> 
             case MessagesDelivered():
                 for each in dict.fromkeys(fact.message_ids):
                     was = held.get(each)
-                    if was is None or was.state is not ConcernState.POSTED:
+                    # A push quoted a message withdrawn before it was taken: it
+                    # was delivered, then withdrawn (Decided 14).
+                    pushed = was is not None and was.state is ConcernState.WITHDRAWN
+                    if was is None or not (was.state is ConcernState.POSTED or pushed):
                         unplaced += 1
                         continue
                     held[each] = dataclasses.replace(
-                        was, state=ConcernState.DELIVERED, delivered_at=at_of(fact.at)
+                        was,
+                        state=was.state if pushed else ConcernState.DELIVERED,
+                        delivered_at=at_of(fact.at),
                     )
             case _:
                 assert_never(fact)
@@ -1714,10 +1738,12 @@ def told_facts(
             if link is None or not untold or untold == had:
                 return ()
             return ((LinkKey(link.name, cid), LinkLeftUntold(at, cid, tuple(sorted(untold)))),)
-        case PeerInboxRead():
-            if intent.node_id[1] is not None:
+        case PeerInboxRead() | PeerMailHanded():
+            # A push's tell is a read's (Decided 14): written, or a restart
+            # tells it again.
+            if intent.node_id is not None and intent.node_id[1] is not None:
                 return ()
-            reader = intent.node_id[0]
+            reader = intent.node_id[0] if isinstance(intent, PeerInboxRead) else intent.session_id
             still = frozenset(after.closed_untold_to(reader))
             closes: tuple[tuple[LinkKey, TellFact], ...] = tuple(
                 (LinkKey(link.name, cid), LinkCloseTold(at, cid, reader))

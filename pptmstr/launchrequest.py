@@ -1277,7 +1277,7 @@ def at_rest(snap: Snapshot, session_id: str) -> bool | None:
 
     **Idle is ``AWAITING_INPUT`` with nothing in flight**: the turn is over and
     the session waits on its operator, with no sub-agent of it not final, no
-    call of it parked, and no peer's wake pending or held for it. Every other
+    call of it parked, and no peer's wake pending for it, spaced or not. Every other
     state counts: a turn or a call under way (``SPAWNING`` to ``RUNNING_TOOL``),
     a call parked (``AWAITING_APPROVAL``), sub-agents still running
     (``SUPERVISING``), a pause that resumes by itself (``RATE_LIMITED``), and
@@ -1296,10 +1296,7 @@ def at_rest(snap: Snapshot, session_id: str) -> bool | None:
         return False
     if any(p.node[0] == session_id for p in snap.approvals):
         return False
-    return not any(
-        session_id in wakes.pending or wakes.is_held(session_id)
-        for wakes in snap.peer_wakes.values()
-    )
+    return not any(session_id in wakes.pending for wakes in snap.peer_wakes.values())
 
 
 def open_requests(

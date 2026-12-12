@@ -65,7 +65,6 @@ from pptmstr.model import (
     Standing,
     Task,
     TranscriptPresence,
-    WakeChainHeld,
 )
 from pptmstr.store import Store
 from pptmstr.theme import DISCLOSURE_GLYPH, STATE_GLYPH
@@ -161,12 +160,6 @@ def failure(node: NodeId = ROOT) -> SessionFailed:
     return SessionFailed(node=node, since=3.0, summary="died")
 
 
-def held_wake(node: NodeId = ROOT) -> WakeChainHeld:
-    return WakeChainHeld(
-        node=node, since=4.0, summary="#brand: wakes held", link="k1", channel="brand"
-    )
-
-
 def peer_question(node: NodeId = ROOT) -> PeerQuestionUnanswered:
     return PeerQuestionUnanswered(
         node=node,
@@ -209,7 +202,6 @@ ONE_OF_EACH: dict[ObligationKind, Obligation] = {
     ObligationKind.FAILURE: failure(),
     ObligationKind.DECISION: decision(),
     ObligationKind.COMMAND: command(),
-    ObligationKind.WAKE_CHAIN: held_wake(),
     ObligationKind.PEER_QUESTION: peer_question(),
     ObligationKind.PEER_HELD: peer_held(),
     ObligationKind.CHECK_IN: check_in_due(),

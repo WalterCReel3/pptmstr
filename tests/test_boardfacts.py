@@ -79,9 +79,11 @@ from pptmstr.intents import (
     LinkPauseLifted,
     LinkSwept,
     LinkWaitDue,
+    MailCarried,
     ModelReported,
     ParkAbandoned,
     PeerInboxRead,
+    PeerMailHanded,
     PeerQuestionAged,
     PeerQuestionDismissed,
     PeerSent,
@@ -102,7 +104,6 @@ from pptmstr.intents import (
     TaskWithdrawn,
     TopicChanged,
     UsageAccrued,
-    WakeChainReleased,
 )
 from pptmstr.model import (
     ALL_WRITERS,
@@ -743,7 +744,10 @@ _MAKERS: dict[type, Maker] = {
     ContractsRead: lambda r, s, now: ContractsRead(r.choice(("k1", "k2")), ()),
     # Waking is this run's alone and is never a board fact.
     SessionSettled: lambda r, s, now: SessionSettled(r.choice((S, Z))),
-    WakeChainReleased: lambda r, s, now: WakeChainReleased(r.choice(("k1", "k2"))),
+    PeerMailHanded: lambda r, s, now: PeerMailHanded(
+        r.choice((S, Z)),
+        (MailCarried(r.choice(("k1", "k2")), True, tuple(sorted(s.concerns))[:2]),),
+    ),
     PeerWakeSent: lambda r, s, now: PeerWakeSent(r.choice((S, Z)), r.choice(("k1", "k2"))),
     DecisionWakeSent: lambda r, s, now: DecisionWakeSent(
         r.choice((S, Z)), frozenset(d for d in sorted(s.decisions) if r.random() < 0.5)
@@ -821,7 +825,7 @@ _PEERS: tuple[type, ...] = (
     PeerInboxRead,
     PeerInboxRead,
     SessionSettled,
-    WakeChainReleased,
+    PeerMailHanded,
     PeerWakeSent,
 )
 _PEER_EVERY = 5
@@ -889,7 +893,7 @@ def steps(seed: int, length: int = LENGTH) -> Iterator[Step]:
             PeerSent,
             PeerInboxRead,
             SessionSettled,
-            WakeChainReleased,
+            PeerMailHanded,
             PeerWakeSent,
         )
     ]
@@ -1193,7 +1197,11 @@ def _as_kept(message: Concern) -> Concern:
     incident mark, which a link's record has no field for, at their defaults.
     """
     return dataclasses.replace(
-        message, incident=False, withdrawn_reason=None, withdrawal_told=False
+        message,
+        incident=False,
+        withdrawn_reason=None,
+        withdrawal_told=False,
+        withdrawn_by_operator=False,
     )
 
 
@@ -1990,6 +1998,7 @@ def moved_concern(concern: Concern) -> Concern:
         delivered_at=_later(concern.delivered_at),
         withdrawn_reason=None,
         withdrawal_told=False,
+        withdrawn_by_operator=False,
     )
 
 
