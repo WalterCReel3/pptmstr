@@ -179,14 +179,14 @@ def containment_settings() -> str:
     §8's containment configuration, as the JSON string ``settings`` accepts.
 
     **This string is the whole sandbox configuration, so the caller must leave
-    ``ClaudeAgentOptions.sandbox`` at ``None``.** Setting both fields destroys every
-    key below. The transport's ``_build_settings_value`` returns ``settings`` verbatim
-    when ``sandbox`` is ``None``; when both are given it parses this string and then
-    *assigns* -- ``settings_obj["sandbox"] = self._options.sandbox`` -- rather than
-    merging, so the typed value replaces this block entire. ``json.dumps`` then
-    succeeds, the CLI launches, and nothing warns. The typed ``SandboxSettings`` has
-    no slot for ``failIfUnavailable``, ``credentials`` or ``network.strictAllowlist``,
-    so the replacement cannot carry the four load-bearing keys even in principle: the
+    ``ClaudeAgentOptions.sandbox`` at ``None``.** The transport's
+    ``_build_settings_value`` returns ``settings`` verbatim only when ``sandbox`` is
+    ``None``. Given both, what it does depends on the SDK version: 0.2.190 *assigns* the
+    typed value over this block, destroying every key below, and 0.2.192 merges the
+    two (``_merge_sandbox_settings``), so the typed keys silently override these.
+    Either way the CLI launches and nothing warns. The typed ``SandboxSettings`` has no
+    slot for ``failIfUnavailable``, ``credentials`` or ``network.strictAllowlist``, so it
+    cannot carry the four load-bearing keys even in principle: the
     obvious-looking split -- typed field for the keys that are typed, this string for
     the rest -- is exactly the arrangement that produces a silently unconfined run.
 

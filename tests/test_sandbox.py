@@ -243,29 +243,28 @@ def test_no_key_outside_the_record_is_invented() -> None:
     assert set(sandbox["credentials"]) == {"files"}
 
 
-def test_setting_the_typed_sandbox_field_too_would_discard_this_configuration() -> None:
+def test_a_contained_session_passes_this_configuration_whole_and_no_typed_sandbox() -> None:
     """
-    ``containment_settings``' docstring asserts a fact about the installed SDK -- that
-    ``_build_settings_value`` *assigns* ``settings_obj["sandbox"]`` instead of merging
-    into it -- and the constraint it puts on the caller is only worth obeying while that
-    fact holds. Pin it here so an SDK upgrade that changes the merge cannot leave the
-    docstring asserting something untrue, which is the failure this repository keeps
-    paying for.
+    ``containment_settings``' docstring tells the caller to leave
+    ``ClaudeAgentOptions.sandbox`` at None, because what the SDK does with both fields
+    varies by version: 0.2.190 replaces this block with the typed value, and 0.2.192
+    merges the two. Either way only ``settings`` passed alone reaches the CLI
+    exactly as written, so that is what a contained session must pass, and the transport
+    must hand it on verbatim.
     """
     sdk = pytest.importorskip("claude_agent_sdk")
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
+    from pptmstr.bridge import Bridge
+    from pptmstr.driver import AgentSession
+
     raw = containment_settings()
-
-    settings_only = SubprocessCLITransport("", sdk.ClaudeAgentOptions(settings=raw))
-    assert settings_only._build_settings_value() == raw
-
-    both = SubprocessCLITransport(
-        "", sdk.ClaudeAgentOptions(settings=raw, sandbox={"enabled": True})
+    options = AgentSession(Bridge(), "t", containment=raw)._options()
+    assert options.sandbox is None and options.settings == raw
+    assert (
+        SubprocessCLITransport("", sdk.ClaudeAgentOptions(settings=raw))._build_settings_value()
+        == raw
     )
-    merged = both._build_settings_value()
-    assert merged is not None
-    assert json.loads(merged)["sandbox"] == {"enabled": True}
 
 
 def test_it_reads_nothing_from_the_environment(monkeypatch: Any) -> None:
