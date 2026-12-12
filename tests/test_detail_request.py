@@ -86,9 +86,7 @@ def test_detail_says_every_line_the_row_says(
     parked = _parked(resolved)
     said = _row_says(parked)
     assert said
-    detail._approval(
-        review.ReviewState(), detail.DetailState(), parked, MagicMock() if acting else None
-    )
+    detail._approval(review.ReviewState(), detail.DetailState(), parked, acts=acting)
     drawn = _drawn(fake)
     for line in said:
         assert line in drawn
@@ -104,9 +102,7 @@ def test_detail_shows_the_path_base_and_main_root_claim() -> None:
 
 def test_a_hold_is_drawn_as_a_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _fake(monkeypatch)
-    detail._approval(
-        review.ReviewState(), detail.DetailState(), _parked(RequestHeld("taken")), None
-    )
+    detail._approval(review.ReviewState(), detail.DetailState(), _parked(RequestHeld("taken")))
     warned = [
         str(call.args[1])
         for call in fake.text_colored.call_args_list
@@ -124,7 +120,7 @@ def test_the_lines_stay_while_the_call_is_open_for_editing(
     state = review.ReviewState()
     state.editing = parked.approval.id
     state.edits[parked.approval.id] = json.dumps(ARGS)
-    detail._approval(state, detail.DetailState(), parked, MagicMock())
+    detail._approval(state, detail.DetailState(), parked, acts=True)
     drawn = _drawn(fake)
     for line in _row_says(parked):
         assert line in drawn
@@ -134,7 +130,7 @@ def test_another_tools_body_gains_no_line(monkeypatch: pytest.MonkeyPatch) -> No
     fake = _fake(monkeypatch)
     parked = _parked(RequestHeld("x"), tool="Bash")
     assert _row_says(parked) == []
-    detail._approval(review.ReviewState(), detail.DetailState(), parked, None)
+    detail._approval(review.ReviewState(), detail.DetailState(), parked)
     drawn = " ".join(_drawn(fake))
     assert "approve is held" not in drawn and "worktree:" not in drawn
 
@@ -158,7 +154,7 @@ def test_detail_says_the_write_request_line_the_row_says(
     snap, parked = _hands()
     said = [text for _, text in inbox.write_request_said(snap, parked.approval)]
     assert said[0].startswith("carries out c-000000000001")
-    detail._approval(review.ReviewState(), detail.DetailState(), parked, None, snap=snap)
+    detail._approval(review.ReviewState(), detail.DetailState(), parked, snap=snap)
     drawn = _drawn(fake)
     assert said[0] in drawn
 
@@ -171,7 +167,7 @@ def test_detail_matches_the_kept_edit_not_the_call_as_sent(
     snap, parked = _hands()
     state = review.ReviewState()
     state.edits[parked.approval.id] = json.dumps({"channel": "#deploys", "text": "lunch?"})
-    detail._approval(state, detail.DetailState(), parked, MagicMock(), snap=snap)
+    detail._approval(state, detail.DetailState(), parked, acts=True, snap=snap)
     drawn = _drawn(fake)
     assert "as edited, carries out no write request open for this session" in drawn
     assert not any("carries out c-000000000001" in line for line in drawn)

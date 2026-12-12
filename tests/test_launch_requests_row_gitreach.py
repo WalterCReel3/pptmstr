@@ -67,5 +67,5 @@ def test_the_inbox_row_draws_the_reach(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_detail_draws_the_reach(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _fake(monkeypatch)
-    detail._approval(review.ReviewState(), detail.DetailState(), _parked_row(_resolved(True)), None)
+    detail._approval(review.ReviewState(), detail.DetailState(), _parked_row(_resolved(True)))
     assert REACH in _drawn(fake)

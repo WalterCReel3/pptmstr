@@ -5289,3 +5289,108 @@ def test_a_pin_chip_shows_a_title_starting_with_hashes(monkeypatch: pytest.Monke
     monkeypatch.setattr(widgets, "small_button", button := MagicMock(return_value=False))
     bar(snapshot(record()), FocusState(pins=[OnLink("k1", ROOT, "##ops")]))
     assert "# #ops##pin0" in [c.args[0] for c in button.call_args_list]
+
+
+# -- DETAIL's own words in the proportional face (arm B, item 8) -----------------------
+
+
+def _faces(im, monkeypatch) -> list[tuple[str, str, float]]:
+    """
+    Every native line and button drawn from here on, with the face and the size
+    it was drawn in: ``(text, face, px)``.
+    """
+    drawn: list[tuple[str, str, float]] = []
+
+    def keep(text: str) -> None:
+        drawn.append((text, str(im.get_font().get_debug_name()), float(im.get_font_size())))
+
+    class Faces:
+        def __getattr__(self, name: str):
+            return getattr(im, name)
+
+        def text_colored(self, colour, text: str) -> None:
+            keep(text)
+            im.text_colored(colour, text)
+
+        def text_disabled(self, text: str) -> None:
+            keep(text)
+            im.text_disabled(text)
+
+        def button(self, label: str, *rest) -> bool:
+            keep(label)
+            return bool(im.button(label, *rest))
+
+    draw_through(monkeypatch, Faces())
+    return drawn
+
+
+def _face_of(drawn: list[tuple[str, str, float]], text: str) -> tuple[str, float]:
+    return next((face, px) for said, face, px in drawn if said == text)
+
+
+def test_detail_sets_its_heading_labels_and_controls_in_the_proportional_face(
+    seam, monkeypatch
+) -> None:
+    """
+    The kind, the age, the title and the qualifier, a section's label, and the
+    controls at the foot are the typeset family's proportional face; the
+    obligation's glyph, an icon, is the chrome's; a label is smaller than the
+    words around it.
+    """
+    obligation = parked("Bash", {"command": "ls -la /tmp"})
+    snap = snapshot(record(task="rotate the key"), needs_you=(obligation,))
+    rig = Pane(seam, monkeypatch)
+    rig.focus.move(snap, 0)
+    drawn = _faces(seam, monkeypatch)
+    rig.frame(snap, bridge=_Sent())
+
+    prose = str(typeset.imfont(typeset.Weight.REGULAR).get_debug_name())
+    chrome = str(seam.get_io().fonts.fonts[0].get_debug_name())
+    assert prose != chrome
+    words = ("wants approval", "rotate the key", "approve", "reject", "edit")
+    for text in words:
+        assert _face_of(drawn, text)[0] == prose, text
+    glyph = theme_mod.OBLIGATION_GLYPH[obligation.kind]
+    assert _face_of(drawn, glyph)[0] == chrome
+    label, size = _face_of(drawn, "arguments")
+    assert label == prose and size < _face_of(drawn, "wants approval")[1]
+    assert _face_of(drawn, "wants approval")[1] == _face_of(drawn, glyph)[1]
+
+
+def test_with_typesetting_off_detail_is_all_chrome(seam, monkeypatch) -> None:
+    obligation = parked("Bash", {"command": "ls -la /tmp"})
+    snap = snapshot(record(task="rotate the key"), needs_you=(obligation,))
+    rig = Pane(seam, monkeypatch)
+    rig.focus.move(snap, 0)
+    typeset.configure(typeset=False, mono=False)
+    drawn = _faces(seam, monkeypatch)
+    rig.frame(snap, bridge=_Sent())
+    chrome = str(seam.get_io().fonts.fonts[0].get_debug_name())
+    assert drawn and {face for _, face, _ in drawn} == {chrome}
+
+
+def test_a_commands_identity_line_is_proportional_in_detail_and_chrome_in_needs_you(
+    seam, monkeypatch
+) -> None:
+    from tests import test_command_rows as cr
+
+    store = cr.team()
+    cr.request(store, 1, now=5.0)
+    snap = store.snapshot()
+    command = snap.commands[cr.cid(1)]
+    rows = cr.rows(opened=command.id, wired=True)
+    drawn = _faces(seam, monkeypatch)
+    faces: dict[typeset.Pane, set[str]] = {}
+    for pane in (typeset.Pane.DETAIL, typeset.Pane.INBOX):
+        drawn.clear()
+        seam.new_frame()
+        seam.begin("##identity")
+        try:
+            inbox.draw_command(snap, rows, command, pane=pane)
+        finally:
+            seam.end()
+            seam.render()
+        faces[pane] = {face for said, face, _ in drawn if said.startswith("1st command")}
+    prose = str(typeset.imfont(typeset.Weight.REGULAR).get_debug_name())
+    assert faces[typeset.Pane.DETAIL] == {prose}
+    assert faces[typeset.Pane.INBOX] and prose not in faces[typeset.Pane.INBOX]

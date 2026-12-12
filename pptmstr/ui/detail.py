@@ -75,8 +75,9 @@ not a claim about where the board belongs. The reasoning is in that module.
 from __future__ import annotations
 
 import pprint
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, assert_never
 
@@ -96,7 +97,7 @@ from ..channels.records import (
 )
 from ..channels.text import charter_edit_lines, message_marks, wall_said
 from ..checkin import check_in_said
-from ..command import CommandId
+from ..command import Command, CommandId
 from ..effects import peer_identity, peer_text
 from ..gate.diff import DiffText, diff_line_kind
 from ..gate.rows import command_shown, declared_provenance, raised_decision
@@ -225,6 +226,9 @@ _KIND_LABEL: dict[ObligationKind, str] = {
 _DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
 # A header tooltip's wrap width, in font heights.
 _TOOLTIP_EMS = 36.0
+# A label's size where DETAIL is typeset, as a share of its words' (``_words``):
+# the step a tool card's captions take below its text.
+_LABEL_SCALE = 0.8
 # The lines a thread row is taken to fill until it is drawn (``widgets.RowHeights``):
 # a heading, its marks, a subject and a few of a body.
 _THREAD_ROW_LINES = 6.0
@@ -353,6 +357,9 @@ class DetailState:
     _thread_parts: dict[Hashable, tuple[str, tuple[typeset.Part, ...]]] = field(
         default_factory=dict
     )
+    # How far the controls at the pane's foot took the cursor down in the last
+    # frame that drew them; 0.0 in one that drew none. See ``_foot_height``.
+    foot_drawn: float = 0.0
 
     def thread_parts(self, key: Hashable, text: str) -> tuple[typeset.Part, ...]:
         """``thread_body_parts`` of ``text``, read again only when it changes."""
@@ -519,9 +526,11 @@ def draw(
     layout there is exactly one place to act on a parked item: the queue's row
     where NEEDS YOU is drawn (TRIAGE), and this pane where it is not (FOCUS),
     as ``review.queue_on_screen`` reads it. Acting, this pane draws the row's
-    own controls, through the row's own functions -- ``inbox.approval_controls``
-    and ``inbox.editor``, ``inbox.draw_command`` enabled, ``decision_view.
-    draw_answer_box`` -- and runs the queue's once-a-frame bookkeeping
+    own controls, through the row's own functions -- ``inbox.editor`` and
+    ``inbox.draw_command`` enabled in the body, and ``inbox.approval_controls``,
+    ``inbox.command_controls`` and ``decision_view.draw_answer_box`` pinned at
+    its foot under the heading and the body (``_controls``, ``_foot_height``)
+    -- and runs the queue's once-a-frame bookkeeping
     (``inbox.attend``), and its "from the row" lines go. Not acting, every
     control is dead and those lines say where the controls are. ``bridge``
     None is a caller with nothing to act through, and this pane then never
@@ -573,18 +582,29 @@ def draw(
     _header(snap, obligation, now, frozenset() if commands is None else commands.restored)
     imgui.separator()
 
-    if _begin_body("##detail", typeset_on):
+    # Where this pane acts, the controls are at its foot and the body is the
+    # room above them; ``_foot_height`` says why every kind's foot is one height.
+    controls = None
+    if acts:
+        assert bridge is not None
+        controls = _controls(snap, state, pane, obligation, decisions, commands, bridge, wrap=wrap)
+    if controls is None:
+        pane.foot_drawn = 0.0
+    foot = 0.0 if controls is None else _foot_height(pane)
+    unset = 0
+    drew = _begin_body("##detail", typeset_on, foot)
+    if drew:
         # 0.0 wraps at the right edge of the content region, so the wrap point
         # tracks the pane as it is resized instead of being frozen at whatever
         # width it had when the obligation arrived.
         imgui.push_text_wrap_pos(_visible_edge() if typeset_on else 0.0)
         match obligation:
             case ApprovalNeeded():
-                _approval(
+                unset = _approval(
                     state,
                     pane,
                     obligation,
-                    bridge if acts else None,
+                    acts=controls is not None,
                     wrap=wrap,
                     connector=review.parked_connector_line(snap, obligation.approval, now),
                     snap=snap,
@@ -594,32 +614,34 @@ def draw(
             case SessionFailed():
                 _failure(pane, obligation)
             case DecisionOwed():
-                decision_view.draw_detail(
-                    snap, decisions, obligation, bridge=bridge if acts else None, wrap=wrap
-                )
+                decision_view.draw_detail(snap, decisions, obligation, acts=controls is not None)
             case CommandOwed():
                 _command(snap, commands, obligation, acts, wrap=wrap)
             case PeerQuestionUnanswered():
                 # Nothing acts on it, here or in NEEDS YOU: an answer ends it.
-                widgets.section("unanswered peer question")
+                _section("unanswered peer question")
                 imgui.text(obligation.summary)
             case PeerMailHeld():
                 # Dismissed from its row in NEEDS YOU (``inbox._expand_peer_held``).
                 # The summary counts the mail; none of its text is drawn.
-                widgets.section("held peer mail")
+                _section("held peer mail")
                 imgui.text(obligation.summary)
             case CheckInDue():
                 # Renewed or lifted from the link's menu; nothing dismisses it.
-                widgets.section("check-in due")
+                _section("check-in due")
                 imgui.text(obligation.summary)
             case CallAbandoned():
                 # Acknowledged from its row in NEEDS YOU (``inbox._expand_abandoned``).
-                widgets.section("abandoned call")
+                _section("abandoned call")
                 imgui.text(obligation.summary)
             case _:
                 assert_never(obligation)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+    # A frame that did not draw the body has no reading of it to answer an
+    # approve from, so it draws no controls under it either.
+    if controls is not None and drew:
+        _foot(pane, lambda: controls(unset))
 
 
 def target_label(snap: Snapshot, target: focus_mod.Target) -> str:
@@ -765,7 +787,7 @@ def thread(
     for side in held.sides:
         imgui.text_colored(P.text_dim.vec4, thread_side_text(snap, side.session, side.held))
 
-    widgets.section("charter, as the operator typed it")
+    _section("charter, as the operator typed it")
     if link.charter.strip():
         quote.text(("charter",), link.charter, "")
     else:
@@ -773,14 +795,14 @@ def thread(
     for line in charter_edit_lines(link):
         imgui.text_disabled(line)
 
-    widgets.section("whose move")
+    _section("whose move")
     imgui.text_colored(P.text.vec4, whose_move_text(snap, snap.whose_move(link, peers), ""))
 
     pause = snap.pause_on(link.id)
     if pause is not None:
         _thread_pause(snap, quote, pause)
 
-    widgets.section("thread")
+    _section("thread")
     if not held.rows:
         imgui.text_disabled("nothing has been sent on this link, and no decision raised on it")
         return
@@ -864,7 +886,7 @@ def _thread_pause(snap: Snapshot, quote: _ThreadQuote, pause: Pause) -> None:
     behind the bar; every other line is this pane speaking.
     """
     head, middle, left = thread_pause_lines(snap, pause)
-    widgets.section("paused")
+    _section("paused")
     imgui.text_colored(P.text.vec4, head)
     imgui.text_colored(P.text_dim.vec4, "until, in the setter's words:")
     quote.text(("pause", "trigger"), pause.trigger, "(no trigger given)")
@@ -1192,20 +1214,156 @@ def _command(
 ) -> None:
     """
     A command's body as the queue's row draws it (``inbox.draw_command``):
-    acting, with the row's own presses, and an ``OPEN`` press of this pane's in
-    place of the click on the row header that opens it there; not acting,
-    every control dead and the line that says where they are.
+    acting, as it is acted on, with its presses left to the pane's foot
+    (``_command_controls``); not acting, every control dead and the line that
+    says where they are.
     """
-    command = obligation.command
-    if acts and commands is not None and not commands.state.is_open(command.id):
-        # What a click on the row's header does in the queue: open it, from
-        # which the arm delay runs before a first press is taken.
-        if widgets.small_button(OPEN_COMMAND):
-            commands.state.open(command.id, float(imgui.get_time()))
-    inbox.draw_command(snap, commands, command, wrap=wrap, enabled=acts, pane=typeset.Pane.DETAIL)
+    inbox.draw_command(
+        snap,
+        commands,
+        obligation.command,
+        wrap=wrap,
+        enabled=acts,
+        pane=typeset.Pane.DETAIL,
+        controls=False,
+    )
     if not acts:
         imgui.spacing()
         imgui.text_disabled(COMMAND_FROM_ROW)
+
+
+def _command_controls(snap: Snapshot, commands: inbox.CommandRows, command: Command) -> None:
+    """
+    A command's presses at DETAIL's foot: the row's own (``inbox.command_controls``)
+    once it is open, and before that an ``OPEN`` press of this pane's in place of
+    the click on the row's header that opens it in the queue, from which the arm
+    delay runs before a first press is taken.
+    """
+    if not commands.state.is_open(command.id):
+        if widgets.small_button(OPEN_COMMAND):
+            commands.state.open(command.id, float(imgui.get_time()))
+        return
+    inbox.command_controls(snap, commands, command)
+
+
+def _controls(
+    snap: Snapshot,
+    state: review.ReviewState,
+    pane: DetailState,
+    obligation: Obligation,
+    decisions: decision_view.DecisionState | None,
+    commands: inbox.CommandRows | None,
+    bridge: Bridge,
+    *,
+    wrap: bool,
+) -> Callable[[int], None] | None:
+    """
+    What this pane draws at its foot for ``obligation`` where it acts, as a
+    function of how many lines of the body the frame left unset; None for a
+    kind with no control here, which is acted on from its row, a link's menu,
+    or not at all.
+
+    Each is the queue row's own function, so the two panes are one set of
+    controls and not two: ``inbox.approval_controls``, ``inbox.command_controls``
+    and ``decision_view.draw_answer_box``. An approval's is handed the count the
+    body reported this frame, which holds approve while it is above zero.
+    """
+    match obligation:
+        case ApprovalNeeded(approval=pending):
+            # The refusal of an approve not sent is the seam's where this pane's
+            # own switch is on (``inbox.approval_controls``, ``set_in``).
+            set_in = (pane.views, obligation.key) if typeset.enabled(typeset.Pane.DETAIL) else None
+            return lambda unset: inbox.approval_controls(
+                state, bridge, pending, unset, set_in=set_in
+            )
+        case DecisionOwed():
+            if decisions is None:
+                return None
+            held, owed = decisions, obligation
+            return lambda _: decision_view.draw_answer_box(snap, held, bridge, owed, wrap=wrap)
+        case CommandOwed(command=command):
+            if commands is None:
+                return None
+            rows = commands
+            return lambda _: _command_controls(snap, rows, command)
+        case (
+            QuestionPending()
+            | SessionFailed()
+            | PeerQuestionUnanswered()
+            | PeerMailHeld()
+            | CheckInDue()
+            | CallAbandoned()
+        ):
+            return None
+        case _:
+            assert_never(obligation)
+
+
+def _foot_height(pane: DetailState) -> float:
+    """
+    How much of the pane's height its foot keeps for the controls.
+
+    **One height for every kind**: the tallest set of controls at rest, a
+    decision's answer box with its presses and the line under them
+    (``decision_view.answer_box_height``), under the rule that divides it from
+    the body. An approval's or a command's take less and leave the rest of the
+    foot empty, so the body's bottom edge does not move as the cursor goes from
+    one kind to another.
+
+    **Taller only while the controls were**: the height they took in the last
+    frame (``DetailState.foot_drawn``), where a warning under them -- an edit
+    that does not parse, a body not on screen, why run is not offered -- made
+    them more than that. The foot grows rather than cut a line of them off, and
+    is back to its one height in the frame after the line goes.
+    """
+    with _words():
+        rest = 1.0 + float(imgui.get_style().item_spacing.y) + decision_view.answer_box_height()
+    return max(rest, pane.foot_drawn)
+
+
+def _foot(pane: DetailState, draw: Callable[[], None]) -> None:
+    """
+    The controls under the body, under a rule, in this pane's words' face
+    (``_words``), and how far down they took the cursor, for ``_foot_height``.
+    Drawn in the dock window and not in a child of its own: the body above is
+    the room left over, so nothing here scrolls, and a scroll of the body moves
+    nothing here.
+    """
+    top = float(imgui.get_cursor_pos_y())
+    imgui.separator()
+    # Wrapped at the pane's edge, as the body is: a line under the presses is
+    # one the operator must read to its end.
+    imgui.push_text_wrap_pos(0.0)
+    with _words():
+        draw()
+    imgui.pop_text_wrap_pos()
+    pane.foot_drawn = float(imgui.get_cursor_pos_y()) - top
+
+
+@contextmanager
+def _words(*, small: bool = False) -> Iterator[None]:
+    """
+    This pane's own words -- its heading, its labels and its controls -- in the
+    typeset family's proportional face where DETAIL is typeset, at the size the
+    chrome draws them, or ``_LABEL_SCALE`` of it for a ``small`` label; in the
+    chrome otherwise, as everything is there.
+
+    A native line has one font and no fallback (``typeset.font``): an icon is
+    in the chrome's face only, so one is drawn outside this, as a span of its
+    own. A command, a path or code is never drawn inside it.
+    """
+    if not typeset.enabled(typeset.Pane.DETAIL):
+        yield
+        return
+    px = float(imgui.get_font_size())
+    with typeset.font(typeset.Weight.REGULAR, float(round(px * _LABEL_SCALE)) if small else px):
+        yield
+
+
+def _section(label: str) -> None:
+    """``widgets.section``, its label one of this pane's small ones (``_words``)."""
+    with _words(small=True):
+        widgets.section(label)
 
 
 def _visible_edge() -> float:
@@ -1220,9 +1378,11 @@ def _visible_edge() -> float:
     return float(imgui.get_cursor_pos_x() + imgui.get_content_region_avail().x)
 
 
-def _begin_body(label: str, typeset_on: bool) -> bool:
+def _begin_body(label: str, typeset_on: bool, foot: float = 0.0) -> bool:
     """
-    Open a scrolling child for a body. ``end_child`` is the caller's, as ever.
+    Open a scrolling child for a body, as tall as the room left less ``foot``,
+    which is kept under it for the pane's controls. ``end_child`` is the
+    caller's, as ever.
 
     For typeset text the vertical scrollbar is always there and a horizontal one is
     allowed. Always, because a view is measured against the child's width, and a
@@ -1231,13 +1391,15 @@ def _begin_body(label: str, typeset_on: bool) -> bool:
     never broken, and neither is a word of prose wider than the pane: the seam
     tells the window how far such text runs and the window is what reaches it.
     """
+    # A negative height is ImGui's "the room left, less this".
+    size = imgui.ImVec2(0.0, -foot if foot > 0.0 else 0.0)
     if not typeset_on:
-        return bool(imgui.begin_child(label))
+        return bool(imgui.begin_child(label, size) if foot > 0.0 else imgui.begin_child(label))
     flags = (
         imgui.WindowFlags_.always_vertical_scrollbar.value
         | imgui.WindowFlags_.horizontal_scrollbar.value
     )
-    return bool(imgui.begin_child(label, imgui.ImVec2(0.0, 0.0), 0, flags))
+    return bool(imgui.begin_child(label, size, 0, flags))
 
 
 def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> None:
@@ -1273,11 +1435,11 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
         # Both render this node's words, so drawing both would print the answer
         # twice -- and the point of a whole, settled render is that it reads
         # differently from a running tail. Two registers in one pane is one too many.
-        widgets.section("what it delivered")
+        _section("what it delivered")
         _deliverable(pane, node, record.deliverable)
         return
 
-    widgets.section("what it is saying" if live else "what it said")
+    _section("what it is saying" if live else "what it said")
     _narration(pane, node, record.transcript, live=live)
 
 
@@ -1451,24 +1613,27 @@ def _header(
     marker = inbox.spawn_marker(snap, obligation)
 
     widgets.small_button_line()
+    # The glyph is an icon, which only the chrome's face carries: a span of its
+    # own, ahead of the words (``_words``).
     imgui.text_colored(colour.vec4, OBLIGATION_GLYPH[obligation.kind])
     imgui.same_line()
-    imgui.text_colored(colour.vec4, _KIND_LABEL[obligation.kind])
-    imgui.same_line()
-    imgui.text_disabled(f"· {format_elapsed(now - obligation.since)}")
-    imgui.same_line()
-    if widgets.small_button("copy"):
-        imgui.set_clipboard_text(plain_text(snap, obligation, restored))
+    with _words():
+        imgui.text_colored(colour.vec4, _KIND_LABEL[obligation.kind])
+        imgui.same_line()
+        imgui.text_disabled(f"· {format_elapsed(now - obligation.since)}")
+        imgui.same_line()
+        if widgets.small_button("copy"):
+            imgui.set_clipboard_text(plain_text(snap, obligation, restored))
 
-    _title_line(P.text_strong, title)
-    imgui.push_text_wrap_pos(0.0)
-    imgui.text_colored(P.text_dim.vec4, widgets.flat_line(qualifier))
-    if marker is not None:
-        imgui.text_colored(P.accent.vec4, marker)
-    channel = inbox.channel_marker(snap, obligation)
-    if channel is not None:
-        imgui.text_colored(P.warn.vec4, channel)
-    imgui.pop_text_wrap_pos()
+        _title_line(P.text_strong, title)
+        imgui.push_text_wrap_pos(0.0)
+        imgui.text_colored(P.text_dim.vec4, widgets.flat_line(qualifier))
+        if marker is not None:
+            imgui.text_colored(P.accent.vec4, marker)
+        channel = inbox.channel_marker(snap, obligation)
+        if channel is not None:
+            imgui.text_colored(P.warn.vec4, channel)
+        imgui.pop_text_wrap_pos()
 
 
 def _title_line(colour: Color, text: str) -> None:
@@ -1505,17 +1670,19 @@ def _approval(
     state: review.ReviewState,
     pane: DetailState,
     obligation: ApprovalNeeded,
-    bridge: Bridge | None = None,
     *,
+    acts: bool = False,
     wrap: bool = True,
     connector: review.ParkedConnector | None = None,
     snap: Snapshot | None = None,
-) -> None:
+) -> int:
     """
-    The change first, the call that produced it second, and with ``bridge`` --
-    where this pane is the place to act -- the queue row's own controls under
-    them (``inbox.approval_controls``), and the editor in place of the body
-    while ``e`` has the call open for editing (``inbox.editor``).
+    The change first, the call that produced it second, and with ``acts`` --
+    where this pane is the place to act -- the editor in place of the body
+    while ``e`` has the call open for editing (``inbox.editor``). Answers how
+    many lines of the body the frame did not put on screen, which the queue
+    row's own controls at the pane's foot are handed
+    (``inbox.approval_controls``): approve is held while it is above zero.
 
     For a Write or an Edit the diff *is* the decision; ``content`` is a whole-file
     argument that would push it a screen and a half down. Arguments stay below it
@@ -1551,14 +1718,13 @@ def _approval(
         )
     inbox.request_resolution(state, pending)
     frame = int(imgui.get_frame_count())
-    if bridge is not None and state.editing == pending.id:
+    if acts and state.editing == pending.id:
         # The draft, in ImGui's own input and all of it: nothing is unset. The
         # editor says under it what the draft does to a declaration's provenance.
         inbox.editor(state, pending, wrap=wrap)
         state.body_shown(review.DETAIL, pending.id, 0, frame)
-        inbox.approval_controls(state, bridge, pending, 0, set_in=set_in)
-        return
-    if bridge is None:
+        return 0
+    if not acts:
         # Not acting, and this pane can be the only one showing the call: an
         # ``a`` that was not sent is said here as well as on the inbox row.
         # Acting, the controls say it (``inbox.approval_controls``).
@@ -1590,7 +1756,7 @@ def _approval(
     # this tool's are drawn apart (``DecisionLine.kind``).
     laid_out = raised_decision(pending.tool_name, pending.args)
     if laid_out is not None:
-        widgets.section("decision")
+        _section("decision")
         for line in laid_out:
             # indent(0.0) is ImGui's default step, not none.
             step = 12.0 * line.depth
@@ -1610,15 +1776,14 @@ def _approval(
     if not has_diff:
         # Stated rather than omitted, and stated last: a call with no diff is not
         # missing one, and the arguments above are the whole story for it.
-        widgets.section("diff")
+        _section("diff")
         _may_not_apply(pending.texts)
         imgui.text_disabled("no diff for this call")
     # What ``review.withheld`` holds an approve on: lines of this body the frame
     # did not put on screen. Those past the bound that have not been asked for,
     # under either renderer, and all of a text the library stopped under.
     state.body_shown(review.DETAIL, pending.id, unset, frame)
-    if bridge is not None:
-        inbox.approval_controls(state, bridge, pending, unset, set_in=set_in)
+    return unset
 
 
 def _typeset_arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int:
@@ -1630,7 +1795,7 @@ def _typeset_arguments(pane: DetailState, pending: PendingApproval, subject: str
     The prose argument of a call that has one is markdown and the library's;
     every other value is literal and ImGui's (``argument_parts``).
     """
-    widgets.section("arguments")
+    _section("arguments")
     if not pending.args:
         imgui.text_disabled("(none)")
         return 0
@@ -1694,7 +1859,7 @@ def _diff(
         lines = pending.diff.splitlines() or [""]
         state.diff_lines[pending.id] = lines
 
-    widgets.section(f"diff · {len(lines):,} lines")
+    _section(f"diff · {len(lines):,} lines")
     _may_not_apply(pending.texts)
     key = (subject, "diff")
     held = inbox.library_diff(state, pending) if typeset.enabled(typeset.Pane.DETAIL) else None
@@ -1757,7 +1922,7 @@ def _arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int
     A Bash command is drawn as ``review.shown_command`` has it, which is how
     every approval surface draws one; every other value as ``shown_value``.
     """
-    widgets.section("arguments")
+    _section("arguments")
     args = pending.args
     if not args:
         imgui.text_disabled("(none)")
@@ -1793,7 +1958,7 @@ def _question(snap: Snapshot, pane: DetailState, obligation: QuestionPending) ->
     # behind a large tool result used to render the tool result under this
     # heading -- the machinery displacing the words in the one pane whose job is
     # to inform the reply.
-    widgets.section("what it said")
+    _section("what it said")
     if typeset.enabled(typeset.Pane.DETAIL):
         text = pane.turn_text(obligation.node, record.transcript)
         if text.strip():
@@ -1816,7 +1981,7 @@ def _question(snap: Snapshot, pane: DetailState, obligation: QuestionPending) ->
 
 
 def _failure(pane: DetailState, obligation: SessionFailed) -> None:
-    widgets.section("error")
+    _section("error")
     if typeset.enabled(typeset.Pane.DETAIL):
         # Literal, never markdown: an error is a traceback or a line from a CLI, and
         # an underscore in a path is an underscore. A traceback is set as its

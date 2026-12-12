@@ -1239,23 +1239,38 @@ def draw_answer_box(
     imgui.pop_id()
 
 
+def answer_box_height() -> float:
+    """
+    How far ``draw_answer_box`` moves the cursor down in the current font and
+    style, armed or not: the box, the line of presses, and the one line under
+    them that a second press's words take, each with the spacing after it.
+    """
+    style = imgui.get_style()
+    return (
+        _ANSWER_BOX_HEIGHT
+        + float(imgui.get_frame_height())
+        + float(imgui.get_text_line_height())
+        + 3.0 * float(style.item_spacing.y)
+    )
+
+
 def draw_detail(
     snap: Snapshot,
     state: DecisionState | None,
     owed: DecisionOwed,
     *,
-    bridge: Bridge | None = None,
-    wrap: bool = True,
+    acts: bool = False,
 ) -> None:
     """
     DETAIL's body for the decision under the cursor: all of it, and no control.
 
-    With ``bridge`` -- DETAIL is the place to act, the queue not being on
-    screen -- the row's own answer box under it (``draw_answer_box``), with its
-    draft and its second press, in place of the line that sends the operator
-    to the row. Whole either way: ``DETAIL_CHARS`` is more than any text of a
-    decision may be (``MAX_DECISION_TEXT_CHARS``), so nothing is answered from
-    here that was not drawn.
+    ``acts`` is DETAIL being the place to act, the queue not being on screen:
+    DETAIL then draws the row's own answer box (``draw_answer_box``) at its
+    foot, and nothing is said here in its place. Otherwise the line that sends
+    the operator to the row, under the draft the row holds. Whole either way:
+    ``DETAIL_CHARS`` is more than any text of a decision may be
+    (``MAX_DECISION_TEXT_CHARS``), so nothing is answered from DETAIL that was
+    not drawn.
     """
     draw_body(
         snap,
@@ -1264,11 +1279,10 @@ def draw_detail(
         rest="copy puts the whole on the clipboard",
         pane=typeset.Pane.DETAIL,
     )
+    if acts and state is not None:
+        return
     imgui.spacing()
     imgui.separator()
-    if bridge is not None and state is not None:
-        draw_answer_box(snap, state, bridge, owed, wrap=wrap)
-        return
     draft = "" if state is None else state.drafts.get(owed.decision.id, "")
     if draft:
         imgui.text_colored(P.text.vec4, draft_line(draft))
