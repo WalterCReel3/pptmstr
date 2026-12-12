@@ -560,7 +560,7 @@ def test_a_directory_that_cannot_be_listed_is_not_one_with_no_record_in_it(
 
 def test_a_session_is_keyed_by_its_id_and_nothing_else(tmp_path: Path) -> None:
     assert files.session_dir(tmp_path, "sess-1") == tmp_path / "sess-1"
-    uuid = "0958795c-3ae6-423c-99bb-584c17486446"
+    uuid = "0c0c0c0c-0000-4000-8000-000000000001"
     assert files.session_dir(tmp_path, uuid) == tmp_path / uuid
 
 

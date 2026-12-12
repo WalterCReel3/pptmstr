@@ -369,7 +369,7 @@ def test_parked_futures_and_visible_queue_agree(bridge: Bridge) -> None:
 
 # -- a dead gate must not be mistaken for a patient one --------------------------
 #
-# Session 7f0b40c2 spent three consecutive six-hour cycles parked against a host
+# Session <session-h> spent three consecutive six-hour cycles parked against a host
 # that never answered, and could not tell that from an operator who had not looked
 # yet. The two facts a model needs to separate them are who ended the park and
 # whether anything is still consuming the queue.
@@ -541,7 +541,7 @@ def test_a_hook_the_cli_aborted_is_not_recorded_as_a_decision(bridge: Bridge) ->
     measured, scripts/verify_hook_timeout.py, or short of it), by the run ending
     under it, or by a teardown. ``teardown_requested`` is the caller's own statement
     that it asked, and it is the only thing that tells a teardown from the rest -- a
-    bare "cancelled" makes an expected close and the 7f0b40c2 failure the same word.
+    bare "cancelled" makes an expected close and the <session-h> failure the same word.
     Cancelled here at once, the wait is short of the timeout, so it is said as the
     CLI's cancel and not as its timeout (``model.AbandonCause``).
 

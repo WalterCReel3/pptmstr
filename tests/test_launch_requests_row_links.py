@@ -22,7 +22,7 @@ from pptmstr.store import Store
 from pptmstr.ui import inbox
 
 ME = "sess-requester-0001"
-COORDINATOR = "8d938753-aaaa-bbbb-cccc-000000000001"
+COORDINATOR = "c0c0c0c0-aaaa-bbbb-cccc-000000000001"
 OTHER = "f00dfeed-aaaa-bbbb-cccc-000000000002"
 ARGS = {"branch": "feat-x", "task": "Build X.\nMore.", "reason": "because"}
 

@@ -3639,7 +3639,7 @@ _STRANDED_REQUEST_GRACE_S = 5.0
 # Long enough that nothing a live host does reaches it: idling runs at fps_idle and
 # still drains every frame, and even a pathological single-frame stall is orders of
 # magnitude under this. Short enough to be worth having -- the failure it names cost
-# ~18h in session 7f0b40c2, and the whole complaint about APPROVAL_TIMEOUT_S as a
+# ~18h in session <session-h>, and the whole complaint about APPROVAL_TIMEOUT_S as a
 # host-death backstop is that six hours is not a detection latency, it is an outage.
 _DRAIN_STALL_S = 30.0
 

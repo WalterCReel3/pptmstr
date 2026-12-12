@@ -4,7 +4,7 @@
 groups B, C and D built and A designed · **Board task:** fb-records2
 **Sources (relayed):**
 - the brief: the coordinator's feedback brief of 2026-11-29 (not in this repository)
-  (from the V2 coordinator lead, session c175352d, run 2026-11-25 to 2026-11-29);
+  (from the V2 coordinator lead, session <session-a>, run 2026-11-25 to 2026-11-29);
 - its evidence log: the coordinator's dogfood evidence log of 2026-11-25 (not in this repository).
 
 **Companion:** [`2026-11-29-a-session-never-fails-silently.md`](2026-11-29-a-session-never-fails-silently.md),
@@ -210,7 +210,7 @@ at release, so it gates there and is not a ceiling at every moment.
 
 **Tasks and outcome:** fb-c2c3, built and committed in `d8046b7`.
 
-Each link on the row now reads, for example: `link #steward → session 8d938753,
+Each link on the row now reads, for example: `link #steward → session c0c0c0c0,
 card "coordinator", project "…"`. It is resolved by `launchrequest.resolve_links`
 when the row is drawn, which deviates from the spec's "from the park reading"
 because `RequestedWorktree` carries no links.

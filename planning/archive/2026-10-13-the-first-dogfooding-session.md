@@ -22,7 +22,7 @@ design note: density in the working screen. Some margin or 'air' for the dialogs
 
 ## The crash
 
-Session `03d986bc-9d27-4184-b366-ff5496098a0d`, a lead with a reviewer and a builder. All three
+Session `<session-m>`, a lead with a reviewer and a builder. All three
 ended at 11:59:14Z with
 
     its session died: CLIJSONDecodeError: Failed to decode JSON: JSON message exceeded

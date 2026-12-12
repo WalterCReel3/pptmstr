@@ -169,7 +169,7 @@ DIAGRAMS: dict[str, str] = {
 """,
 }
 
-# The board operator session 7b792e36 drew by hand (board 399eb899,
+# The board operator session <session-n> drew by hand (board <board-a>,
 # feat-graph-tooling): 21 tasks and 42 depends_on edges, as its call at
 # transcript line 101 printed them. Edges run dependency --> dependent.
 BOARD_DEPS: dict[str, list[str]] = {

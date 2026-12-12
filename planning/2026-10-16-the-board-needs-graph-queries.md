@@ -248,7 +248,7 @@ account, read from board replies; the bracketed notes say what the board shows.
     like finished work.]
 - **New: an id held by a session that is gone.** The id `gate` was refused because a removed
   session still holds it. [The lead's run: its own `declare_task` reply read "Task gate is NOT on
-  the board. That id belongs to a task of session 21fa4c3d-..., which the operator removed from
+  the board. That id belongs to a task of session <session-l>, which the operator removed from
   the fleet in this window." No board row shows it.]
 
 ## Open questions
