@@ -1351,8 +1351,8 @@ Upstream asks, filed when slice 1 exists, not before:
 ## 10. What the first real SVG session taught
 
 Board task `fence-lessons`, 2026-10-21. The source is operator session
-`7b792e36`, the CLI transcript
-`~/.claude/projects/-<home>--pptmstr-worktrees-pptmstr-feat-vector-rendering/7b792e36-238f-4764-b541-b4feae743401.jsonl`.
+`<session-n>`, the CLI transcript
+`~/.claude/projects/-<home>--pptmstr-worktrees-pptmstr-feat-vector-rendering/<session-n>.jsonl`.
 It ran on Opus 5 through pptmstr's gate, before the fence prompt existed
 (§8 slice 4 was not yet built). "L*n*" below is a 1-based line of that file
 (`sed -n '<n>p'`). Everything in this section was read from the transcript by
@@ -1365,7 +1365,7 @@ an earlier session and display its dependency graph as SVG.
 
 **What it did, in order.** 28 tool calls over about 8½ minutes, $1.95 (L237).
 - *The data* took the first 11 calls. It found the board logs under
-  `~/.config/pptmstr/sessions/*/board`, picked `399eb899` (`feat-graph-tooling`,
+  `~/.config/pptmstr/sessions/*/board`, picked `<board-a>` (`feat-graph-tooling`,
   21 tasks, 42 `depends_on` edges) and rebuilt its tasks (L99).
 - *The dataviz skill.* Call 12 loaded the bundled `dataviz` skill (L100). The
   skill's body (L103) is a procedure for HTML/SVG charts: pick the form, assign
@@ -1613,7 +1613,7 @@ cannot prevent them. The design rules and the TeX list could move, and did.
 language and body. It runs the real sanitiser and the render child, and
 returns the PNG plus a list of what the sanitiser stripped or refused. A
 session can then see its figure through the gate before the operator does.
-In 7b792e36 that would have answered "does it render" without a rasteriser
+In <session-n> that would have answered "does it render" without a rasteriser
 hunt, and shown the edge crossings the session's own geometry checker went
 looking for.
 

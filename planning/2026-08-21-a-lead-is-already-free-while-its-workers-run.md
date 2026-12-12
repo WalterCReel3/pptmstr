@@ -119,7 +119,7 @@ Met while running this, deliberately not pursued:
 
 ## Provenance of this text (added 2026-08-22)
 
-Everything above this section was written by session `7f0b40c2` on 2026-08-21.
+Everything above this section was written by session `<session-h>` on 2026-08-21.
 Its two attempts to land it (15:30Z, retried 21:30Z) each died after exactly six
 hours on a silent `PreToolUse` hook timeout — the host app was dead — and the
 text was recovered verbatim on 2026-08-22 from the transcript's `Write` inputs.

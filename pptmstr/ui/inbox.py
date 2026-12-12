@@ -1556,7 +1556,7 @@ def request_links_said(
 ) -> list[tuple[str, str]]:
     """
     The peer each link of a parked ``request_session`` reaches, as (who, text)
-    in ``write_request_said``'s terms: "link #steward → session 8d938753, card
+    in ``write_request_said``'s terms: "link #steward → session c0c0c0c0, card
     ...; made as #feat-x-1a2b3c". Empty for every other call.
 
     A link's name is the requester's, and was read as the peer itself; so each

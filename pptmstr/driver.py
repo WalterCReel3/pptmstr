@@ -933,7 +933,7 @@ _DENIAL = (
 # answered. That one has to be distinguishable from the operator's or a dead gate
 # reads as a patient one: an agent told a human declined its call rewrites it and
 # comes back, which against a host that has stopped is the exact loop that cost
-# session 7f0b40c2 three silent six-hour cycles.
+# session <session-h> three silent six-hour cycles.
 DENIED_BY_OPERATOR = "the human operator reviewing this session"
 DENIED_BY_POLICY = "this session's tool policy, with no human asked"
 DENIED_BY_HOST = "this session's approval gate, on behalf of a host that has stopped"

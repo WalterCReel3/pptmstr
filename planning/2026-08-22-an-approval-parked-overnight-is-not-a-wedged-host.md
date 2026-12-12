@@ -38,7 +38,7 @@ folded in here.
 
 The constant serves two masters. As a review deadline it is too short — that is
 decision 1. As a backstop against a dead or wedged host it is too *slow* and
-too quiet: session `7f0b40c2` spent three consecutive, silent, exact 6-hour
+too quiet: session `<session-h>` spent three consecutive, silent, exact 6-hour
 hook aborts against a host that never answered, burned ~18h of wall clock, and
 stranded its deliverable in context (recovered 2026-08-22; see the lead-free
 record's provenance section). The burn scales linearly with the constant:
@@ -69,7 +69,7 @@ Read-derived map, this session (citations in the session's board record):
   veto stay bounded where the risk lives. This is the first design question
   the build must answer.
 - **Cache economics do not argue against long parks.** The cache tier observed
-  in `7f0b40c2` is 1-hour ephemeral: any park past ~1h already forfeits it, so
+  in `<session-h>` is 1-hour ephemeral: any park past ~1h already forfeits it, so
   60h costs what 6h costs — ~90k cache-write tokens per parked node on resume
   (run-derived from that transcript's usage blocks), against the ~42.2M-token
   restart the park avoids. Parking is roughly 500× cheaper than dying.

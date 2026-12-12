@@ -25,7 +25,7 @@ of stopping to ask. Work outside a named file list is not in this brief.
 ## Item 1 — A dead gate fails loudly (highest value per line)
 
 **Why:** a PreToolUse hook timing out is indistinguishable from an operator who
-has not answered yet. Session `7f0b40c2` burned three silent 6-hour cycles
+has not answered yet. Session `<session-h>` burned three silent 6-hour cycles
 against a host that never responded and stranded its deliverable. Dead-session
 issue 3; measured cost ~18h.
 

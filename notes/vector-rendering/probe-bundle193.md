@@ -117,8 +117,8 @@ sources**, so this is a comparison of character, not of the same diagram:
 - No merman render of board21 exists to compare with. **[unanswered]**: board21
   through merman, which is the comparison that matters for the dense case.
 
-**The 21-node graph was reconstructed exactly.** Session 7b792e36 drew board
-`399eb899` (`feat-graph-tooling`) by hand. Its call at transcript line 101
+**The 21-node graph was reconstructed exactly.** Session <session-n> drew board
+`<board-a>` (`feat-graph-tooling`) by hand. Its call at transcript line 101
 printed every task and its `depends_on`: 21 tasks and 42 edges, matching
 §10.1 of the planning record. They are in the probe as `BOARD_DEPS`, and the
 probe renders them as a `flowchart TD` with dependency `-->` dependent. The
@@ -771,4 +771,4 @@ To answer the [unanswered] fallback rows, `render_case` in the probe needs
   - `<imtypeset checkout>/docs/CHANGELOG.md`, `docs/releasing.md`,
     `docs/advtext-rework-plan.md` §3.3, `python/host/bundle_pins.toml`,
     `src/draw.cpp`
-  - the 7b792e36 transcript, line 101
+  - the <session-n> transcript, line 101

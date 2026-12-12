@@ -20,7 +20,7 @@ Everything in the table below was computed from the session transcripts under
 and per subagent file. The decision and interception counts were taken by reading this
 run's own transcript. Nothing in the table is recalled or estimated.
 
-The attribution of the baseline to session `a35064e9` is an inference, and a checkable
+The attribution of the baseline to session `<session-i>` is an inference, and a checkable
 one: it is the only session that declared nine tasks, its eight agents' final context
 sizes sum to 942,522 against the baseline record's stated 932,640, and its span ends at
 2026-08-16T11:13Z, which is the timestamp that record gives for its eighth agent's
@@ -28,7 +28,7 @@ post-crash report.
 
 ## The comparison
 
-| | baseline `a35064e9` | this run `ff436d2c` |
+| | baseline `<session-i>` | this run `<session-k>` |
 |---|---|---|
 | agents | 8 | 8 |
 | **decisions offered before the spend** | **0** | **10** |
@@ -61,8 +61,8 @@ value would evaporate — a failure it noted would be silent. Output fell 46% an
 
 ## The comparison is contaminated, and the contamination is the finding
 
-This revision took two sessions. `8e875da7` ran first, produced a half-applied change in
-the working tree and one task that was never claimed, and ended. `ff436d2c` inherited the
+This revision took two sessions. `<session-j>` ran first, produced a half-applied change in
+the working tree and one task that was never claimed, and ended. `<session-k>` inherited the
 tree, reconstructed what had been intended from a transcript, and finished it.
 
 Counting both against the baseline:
@@ -72,7 +72,7 @@ Counting both against the baseline:
 | total output tokens | 1,068,054 | 790,399 — **26% better** |
 | total billable | 79.0M | 107.6M — **36% worse** |
 
-The divergence is `8e875da7`'s 42.2M, spent for two agents and a tree nobody could read.
+The divergence is `<session-j>`'s 42.2M, spent for two agents and a tree nobody could read.
 Cache reads dominate billable, and a restart means re-reading everything.
 
 So the honest statement is not that gating made this cheaper. It is that **gating was a
@@ -151,7 +151,7 @@ glitches on the quote line never seemed to have been implemented"* — was one s
 a premises file, and the specification it referred to lived in two places, neither
 readable from here:
 
-- as `Task.detail` on `8e875da7`'s board, which belongs to that session's team;
+- as `Task.detail` on `<session-j>`'s board, which belongs to that session's team;
 - as an operator message in that session's transcript, sent through the ordinary reply
   box, which never became `001-amendment.md`.
 
@@ -166,7 +166,7 @@ That is not a mechanism, it is a rescue.
 
 ### 5. A session that dies holding work leaves no handoff
 
-`8e875da7` ended with a half-applied change in the working tree, a task declared and
+`<session-j>` ended with a half-applied change in the working tree, a task declared and
 never claimed, and nothing written down about either. The successor session reconstructed
 the intent from the diff and a transcript.
 
@@ -260,7 +260,7 @@ in size, different in shape.
 The figures that survive that objection are the decision and interception counts, because
 they count discrete events rather than aggregating over unequal work. The token
 comparison is offered as evidence, not as proof, and the 36% billable regression is
-attributed to the restart on the strength of `8e875da7`'s own 42.2M rather than by
+attributed to the restart on the strength of `<session-j>`'s own 42.2M rather than by
 elimination.
 
 Nothing in this document was built. No code was changed to produce it.

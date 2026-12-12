@@ -283,7 +283,7 @@ What happens next depends on the case:
 | `Sent.HELD` behind a notice of pptmstr's (`Outbox`) | Nothing until it goes | `send`'s docstring: "until then nothing is written". At run end, `_drop_held` writes the line, withdraws it and writes "not sent" |
 | `Sent.HANDED` | `"> text"`, written by `_send_now` before `client.query` | The CLI then has the text. If the process exits before a turn takes it, nothing in pptmstr says it was never read |
 
-The dc607f5b case (relayed) was a lead whose turn had ended with a background
+The <session-f> case (relayed) was a lead whose turn had ended with a background
 sub-agent still out. Its CLI transcript has no user entry after 17:44:34, and the
 operator saw the message "not showing". That fits DROPPED or HELD (nothing drawn),
 not HANDED (a line drawn). Which of the two it was cannot be read from here: the
@@ -667,7 +667,7 @@ where it changed a fact below the item says so.
 
 **The timeline that bounds every answer.** The dogfood ran from 2026-11-25 to
 2026-11-29 (relayed from the second dogfood brief: the V2 coordinator lead, session
-c175352d, run 2026-11-25 to 2026-11-29). The source is in-tree, at line 7 of
+<session-a>, run 2026-11-25 to 2026-11-29). The source is in-tree, at line 7 of
 `planning/2026-11-29-the-second-dogfood-brief.md` as of commit `6a7cf6a`, and it is
 relayed from that brief.
 - **`a28f951` and before:** merged before the dogfood (`a28f951` is an ancestor of
@@ -740,7 +740,7 @@ other lead is on".
   HELD can occur only while a pptmstr notice is in the CLI's queue (a wake, a check-in
   new in `807c4e1`, or a restart notice from `4f7155a`, post-dogfood), so more wakes
   mean more held prompts.
-- The dc607f5b observation fits DROPPED or HELD (11-29 record, relayed). Git cannot say
+- The <session-f> observation fits DROPPED or HELD (11-29 record, relayed). Git cannot say
   which.
 
 ### A4 origin: October's, made worse
