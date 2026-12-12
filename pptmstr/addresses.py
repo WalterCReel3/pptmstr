@@ -18,9 +18,45 @@ no IO. Imports no imgui.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+from typing import TypeVar
+
 from .model import EARLIER_RUN, NodeId, Snapshot, is_address_only, is_operator
 from .naming import LEAD, address_for, reserved
 from .templates import by_name
+
+_T = TypeVar("_T")
+
+
+def once_per_snapshot(derive: Callable[[Snapshot, str], _T]) -> Callable[[Snapshot, str], _T]:
+    """
+    ``derive`` made once for a snapshot and session, then handed back as it was.
+
+    A snapshot is never changed, so what is read from one is the same each time it
+    is asked for, and a frame asks for a board's rows, or a name for each of
+    them, many times over one snapshot. Only the latest snapshot of each session is
+    kept (compared with ``is``), so it is what the next frame asks about.
+
+    What it returns is shared, so ``derive`` must return something no caller can
+    change. Sound across threads (the UI's, the bus's, the board log's) because an
+    entry is one tuple stored whole under its key: a reader sees the old entry or
+    the new, never half of one, and a lost race only derives the same value twice.
+    """
+    held: dict[str, tuple[Snapshot, _T]] = {}
+
+    @functools.wraps(derive)
+    def read(snap: Snapshot, session_id: str) -> _T:
+        entry = held.get(session_id)
+        if entry is not None and entry[0] is snap:
+            return entry[1]
+        value = derive(snap, session_id)
+        held[session_id] = (snap, value)
+        return value
+
+    return read
+
 
 # What a node with no record in the snapshot is called.
 #
@@ -136,7 +172,8 @@ def restored_table(snap: Snapshot, session_id: str) -> dict[str, str | None]:
     )
 
 
-def _addresses(snap: Snapshot, session_id: str) -> dict[NodeId, str]:
+@once_per_snapshot
+def _addresses(snap: Snapshot, session_id: str) -> Mapping[NodeId, str]:
     """
     Every sub-agent of one session that has a record, under the address the bus
     routes to it.
@@ -162,6 +199,10 @@ def _addresses(snap: Snapshot, session_id: str) -> dict[NodeId, str]:
 
     The fix for all three is the address moving onto the record, carried by
     ``AgentSpawned``, instead of being recomputed from what the snapshot holds.
+
+    Each build scans the session's sub-agents with ``address_for`` scanning the
+    table so far, and a board asks for a name per row, so it is made once per
+    snapshot and handed back read-only.
     """
     # ``address_for``'s last rule -- a declared role's name is stepped over --
     # needs the template, which the root record carries by name.
@@ -179,4 +220,4 @@ def _addresses(snap: Snapshot, session_id: str) -> dict[NodeId, str]:
         address = address_for(agent_id, record.agent_type, held, declared)
         held[address] = agent_id
         out[record.node_id] = address
-    return out
+    return MappingProxyType(out)

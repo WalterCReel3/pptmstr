@@ -1723,3 +1723,17 @@ def test_a_gate_row_lists_its_writers_now_and_a_finished_one_only_what_was_decla
     assert (done.writers, done.blocked_on) == ((), ())
     assert all_writers_label(done) == "declared to wait on every writer on this board"
     assert all_writers_label(board_tasks(store.snapshot(), S1)[1]) == ""
+
+
+def test_a_boards_rows_are_derived_once_per_snapshot() -> None:
+    store = Store()
+    team(store, S1)
+    declare(store, "a", by=LEAD_1)
+    snap = store.snapshot()
+
+    assert board_tasks(snap, S1) is board_tasks(snap, S1)
+    assert board_concerns(snap, S1) is board_concerns(snap, S1)
+
+    declare(store, "b", by=LEAD_1)
+    assert [r.id for r in board_tasks(store.snapshot(), S1)] == ["a", "b"]
+    assert [r.id for r in board_tasks(snap, S1)] == ["a"]

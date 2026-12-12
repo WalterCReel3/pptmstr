@@ -91,6 +91,39 @@ def test_two_agents_in_one_role_do_not_read_as_one_agent() -> None:
     assert role_name(snap, QA_1, S1) == "reviewer"
 
 
+def test_a_sessions_addresses_are_built_once_per_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A board asks for a name per row, so a build per lookup is a build per row: a
+    frame's cost grew with the square of the sub-agents ever spawned.
+    """
+    from pptmstr import addresses
+
+    calls = 0
+    real = addresses.address_for
+
+    def counted(*args: object) -> str:
+        nonlocal calls
+        calls += 1
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(addresses, "address_for", counted)
+    store = Store()
+    spawn(store, LEAD_1, agent_type=None)
+    spawn(store, DEV_1, agent_type="builder")
+    spawn(store, (S1, "agent-dev2"), agent_type="builder")
+
+    snap = store.snapshot()
+    names = {role_name(snap, node, S1) for node in (DEV_1, (S1, "agent-dev2")) * 20}
+    assert names == {"builder", "builder-2"}
+    assert calls == 2
+
+    spawn(store, QA_1, agent_type="reviewer")
+    assert role_name(store.snapshot(), QA_1, S1) == "reviewer"
+    assert calls == 2 + 3
+
+
 def test_the_board_calls_an_agent_what_the_bus_routes_to() -> None:
     """
     Two implementations of one rule: the driver allocates the address on
