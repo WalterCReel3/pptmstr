@@ -1258,6 +1258,15 @@ class Decision:
     ``()`` and "", and it predates nothing (``predates``). Every other
     decision has ``body`` "" and is the shape it was raised in.
 
+    ``recommended`` is the position in ``options`` of the one the asker
+    recommends, or None where it named none: every decision raised before the
+    field, every one raised in the older shape (whose ``recommendation`` is
+    prose), and every one raised without it. It is the asker's statement and the
+    body's prose is not read for it. A raise names the option by its label
+    (``bus._stated_recommended``); the record holds the position, which is what
+    the options are drawn by. It always indexes one of ``options``
+    (``__post_init__``).
+
     ``asker`` is the node the gate authenticated and ``raised_at`` the instant the
     reducer filed it; the ``DecisionRaised`` arm writes both, whatever the record
     it was handed says. ``outcome`` and ``first_delivered_at`` are written only by
@@ -1309,18 +1318,24 @@ class Decision:
     options: tuple[DecisionOption, ...] = ()
     sources: tuple[str, ...] | None = None
     body: str = ""
+    recommended: int | None = None
 
     def __post_init__(self) -> None:
         """
-        Refuses a channel without its link, and a link without its channel.
+        Refuses a channel without its link, and a link without its channel, and
+        a ``recommended`` that is not the position of one of ``options``.
 
         A channel decision with no link would be read through no link at all, or
         through whichever link later took its name; the reverse is a link a
-        reply has no name to draw for. Refused where it is built, as
-        ``Concern.__post_init__`` refuses a peer message without its link.
+        reply has no name to draw for. A recommendation of no option would be
+        drawn on nothing, or on whichever option a surface guessed. Refused where
+        it is built, as ``Concern.__post_init__`` refuses a peer message without
+        its link.
         """
         if (self.channel is None) != (self.link is None):
             raise ValueError("a channel decision names the link it was raised over")
+        if self.recommended is not None and not 0 <= self.recommended < len(self.options):
+            raise ValueError("a recommended option is one of the decision's options")
 
     @property
     def session_id(self) -> str:

@@ -88,6 +88,7 @@ _RAISE_FIELDS = frozenset(
         "standing",
         "reversible",
         "options",
+        "recommended",
         "sources",
         "undo",
         "channel",

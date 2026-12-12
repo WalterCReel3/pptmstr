@@ -222,6 +222,7 @@ from .model import (
     BEFORE_RESTART,
     MAX_BLOCKED_TASKS,
     MAX_DECISION_BODY_CHARS,
+    MAX_DECISION_CHOICE_CHARS,
     MAX_DECISION_LABEL_CHARS,
     MAX_DECISION_OPTIONS,
     MAX_DECISION_QUESTION_CHARS,
@@ -849,6 +850,67 @@ def _stated_options(
     options = read.options
     assert options is not None, "every fault options_read finds is worded above"
     return options, None
+
+
+_RECOMMENDED_IS = (
+    "recommended is optional and is the label of the option you recommend, "
+    "written as it is in options. Leave it out to recommend none."
+)
+
+
+def _stated_recommended(
+    raw: object, options: tuple[DecisionOption, ...], offered: bool
+) -> tuple[int | None, str | None]:
+    """
+    The position in ``options`` of the option a raise recommends, or None for
+    none, and why it is not accepted. ``offered`` is whether ``options`` was
+    accepted: when it was refused there is nothing to find the label among, and
+    its own refusal says why.
+
+    Given as the label and not as a position. A position an agent counts from
+    one, as every reply here numbers options ("options[1]", "Option 1"), names
+    the option after the one it meant, and that is a valid call nothing can
+    refuse; a label that is not one of the options is refused, and the refusal
+    lists them. The label is matched as written with the whitespace around it
+    ignored; one that is the label of two options names neither. A blank one is
+    none, as a blank ``undo`` is.
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None, None
+    if not isinstance(raw, str):
+        return None, (
+            f"recommended is {between_quotes(str(raw)[:MAX_DECISION_LABEL_CHARS])}, which "
+            f"is not a label: name the option by its label and not by its position. "
+            f"{_RECOMMENDED_IS}"
+        )
+    # The longest any option's text may be, so the refusals below never quote more.
+    too_long = _length_refusal(
+        "recommended", raw, MAX_DECISION_CHOICE_CHARS, "It is an option's label, given whole."
+    )
+    if too_long is not None:
+        return None, too_long
+    if not offered:
+        return None, None
+    if not options:
+        return None, (
+            "recommended names one of options, and you gave none. Give the options as "
+            "the labels the operator answers with, or leave recommended out."
+        )
+    wanted = raw.strip()
+    found = [n for n, option in enumerate(options) if option.choice.strip() == wanted]
+    if len(found) == 1:
+        return found[0], None
+    labels = ", ".join(between_quotes(option.choice) for option in options)
+    if not found:
+        return None, (
+            f"recommended is {between_quotes(raw)}, which is not one of options. Give one "
+            f"of {labels}, written as it is there, or leave recommended out."
+        )
+    return None, (
+        f"recommended is {between_quotes(raw)}, which is the label of "
+        f"{' and '.join(f'options[{n + 1}]' for n in found)}. Give the options "
+        f"distinct labels."
+    )
 
 
 # Said with an unknown-source refusal only when an entry would be a path but for
@@ -3543,6 +3605,19 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
     options, unoffered = _stated_options(args.get("options"), labels=not older)
     if unoffered is not None:
         problems.append(unoffered)
+    recommended: int | None = None
+    if older:
+        if args.get("recommended") is not None:
+            problems.append(
+                "recommended cannot be given with situation: a raise in that shape says what "
+                "it recommends in recommendation."
+            )
+    else:
+        recommended, unrecommended = _stated_recommended(
+            args.get("recommended"), options, unoffered is None
+        )
+        if unrecommended is not None:
+            problems.append(unrecommended)
     raw_sources = args.get("sources")
     if older:
         sources, unsourced = _stated_sources(raw_sources, "sources" in args)
@@ -3620,6 +3695,7 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
                 options=options,
                 sources=sources,
                 body="" if older else texts["body"],
+                recommended=recommended,
             ),
             request_id=request_id,
             at=at,
@@ -3690,7 +3766,8 @@ RAISE_DECISION = Tool(
     "no other agent can. The operator reads it without having seen your work: "
     "body is one Markdown text with what is going on, each option and what "
     "choosing it changes, and what you would choose, and question is the one line "
-    "that asks. A decision already in "
+    "that asks; recommended names, by its label, the option you would choose. A "
+    "decision already in "
     "front of the operator is named by its id in your reply, never raised again. "
     "It is a question and not a document: body is at "
     f"most {MAX_DECISION_BODY_CHARS} characters and question {MAX_DECISION_QUESTION_CHARS}, "
@@ -3700,7 +3777,7 @@ RAISE_DECISION = Tool(
     "it ships with the release, and a rollback needs a restore. **Wait**: no "
     "release risk, and the feature slips a week. I would merge now, because the "
     'restore is rehearsed. Evidence: PR #42, task migrate.", standing '
-    '"operators", options ["Merge now", "Wait"]. '
+    '"operators", options ["Merge now", "Wait"], recommended "Merge now". '
     f"You may have {MAX_OPEN_DECISIONS_PER_ASKER} open at "
     "once. Each is kept in your session's log, and is back after a restart of "
     "pptmstr once your session is resumed. A session's lead may raise "
@@ -3742,6 +3819,17 @@ RAISE_DECISION = Tool(
                     "which become the buttons the operator answers with; what each "
                     "changes is written in body. Leave it out when the answer is "
                     "not a pick. For 'taken', give 'keep it' and 'reverse it'."
+                ),
+            },
+            "recommended": {
+                # No type, for ``options``' reason: a position given as a number
+                # is refused by the handler in words that say to give the label
+                # (``_stated_recommended``).
+                "description": (
+                    "Optional. The label of the option you recommend, written "
+                    "as it is in options, and not its position. Say why in "
+                    "body. Leave it out to recommend none; it is refused without "
+                    "options, or when it is not one of them."
                 ),
             },
             "sources": {

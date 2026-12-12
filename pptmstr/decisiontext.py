@@ -352,7 +352,8 @@ def _fields_laid(decision: Decision, by: str) -> tuple[list[str], list[str], lis
 def _body_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[str]]:
     """
     ``_fields_laid`` for a decision with a body: the body whole, then the options
-    as the labels the operator is offered, then the sources, each only when the
+    as the labels the operator is offered, the one the asker recommended
+    (``Decision.recommended``) said to be, then the sources, each only when the
     asker gave one.
 
     Nothing is said of what was not given. The shape has no required field, so
@@ -366,7 +367,12 @@ def _body_laid(decision: Decision, by: str) -> tuple[list[str], list[str], list[
     if decision.options:
         options = ["Options the operator is offered as answers:"]
         for n, option in enumerate(decision.options, start=1):
-            options += [f"Option {n}:", *_quoted(option.choice, len(option.choice), "")[0]]
+            heading = (
+                f"Option {n}, which {by} recommended:"
+                if decision.recommended == n - 1
+                else f"Option {n}:"
+            )
+            options += [heading, *_quoted(option.choice, len(option.choice), "")[0]]
             if option.consequence.strip():
                 options += [
                     f"What choosing option {n} changes for the operator:",

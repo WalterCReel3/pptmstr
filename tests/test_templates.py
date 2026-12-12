@@ -1422,9 +1422,10 @@ The first agent in a role is addressed by the bare role name, the second as
   that says in plain words what is going on, each option with what choosing it
   changes, and what you would choose, and `question` is what you ask, in a
   sentence. `options` are 2 to 4 short labels that become the operator's
-  buttons, and `sources` name what it rests on that the operator may not have
-  seen, as a JSON list: `[]` for nothing, and not the string `"[]"`. `question`,
-  `body` and `standing` are required, and the rest are optional.
+  buttons, `recommended` is the label of the option you would choose, written as
+  it is there, and `sources` name what it rests on that the operator may not
+  have seen, as a JSON list: `[]` for nothing, and not the string `"[]"`.
+  `question`, `body` and `standing` are required, and the rest are optional.
   The operator answers one question at a time, with a count of those behind it,
   so raise the next only when the open one is answered or withdrawn, and not
   what you can settle yourself within what you are allowed to settle. Write for
