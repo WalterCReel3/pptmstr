@@ -4936,7 +4936,9 @@ async def _measure_request(
     # Compared as text, not resolved: another spelling of ``cwd`` (a link, a ``/.``)
     # is a path the agent can repoint after any check, so it is held too.
     if asked.repo is not None and not confirmed and asked.repo != cwd:
-        return RequestHeld(_unconfirmed(asked.repo))
+        return RequestHeld(
+            _unconfirmed(asked.repo), _remedy(f"confirm repo {asked.repo}", dict(args))
+        )
     read = await asyncio.to_thread(_untrusted, launcher.read_checkout, source)
     if asked.repo is not None:
         unusable = await asyncio.to_thread(_unusable_repo, read, cwd)
@@ -4946,6 +4948,11 @@ async def _measure_request(
     if isinstance(plan, launcher.WorktreeHeld):
         if isinstance(read.checkout, worktree.NotARepository):
             return RequestHeld(_no_repository(read.directory, asked.repo is not None))
+        if plan.taken:
+            return RequestHeld(
+                _no_worktree(plan),
+                _remedy(f"use branch {asked.branch}-2", {**args, "branch": f"{asked.branch}-2"}),
+            )
         return RequestHeld(_no_worktree(plan))
     own = await asyncio.to_thread(_own_repository_refusal, asked.policy, plan.main_root)
     if own is not None:
@@ -5039,14 +5046,21 @@ def _below_requester(path: str, cwd: str) -> bool:
         return True
 
 
+def _remedy(label: str, args: Mapping[str, Any]) -> tuple[str, str]:
+    """
+    A hold's remedy: its button's label and ``args`` as the edit draft holds them.
+    """
+    return label, json.dumps(args, indent=2, sort_keys=True)
+
+
 def _unconfirmed(repo: str) -> str:
     """
     A request whose ``repo`` the operator has not confirmed, as its hold says it.
     """
     return (
         f"repo {repo} was named by an agent, and pptmstr would run git there as you, in a "
-        "repository whose configuration a session may be able to write; confirm it by "
-        "editing repo on the row, or the agent omits repo to use its own directory"
+        "repository whose configuration a session may be able to write; confirm it on "
+        "the row, or the agent omits repo to use its own directory"
     )
 
 
@@ -5174,8 +5188,11 @@ def _reread_request(
     thread and answered by the future, which the row polls; None when the loop
     is not running.
     """
-    # An edit of another field re-reads too, and confirms nothing.
-    confirmed = args.get("repo") != pending.raw_args.get("repo")
+    # An edit of another field re-reads too, and confirms nothing. What confirms
+    # a repo is the operator's edit of it or press of a remedy (``ReviewState.confirmed``).
+    confirmed = args.get("repo") != pending.raw_args.get("repo") or pending.id in (
+        state.review.confirmed
+    )
     try:
         return state.bridge.submit(
             _reread(state, pending.id, pending.node, args, confirmed=confirmed)

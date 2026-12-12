@@ -2026,11 +2026,25 @@ def approval_controls(
     # Not clickable while this row's body is not on screen, which is the button
     # showing what ``review.resolve`` would answer; the decision is made there,
     # for the click as for the ``a`` key.
-    imgui.begin_disabled(unset > 0 or review.approve_held(state, pending))
-    if imgui.button("approve"):
-        review.resolve(bridge, state, pending, approved=True)
-    imgui.end_disabled()
-    imgui.same_line()
+    # A request whose reading is a hold has no approve to press: it offers the
+    # hold's remedy, if it has one, in the approve's place. A re-read in flight
+    # keeps the approve, disabled.
+    reading = review.request_reading(state, pending) if review.is_session_request(pending) else None
+    if isinstance(reading, RequestHeld):
+        if reading.remedy is not None:
+            # The remedy's words are text beside the button, not its label: a
+            # label stops drawing at "##", which an agent's path or branch can hold.
+            if imgui.button("apply###remedy"):
+                review.take_remedy(state, pending)
+            imgui.same_line()
+            imgui.text(visible(reading.remedy[0]))
+        imgui.same_line()
+    else:
+        imgui.begin_disabled(unset > 0 or review.approve_held(state, pending))
+        if imgui.button("approve"):
+            review.resolve(bridge, state, pending, approved=True)
+        imgui.end_disabled()
+        imgui.same_line()
     if imgui.button("reject"):
         review.resolve(bridge, state, pending, approved=False)
     imgui.same_line()
