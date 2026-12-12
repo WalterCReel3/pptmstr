@@ -13,6 +13,7 @@ pane it was drawn in and clicked where it was drawn.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import re
 from collections.abc import Iterator
@@ -22,9 +23,10 @@ from unittest.mock import MagicMock
 import pytest
 from imgui_bundle import imgui as real_imgui
 
-from pptmstr.command import CommandState
+from pptmstr.command import CommandState, ScriptShown
 from pptmstr.intents import (
     ApprovalRequested,
+    CommandRequested,
     DecisionAnswered,
     DecisionDismissed,
     DecisionRaised,
@@ -643,6 +645,40 @@ def test_a_warning_under_the_controls_grows_the_foot_and_is_never_cut_off(
     desk.review.edit_error = None
     desk.frame(2)
     assert desk.body_bottom == resting
+
+
+def test_a_script_shown_cut_holds_run_with_its_reason_in_a_foot_that_holds_it(
+    short_desk: Desk,
+) -> None:
+    """
+    Run is greyed in real ImGui while the script is cut: a click on it arms
+    nothing. The reason under the presses is in the pane, under the body and
+    above the pane's edge, and goes, with the hold, once the script is whole.
+    """
+    desk = short_desk
+    content = "".join(f"echo {n}\n" for n in range(40))
+    script = ScriptShown("/work/tree/s.sh", content, hashlib.sha256(content.encode()).hexdigest())
+    asked = dataclasses.replace(cr.asked(1), scripts=(script,))
+    desk.store.apply(CommandRequested(cr.CHILD, asked, None, cr.WALL + 5.0), now=5.0)
+    desk.frame(3)
+    _to(desk, f"command:{cr.cid(1)}")
+    desk.click(DETAIL, detail.OPEN_COMMAND)
+    desk.wait()
+    reason = command_view.cut_line((0,)).text
+    assert reason in desk.texts[DETAIL]
+    assert desk.window_scroll_max == 0.0, "nothing under the foot is past the pane's edge"
+    assert desk.body_bottom < desk.at[(DETAIL, command_view.RUN)][1]
+
+    desk.click(DETAIL, command_view.RUN)
+    assert desk.rows.state.pending is None
+    assert command_view.CONFIRM_RUN not in desk.labels(DETAIL)
+
+    desk.rows.state.scripts_whole.add((asked.id, 0))
+    desk.frame(2)
+    assert reason not in desk.texts[DETAIL]
+    desk.click(DETAIL, command_view.RUN)
+    assert desk.rows.state.frozen_run(asked.id) is not None
+    assert command_view.CONFIRM_RUN in desk.labels(DETAIL)
 
 
 def test_scrolling_the_body_moves_neither_the_heading_nor_the_controls(short_desk: Desk) -> None:

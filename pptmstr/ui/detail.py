@@ -1251,7 +1251,7 @@ def _command_controls(snap: Snapshot, commands: inbox.CommandRows, command: Comm
         if widgets.small_button(OPEN_COMMAND):
             commands.state.open(command.id, float(imgui.get_time()))
         return
-    inbox.command_controls(snap, commands, command)
+    inbox.command_controls(snap, commands, command, pane=typeset.Pane.DETAIL)
 
 
 def _controls(
@@ -1799,7 +1799,11 @@ def _approval(
         unset += _arguments(pane, pending, obligation.key)
     if request:
         _section(REQUEST_STARTS)
-        inbox.request_resolution(state, pending)
+        # Each line is one string of pptmstr's, a path in it already ``visible``'s,
+        # so it is set whole in this pane's words. The links stay in the chrome:
+        # the arrow each one turns on is not in the proportional face.
+        with _words():
+            inbox.request_resolution(state, pending)
         if snap is not None:
             inbox.draw_request_links(snap, pending, state.edits.get(pending.id))
     # What ``review.withheld`` holds an approve on: lines of this body the frame

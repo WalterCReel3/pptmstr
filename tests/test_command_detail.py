@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 
 from pptmstr import commandtext
-from pptmstr.command import Review, ScriptShown, WriteTarget
+from pptmstr.command import Review, ScriptHeld, ScriptShown, WriteTarget
 from pptmstr.ui import command_view, typeset, widgets
 from pptmstr.ui.command_view import Among, CommandViewState, Line, Tone, Where
 from tests.test_command_view import ASKED, BASH, HIDING, Calls, command, show
@@ -234,6 +234,115 @@ def test_show_all_shows_the_script_whole_until_the_command_is_no_longer_asked(
 
     state.attend({}, None, 2)
     assert state.scripts_whole == set()
+
+
+def _script(lines: int, path: str = "/work/tree/s.sh") -> ScriptShown:
+    return ScriptShown(path, "".join(f"echo {n}\n" for n in range(lines)), "ef" * 32)
+
+
+def test_a_script_is_cut_exactly_where_the_well_leaves_lines_out() -> None:
+    cap = command_view.SCRIPT_LINES
+    # ``block_lines`` counts the empty line after the last newline, as the well does.
+    fits, over = _script(cap - 1), _script(cap)
+    assert len(command_view.block_lines(fits.content)) == cap
+    held = ScriptHeld("/work/tree/big.sh", "too large")
+    cmd = command(scripts=(fits, over, held, over))
+    assert command_view.scripts_cut(cmd, set()) == (1, 3)
+    assert command_view.scripts_cut(cmd, {(cmd.id, 1)}) == (3,)
+    assert command_view.scripts_cut(cmd, {(cmd.id, 1), (cmd.id, 3)}) == ()
+    # Another command's "show all" lifts nothing here.
+    assert command_view.scripts_cut(cmd, {("other", 1), ("other", 3)}) == (1, 3)
+
+
+def test_the_reason_names_each_script_cut_counted_from_one() -> None:
+    assert command_view.cut_line((0,)) == Line("show all of script 1 to run it", Tone.WARN)
+    assert command_view.cut_line((1, 3)).text == "show all of scripts 2 and 4 to run it"
+    assert command_view.cut_line((0, 1, 2)).text == "show all of scripts 1, 2 and 3 to run it"
+
+
+def _footed(  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+    state: CommandViewState,
+    cmd: object,
+    calls: Calls,
+    press: frozenset[str] = frozenset(),
+):
+    """
+    One frame of DETAIL's: the body with its presses left out, then the presses
+    at the foot (``draw_choices``), as ``detail`` draws them.
+    """
+    from tests.test_command_view import Screen
+
+    screen = Screen(monkeypatch, press=press)
+    state.open(cmd.id, at=0.0)  # type: ignore[attr-defined]
+    state.attend({cmd.id: cmd}, cmd.id, 1)  # type: ignore[attr-defined, dict-item]
+    for draw in (command_view.draw_row, command_view.draw_choices):
+        given = (
+            {"role": "builder", "now": 162.0, "choices": False}
+            if draw is command_view.draw_row
+            else {}
+        )
+        draw(
+            state,
+            cmd,  # type: ignore[arg-type]
+            where=BASH,
+            actions=calls.actions,
+            pane=typeset.Pane.DETAIL,
+            **given,  # type: ignore[arg-type]
+        )
+    return screen
+
+
+RUN = frozenset({command_view.RUN})
+
+
+@pytest.mark.parametrize("at", ["foot", "row"])
+def test_run_is_held_while_a_script_is_shown_cut_and_show_all_lets_it_go(
+    monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    """
+    The house rule approve keeps for a body not all on screen: nothing runs on
+    text the operator was not shown. At DETAIL's foot, and in a DETAIL row that
+    draws its own presses.
+    """
+    cmd = command(scripts=(_script(3), SHOWN))
+    state, calls = CommandViewState(), Calls()
+
+    def frame(press: frozenset[str] = frozenset()):  # type: ignore[no-untyped-def]
+        if at == "foot":
+            return _footed(monkeypatch, state, cmd, calls, press)
+        return show(monkeypatch, state, cmd, calls, pane=typeset.Pane.DETAIL, press=press)
+
+    reason = command_view.cut_line((1,)).text
+    assert reason == "show all of script 2 to run it"
+    held = frame(RUN)
+    assert reason in held.own()
+    assert state.frozen_run(cmd.id) is None and state.pending is None and calls.nothing
+
+    state.scripts_whole.add((cmd.id, 1))
+    whole = frame()
+    assert reason not in whole.own()
+    frame(RUN)
+    assert state.frozen_run(cmd.id) is not None
+
+
+def test_a_short_script_holds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    cmd = command(scripts=(_script(3),))
+    state = CommandViewState()
+    screen = _footed(monkeypatch, state, cmd, Calls(), RUN)
+    assert not [text for text in screen.own() if text.startswith("show all of")]
+    assert state.frozen_run(cmd.id) is not None
+
+
+@pytest.mark.parametrize("pane", [typeset.Pane.INBOX, None], ids=["needs-you", "unnamed"])
+def test_needs_you_shows_a_script_whole_and_holds_nothing_for_it(
+    monkeypatch: pytest.MonkeyPatch, pane: typeset.Pane | None
+) -> None:
+    cmd = command(scripts=(SHOWN,))
+    state = CommandViewState()
+    screen = show(monkeypatch, state, cmd, Calls(), pane=pane, press=RUN)
+    assert not [text for text in screen.own() if text.startswith("show all of")]
+    assert state.frozen_run(cmd.id) is not None
 
 
 def test_a_short_script_is_whole_and_offers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

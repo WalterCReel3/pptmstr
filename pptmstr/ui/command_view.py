@@ -83,7 +83,7 @@ import enum
 import functools
 import posixpath
 import re
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import assert_never
@@ -890,26 +890,39 @@ def _writes(
     Each target stays ImGui's text in the warning colour: it is an environment
     and a path, not prose, and a ``_`` or a ``*`` in one is not emphasis.
     """
-    _written(command, text, role, roots)
+    _written(command, text, role, roots, pane)
     heading = undo_heading(command, role)
     if heading is not None:
         _undo(command, heading, pane)
 
 
-def _written(command: Command, text: str, role: str, roots: tuple[str, ...] = ()) -> None:
-    """``_writes``' first half: the heading, each target, and pptmstr's doubt of a "nothing"."""
-    _line(writes_heading(command, role))
+def _written(
+    command: Command,
+    text: str,
+    role: str,
+    roots: tuple[str, ...] = (),
+    pane: typeset.Pane | None = None,
+) -> None:
+    """
+    ``_writes``' first half: the heading, each target, and pptmstr's doubt of a
+    "nothing". The heading and the doubt are this view's words (``_words``); each
+    target is the asker's literal, in the face the command is in.
+    """
+    with _words(pane):
+        _line(writes_heading(command, role))
     colour = P.warn if isinstance(command.writes, tuple) else None
     for said in writes_texts(command):
         board_pane.author(said, colour)
     contradicted = unconfirmed(command, text, role, roots)
     if contradicted is not None:
-        _line(contradicted)
+        with _words(pane):
+            _line(contradicted)
 
 
 def _undo(command: Command, heading: Line, pane: typeset.Pane | None) -> None:
     """``_writes``' second half: ``undo_heading``'s line and the asker's way back under it."""
-    _line(heading)
+    with _words(pane):
+        _line(heading)
     if command.unreadable_reason("undo") is None:
         _authored(command.undo or "", pane=pane, key=f"{command.id}:undo")
 
@@ -937,12 +950,14 @@ def review_heading(review: Review, now: float) -> Line:
 def _reviews(command: Command, now: float, pane: typeset.Pane | None = None) -> None:
     """Each review behind the author bar under its heading, or that there is none."""
     imgui.spacing()
-    if not command.reviews:
-        _line(Line(NOT_REVIEWED, Tone.DIM))
-        return
-    _line(Line(REVIEWS_ADVISORY, Tone.WARN))
+    with _words(pane):
+        if not command.reviews:
+            _line(Line(NOT_REVIEWED, Tone.DIM))
+            return
+        _line(Line(REVIEWS_ADVISORY, Tone.WARN))
     for index, review in enumerate(command.reviews):
-        _line(review_heading(review, now))
+        with _words(pane):
+            _line(review_heading(review, now))
         _author(pane, (command.id, "review", index), review.finding)
 
 
@@ -1711,12 +1726,13 @@ def _authored(
     pane: typeset.Pane | None = None,
 ) -> None:
     if not text.strip():
-        imgui.text_disabled(NOTHING_WRITTEN)
+        with _words(pane):
+            imgui.text_disabled(NOTHING_WRITTEN)
         return
     shown, dropped = clip(text, _ASKER_CHARS)
     _author(pane, (key, "text"), shown)
     if dropped:
-        imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown")
+        _said(pane, Line(f"... {dropped:,} more characters not shown", Tone.WARN))
     _glosses(snap, shown, key)
 
 
@@ -1897,7 +1913,12 @@ def draw_row(
 
 
 def draw_choices(
-    state: CommandViewState, command: Command, *, where: Where, actions: Actions
+    state: CommandViewState,
+    command: Command,
+    *,
+    where: Where,
+    actions: Actions,
+    pane: typeset.Pane | None = None,
 ) -> None:
     """
     The presses ``draw_row`` leaves out with ``choices`` False: run, refuse and
@@ -1905,6 +1926,10 @@ def draw_choices(
     one running, nothing for one ended or a row not open. Drawn after that
     body in the same frame, so the string run would freeze is the one the body
     just showed (``_shown``) -- the edit box's, while one is open.
+
+    ``pane`` is the pane that body was drawn in, as ``draw_row`` was handed
+    it. In DETAIL, which shows a script cut (``scripts_cut``), Run is held
+    until every one is shown whole.
     """
     if not state.is_open(command.id):
         return
@@ -1912,7 +1937,9 @@ def draw_choices(
     imgui.push_text_wrap_pos(0.0)
     match command.state:
         case CommandState.ASKED:
-            _choices(state, command, where, actions, _shown(state, command))
+            _choices(
+                state, command, where, actions, _shown(state, command), _cut(state, command, pane)
+            )
         case CommandState.RUNNING:
             if command.run is not None and command.stop_asked_at is None:
                 _cancel(state, command, actions)
@@ -1931,7 +1958,8 @@ def _words(pane: typeset.Pane | None, *, small: bool = False) -> Iterator[None]:
     family's proportional face where DETAIL is typeset, at the size the chrome
     draws it, as DETAIL's heading is, or ``LABEL_SCALE`` of it for a ``small``
     label; the chrome everywhere else. The command, its scripts and its paths
-    are never drawn inside this.
+    are never drawn inside this; a sentence of this view's that names a path
+    or a program in its own words is drawn whole inside it.
     """
     if pane is not typeset.Pane.DETAIL or not typeset.enabled(pane):
         yield
@@ -1939,6 +1967,12 @@ def _words(pane: typeset.Pane | None, *, small: bool = False) -> Iterator[None]:
     px = float(imgui.get_font_size())
     with typeset.font(typeset.Weight.REGULAR, float(round(px * LABEL_SCALE)) if small else px):
         yield
+
+
+def _said(pane: typeset.Pane | None, line: Line) -> None:
+    """One line of this view's own words, in ``pane``'s face for them (``_words``)."""
+    with _words(pane):
+        _line(line)
 
 
 # -- DETAIL's reading of a command asked -------------------------------------------
@@ -1975,6 +2009,33 @@ def script_label(index: int) -> str:
 def more_lines(left: int) -> str:
     """What is said under a script shown as far as ``SCRIPT_LINES``, ahead of ``SHOW_ALL``."""
     return f"{left:,} more line{'' if left == 1 else 's'} · "
+
+
+def scripts_cut(command: Command, whole: Set[tuple[CommandId, int]]) -> tuple[int, ...]:
+    """
+    The index of each script DETAIL shows as far as ``SCRIPT_LINES`` and no
+    further: one read whole that has more lines than that and is not among
+    ``whole`` (``CommandViewState.scripts_whole``). Counted as ``command_block``
+    counts the lines it leaves out.
+    """
+    return tuple(
+        index
+        for index, script in enumerate(command.scripts)
+        if isinstance(script, ScriptShown)
+        and len(block_lines(script.content)) > SCRIPT_LINES
+        and (command.id, index) not in whole
+    )
+
+
+def cut_line(cut: Sequence[int]) -> Line:
+    """
+    Why DETAIL does not offer Run while a script is shown cut (``scripts_cut``):
+    nothing runs on text the operator was not shown, as approve is held on a
+    body not all on screen. What lifts it is ``SHOW_ALL`` under each one.
+    """
+    numbers = [str(index + 1) for index in cut]
+    named = numbers[0] if len(numbers) == 1 else ", ".join(numbers[:-1]) + " and " + numbers[-1]
+    return Line(f"show all of script{'' if len(cut) == 1 else 's'} {named} to run it", Tone.WARN)
 
 
 def label_column(pane: typeset.Pane | None, labels: Sequence[str]) -> float:
@@ -2073,7 +2134,8 @@ def _script(state: CommandViewState, command: Command, index: int, script: Scrip
     pressed, which shows it whole for as long as the command is asked.
     """
     heading = script_heading(index, len(command.scripts), script)
-    _line(Line(heading.text.strip().removesuffix(" ="), heading.tone))
+    with _words(typeset.Pane.DETAIL):
+        _line(Line(heading.text.strip().removesuffix(" ="), heading.tone))
     command_block(script.path, key=f"script-path:{index}", dim=True, well=True)
     if not isinstance(script, ScriptShown):
         return
@@ -2115,14 +2177,15 @@ def _asked_in_detail(
         _line(identity_line(command, role, among, now))
     said = caveats(command, text, where, role, among)
     _caveat_line(said, f"glass:{command.id}", (*said.full, *explanations(text, where)), pane)
-    for line in said.others:
-        _line(line)
+    with _words(pane):
+        for line in said.others:
+            _line(line)
     imgui.spacing()
     labels = [WHY_LABEL, EXPECTS_LABEL, WRITES_LABEL, UNDO_LABEL, COMMAND_LABEL, WHERE_LABEL]
     labels += [script_label(index) for index in range(len(command.scripts))]
     column = label_column(pane, labels)
     if granted(command):
-        labelled(pane, column, WHY_LABEL, lambda: _line(Line(NO_REASON_GRANTED, Tone.DIM)))
+        labelled(pane, column, WHY_LABEL, lambda: _said(pane, Line(NO_REASON_GRANTED, Tone.DIM)))
     else:
         reason, expects = command.reason, command.expects
         labelled(
@@ -2137,19 +2200,19 @@ def _asked_in_detail(
             EXPECTS_LABEL,
             lambda: _authored(expects, snap, f"{command.id}:expects", pane),
         )
-    labelled(pane, column, WRITES_LABEL, lambda: _written(command, text, role, where.roots))
+    labelled(pane, column, WRITES_LABEL, lambda: _written(command, text, role, where.roots, pane))
     heading = undo_heading(command, role)
     if heading is not None:
         undo = heading
         labelled(pane, column, UNDO_LABEL, lambda: _undo(command, undo, pane))
     imgui.spacing()
     if presses and state.editing == command.id:
-        labelled(pane, column, COMMAND_LABEL, lambda: _edit_box(state, command, wrap))
+        labelled(pane, column, COMMAND_LABEL, lambda: _edit_box(state, command, wrap, pane))
         # What the box holds now, which is what run would freeze this frame.
         text = state.candidate(command)
     else:
         labelled(pane, column, COMMAND_LABEL, lambda: _well_of(command, text, role))
-    labelled(pane, column, WHERE_LABEL, lambda: _line(said.where))
+    labelled(pane, column, WHERE_LABEL, lambda: _said(pane, said.where))
     for index, script in enumerate(command.scripts):
         imgui.spacing()
         labelled(
@@ -2169,9 +2232,9 @@ def _well_of(command: Command, text: str, role: str) -> None:
     asked under it, dimmed and named as not what runs.
     """
     if _changed_by_you(command, text):
-        imgui.text_colored(P.text_dim.vec4, EDITED_FIELD.strip().removesuffix(" ="))
+        _said(typeset.Pane.DETAIL, Line(EDITED_FIELD.strip().removesuffix(" ="), Tone.DIM))
         command_block(text, well=True)
-        imgui.text_colored(P.text_dim.vec4, asked_field(role).strip().removesuffix(" ="))
+        _said(typeset.Pane.DETAIL, Line(asked_field(role).strip().removesuffix(" ="), Tone.DIM))
         command_block(command.asked, key="asked", dim=True, well=True)
         return
     command_block(text, well=True)
@@ -2220,15 +2283,33 @@ def _asked(
         _reviews(command, now, pane)
     if presses and choices:
         imgui.spacing()
-        _choices(state, command, where, actions, text)
+        _choices(state, command, where, actions, text, _cut(state, command, pane))
+
+
+def _cut(state: CommandViewState, command: Command, pane: typeset.Pane | None) -> tuple[int, ...]:
+    """
+    ``scripts_cut`` where ``pane`` shows scripts cut, which is DETAIL alone
+    (``_script``); none elsewhere, where every script is drawn whole (``_scripts``).
+    """
+    return scripts_cut(command, state.scripts_whole) if pane is typeset.Pane.DETAIL else ()
 
 
 def _choices(
-    state: CommandViewState, command: Command, where: Where, actions: Actions, text: str
+    state: CommandViewState,
+    command: Command,
+    where: Where,
+    actions: Actions,
+    text: str,
+    cut: Sequence[int] = (),
 ) -> None:
     """
     The Bash row's button line: the reason box, run, refuse, edit. Then the
     timeout, and why run or refuse is not offered where it is not.
+
+    ``cut`` is each script the body above showed cut (``scripts_cut``): Run is
+    not offered while there is one, whatever string would run: the press holds
+    a script to what was read of it when the command was asked
+    (``press_refusal``), and the operator has not been shown all of that.
     """
     frozen = state.frozen_run(command.id)
     reason = state.reasons.get(command.id, "")
@@ -2241,7 +2322,7 @@ def _choices(
         reason = state.reasons[command.id] = typed
     refusal = refusal_of_edit(text)
     held = held_line(command, text)
-    runnable = not refusal and held is None and where.shell is not None
+    runnable = not refusal and held is None and not cut and where.shell is not None
     imgui.same_line()
     if frozen is not None:
         if _second_press(state, CONFIRM_RUN):
@@ -2294,6 +2375,8 @@ def _choices(
         imgui.text_colored(P.warn.vec4, CANNOT_RUN + refusal)
     if held is not None:
         _line(held)
+    if cut and frozen is None:
+        _line(cut_line(cut))
     if command.id in state.script_refusals:
         _line(Line(CANNOT_RUN_NOW + state.script_refusals[command.id], Tone.ALARM))
     if not sendable:
@@ -2319,10 +2402,12 @@ def _timeouts(state: CommandViewState, command: Command, frozen: FrozenRun | Non
         imgui.end_disabled()
 
 
-def _edit_box(state: CommandViewState, command: Command, wrap: bool) -> None:
+def _edit_box(
+    state: CommandViewState, command: Command, wrap: bool, pane: typeset.Pane | None = None
+) -> None:
     """In the body's place, as a Bash row's editor is: the raw text, to change."""
     draft = state.edits.get(command.id, command.asked)
-    imgui.text_colored(P.warn.vec4, EDITING)
+    _said(pane, Line(EDITING, Tone.WARN))
     _, typed = multiline_input(
         "##edit",
         draft,
