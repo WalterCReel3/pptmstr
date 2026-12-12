@@ -105,7 +105,7 @@ REVIEW = frozenset(
         "NotebookEdit",
         "Bash",
         "BashOutput",
-        "KillShell",
+        "TaskStop",
         "WebFetch",
         "WebSearch",
         "Task",

@@ -68,6 +68,7 @@ from .bus import (
     SERVER_NAME,
     LinkLog,
     _NotWired,
+    board_world,
     build_server,
     offered_tools,
     qualified,
@@ -76,6 +77,7 @@ from .bus import (
     tools_fingerprint,
 )
 from .cli_version import BelowFloor, MeetsFloor, Unreadable, VersionRead, check_floor
+from .command import CommandState
 from .figures import fences
 from .gate.classify import classify, protected_path_written
 from .gate.diff import render_texts
@@ -91,10 +93,12 @@ from .intents import (
     AgentSpawned,
     ApprovalRequested,
     ApprovalResolved,
+    CommandWithdrawn,
     CompactionObserved,
     ConnectorCallEnded,
     ConnectorsPolled,
     ContextPolled,
+    DecisionWithdrawn,
     EffortApplied,
     Intent,
     ModelReported,
@@ -2840,12 +2844,48 @@ class AgentSession:
         self._note_effort(data)
         agent_id = data.get("agent_id")
         if not agent_id:
+            await self._note_subagent_stopped(data)
             return {}
         call_id = str(data.get("tool_use_id", ""))
         if call_id:
             self._end_tool_call(agent_id, call_id)
         self._note_subagent_activity(agent_id)
         return {}
+
+    async def _note_subagent_stopped(self, data: Mapping[str, Any]) -> None:
+        """
+        The lead's ``TaskStop`` ended a sub-agent, and the CLI sends a stopped one
+        no SubagentStop: it ends CANCELLED here and what it still had open with the
+        operator is withdrawn. The lead's hook input has no ``agent_id``, so this
+        runs where ``_post_tool_use`` would otherwise return.
+
+        Only a *successful* stop of an agent this session holds counts: ``Task <id>
+        had already ended`` finished first. The withdrawn records carry no reason.
+        """
+        response = data.get("tool_response")
+        if data.get("tool_name") != "TaskStop" or not isinstance(response, Mapping):
+            return
+        agent_id, message = response.get("task_id"), response.get("message")
+        if not (
+            response.get("task_type") == "local_agent"
+            and isinstance(message, str)
+            and message.startswith("Successfully stopped task")
+            and isinstance(agent_id, str)
+            and (agent_id in self._live_subagents or agent_id in self._given_up)
+        ):
+            return
+        self._given_up.pop(agent_id, None)
+        self._cancel_subagent(agent_id, time.monotonic())
+        world = await board_world(self.bridge, self.node_id)
+        if world is None:
+            return
+        node, snap = (self.session_id, agent_id), world[1]
+        for command in snap.commands.values():
+            if command.asker == node and command.state is CommandState.ASKED:
+                self.bridge.emit(CommandWithdrawn(node, command.id, None, time.time()))
+        for decision in snap.decisions.values():
+            if decision.asker == node and decision.is_open:
+                self.bridge.emit(DecisionWithdrawn(node, decision.id))
 
     def _note_effort(self, hook_input: Mapping[str, Any]) -> None:
         """
@@ -5393,10 +5433,7 @@ class AgentSession:
         for agent_id, why in unstopped.items():
             if self.teardown_requested:
                 LOG.info("agent", f"sub-agent {agent_id} ended with its session")
-                self.bridge.emit(
-                    AgentFinished((self.session_id, agent_id), AgentState.CANCELLED, now)
-                )
-                self._forget_subagent_liveness(agent_id)
+                self._cancel_subagent(agent_id, now)
             elif session_failed and agent_id in self._live_subagents:
                 LOG.info("agent", f"sub-agent {agent_id} ended with its session: {why}")
                 node = (self.session_id, agent_id)
@@ -5406,6 +5443,13 @@ class AgentSession:
             else:
                 self._settle_subagent(agent_id, why, now)
         self._given_up.clear()
+
+    def _cancel_subagent(self, agent_id: str, now: float) -> None:
+        """
+        End a sub-agent CANCELLED, because something outside it ended it.
+        """
+        self.bridge.emit(AgentFinished((self.session_id, agent_id), AgentState.CANCELLED, now))
+        self._forget_subagent_liveness(agent_id)
 
     def _forget_subagent_liveness(self, agent_id: str) -> None:
         self._live_subagents.discard(agent_id)
