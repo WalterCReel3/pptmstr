@@ -2556,7 +2556,8 @@ def _held_until_asked(rig: Pane, obligation: ApprovalNeeded, shown, last: str) -
     # Said in this pane, which may be the only one up, and still not sent on a
     # second asking: the rest has to be asked for, not waited for.
     rig.frame(snap)
-    assert review.NOT_WHOLE in rig.said
+    own = rig.pane.views.texts((obligation.key, "refusal"))
+    assert review.NOT_WHOLE in (own if typeset.enabled(typeset.Pane.DETAIL) else rig.said)
     _press_a(rig, snap, bridge)
     assert bridge.resolved == []
 
@@ -2591,6 +2592,7 @@ def test_a_waits_on_an_argument_past_the_bound_until_detail_is_asked_for_it(
     seam: Any, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, object], last: str
 ) -> None:
     obligation = parked(tool, args)
+    typeset.configure(typeset=True, panes={typeset.Pane.INBOX: False})  # DETAIL asks its own
     rig = Pane(seam, monkeypatch)
     key = (obligation.key, "arguments")
 
@@ -5259,3 +5261,16 @@ def test_a_publish_row_says_so_when_the_store_holds_no_record_of_its_version() -
         "of that version"
     )
     assert detail.thread_contract_line(snap, snap.concerns[f"c-{2:012x}"]) is None
+
+
+def test_a_pin_chip_shows_a_title_starting_with_hashes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pptmstr.ui.focus import OnLink
+
+    bar = detail._history_bar  # draw_through stands a no-op in for it
+    fake = MagicMock(**{"get_content_region_avail.return_value.x": 4000.0})
+    fake.get_style.return_value.item_spacing.x = 8.0
+    draw_through(monkeypatch, fake)
+    monkeypatch.setattr(widgets, "small_button_width", lambda label: 10.0)
+    monkeypatch.setattr(widgets, "small_button", button := MagicMock(return_value=False))
+    bar(snapshot(record()), FocusState(pins=[OnLink("k1", ROOT, "##ops")]))
+    assert "# #ops##pin0" in [c.args[0] for c in button.call_args_list]

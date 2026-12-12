@@ -366,6 +366,49 @@ def test_what_a_short_run_does_not_use_goes_to_the_long_one_beside_it() -> None:
     assert _seven(texts[0]) > own_room - _seven("you:") - 7.0
 
 
+@pytest.mark.parametrize("on", [False, True])
+def test_with_open_typeset_the_panes_own_words_are_set_by_the_seam_and_quoted_runs_are_not(
+    monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    fake, seam = _fake(), MagicMock()
+    draw_through(monkeypatch, fake)
+    monkeypatch.setattr(typeset, "enabled", lambda pane=None: on and pane is typeset.Pane.OPEN)
+    for name in ("label", "plain", "font"):
+        monkeypatch.setattr(typeset, name, getattr(seam, name))
+    monkeypatch.setattr(open_pane, "author_inline", seam.author_inline)
+    for snap in (_fleet().snapshot(), Store().snapshot()):
+        open_pane.draw(snap, FocusState(), NOW)
+
+    own = [c.args[1] for c in fake.text_colored.call_args_list]
+    labels = [c.args[0] for c in seam.label.call_args_list]
+    assert ("session" in labels, "session" in own) == (on, not on)
+    nothing = "nothing is open with you"
+    plains = [c.args[2] for c in seam.plain.call_args_list]
+    assert (plains == [nothing], nothing in own) == (on, not on)
+    assert ASK in [c.args[0] for c in seam.author_inline.call_args_list]
+    assert not [text for text in labels + own if ASK in text]
+
+
+def test_a_row_is_cut_again_only_when_its_inputs_move(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, seam = _fake(width=300.0), MagicMock()
+    draw_through(monkeypatch, fake)
+    monkeypatch.setattr(open_pane, "author_inline", MagicMock())
+    monkeypatch.setattr(open_pane, "typeset", seam)
+    rows = open_pane.OpenRows()
+    parts = (open_pane.Part("lead, 5s ago:"), open_pane.Part("q " * 80, quoted=True))
+
+    def measured(on: bool = True) -> int:
+        before, rows.drawn = fake.calc_text_size.call_count, 0
+        open_pane._line(parts, board_pane.Tone.PROSE, rows, on)
+        return int(fake.calc_text_size.call_count - before)
+
+    assert (measured() > 0, measured(), seam.font.called) == (True, 0, True)
+    fake.get_content_region_avail.return_value = SimpleNamespace(x=200.0)
+    assert (measured() > 0, measured()) == (True, 0)
+    seam.gate.epoch.return_value = 1
+    assert (measured() > 0, measured(False) > 0, len(rows.fits)) == (True, True, 1)
+
+
 # -- the history: closed decisions and ended commands ------------------------------
 #
 # Drawn with

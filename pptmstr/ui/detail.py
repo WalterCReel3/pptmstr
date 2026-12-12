@@ -149,6 +149,7 @@ from . import (
     decision_view,
     fleet_find,
     inbox,
+    question_card,
     review,
     rich_pane,
     typeset,
@@ -665,7 +666,7 @@ def _history_bar(snap: Snapshot, focus: FocusState) -> None:
     gap = imgui.get_style().item_spacing.x
     hidden: list[str] = []
     for i, pin in enumerate(list(focus.pins)):
-        label = clip(target_label(snap, pin), 24)[0]
+        label = clip(question_card.option_label(target_label(snap, pin)), 24)[0]
         width = widgets.small_button_width(label + fa.ICON_FA_XMARK) + 3 * gap
         if hidden or width > room:
             hidden.append(target_label(snap, pin))
@@ -1515,6 +1516,7 @@ def _approval(
     such line.
     """
     pending = obligation.approval
+    set_in = (pane.views, obligation.key) if typeset.enabled(typeset.Pane.DETAIL) else None
     imgui.text_colored(P.accent.vec4, pending.tool_name)
     # Its connector's last reading, for a connector call (connectors R5), as the
     # queue row says it (``review.parked_connector_line``).
@@ -1541,7 +1543,7 @@ def _approval(
         # editor says under it what the draft does to a declaration's provenance.
         inbox.editor(state, pending, wrap=wrap)
         state.body_shown(review.DETAIL, pending.id, 0, frame)
-        inbox.approval_controls(state, bridge, pending, 0)
+        inbox.approval_controls(state, bridge, pending, 0, set_in=set_in)
         return
     if bridge is None:
         # Not acting, and this pane can be the only one showing the call: an
@@ -1549,7 +1551,7 @@ def _approval(
         # Acting, the controls say it (``inbox.approval_controls``).
         not_sent = review.refusal_for(state, pending.id)
         if not_sent is not None:
-            imgui.text_colored(P.warn.vec4, not_sent)
+            inbox.refusal_line(not_sent, set_in)
 
     # Said under either renderer: "what you approve is not what is drawn" is the
     # one line this body may not lose.
@@ -1603,7 +1605,7 @@ def _approval(
     # under either renderer, and all of a text the library stopped under.
     state.body_shown(review.DETAIL, pending.id, unset, frame)
     if bridge is not None:
-        inbox.approval_controls(state, bridge, pending, unset)
+        inbox.approval_controls(state, bridge, pending, unset, set_in=set_in)
 
 
 def _typeset_arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int:

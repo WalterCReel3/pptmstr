@@ -172,7 +172,7 @@ _BODY_LINES = 24.0
 # still in the queue, the rule ``ReviewState.prune`` applies to everything else
 # remembered about an approval.
 _VIEWS = typeset.ViewCache()
-_VIEW_PARTS = ("diff", "body", "arguments", "preview")
+_VIEW_PARTS = ("diff", "body", "arguments", "preview", "refusal")
 
 # The parts last made for a view, beside what they were made from, under the view's
 # key and pruned with it. Kept because the seam's body classifier reads every line
@@ -935,6 +935,7 @@ def draw(
     compose.prune(snap)
     if len(_VIEWS) or _PARTS or _PREVIEWS or _WIDTHS or _HIDDEN or _WHOLE:
         live = {(o.key, part) for o in snap.needs_you for part in _VIEW_PARTS}
+        live.add(("batch", "refusal"))
         _VIEWS.prune(live)
         for stale in _PARTS.keys() - live:
             del _PARTS[stale]
@@ -1965,7 +1966,8 @@ def _expand_approval(
     # What every approve path is answered from (``review.withheld``), the keys'
     # on the next frame and this row's own button on this one.
     state.body_shown(review.INBOX, pending.id, unset, int(imgui.get_frame_count()))
-    approval_controls(state, bridge, pending, unset)
+    set_in = (_VIEWS, obligation.key) if typeset.enabled(typeset.Pane.INBOX) else None
+    approval_controls(state, bridge, pending, unset, set_in=set_in)
 
 
 # The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
@@ -2001,7 +2003,12 @@ def draw_raised_decision(pending: PendingApproval) -> None:
 
 
 def approval_controls(
-    state: review.ReviewState, bridge: Bridge, pending: PendingApproval, unset: int
+    state: review.ReviewState,
+    bridge: Bridge,
+    pending: PendingApproval,
+    unset: int,
+    *,
+    set_in: tuple[typeset.ViewCache, str] | None = None,
 ) -> None:
     """
     What a parked call is acted on with, under its body: the edit's error, an
@@ -2012,13 +2019,16 @@ def approval_controls(
     ``unset`` is how many lines of the body the pane drawing it did not put on
     screen this frame: approve is not pressable while any are, and
     ``review.resolve`` asks ``review.withheld`` either way.
+
+    ``set_in`` is for ``refusal_line``: the views of the pane drawing it and the
+    obligation's key where that pane, asked of its own switch, is typeset.
     """
     imgui.spacing()
     if state.edit_error:
         imgui.text_colored(P.danger.vec4, state.edit_error)
     not_sent = review.refusal_for(state, pending.id)
     if not_sent is not None:
-        _warning(not_sent)
+        refusal_line(not_sent, set_in)
 
     if state.focus_reason:
         imgui.set_keyboard_focus_here()
@@ -2074,8 +2084,23 @@ def approval_controls(
     _small()
     imgui.text_colored(P.text_dim.vec4, "a / n / r / e")
     _normal()
+    # Chrome, not the seam's: where the body is the seam's, the seam left it short.
     if unset > 0:
         _warning(_NOT_ON_SCREEN)
+
+
+def refusal_line(text: str, set_in: tuple[typeset.ViewCache, str] | None) -> None:
+    """
+    An approve that was not sent (``review.refusal_for``): with ``set_in``, the
+    views and key of a pane that is typeset this frame, its views'
+    ``(key, "refusal")``; None is ``_warning``. The caller asks its own pane's
+    switch, so each pane's call to ``typeset.enabled`` names that pane.
+    """
+    if set_in is not None:
+        views, key = set_in
+        typeset.plain(views, (key, "refusal"), text, mono=False, wrap=True, colour=P.warn)
+    else:
+        _warning(text)
 
 
 def _warning(text: str) -> None:
@@ -3384,13 +3409,16 @@ def _batch_controls(
     imgui.separator()
     # A refused approve is said on the open row of a call it covered. Here when
     # there is no such row: the cursor is on a question, a failure, or nothing.
+    # Its view's key is "batch", which no obligation's key is (each has a colon).
     refusal = state.refusal
     current = focus.obligation(snap)
     on_row = isinstance(current, ApprovalNeeded) and (
         refusal is not None and current.approval.id in refusal.asked
     )
     if refusal is not None and not on_row:
-        _warning(refusal.text)
+        refusal_line(
+            refusal.text, (_VIEWS, "batch") if typeset.enabled(typeset.Pane.INBOX) else None
+        )
     # The counts are of what a batch would send: connector calls are left parked
     # by both forms unless the operator marked the tool read-only
     # (``review.batch_split``), and the line below says how many.

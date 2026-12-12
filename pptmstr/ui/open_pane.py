@@ -41,7 +41,7 @@ bar (``widgets.author_inline``) after the pane's words, never among them.
 from __future__ import annotations
 
 import string
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 
 from imgui_bundle import imgui
@@ -50,7 +50,7 @@ from ..addresses import role_name
 from ..command import Command, CommandState
 from ..fleetsearch import Kind
 from ..model import CommandOwed, DecisionOwed, Obligation, Snapshot
-from ..theme import P
+from ..theme import Color, P
 from ..transcript import Transcript
 from . import command_view, decision_view, fleet_find, inbox, typeset, widgets
 from .board_pane import Tone, bound_rows, tone_colour
@@ -91,15 +91,18 @@ def draw(
     if not imgui.begin_child("##open", imgui.ImVec2(0.0, 0.0), 0, sideways):
         imgui.end_child()
         return
-    items = (OpenRows() if rows is None else rows).items(snap)
+    rows = OpenRows() if rows is None else rows
+    items = rows.items(snap)
+    views = rows.views if typeset.enabled(typeset.Pane.OPEN) else None
     if not items:
-        imgui.text_disabled("nothing is open with you")
+        _notice(views, "nothing", "nothing is open with you", P.text_dim)
     shown: str | None = None
+    rows.drawn = 0
     for item in items:
         if item.session != shown:
             shown = item.session
-            _heading(snap, shown)
-        if _item(item, now):
+            _heading(snap, shown, rows, views is not None)
+        if _item(item, now, rows, views is not None):
             if item.opens is not None:
                 focus.to_obligation(item.opens)
                 if obligation_opened is not None:
@@ -108,11 +111,22 @@ def draw(
                 focus.to_node(snap, (item.session, None), scope=Scope.SESSION)
                 if conversation_opened is not None:
                     conversation_opened()
+    del rows.fits[rows.drawn :]
     if node is None:
         fleet_find.unshown(_HISTORY_KINDS, None)
     else:
-        draw_history(snap, node[0], now, decisions, commands)
+        draw_history(snap, node[0], now, decisions, commands, views=views)
     imgui.end_child()
+
+
+def _notice(views: typeset.ViewCache | None, key: Hashable, text: str, colour: Color) -> None:
+    """
+    A line of the pane's own that wraps: set by the seam under ``key`` with ``views``.
+    """
+    if views is None:
+        imgui.text_colored(colour.vec4, text)
+    else:
+        typeset.plain(views, key, text, mono=False, wrap=True, colour=colour)
 
 
 # -- the list ------------------------------------------------------------------------
@@ -174,6 +188,13 @@ class OpenRows:
         self._seq: int | None = None
         self._items: tuple[Item, ...] = ()
         self._asks: dict[str, _Ask] = {}
+        # The seam's views of the pane's own wrapped lines (``_notice``).
+        self.views = typeset.ViewCache()
+        # Each line's last cut (``_line``) by its place in this frame's list, with
+        # what it was cut from: as many as the lines drawn, and an age that moves
+        # re-cuts its own line only.
+        self.fits: list[tuple[Hashable, tuple[str, ...]]] = []
+        self.drawn = 0
 
     def items(self, snap: Snapshot) -> tuple[Item, ...]:
         """The list for ``snap``: built when its ``seq`` is not the last one's."""
@@ -236,15 +257,14 @@ def _ask_of(transcript: Transcript) -> str:
     return open_ask(transcript.turn_prose(ended=True))
 
 
-def _heading(snap: Snapshot, session_id: str) -> None:
+def _heading(snap: Snapshot, session_id: str, rows: OpenRows, on: bool) -> None:
     """A session's line: its task, behind the bar."""
     root = snap.nodes.get((session_id, None))
-    _line(
-        (Part("session"), _quoted(root.task if root and root.task else "(no task)")), Tone.HEADING
-    )
+    task = _quoted(root.task if root and root.task else "(no task)")
+    _line((Part("session"), task), Tone.HEADING, rows, on)
 
 
-def _item(item: Item, now: float) -> bool:
+def _item(item: Item, now: float, rows: OpenRows, on: bool) -> bool:
     """
     One item on one line. Whether it was clicked: the line is a button the
     width of the pane under the text.
@@ -260,20 +280,31 @@ def _item(item: Item, now: float) -> bool:
         )
     imgui.pop_id()
     imgui.set_cursor_screen_pos(origin)
-    _line(item.parts(now), Tone.PROSE if item.opens is None else Tone.ALARM)
+    _line(item.parts(now), Tone.PROSE if item.opens is None else Tone.ALARM, rows, on)
     return clicked
 
 
-def _line(parts: Sequence[Part], tone: Tone) -> None:
-    """The pane's words in ``tone``, then each quoted text behind the bar, cut so the whole fits."""
-    spacing = imgui.get_style().item_spacing.x
-    texts = fit(
-        parts,
-        imgui.get_content_region_avail().x,
-        lambda text: float(imgui.calc_text_size(text).x),
-        spacing=spacing,
-        gutter=imgui.get_font_size(),
-    )
+def _line(parts: Sequence[Part], tone: Tone, rows: OpenRows, on: bool) -> None:
+    """
+    The pane's words in ``tone``, then each quoted text behind the bar, cut so the
+    whole fits. With ``on`` the pane's words are a ``typeset.label``, and measured in its face.
+    The cut is measured again only when the parts, the width or a face or size moved.
+    """
+    width = imgui.get_content_region_avail().x
+    key = (tuple(parts), width, imgui.get_font_size(), typeset.gate.epoch(), on)
+    slot, rows.drawn = rows.drawn, rows.drawn + 1
+    if slot < len(rows.fits) and rows.fits[slot][0] == key:
+        texts = rows.fits[slot][1]
+    else:
+        texts = fit(
+            parts,
+            width,
+            _measure,
+            spacing=imgui.get_style().item_spacing.x,
+            gutter=imgui.get_font_size(),
+            own_measure=_label_measure if on else None,
+        )
+        rows.fits[slot : slot + 1] = [(key, texts)]
     colour = tone_colour(tone)
     imgui.push_text_wrap_pos(-1.0)
     for index, (part, text) in enumerate(zip(parts, texts, strict=True)):
@@ -281,9 +312,20 @@ def _line(parts: Sequence[Part], tone: Tone) -> None:
             imgui.same_line()
         if part.quoted:
             author_inline(text, colour if tone is Tone.PROSE else None)
+        elif on:
+            typeset.label(text, weight=typeset.Weight.REGULAR, colour=colour)
         else:
             imgui.text_colored(colour.vec4, text)
     imgui.pop_text_wrap_pos()
+
+
+def _measure(text: str) -> float:
+    return float(imgui.calc_text_size(text).x)
+
+
+def _label_measure(text: str) -> float:
+    with typeset.font(typeset.Weight.REGULAR):
+        return _measure(text)
 
 
 # -- the history of the session under the cursor ----------------------------------------
@@ -295,6 +337,8 @@ def draw_history(
     now: float,
     decisions: decision_view.DecisionState | None,
     commands: inbox.CommandRows | None,
+    *,
+    views: typeset.ViewCache | None = None,
 ) -> None:
     """
     The session's closed decisions (``decision_view.draw_closed``)
@@ -311,6 +355,8 @@ def draw_history(
     drawn (``fleet_find.unshown``): of this session, a dim line says it is not
     here, and is scrolled to the first time; of another, the operator has
     moved on and nothing is said.
+
+    ``views`` sets the pane's own notices through the seam (``_notice``).
     """
     if decision_view.closed(snap, session_id) or ended_commands(snap, session_id):
         imgui.push_id(f"history-{session_id}")
@@ -327,7 +373,7 @@ def draw_history(
         imgui.push_text_wrap_pos(0.0)
         if said_now:
             imgui.set_scroll_here_y(1.0)
-        imgui.text_colored(P.text_dim.vec4, not_in_history_line(gone))
+        _notice(views, "gone", not_in_history_line(gone), P.text_dim)
         imgui.pop_text_wrap_pos()
 
 
@@ -481,6 +527,7 @@ def fit(
     *,
     spacing: float,
     gutter: float,
+    own_measure: Callable[[str], float] | None = None,
 ) -> tuple[str, ...]:
     """
     Each part's text, cut (``widgets.ellipsis_by``) so the whole row fits
@@ -492,14 +539,16 @@ def fit(
     does not use to the longer ones -- "you:" survives a long role beside it.
 
     A quoted run costs its ``gutter`` -- where the bar goes -- as well as its
-    text, and every run after the first costs ``spacing``.
+    text, and every run after the first costs ``spacing``. ``own_measure``
+    measures the pane's words where they are drawn in another face than the
+    quoted runs.
     """
     quoted = [i for i, part in enumerate(parts) if part.quoted]
     own = [i for i, part in enumerate(parts) if not part.quoted]
     room = width - spacing * max(len(parts) - 1, 0) - gutter * len(quoted)
     cut = [""] * len(parts)
 
-    def share(indices: list[int], left: float) -> float:
+    def share(indices: list[int], left: float, measure: Callable[[str], float]) -> float:
         ordered = sorted(indices, key=lambda i: measure(flat_line(parts[i].text)))
         for count, i in enumerate(ordered):
             cut[i] = ellipsis_by(parts[i].text, left / (len(ordered) - count), measure)
@@ -507,8 +556,8 @@ def fit(
         return left
 
     floor = room * QUOTED_SHARE if quoted else 0.0
-    unused = share(own, room - floor)
-    share(quoted, floor + unused)
+    unused = share(own, room - floor, measure if own_measure is None else own_measure)
+    share(quoted, floor + unused, measure)
     return tuple(cut)
 
 
