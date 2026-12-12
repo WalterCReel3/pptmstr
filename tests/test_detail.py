@@ -5166,9 +5166,13 @@ def test_the_header_names_a_decisions_channel_with_the_rows_string(
     assert not any("#" in line for line in _header_text(monkeypatch, plain, ordinary))
 
 
-def test_detail_draws_the_channel_lines_above_the_decisions_body(
+def test_detail_draws_the_channel_lines_among_the_decisions_facts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """
+    After the standing, as ``decision_view.reading`` puts them; DETAIL's
+    heading carries the short form.
+    """
     from pptmstr.model import DecisionOwed
     from tests.test_decision_view import RAISED_ON, READ_BY_BOTH, Screen, linked_leads
 
@@ -5178,7 +5182,10 @@ def test_detail_draws_the_channel_lines_above_the_decisions_body(
 
     decision_view.draw_detail(snap, None, row)
 
-    assert screen.own()[:2] == [RAISED_ON, READ_BY_BOTH.text]
+    own = screen.own()
+    at = own.index(RAISED_ON)
+    assert own[at : at + 2] == [RAISED_ON, READ_BY_BOTH.text]
+    assert own.index("yours to decide: nobody has taken it") < at
 
 
 # -- the effort a node ran at -----------------------------------------------------------

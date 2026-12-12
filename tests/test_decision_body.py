@@ -126,11 +126,11 @@ def test_a_decision_with_no_sources_and_no_options_is_not_said_to_predate_them()
     parts = decision_view.sections(store.snapshot(), made)
     assert not any(RAISED_BEFORE_THE_FIELD in part.empty for part in parts if not part.text)
     assert [part.heading for part in parts] == [
-        "what is going on:",
         "what you are asked:",
+        "what is going on:",
         "the tasks it blocks:",
     ]
-    assert [part.text for part in parts][:2] == [BODY, QUESTION]
+    assert [part.text for part in parts][:2] == [QUESTION, BODY]
 
 
 def test_the_schema_requires_the_question_and_the_standing_and_describes_the_body() -> None:
@@ -275,17 +275,17 @@ def test_a_decision_raised_in_the_older_shape_still_draws_every_section() -> Non
     parts = decision_view.sections(store.snapshot(), made)
 
     assert [part.heading for part in parts] == [
-        "what is going on:",
         "what you are asked:",
-        "if you do not answer, what happens:",
-        "the tasks it blocks:",
         "the options:",
-        "how to undo it. " + decision_view.UNDO_QUESTION,
-        "what this rests on that you may not have seen:",
+        "if you do not answer, what happens:",
+        "what is going on:",
         "the evidence:",
         "its recommendation, apart from the evidence above:",
+        "the tasks it blocks:",
+        "how to undo it. " + decision_view.UNDO_QUESTION,
+        "what this rests on that you may not have seen:",
     ]
-    options = parts[4].text
+    options = parts[1].text
     assert options.splitlines()[0] == "1. keep the old schema"
     assert options.splitlines()[1] == "   nothing for you to do"
     assert options.splitlines()[2] == "2. migrate now"

@@ -60,7 +60,7 @@ from ..commandtext import visible
 from ..effects import peer_identity, peer_text
 from ..gate import park
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, edited_provenance, is_edit, raised_decision
+from ..gate.rows import command_shown, edited_provenance, held_decision, is_edit
 from ..gate.tools import PEER_MESSAGE_TOOL, states_provenance
 from ..intents import (
     AbandonedCallAcknowledged,
@@ -1417,7 +1417,7 @@ def _row(
                     imgui.text_colored(P.accent.vec4, marked)
                 write_request(snap, obligation.approval, state.edits.get(obligation.approval.id))
                 request_resolution(state, obligation.approval)
-                _expand_approval(state, bridge, obligation, wrap=wrap)
+                _expand_approval(snap, state, bridge, obligation, wrap=wrap)
             case QuestionPending():
                 _expand_question(snap, compose, actions, obligation, wrap=wrap)
             case SessionFailed():
@@ -1954,6 +1954,7 @@ def request_resolution(state: review.ReviewState, pending: PendingApproval) -> N
 
 
 def _expand_approval(
+    snap: Snapshot,
     state: review.ReviewState,
     bridge: Bridge,
     obligation: ApprovalNeeded,
@@ -1994,7 +1995,7 @@ def _expand_approval(
             _warning(f"may not apply: {reason}")
         for said in shown_as_new(pending.texts):
             _warning(said)
-        draw_raised_decision(pending)
+        draw_raised_decision(obligation, snap)
         if typeset.enabled(typeset.Pane.INBOX):
             unset = _typeset_body(state, pending, obligation.key)
         else:
@@ -2006,35 +2007,24 @@ def _expand_approval(
     approval_controls(state, bridge, pending, unset, set_in=set_in)
 
 
-# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
-# the asker's words in the body ink, this tool's headings and notes apart from them.
-DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
-
-
-def draw_raised_decision(pending: PendingApproval) -> None:
+def draw_raised_decision(
+    obligation: ApprovalNeeded, snap: Snapshot | None, *, pane: typeset.Pane | None = None
+) -> None:
     """
-    A parked ``raise_decision`` laid out as the operator will be asked it
-    (``gate.rows.raised_decision``), under a "decision" heading; nothing for
-    any other call. The row draws it above the body, which still lists every
-    argument uncut, so approving from here shows what DETAIL shows.
+    A parked ``raise_decision`` drawn as the decision it would put to the
+    operator (``decision_view.draw_held``), under a band in the row's own
+    colour; nothing for any other call. The queue row and DETAIL both draw it
+    through here, above the body, which still lists every argument uncut.
 
     Wrapped and not clipped, unlike the rest of the row: every line is a text
     being approved, and the asker's words are kept whole by the gate.
     """
-    laid_out = raised_decision(pending.tool_name, pending.args)
-    if laid_out is None:
+    pending = obligation.approval
+    held = held_decision(pending.tool_name, pending.args)
+    if held is None:
         return
-    widgets.section("decision")
-    imgui.push_text_wrap_pos(0.0)
-    for line in laid_out:
-        # indent(0.0) is ImGui's default step, not none.
-        step = 12.0 * line.depth
-        if step:
-            imgui.indent(step)
-        imgui.text_colored(getattr(P, DECISION_INK[line.kind]).vec4, line.text)
-        if step:
-            imgui.unindent(step)
-    imgui.pop_text_wrap_pos()
+    asker = decision_view.held_asker(snap, pending.node)
+    decision_view.draw_held(held, asker, P.obligation(obligation.kind), pane=pane)
     imgui.spacing()
 
 

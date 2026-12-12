@@ -2173,7 +2173,7 @@ def test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command
 
     command = "ls # '\ntouch pwned #'"
     parked = _bash_approval(command)
-    inbox._expand_approval(review.ReviewState(), MagicMock(), parked)
+    inbox._expand_approval(MagicMock(), review.ReviewState(), MagicMock(), parked)
 
     drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
     rows = inbox.argument_rows("Bash", parked.approval.raw_args)
@@ -2186,7 +2186,7 @@ def test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command
 
     fake.reset_mock()
     long = _bash_approval("\n".join(f"echo {n}" for n in range(60)))
-    inbox._expand_approval(review.ReviewState(), MagicMock(), long)
+    inbox._expand_approval(MagicMock(), review.ReviewState(), MagicMock(), long)
     assert fake.begin_child.call_args.args[1].y == 240.0
     drawn = [str(call.args[1]) for call in fake.text_colored.call_args_list]
     assert "    echo 59" in drawn, "a line past the cap was not drawn for the child to scroll to"

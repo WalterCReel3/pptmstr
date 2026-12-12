@@ -21,13 +21,20 @@ import pytest
 from pptmstr.gate import classify as gate_classify
 from pptmstr.gate.classify import classify
 from pptmstr.gate.policy import Disposition, Policy
-from pptmstr.gate.rows import DecisionLine, raised_decision
+from pptmstr.gate.rows import (
+    DecisionLine,
+    HeldDecision,
+    HeldOption,
+    held_decision,
+    raised_decision,
+)
 from pptmstr.model import (
     MAX_DECISION_BODY_CHARS,
     MAX_DECISION_LABEL_CHARS,
     MAX_DECISION_QUESTION_CHARS,
     MAX_DECISION_TEXT_CHARS,
 )
+from pptmstr.ui import decision_view
 
 RAISE = "mcp__pptmstr__raise_decision"
 REFUSED = "none given, which the bus refuses"
@@ -293,3 +300,166 @@ def test_a_body_given_with_a_situation_is_the_body_shape_as_the_handler_reads_it
 
 def test_any_other_tool_is_not_a_decision() -> None:
     assert raised_decision("mcp__pptmstr__read_board", dict(NEW_SHAPE)) is None
+
+
+# -- the same reading, grouped as the decision it would be (``held_decision``) -----------
+
+# The headings a card stands in for: each option's number, and its consequence's.
+_CARD_HEADINGS = ("option ", "if chosen")
+
+
+def preview(held: HeldDecision, asker: str) -> list[str]:
+    """
+    The lines ``decision_view.draw_held`` draws for ``held``, in the order it
+    draws them: the band, then every line of the gate's but the headings the
+    layout says its own way -- each group's own, which the question's place,
+    the cards, "if you do not answer" and the triangle say -- with the facts
+    under their headings. Leaves out what is no line of the gate's: each
+    card's number, the star and the triangle's label.
+    """
+
+    def group(lines: tuple[DecisionLine, ...], top: int) -> list[str]:
+        return [line.text for line in lines if not (line.kind == "heading" and line.depth < top)]
+
+    said = [decision_view.held_band(asker), *group(held.question, 1), *group(held.options, 1)]
+    for card in held.offered:
+        said += [*([card.label] if card.label is not None else []), *group(card.lines, 3)]
+    if held.if_unanswered:
+        said += [decision_view.UNANSWERED, *group(held.if_unanswered, 1)]
+    return said + group(held.going_on, 1) + group(held.facts, 0)
+
+
+def _all_lines(held: HeldDecision) -> list[DecisionLine]:
+    lines = [*held.question, *held.options, *held.if_unanswered, *held.going_on, *held.facts]
+    for card in held.offered:
+        lines += card.lines
+    return lines
+
+
+_EVERY_SHAPE = {
+    "body": dict(NEW_SHAPE, if_unanswered="I stop here.", sources=["planning/hero.md"]),
+    "situation": OLD_SHAPE,
+    "refused": dict(
+        NEW_SHAPE,
+        body=" ",
+        question="two\nlines",
+        options=["ok", " ", 7],
+        evidence="proof",
+        standing="taken",
+        reversible=False,
+        sources={"t-1": 1},
+    ),
+    "older refused": {"situation": "s", "options": [{"choice": " "}, "x"], "sources": None},
+}
+
+
+@pytest.mark.parametrize("args", list(_EVERY_SHAPE.values()), ids=list(_EVERY_SHAPE))
+def test_every_line_of_the_block_is_in_one_group_of_the_held_decision(args: dict[str, Any]) -> None:
+    """
+    The pin between the two drawings of one reading: nothing the gate says of
+    a call, a refusal least of all, is left out of the layout the panes draw.
+    Only the headings that number an option and head its consequence are not
+    there, since the card is that structure.
+    """
+    lines = raised_decision(RAISE, args)
+    held = held_decision(RAISE, args)
+    assert lines is not None and held is not None
+
+    shown = _all_lines(held)
+    labels = [card.label for card in held.offered if card.label is not None]
+    for line in lines:
+        if line.kind == "heading" and line.text.startswith(_CARD_HEADINGS):
+            continue
+        assert line in shown or (line.kind == "said" and line.text in labels), line
+    # Every refusal once, as often as the block says it.
+    refused = [repr(line) for line in lines if line.kind == "refused"]
+    assert sorted(refused) == sorted(repr(line) for line in shown if line.kind == "refused")
+
+
+def test_an_option_is_a_card_with_its_label_and_what_the_gate_says_of_it() -> None:
+    held = held_decision(RAISE, OLD_SHAPE)
+    assert held is not None
+    assert held.offered == (
+        HeldOption("ship it", (DecisionLine("said", 3, "the page loads 4 MB more"),)),
+        HeldOption("shrink it first", (DecisionLine("said", 3, "a day's delay"),)),
+    )
+    refused = held_decision(RAISE, dict(NEW_SHAPE, options=["ok", " ", 7]))
+    assert refused is not None
+    assert [card.label for card in refused.offered] == ["ok", None, None]
+    assert refused.offered[1].lines == (
+        DecisionLine("refused", 1, "options[2] is blank, which the bus refuses"),
+    )
+    assert [line.kind for line in refused.offered[2].lines] == ["refused", "said"]
+
+
+def test_the_held_layout_puts_the_question_first_and_what_is_going_on_after_the_options() -> None:
+    held = held_decision(RAISE, dict(NEW_SHAPE, if_unanswered="I stop here."))
+    assert held is not None
+    assert preview(held, "builder") == [
+        "held at the gate: builder wants to ask you this",
+        "Ship the 4 MB hero image?",
+        "ship it",
+        "shrink it first",
+        decision_view.UNANSWERED,
+        "I stop here.",
+        BODY,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recommended", "at"),
+    [("shrink it first", 1), ("  ship it ", 0), (None, None), ("  ", None)],
+)
+def test_the_star_is_on_the_option_recommended_names_by_its_label(
+    recommended: str | None, at: int | None
+) -> None:
+    held = held_decision(RAISE, dict(NEW_SHAPE, recommended=recommended))
+    assert held is not None
+    assert held.recommended == at
+    assert not [line for line in held.facts if line.text == "recommended"]
+
+
+@pytest.mark.parametrize(
+    ("given", "refusal"),
+    [
+        ("ship", "recommended is not one of the options, which the bus refuses"),
+        (2, "recommended is not a label: it names an option by its label, which the bus refuses"),
+    ],
+)
+def test_a_recommendation_the_bus_refuses_draws_no_star_and_says_so(
+    given: object, refusal: str
+) -> None:
+    held = held_decision(RAISE, dict(NEW_SHAPE, recommended=given))
+    lines = raised_decision(RAISE, dict(NEW_SHAPE, recommended=given))
+    assert held is not None and lines is not None
+    assert held.recommended is None
+    said = [(line.kind, line.text) for line in held.facts]
+    assert ("heading", "recommended") in said and ("refused", refusal) in said
+    assert ("said", str(given)) in said
+    assert DecisionLine("refused", 1, refusal) in lines
+
+
+def test_a_label_two_options_share_names_neither_and_none_given_is_refused() -> None:
+    twice = held_decision(RAISE, dict(NEW_SHAPE, options=["a", "a"], recommended="a"))
+    assert twice is not None and twice.recommended is None
+    assert (
+        "refused",
+        "recommended is the label of options[1] and options[2], which the bus refuses",
+    ) in [(line.kind, line.text) for line in twice.facts]
+    bare = {k: v for k, v in NEW_SHAPE.items() if k != "options"}
+    nothing = held_decision(RAISE, dict(bare, recommended="a"))
+    assert nothing is not None
+    assert any("none are given" in line.text for line in nothing.facts)
+    older = held_decision(RAISE, dict(OLD_SHAPE, recommended="ship it"))
+    assert older is not None and older.recommended is None
+    assert any("cannot be given with situation" in line.text for line in older.facts)
+
+
+def test_against_options_the_bus_refuses_an_unmatched_recommendation_is_not_said_refused() -> None:
+    held = held_decision(RAISE, dict(NEW_SHAPE, options=["ok", " "], recommended="nope"))
+    assert held is not None and held.recommended is None
+    assert not [line for line in held.facts if "recommended" in line.text]
+
+
+def test_any_other_tool_has_no_held_decision() -> None:
+    assert held_decision("mcp__pptmstr__read_board", dict(NEW_SHAPE)) is None

@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 from imgui_bundle import imgui
 
-from pptmstr.gate.rows import raised_decision
+from pptmstr.gate.rows import held_decision
 from pptmstr.intents import AgentSpawned, ApprovalRequested, DecisionRaised, StateChanged
 from pptmstr.model import (
     MAX_DECISION_SOURCES,
@@ -39,6 +39,7 @@ from pptmstr.ui import decision_view, inbox, review, typeset
 from pptmstr.ui.compose import ComposeState
 from pptmstr.ui.focus import FocusState
 from tests.conftest import draw_through
+from tests.test_gate_rows_raised_decision import preview
 
 ROOT: NodeId = ("s1", None)
 BUILDER: NodeId = ("s1", "agent-b")
@@ -272,10 +273,15 @@ def test_a_row_raised_before_sources_says_so_and_not_zero(frames: _Frames) -> No
 # -- a parked raise_decision, on the row it is approved from -----------------------------
 
 
+# The band over a held raise of the builder's, which is what the row draws first.
+BAND = decision_view.held_band("lead")
+
+
 def _block(args: dict[str, Any]) -> list[str]:
-    laid_out = raised_decision(RAISE, args)
-    assert laid_out is not None
-    return [line.text for line in laid_out]
+    """What the row draws of a held raise, in its order (``preview``), band first."""
+    held = held_decision(RAISE, args)
+    assert held is not None
+    return preview(held, "lead")
 
 
 def _in_order(drawn: list[str], wanted: list[str]) -> int:
@@ -293,7 +299,7 @@ def test_a_parked_decision_is_laid_out_above_its_arguments(frames: _Frames) -> N
 
     block = _block(_ARGS)
     assert "Ship the 4 MB hero image?" in block and "a day's delay" in block
-    end = _in_order(drawn, ["decision", *block])
+    end = _in_order(drawn, block)
     # The raw arguments are still listed, under the block.
     assert drawn.index(inbox._NO_DIFF) > end
     args = inbox.argument_rows(RAISE, _ARGS)
@@ -308,7 +314,7 @@ def test_a_parked_decision_missing_a_field_says_it_is_refused(frames: _Frames) -
 
     block = _block(args)
     assert any("which the bus refuses" in text for text in block)
-    _in_order(drawn, ["decision", *block])
+    _in_order(drawn, block)
 
 
 def test_the_block_is_drawn_under_the_typeset_renderer_too(
@@ -328,7 +334,7 @@ def test_the_block_is_drawn_under_the_typeset_renderer_too(
     drawn = _drawn(frames)
 
     assert bodies, "the typeset body was the one drawn"
-    _in_order(drawn, ["decision", *_block(_ARGS)])
+    _in_order(drawn, _block(_ARGS))
 
 
 def test_another_call_has_no_decision_block(frames: _Frames) -> None:
@@ -337,7 +343,7 @@ def test_another_call_has_no_decision_block(frames: _Frames) -> None:
     drawn = _drawn(frames)
 
     assert any("git push" in text for text in drawn), "the row drawn is the call's"
-    assert "decision" not in drawn
+    assert BAND not in drawn
 
 
 def test_an_edit_in_progress_draws_the_draft_and_not_the_agents_block(frames: _Frames) -> None:
@@ -350,8 +356,8 @@ def test_an_edit_in_progress_draws_the_draft_and_not_the_agents_block(frames: _F
     frames.review.editing = "p1"
     frames.review.edits["p1"] = review.pretty_args(_parked(RAISE, _ARGS).pending)
 
-    assert "decision" not in _drawn(frames)
+    assert BAND not in _drawn(frames)
     assert frames.review.editing == "p1"
 
     frames.review.editing = None
-    assert "decision" in _drawn(frames), "the same row, its body drawn, has the block"
+    assert BAND in _drawn(frames), "the same row, its body drawn, has the block"

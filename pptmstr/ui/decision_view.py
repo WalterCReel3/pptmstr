@@ -20,17 +20,23 @@ composed here from the record's structure and hold none of its sentences.
 Under each text, each id in it that the store resolves is a link of the
 application's own, saying what the id names (``fleet_find.draw_glosses``, R6 of
 ``planning/2026-11-30-decisions-reach-the-operator.md``); the text above it is
-handed to the bar as it was written.
+handed to the bar as it was written. An option's label is the one text drawn
+on a control, its card's press, and it is behind the bar there too
+(``board_pane.author_inline``).
 
-**The order is the one an absent reader needs** (A.2 and A.4 of
-``planning/2026-11-30-decisions-reach-the-operator.md``): what is going on, the
-question, what happens if the operator does not answer -- directly under the
-question, since in an unattended session it is what will happen -- the tasks it
-blocks, each option with what choosing it changes, an undo where one was given,
-what it rests on that the operator may not have seen, the evidence, and the
-recommendation. Each source is glossed as the id it is and opens its item
-(``fleet_find.draw_sources``); a path among them is said to be named and not
-checked, because nothing here can read the asker's files. Which sources are
+**The order is the question first** (``reading``; arm B item 12 of
+``planning/2026-12-12-arm-b-ui.md``, approved by the operator over the order of
+A.2 and A.4 of ``planning/2026-11-30-decisions-reach-the-operator.md``): the
+question, strong; the options as cards, ★ beside the one its asker recommends
+(``Decision.recommended``); what happens if the operator does not answer, since
+in an unattended session it is what will happen; what is going on, under a
+triangle that starts open; for the older shape the evidence and the
+recommendation; then the facts -- the tasks it blocks, whether and how it
+undoes, whose it is, what it rests on that the operator may not have seen, the
+channel it was raised on and what an answer will meet. Each source is glossed
+as the id it is and opens its item (``fleet_find.draw_sources``); a path among
+them is said to be named and not checked, because nothing here can read the
+asker's files. Which sources are
 paths is ``model.source_kinds``' to say, the rule the bus checked them by.
 
 **A decision with a body is the asker's one Markdown text** (``Decision.body``): what is
@@ -44,16 +50,31 @@ the fields it lacks; each is drawn as ``RAISED_BEFORE_THE_FIELD`` under its
 heading, never as an empty text, and ``predates_line`` lists them among the facts.
 Sources stated as none (``()``) are the asker's claim and are drawn as that.
 
-**The recommendation is its own block, drawn last.** The record holds it apart
-from the evidence so that what is known can be read before what the asker wants
-done with it; ``sections`` keeps the two as two entries and ``draw_body`` puts a
-rule between them.
+**The options are the presses.** Where the decision is answered -- the inbox
+row, and DETAIL where it acts -- a press on an option's card puts its label in
+the answer box and arms the box's send (``pick``), as the question card's
+buttons do; the second press is the box's, never where the first was, so a
+double click picks and does not send. While the box holds text a press is
+greyed (``CLEAR_TO_PICK``). Elsewhere the cards are drawn and press nothing.
 
-**A decision raised on a channel says so first.** Its answer may be read by the
-lead across the link as well as by its asker, so the channel, the lead that
-raised it and who reads the answer head the facts (``channel_facts``), and the
-queue row carries the short form (``channel_marker``). A decision with no
-channel draws neither.
+**The recommendation of the older shape is its own block, after the evidence.**
+The record holds it apart from the evidence so that what is known can be read
+before what the asker wants done with it; ``sections`` keeps the two as two
+entries and ``draw_body`` puts a rule between them. Under its options, where
+the ★ of the newer shape would be, ``recommendation_line`` says whether there is
+one.
+
+**A decision raised on a channel says so among its facts and in every heading.**
+Its answer may be read by the lead across the link as well as by its asker, so
+the channel, the lead that raised it and who reads the answer are among the
+facts (``channel_facts``), and the queue row, DETAIL's heading and the question
+card carry the short form (``channel_marker``), in view before an answer is
+written. A decision with no channel draws neither.
+
+**A raise held at the gate is drawn as the decision it would be**
+(``draw_held``, from ``gate.rows.held_decision``): the same order, its cards no
+control, under a band naming its asker, every line the gate says of the call
+in its ink.
 
 **The answer is final and is sent as typed.** The store keeps the first answer
 and ignores a second, so sending is two presses: the first shows what is about to
@@ -91,16 +112,19 @@ answer will not reach the asker by itself.
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import assert_never
 
+from imgui_bundle import icons_fontawesome_6 as fa
 from imgui_bundle import imgui
 
 from ..addresses import role_name
 from ..bridge import Bridge
 from ..effects import peer_identity, peer_text
 from ..fleetsearch import Kind
+from ..gate.rows import DecisionLine, HeldDecision
 from ..intents import DecisionAnswered, DecisionDismissed
 from ..model import (
     MAX_ANSWER_CHARS,
@@ -118,7 +142,7 @@ from ..model import (
     Withdrawn,
     source_kinds,
 )
-from ..theme import P
+from ..theme import Color, P
 from . import board_pane, fleet_find, typeset, widgets
 from .clip import clip
 from .widgets import format_elapsed, multiline_input
@@ -256,6 +280,20 @@ BEFORE_THE_FIELD = f"({RAISED_BEFORE_THE_FIELD})"
 SOURCES_NONE = "(its asker says this rests on nothing you have not seen)"
 
 
+class Slot(enum.Enum):
+    """Which of a decision's texts a ``Section`` is, which is what decides how it is drawn."""
+
+    QUESTION = "question"
+    OPTIONS = "options"
+    UNANSWERED = "unanswered"
+    GOING_ON = "going on"
+    EVIDENCE = "evidence"
+    RECOMMENDATION = "recommendation"
+    BLOCKS = "blocks"
+    UNDO = "undo"
+    SOURCES = "sources"
+
+
 @dataclass(frozen=True, slots=True)
 class Section:
     """
@@ -266,6 +304,7 @@ class Section:
     searched for in the text. ``note`` is a line of this module's own under it.
     """
 
+    slot: Slot
     heading: str
     # The asker's, whole. Never drawn but through ``board_pane.author``.
     text: str
@@ -398,14 +437,15 @@ def fate_line(fate: AskerFate, asker: NodeId) -> Line | None:
 
 def recommendation_line(decision: Decision) -> Line:
     """
-    Whether the asker recommended anything, said where it cannot scroll away.
-
-    The recommendation is the last block and the row's body is a fixed
-    height, so without this its existence is below the fold of every decision
-    with evidence worth reading.
+    Whether the asker of a decision in the older shape recommended anything,
+    said under its options, where a ★ marks the recommended option of one in
+    the shape agents raise now (``Decision.recommended``). That shape's
+    recommendation is prose, after what is going on and the evidence, so
+    without this its existence is below the fold of every decision with
+    evidence worth reading.
     """
     if decision.recommendation.strip():
-        return Line("its asker recommends an answer: the last block below")
+        return Line("its asker recommends an answer: below, after the evidence")
     return Line("its asker recommends nothing", warn=True)
 
 
@@ -446,18 +486,6 @@ def standing_facts(decision: Decision, role: str) -> tuple[Line, ...]:
         reversible_line(decision.reversible, decision.undo),
         *(() if before is None else (before,)),
     )
-
-
-def facts(owed: DecisionOwed, role: str) -> tuple[Line, ...]:
-    """The lines above the asker's texts, for an open decision."""
-    decision = owed.decision
-    lines = [*standing_facts(decision, role)]
-    if not decision.body.strip():
-        lines.append(recommendation_line(decision))
-    fate = fate_line(owed.asker, decision.asker)
-    if fate is not None:
-        lines.append(fate)
-    return tuple(lines)
 
 
 def _lead(snap: Snapshot, session_id: str) -> str:
@@ -608,6 +636,7 @@ def _options(decision: Decision) -> tuple[Section, ...]:
     if decision.options:
         return (
             Section(
+                Slot.OPTIONS,
                 heading,
                 options_text(decision.options),
                 markdown=options_markdown(decision.options),
@@ -615,7 +644,7 @@ def _options(decision: Decision) -> tuple[Section, ...]:
         )
     if decision.body.strip():
         return ()
-    return (Section(heading, "", BEFORE_THE_FIELD),)
+    return (Section(Slot.OPTIONS, heading, "", BEFORE_THE_FIELD),)
 
 
 def _sources(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
@@ -626,7 +655,7 @@ def _sources(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     """
     heading = "what this rests on that you may not have seen:"
     if decision.sources is None:
-        return (Section(heading, "", BEFORE_THE_FIELD),)
+        return (Section(Slot.SOURCES, heading, "", BEFORE_THE_FIELD),)
     if not decision.sources and decision.body.strip():
         return ()
     kinds = source_kinds(snap, decision.asker, decision.sources)
@@ -638,6 +667,7 @@ def _sources(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     )
     return (
         Section(
+            Slot.SOURCES,
             heading,
             "\n".join(board_pane.one_line(source) for source in decision.sources),
             SOURCES_NONE,
@@ -647,9 +677,24 @@ def _sources(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     )
 
 
-# Where the question stands in ``sections``: after the situation, which orients
-# the reader before it. The closed list draws it apart, as what it is scanned for.
-_QUESTION_AT = 1
+# The heading of what happens if the operator does not answer, and of what is
+# going on, which an open decision draws as a triangle that starts open.
+UNANSWERED = "if you do not answer, what happens:"
+GOING_ON = "what is going on:"
+
+# Where the question stands in ``sections``: first, as what everything after it
+# is read for. The closed list draws it apart, as what it is scanned for.
+_QUESTION_AT = 0
+# What the operator is asked and what it rests on, in the order read, ahead of
+# the facts (``reading``).
+_ASKED = (
+    Slot.QUESTION,
+    Slot.OPTIONS,
+    Slot.UNANSWERED,
+    Slot.GOING_ON,
+    Slot.EVIDENCE,
+    Slot.RECOMMENDATION,
+)
 
 
 def sections(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
@@ -657,53 +702,91 @@ def sections(snap: Snapshot, decision: Decision) -> tuple[Section, ...]:
     The asker's texts and the tasks it names, in reading order, each under its
     own heading (the module docstring gives the order and why). The headings are
     this module's, one to a text and short: whose words they are is the bar's
-    to say, and the facts above them name the asker once.
+    to say, and the facts name the asker once.
 
-    A decision with a body (``Decision.body``) is what is going on, the
-    question, what happens if unanswered when the asker said, the blocked tasks,
-    the options it offers as answers, an undo and the sources when it gave them.
+    A decision with a body (``Decision.body``) is the question, the options it
+    offers as answers, what happens if unanswered when the asker said, what is
+    going on, then the blocked tasks, an undo and the sources when it gave them.
     It has no evidence and no recommendation of its own: the body holds both.
 
-    Any other has the evidence and the recommendation as two entries, the
-    recommendation last: what is known, then what the asker wants done with it.
-    An undo, where the asker gave one, follows the options, under a heading that
-    carries ``UNDO_QUESTION``. A field the decision was raised before is a section
-    with no text, which says ``BEFORE_THE_FIELD``.
+    Any other has the evidence and the recommendation after what is going on,
+    the recommendation behind a rule: what is known, then what the asker wants
+    done with it. An undo, where the asker gave one, is under a heading that
+    carries ``UNDO_QUESTION``. A field the decision was raised before is a
+    section with no text, which says ``BEFORE_THE_FIELD``.
     """
-    undo = (
-        ()
-        if decision.undo is None
-        else (Section(f"how to undo it. {UNDO_QUESTION}", decision.undo),)
+    question = Section(Slot.QUESTION, "what you are asked:", decision.question)
+    unanswered = Section(Slot.UNANSWERED, UNANSWERED, decision.if_unanswered)
+    facts = (
+        Section(Slot.BLOCKS, "the tasks it blocks:", blocks_text(decision), BLOCKS_NOTHING),
+        *(
+            ()
+            if decision.undo is None
+            else (Section(Slot.UNDO, f"how to undo it. {UNDO_QUESTION}", decision.undo),)
+        ),
+        *_sources(snap, decision),
     )
     if decision.body.strip():
         return (
-            Section("what is going on:", decision.body),
-            Section("what you are asked:", decision.question),
-            *(
-                (Section("if you do not answer, what happens:", decision.if_unanswered),)
-                if decision.if_unanswered.strip()
-                else ()
-            ),
-            Section("the tasks it blocks:", blocks_text(decision), BLOCKS_NOTHING),
+            question,
             *_options(decision),
-            *undo,
-            *_sources(snap, decision),
+            *((unanswered,) if decision.if_unanswered.strip() else ()),
+            Section(Slot.GOING_ON, GOING_ON, decision.body),
+            *facts,
         )
     situation_empty = BEFORE_THE_FIELD if "situation" in decision.predates else NOTHING_WRITTEN
     return (
-        Section("what is going on:", decision.situation, situation_empty),
-        Section("what you are asked:", decision.question),
-        Section("if you do not answer, what happens:", decision.if_unanswered),
-        Section("the tasks it blocks:", blocks_text(decision), BLOCKS_NOTHING),
+        question,
         *_options(decision),
-        *undo,
-        *_sources(snap, decision),
-        Section("the evidence:", decision.evidence),
+        unanswered,
+        Section(Slot.GOING_ON, GOING_ON, decision.situation, situation_empty),
+        Section(Slot.EVIDENCE, "the evidence:", decision.evidence),
         Section(
+            Slot.RECOMMENDATION,
             "its recommendation, apart from the evidence above:",
             decision.recommendation,
         ),
+        *facts,
     )
+
+
+def reading(snap: Snapshot, owed: DecisionOwed) -> tuple[Line | Section, ...]:
+    """
+    An open decision whole, in the order it is drawn and copied: what it asks
+    (``sections`` up to the recommendation) and then its facts.
+
+    Under the options of a decision in the older shape, whether its asker
+    recommends anything (``recommendation_line``), where the ★ of one in the
+    newer shape is. The facts are the tasks it blocks, whether it undoes and
+    how, whose it is and which fields it predates, its sources, the channel it
+    was raised on and who reads the answer (``channel_facts``), and what an
+    answer will meet (``fate_line``). The channel is short in every heading the
+    decision has -- the queue row's, DETAIL's and the card's -- so who else
+    reads the answer is in view before the answer is written.
+    """
+    decision = owed.decision
+    role = asker_role(snap, decision)
+    parts = sections(snap, decision)
+    said: list[Line | Section] = []
+    for part in parts:
+        if part.slot in _ASKED:
+            said.append(part)
+            if part.slot is Slot.OPTIONS and not decision.body.strip():
+                said.append(recommendation_line(decision))
+    held = {part.slot: part for part in parts}
+    before = predates_line(decision)
+    fate = fate_line(owed.asker, decision.asker)
+    said += [
+        held[Slot.BLOCKS],
+        reversible_line(decision.reversible, decision.undo),
+        *((held[Slot.UNDO],) if Slot.UNDO in held else ()),
+        standing_line(decision.standing, role),
+        *(() if before is None else (before,)),
+        *((held[Slot.SOURCES],) if Slot.SOURCES in held else ()),
+        *channel_facts(snap, decision, role),
+        *(() if fate is None else (fate,)),
+    ]
+    return tuple(said)
 
 
 def outcome_label(decision: Decision, now: float) -> str:
@@ -846,6 +929,8 @@ def too_long_hint(draft: str) -> str:
 
 
 EMPTY_HINT = "type an answer to send, or dismiss without one"
+# Where the options are presses that fill the box (``pick``).
+OPTIONS_HINT = "press an option or type an answer to send it, or dismiss without one"
 YOUR_ANSWER = "your answer:"
 EMPTY_ANSWER = "(the answer on record is empty)"
 ANSWER_FROM_ROW = "answer or dismiss from its row in the inbox"
@@ -926,26 +1011,30 @@ def _marked(text: str, mark: str) -> list[str]:
     return [f"{mark}{line}" for line in board_pane.author_text(text).splitlines()]
 
 
+def _part_text(part: Section) -> list[str]:
+    said = ["", part.heading]
+    said += _marked(part.text, ASKER_MARK) if part.text.strip() else [part.empty]
+    if part.note is not None:
+        said.append(part.note)
+    return said
+
+
 def _section_text(snap: Snapshot, decision: Decision) -> list[str]:
-    parts: list[str] = []
-    for part in sections(snap, decision):
-        parts += ["", part.heading]
-        parts += _marked(part.text, ASKER_MARK) if part.text.strip() else [part.empty]
-        if part.note is not None:
-            parts.append(part.note)
-    return parts
+    return [line for part in sections(snap, decision) for line in _part_text(part)]
 
 
 def plain_text(snap: Snapshot, owed: DecisionOwed) -> list[str]:
     """
-    The decision for the clipboard, whole.
+    The decision for the clipboard, whole, in the order it is drawn (``reading``).
 
     The clipboard has no bar to put beside the asker's lines, so each one is
     behind ``ASKER_MARK`` and no line of this module's own is.
     """
-    role = asker_role(snap, owed.decision)
-    lines = (*channel_facts(snap, owed.decision, role), *facts(owed, role))
-    return [line.text for line in lines] + _section_text(snap, owed.decision)
+    said: list[str] = []
+    for item in reading(snap, owed):
+        said += [item.text] if isinstance(item, Line) else _part_text(item)
+    # Each section is set off by a blank line, and the first needs none.
+    return said[1:] if said[:1] == [""] else said
 
 
 def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
@@ -976,9 +1065,10 @@ def closed_text(snap: Snapshot, decision: Decision, now: float) -> list[str]:
 # -- drawing -------------------------------------------------------------------
 
 
-def _line(line: Line) -> None:
+def _line(line: Line, pane: typeset.Pane | None = None) -> None:
     colour = P.warn if line.warn else P.text_dim if line.dim else P.text
-    imgui.text_colored(colour.vec4, line.text)
+    with _own(pane, line.text):
+        imgui.text_colored(colour.vec4, line.text)
 
 
 # The typeset views of the decisions drawn, one cache to a pane and never shared
@@ -1028,6 +1118,7 @@ def _authored(
     empty: str = NOTHING_WRITTEN,
     ids: tuple[str, ...] | None = None,
     typeset_as: _Typeset | None = None,
+    colour: Color | None = None,
 ) -> None:
     """
     One of the asker's texts, behind the bar, with its bound announced, and under
@@ -1039,12 +1130,13 @@ def _authored(
     With ``typeset_as`` and ``typeset.enabled`` for its pane **in this frame**, the
     text is a document of ``widgets.author_parts`` drawn by
     ``widgets.author_document``, which is the same bar; otherwise ImGui's text
-    behind ``widgets.author``, so what the library cannot draw is drawn whole.
-    A list of ids is never markdown. The glosses read the text as written, and
-    never the escaped source.
+    behind ``widgets.author``, in ``colour`` where one is given, so what the
+    library cannot draw is drawn whole. A list of ids is never markdown. The
+    glosses read the text as written, and never the escaped source.
     """
     if not text.strip():
-        imgui.text_disabled(empty)
+        with _own(None if typeset_as is None else typeset_as.pane, empty):
+            imgui.text_disabled(empty)
         return
     shown, dropped = clip(text, limit)
     if typeset_as is not None and ids is None and typeset.enabled(typeset_as.pane):
@@ -1056,15 +1148,268 @@ def _authored(
             views = _VIEWS.setdefault(typeset_as.pane, typeset.ViewCache())
             widgets.author_document(views, (typeset_as.decision_id, typeset_as.heading), parts)
         else:
-            board_pane.author(shown)
+            board_pane.author(shown, colour)
     else:
-        board_pane.author(shown)
+        board_pane.author(shown, colour)
     if dropped:
         imgui.text_colored(P.warn.vec4, f"... {dropped:,} more characters not shown here - {rest}")
     if ids is not None:
         fleet_find.draw_sources(snap, ids, key)
     else:
         fleet_find.draw_glosses(snap, shown, key)
+
+
+def strong_markdown(text: str) -> str:
+    """
+    ``text`` as markdown set strong, a line at a time: each line with a letter
+    or a digit in it inside ``**``, so code spans in it are still code, and
+    each other line escaped (``typeset.escape_markdown``), since a line of
+    asterisks or dashes wrapped in ``**`` is a rule and not its characters.
+    """
+    return "\n".join(
+        (f"**{line.strip()}**" if any(c.isalnum() for c in line) else typeset.escape_markdown(line))
+        for line in text.splitlines()
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Picking:
+    """
+    Where a decision's option cards are presses: the drafts a press fills, and
+    the surface whose second press it arms. Absent, the cards are drawn and
+    pressed by nothing.
+    """
+
+    state: DecisionState
+    surface: Surface
+
+
+# Said on a greyed option while the answer box holds text, which a press would
+# put out of the box.
+CLEAR_TO_PICK = "clear the box to pick one"
+
+
+def picks_held(state: DecisionState, decision_id: DecisionId) -> bool:
+    """
+    Whether a press on an option is held: the answer box has text in it,
+    typed or put there by a press already made, and a press would replace it.
+    """
+    return bool(state.drafts.get(decision_id))
+
+
+def pick(state: DecisionState, decision_id: DecisionId, answer: str, surface: Surface) -> None:
+    """
+    An option pressed: the box is filled with ``answer``, the option's words
+    as its asker gave them, and the send waits for its second press
+    (``draw_answer_box``), which sends what the box holds. A press never sends.
+    """
+    state.drafts[decision_id] = answer
+    state.arm(decision_id, Act.SEND, surface)
+
+
+RECOMMENDED = "recommended"
+_CARD_PADDING = (10.0, 6.0)
+_CARD_ROUNDING = 5.0
+
+
+def _own(pane: typeset.Pane | None, text: str) -> AbstractContextManager[None]:
+    """
+    ``_face`` for this module's own words: the proportional face in DETAIL
+    alone, whose words are all set in it (``detail._words``). NEEDS YOU's row
+    keeps the chrome's face for its own, as the rest of the queue does.
+    """
+    return _face(pane if pane is typeset.Pane.DETAIL else None, text, typeset.Weight.REGULAR)
+
+
+@contextmanager
+def _face(pane: typeset.Pane | None, text: str, weight: typeset.Weight) -> Iterator[None]:
+    """
+    ``text`` set in the typeset family's proportional ``weight`` where ``pane``
+    is typeset this frame and the face has every character in it; in the
+    chrome's face otherwise, since a native line has no fallback
+    (``typeset.font``) and a character the face lacks would be drawn as its
+    replacement.
+    """
+    if pane is None or not typeset.enabled(pane):
+        yield
+        return
+    with typeset.font(weight, float(imgui.get_font_size())):
+        font = imgui.get_font()
+        if all(font.is_glyph_in_font(ord(c)) for c in text if not c.isspace()):
+            yield
+            return
+    yield
+
+
+def _card(
+    key: str,
+    number: int,
+    label: str | None,
+    *,
+    recommended: bool,
+    pane: typeset.Pane | None,
+    body: Callable[[], None],
+    press: bool | None = None,
+    picked: bool = False,
+    held: str | None = None,
+) -> bool:
+    """
+    One option as a card: its number, its label strong, ★ when its asker
+    recommends it, and under them ``body`` -- what choosing it changes, or what
+    is said of it. Answers whether it was pressed this frame.
+
+    ``press`` None is a card that is no control at all; False a press that is
+    greyed, ``held`` its tooltip; True a live one. The press is the card's whole
+    face, submitted after what is drawn in it, so a link under it is still the
+    link's. ``picked`` is the card whose words the answer box holds, armed:
+    drawn in the selection's colour.
+    """
+    imgui.push_id(key)
+    imgui.push_style_color(imgui.Col_.child_bg, P.panel_alt.vec4)
+    imgui.push_style_color(imgui.Col_.border, (P.focus if picked else P.border).vec4)
+    imgui.push_style_var(imgui.StyleVar_.child_rounding, _CARD_ROUNDING)
+    imgui.push_style_var(imgui.StyleVar_.child_border_size, 2.0 if picked else 1.0)
+    imgui.push_style_var(imgui.StyleVar_.window_padding, imgui.ImVec2(*_CARD_PADDING))
+    flags = (
+        int(imgui.ChildFlags_.borders)
+        | int(imgui.ChildFlags_.auto_resize_y)
+        | int(imgui.ChildFlags_.always_use_window_padding)
+    )
+    pressed = False
+    if imgui.begin_child("##card", imgui.ImVec2(-8.0, 0.0), flags):
+        # A child is a window of its own, and starts with no wrap.
+        imgui.push_text_wrap_pos(0.0)
+        top = imgui.get_cursor_pos()
+        with _own(pane, str(number)):
+            imgui.text_disabled(str(number))
+        beside = True
+        if label is not None:
+            imgui.same_line()
+            shown = board_pane.one_line(label)
+            with _face(pane, shown, typeset.Weight.BOLD):
+                # The asker's words, behind the bar; the card's wrap position
+                # wraps a long label under itself, and the bar spans it.
+                room = float(imgui.get_content_region_avail().x)
+                beside = float(imgui.calc_text_size(shown).x) < room * 0.6
+                board_pane.author_inline(shown, P.text_strong)
+        if recommended:
+            # Beside a label with room after it, and under a long one: a
+            # wrapped label has no end on its first line to sit after.
+            if beside:
+                imgui.same_line()
+            # The star is an icon, in the chrome's face only.
+            imgui.text_colored(P.accent.vec4, fa.ICON_FA_STAR)
+            imgui.same_line()
+            with _own(pane, RECOMMENDED):
+                imgui.text_colored(P.accent.vec4, RECOMMENDED)
+        body()
+        imgui.pop_text_wrap_pos()
+        if press is not None:
+            bottom = imgui.get_cursor_pos()
+            width = max(1.0, float(imgui.get_content_region_avail().x))
+            height = max(1.0, float(bottom.y - top.y - imgui.get_style().item_spacing.y))
+            imgui.set_cursor_pos(top)
+            if not press:
+                imgui.begin_disabled()
+            # ``press`` and not the click alone: a disabled button is greyed, and
+            # the rule must not rest on what a greyed button reports.
+            pressed = bool(imgui.invisible_button(f"option {number}", imgui.ImVec2(width, height)))
+            pressed = pressed and press
+            if not press:
+                imgui.end_disabled()
+            if press and imgui.is_item_hovered():
+                low = imgui.get_window_pos()
+                size = imgui.get_window_size()
+                imgui.get_window_draw_list().add_rect(
+                    low,
+                    imgui.ImVec2(low.x + size.x, low.y + size.y),
+                    P.accent.u32,
+                    _CARD_ROUNDING,
+                    2.0,
+                )
+            elif held is not None and imgui.is_item_hovered(
+                imgui.HoveredFlags_.allow_when_disabled
+            ):
+                imgui.set_tooltip(held)
+    imgui.end_child()
+    imgui.pop_style_var(3)
+    imgui.pop_style_color(2)
+    imgui.pop_id()
+    return pressed
+
+
+def _option_cards(
+    snap: Snapshot,
+    decision: Decision,
+    *,
+    limit: int,
+    rest: str,
+    pane: typeset.Pane | None,
+    picking: Picking | None,
+) -> None:
+    """
+    The options as cards, ★ on the one its asker recommends
+    (``Decision.recommended``), and none picked until one is pressed. With
+    ``picking`` each card whose words could be sent (``sendable``) is a press
+    that picks it (``pick``), greyed while the box holds text; without, each is
+    drawn and is no control.
+    """
+    held = picking is not None and picks_held(picking.state, decision.id)
+    armed = None if picking is None else picking.state.pending(decision.id, picking.surface)
+    draft = "" if picking is None else picking.state.drafts.get(decision.id, "")
+    for index, option in enumerate(decision.options):
+        heading = f"option {index + 1}"
+
+        def consequence(option: DecisionOption = option, heading: str = heading) -> None:
+            if option.consequence.strip():
+                _authored(
+                    snap,
+                    f"{decision.id}:{heading}",
+                    option.consequence,
+                    limit,
+                    rest,
+                    typeset_as=None if pane is None else _Typeset(pane, decision.id, heading),
+                )
+
+        press = None if picking is None else (sendable(option.choice) and not held)
+        if _card(
+            f"option:{index}",
+            index + 1,
+            option.choice,
+            recommended=decision.recommended == index,
+            pane=pane,
+            body=consequence,
+            press=press,
+            picked=armed is Act.SEND and draft == option.choice,
+            held=CLEAR_TO_PICK if held else None,
+        ):
+            assert picking is not None
+            pick(picking.state, decision.id, option.choice, picking.surface)
+
+
+def _question(
+    snap: Snapshot,
+    decision: Decision,
+    part: Section,
+    limit: int,
+    rest: str,
+    pane: typeset.Pane | None,
+) -> None:
+    """The question, first and strong, behind the bar: the line everything under it is read for."""
+    _authored(
+        snap,
+        f"{decision.id}:{part.heading}",
+        part.text,
+        limit,
+        rest,
+        part.empty,
+        typeset_as=(
+            None
+            if pane is None
+            else _Typeset(pane, decision.id, part.heading, strong_markdown(part.text))
+        ),
+        colour=P.text_strong,
+    )
 
 
 def draw_body(
@@ -1074,20 +1419,78 @@ def draw_body(
     limit: int,
     rest: str,
     pane: typeset.Pane | None = None,
+    picking: Picking | None = None,
 ) -> None:
     """
-    The facts and everything the asker wrote. Draws no control.
+    Everything the asker wrote and the facts, in ``reading``'s order: the
+    question, the options as cards, what happens unanswered, what is going on
+    under a triangle that starts open, and the facts. Draws no control but the
+    cards, and those only with ``picking``.
 
     ``rest`` finishes the line that says a text was cut: where the whole of it
     is, from wherever this is being drawn. ``pane`` is the pane whose switch
     decides whether the asker's texts are typeset (``typeset.enabled``); none draws
     them all as ImGui's text.
     """
-    role = asker_role(snap, owed.decision)
-    # The channel first: who else reads the answer is read before the answer is written.
-    for fact in (*channel_facts(snap, owed.decision, role), *facts(owed, role)):
-        _line(fact)
-    _sections(snap, owed.decision, sections(snap, owed.decision), limit=limit, rest=rest, pane=pane)
+    decision = owed.decision
+    imgui.push_id(f"decision-body:{decision.id}")
+    for item in reading(snap, owed):
+        if isinstance(item, Line):
+            _line(item, pane)
+            continue
+        imgui.spacing()
+        if item.slot is Slot.QUESTION:
+            _question(snap, decision, item, limit, rest, pane)
+        elif item.slot is Slot.OPTIONS and decision.options:
+            _option_cards(snap, decision, limit=limit, rest=rest, pane=pane, picking=picking)
+        elif item.slot is Slot.GOING_ON:
+            # Open until the operator shuts it, and shut for that decision only.
+            imgui.set_next_item_open(True, imgui.Cond_.once)
+            with _own(pane, item.heading):
+                opened = imgui.tree_node_ex(
+                    f"{item.heading}###going-on", int(imgui.TreeNodeFlags_.span_avail_width)
+                )
+            if opened:
+                _section(snap, decision, item, limit=limit, rest=rest, pane=pane, heading=False)
+                imgui.tree_pop()
+        else:
+            _section(snap, decision, item, limit=limit, rest=rest, pane=pane)
+    imgui.pop_id()
+
+
+def _section(
+    snap: Snapshot,
+    decision: Decision,
+    part: Section,
+    *,
+    limit: int,
+    rest: str,
+    pane: typeset.Pane | None = None,
+    heading: bool = True,
+) -> None:
+    """
+    One of the asker's texts under its heading; the recommendation behind a
+    rule, which is what keeps it from reading as the evidence's last paragraph.
+    """
+    if part.slot is Slot.RECOMMENDATION:
+        imgui.separator()
+    if heading:
+        with _own(pane, part.heading):
+            imgui.text_colored(P.text_dim.vec4, part.heading)
+    key = f"{decision.id}:sources" if part.ids is not None else f"{decision.id}:{part.heading}"
+    _authored(
+        snap,
+        key,
+        part.text,
+        limit,
+        rest,
+        part.empty,
+        part.ids,
+        None if pane is None else _Typeset(pane, decision.id, part.heading, part.markdown),
+    )
+    if part.note is not None:
+        with _own(pane, part.note):
+            imgui.text_disabled(part.note)
 
 
 def _sections(
@@ -1099,27 +1502,10 @@ def _sections(
     rest: str,
     pane: typeset.Pane | None = None,
 ) -> None:
-    """Each of the asker's texts under its heading, the last behind a rule."""
-    for index, part in enumerate(parts):
+    """Each of the asker's texts under its heading, the recommendation behind a rule."""
+    for part in parts:
         imgui.spacing()
-        if index == len(parts) - 1 and not decision.body.strip():
-            # The recommendation. The rule is what keeps it from reading as the
-            # evidence's last paragraph. A decision with a body has none of its own.
-            imgui.separator()
-        imgui.text_colored(P.text_dim.vec4, part.heading)
-        key = f"{decision.id}:sources" if part.ids is not None else f"{decision.id}:{part.heading}"
-        _authored(
-            snap,
-            key,
-            part.text,
-            limit,
-            rest,
-            part.empty,
-            part.ids,
-            None if pane is None else _Typeset(pane, decision.id, part.heading, part.markdown),
-        )
-        if part.note is not None:
-            imgui.text_disabled(part.note)
+        _section(snap, decision, part, limit=limit, rest=rest, pane=pane)
 
 
 def draw_row(
@@ -1130,7 +1516,10 @@ def draw_row(
     *,
     wrap: bool = True,
 ) -> None:
-    """The expanded inbox row: the body in a box that scrolls, and the answer."""
+    """
+    The expanded inbox row: the body in a box that scrolls, its option cards
+    the row's presses, and the answer box under it.
+    """
     line_h = imgui.get_text_line_height_with_spacing()
     # Sideways scrolling is the box's own: a fenced block or a table wider than the
     # row makes the library's document reach past it (``typeset``'s package
@@ -1143,12 +1532,138 @@ def draw_row(
     ):
         imgui.push_text_wrap_pos(0.0)
         draw_body(
-            snap, owed, limit=ROW_CHARS, rest="DETAIL shows more of it", pane=typeset.Pane.INBOX
+            snap,
+            owed,
+            limit=ROW_CHARS,
+            rest="DETAIL shows more of it",
+            pane=typeset.Pane.INBOX,
+            picking=Picking(state, Surface.ROW),
         )
         imgui.pop_text_wrap_pos()
     imgui.end_child()
     imgui.spacing()
     draw_answer_box(snap, state, bridge, owed, wrap=wrap)
+
+
+# The ink of each line of a held raise (``gate.rows.DecisionLine``): the asker's
+# words in the body ink, this tool's headings and notes apart from them, and what
+# the bus will refuse in the warning colour.
+DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
+
+
+def held_band(asker: str) -> str:
+    """What heads a held raise: whose it is, and that it is not yet a question."""
+    return f"held at the gate: {asker} wants to ask you this"
+
+
+def held_asker(snap: Snapshot | None, node: NodeId) -> str:
+    """What to call the agent whose raise is held, on one line; "an agent" with no store."""
+    if snap is None:
+        return "an agent"
+    return board_pane.one_line(role_name(snap, node, node[0]))
+
+
+def _band(text: str, colour: Color, pane: typeset.Pane | None) -> None:
+    """A line on the panel's ground with a rule of ``colour`` down its left, in ``colour``."""
+    pad = imgui.get_style().frame_padding
+    across, down = float(pad.x), float(pad.y)
+    low = imgui.get_cursor_screen_pos()
+    width = float(imgui.get_content_region_avail().x)
+    high = imgui.ImVec2(low.x + width, low.y + imgui.get_text_line_height() + 2.0 * down)
+    draw = imgui.get_window_draw_list()
+    draw.add_rect_filled(low, high, P.panel_alt.u32, 4.0)
+    draw.add_rect_filled(low, imgui.ImVec2(low.x + 3.0, high.y), colour.u32)
+    imgui.set_cursor_screen_pos(imgui.ImVec2(low.x + 3.0 + across, low.y + down))
+    with _own(pane, text):
+        shown = widgets.ellipsis(text, width - 3.0 - 2.0 * across)
+        imgui.text_colored(colour.vec4, shown)
+    if shown != text and imgui.is_item_hovered():
+        imgui.set_tooltip(text)
+    imgui.set_cursor_screen_pos(imgui.ImVec2(low.x, high.y))
+    imgui.dummy(imgui.ImVec2(0.0, imgui.get_style().item_spacing.y))
+
+
+def _held_lines(
+    lines: Sequence[DecisionLine],
+    pane: typeset.Pane | None,
+    *,
+    said: Color | None = None,
+    top: int = 0,
+) -> None:
+    """
+    Lines of a held raise, each in its ink (``DECISION_INK``) at its depth less
+    ``top``; a heading shallower than ``top`` is the group's, which the layout
+    has said in its own way, and is not drawn again. The asker's words are
+    behind the bar, in ``said`` where one is given, and as written: in DETAIL
+    in the proportional face where it has every character, never as markdown.
+    """
+    for line in lines:
+        if line.kind == "heading" and line.depth < top:
+            continue
+        # indent(0.0) is ImGui's default step, not none.
+        step = 12.0 * max(0, line.depth - top)
+        if step:
+            imgui.indent(step)
+        with _own(pane, line.text):
+            if line.kind == "said":
+                board_pane.author(line.text, said)
+            else:
+                imgui.text_colored(getattr(P, DECISION_INK[line.kind]).vec4, line.text)
+        if step:
+            imgui.unindent(step)
+
+
+def draw_held(
+    held: HeldDecision, asker: str, colour: Color, *, pane: typeset.Pane | None = None
+) -> None:
+    """
+    A held ``raise_decision`` drawn as the decision it would be (``draw_body``'s
+    order), under a band naming its asker in ``colour``: the question, the
+    options as cards that are no control -- ★ on the one ``recommended`` names
+    -- what happens unanswered, what is going on, then the facts.
+
+    A preview of what the operator would be asked, read from the call's
+    arguments before the bus has read them: every line the gate says of the
+    call is here (``gate.rows.held_decision``), each in its ink, what the bus
+    will refuse among them. Drawn as ImGui's text under either renderer, as
+    the rest of an approval is.
+    """
+    _band(held_band(asker), colour, pane)
+    imgui.push_text_wrap_pos(0.0)
+    with _face(pane, "".join(line.text for line in held.question), typeset.Weight.BOLD):
+        _held_lines(held.question, None, said=P.text_strong, top=1)
+    _held_lines(held.options, pane, top=1)
+    for index, option in enumerate(held.offered):
+
+        def said(lines: tuple[DecisionLine, ...] = option.lines) -> None:
+            # A card is its option's structure, so none of its lines is indented.
+            _held_lines(lines, pane, top=3)
+
+        imgui.spacing()
+        _card(
+            f"held-option:{index}",
+            index + 1,
+            option.label,
+            recommended=held.recommended == index,
+            pane=pane,
+            body=said,
+        )
+    if held.if_unanswered:
+        imgui.spacing()
+        with _own(pane, UNANSWERED):
+            imgui.text_colored(P.text_dim.vec4, UNANSWERED)
+        _held_lines(held.if_unanswered, pane, top=1)
+    imgui.spacing()
+    imgui.set_next_item_open(True, imgui.Cond_.once)
+    with _own(pane, GOING_ON):
+        opened = imgui.tree_node_ex(
+            f"{GOING_ON}###held-going-on", int(imgui.TreeNodeFlags_.span_avail_width)
+        )
+    if opened:
+        _held_lines(held.going_on, pane, top=1)
+        imgui.tree_pop()
+    _held_lines(held.facts, pane)
+    imgui.pop_text_wrap_pos()
 
 
 def draw_answer_box(
@@ -1207,7 +1722,7 @@ def draw_answer_box(
         if not ready and draft.strip():
             imgui.text_colored(P.warn.vec4, too_long_hint(draft))
         elif not ready:
-            imgui.text_disabled(EMPTY_HINT)
+            imgui.text_disabled(OPTIONS_HINT if decision.options else EMPTY_HINT)
         else:
             imgui.dummy(imgui.ImVec2(0.0, imgui.get_text_line_height()))
     else:
@@ -1265,28 +1780,33 @@ def draw_detail(
     DETAIL's body for the decision under the cursor: all of it, and no control.
 
     ``acts`` is DETAIL being the place to act, the queue not being on screen:
-    DETAIL then draws the row's own answer box (``draw_answer_box``) at its
-    foot, and nothing is said here in its place. Otherwise the line that sends
+    its option cards are then presses (``Picking``), DETAIL draws the row's
+    own answer box (``draw_answer_box``) at its foot, and nothing is said here
+    in its place. Otherwise the line that sends
     the operator to the row, under the draft the row holds. Whole either way:
     ``DETAIL_CHARS`` is more than any text of a decision may be
     (``MAX_DECISION_TEXT_CHARS``), so nothing is answered from DETAIL that was
     not drawn.
     """
+    acting = acts and state is not None
     draw_body(
         snap,
         owed,
         limit=DETAIL_CHARS,
         rest="copy puts the whole on the clipboard",
         pane=typeset.Pane.DETAIL,
+        picking=Picking(state, Surface.ROW) if acting and state is not None else None,
     )
-    if acts and state is not None:
+    if acting:
         return
     imgui.spacing()
     imgui.separator()
     draft = "" if state is None else state.drafts.get(owed.decision.id, "")
     if draft:
-        imgui.text_colored(P.text.vec4, draft_line(draft))
-    imgui.text_disabled(ANSWER_FROM_ROW)
+        with _own(typeset.Pane.DETAIL, draft_line(draft)):
+            imgui.text_colored(P.text.vec4, draft_line(draft))
+    with _own(typeset.Pane.DETAIL, ANSWER_FROM_ROW):
+        imgui.text_disabled(ANSWER_FROM_ROW)
 
 
 def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, now: float) -> None:

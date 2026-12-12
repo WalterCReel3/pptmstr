@@ -235,22 +235,27 @@ def test_a_decision_with_a_body_is_drawn_as_a_document_in_the_pane_it_is_in(
     assert drawn.of("what you are asked:")
 
 
-def test_the_options_are_one_escaped_list_in_the_document_and_the_raw_list_elsewhere(
+def test_the_options_are_cards_whose_labels_are_never_markdown_and_one_escaped_list_elsewhere(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """
+    An open decision's options are cards, each label a native line behind the
+    bar on its press, so a ``#`` in one is its character. The closed list and
+    the clipboard keep the list, escaped where it is set as markdown.
+    """
     snap = _with_body()
-    Screen(monkeypatch)
+    screen = Screen(monkeypatch)
     _typeset(monkeypatch)
     drawn = _Documents(monkeypatch)
 
     decision_view.draw_body(snap, owed(snap), limit=20_000, rest="x", pane=typeset.Pane.DETAIL)
 
-    (options,) = drawn.of("the options:")
-    assert options.text.startswith("1. ")
-    # The raw text, for the clipboard and the fallback, has no marker in it.
+    assert "the options:" not in [key[1] for _, key, _ in drawn.calls]
+    assert ["Keep it", "# Drop it"] == [s.text for s in screen.said if s.quoted]
     (raw,) = [s for s in decision_view.sections(snap, owed(snap).decision) if s.markdown]
-    assert typeset.escape_markdown("# Drop it") in options.text
-    assert "﷐" not in raw.text and "2. # Drop it" in raw.text
+    assert raw.markdown is not None and raw.markdown.startswith("1. ")
+    assert typeset.escape_markdown("# Drop it") in raw.markdown
+    assert "\ufdd0" not in raw.text and "2. # Drop it" in raw.text
 
 
 def test_the_same_parts_are_handed_to_the_view_every_frame_until_the_text_changes(
@@ -297,7 +302,8 @@ def test_the_pane_is_asked_each_frame_and_a_pane_that_turned_off_draws_the_raw_t
     drawn = _Documents(monkeypatch)
 
     decision_view.draw_body(snap, owed(snap), limit=20_000, rest="x", pane=typeset.Pane.INBOX)
-    assert drawn.calls and not screen.quoted()
+    # Only the option labels are native, each on its card's press.
+    assert drawn.calls and screen.quoted() == ["Keep it", "# Drop it"]
 
     drawn.calls.clear()
     on[0] = False
@@ -349,6 +355,8 @@ def test_the_row_and_detail_draw_through_their_own_pane_and_the_closed_list_thro
     _Documents(monkeypatch)
     fake = MagicMock()
     fake.begin_child.return_value = True
+    # Not pressed: a pick would arm the second press, whose line this fake cannot measure.
+    fake.invisible_button.return_value = False
     draw_through(monkeypatch, fake)
 
     decision_view.draw_detail(snap, None, owed(snap))

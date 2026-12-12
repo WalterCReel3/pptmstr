@@ -22,6 +22,7 @@ from ..commandtext import visible
 from ..effects import between_quotes
 from ..model import (
     MAX_DECISION_BODY_CHARS,
+    MAX_DECISION_CHOICE_CHARS,
     MAX_DECISION_OPTIONS,
     MAX_DECISION_QUESTION_CHARS,
     MAX_DECISION_SOURCES,
@@ -29,6 +30,7 @@ from ..model import (
     MAX_ID_CHARS,
     MIN_DECISION_OPTIONS,
     Basis,
+    OfferedOption,
     Provenance,
     kept_provenance,
     normalised_property,
@@ -528,6 +530,7 @@ class DecisionLine:
 
 _REFUSES = ", which the bus refuses"
 _NONE_GIVEN = "none given" + _REFUSES
+_UNANSWERED = "if you do not answer"
 _NO_SOURCES = "none: the raiser states it rests on nothing you have not seen"
 # Said under any sources this block lists. R3 and R8 are checked against the
 # store when the raise is handled, and a pure row reads no store.
@@ -583,7 +586,39 @@ def _text_lines(
     return lines
 
 
-def _option_lines(raw: object, labels: bool = False) -> list[DecisionLine]:
+@dataclass(frozen=True, slots=True)
+class HeldOption:
+    """
+    One entry of a held raise's ``options`` as the preview draws it, a card of
+    its own (``held_decision``): ``label`` is its choice when the bus would take
+    that text, and ``lines`` everything else this block says of the entry, in
+    order -- its consequence, and each thing the bus refuses about it, with the
+    entry as given where it is no option at all.
+    """
+
+    label: str | None
+    lines: tuple[DecisionLine, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Options:
+    """
+    A raise's ``options`` read for both drawings of it: ``head`` the lines said
+    of them as a whole, and for each entry its lines in the flat block
+    (``raised_decision``) beside its card (``HeldOption``). ``accepted`` is
+    whether the bus would file them, which is when it reads ``recommended``
+    against them.
+    """
+
+    head: tuple[DecisionLine, ...]
+    entries: tuple[tuple[tuple[DecisionLine, ...], HeldOption], ...]
+    accepted: bool
+
+    def lines(self) -> list[DecisionLine]:
+        return [*self.head, *(line for flat, _ in self.entries for line in flat)]
+
+
+def _options_read(raw: object, labels: bool = False) -> _Options:
     """
     Each option under its own heading, its consequence under "if chosen", and
     whatever the bus refuses about them said where it applies.
@@ -598,22 +633,29 @@ def _option_lines(raw: object, labels: bool = False) -> list[DecisionLine]:
     """
     read = options_read(raw, labels)
     if labels and (not read.given or (read.offered is not None and not read.offered)):
-        return []
+        return _Options((), (), accepted=True)
     if not read.given:
-        return [DecisionLine("heading", 0, "options"), DecisionLine("refused", 1, _NONE_GIVEN)]
+        return _Options(
+            (DecisionLine("heading", 0, "options"), DecisionLine("refused", 1, _NONE_GIVEN)),
+            (),
+            accepted=False,
+        )
     if read.offered is None:
-        return [
-            DecisionLine("heading", 0, "options"),
-            DecisionLine("refused", 1, "options is not a list of choices" + _REFUSES),
-            DecisionLine("said", 2, raw if isinstance(raw, str) else repr(raw)),
-        ]
+        return _Options(
+            (
+                DecisionLine("heading", 0, "options"),
+                DecisionLine("refused", 1, "options is not a list of choices" + _REFUSES),
+                DecisionLine("said", 2, raw if isinstance(raw, str) else repr(raw)),
+            ),
+            (),
+            accepted=False,
+        )
     count = len(read.offered)
     # Every option under the one heading, so a refusal of their count stands
     # over all of them.
-    lines = [DecisionLine("heading", 0, "options")]
-    depth = 1
+    head = [DecisionLine("heading", 0, "options")]
     if not read.counted:
-        lines.append(
+        head.append(
             DecisionLine(
                 "refused",
                 1,
@@ -621,51 +663,67 @@ def _option_lines(raw: object, labels: bool = False) -> list[DecisionLine]:
                 f"{MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS}{_REFUSES}",
             )
         )
-    for n, entry in enumerate(read.offered, start=1):
-        if labels and isinstance(entry.given, str) and entry.texts is not None:
-            choice = entry.texts[0]
-            if choice.fault == "missing":
-                lines.append(DecisionLine("refused", depth, f"options[{n}] is blank{_REFUSES}"))
-            elif choice.fault == "too long":
-                lines.append(
-                    DecisionLine(
-                        "refused", depth, _over_limit(f"options[{n}]", choice.text, choice.limit)
-                    )
-                )
-            else:
-                lines.append(DecisionLine("said", depth, choice.text))
-            continue
-        lines.append(DecisionLine("heading", depth, f"option {n} of {count}"))
-        if entry.texts is None:
-            lines.append(
-                DecisionLine(
-                    "refused",
-                    depth + 1,
-                    f"options[{n}] is not {'a label' if labels else 'an object'}{_REFUSES}",
-                )
+    entries = tuple(
+        _option_entry(n, count, entry, labels) for n, entry in enumerate(read.offered, start=1)
+    )
+    accepted = read.counted and all(entry.option is not None for entry in read.offered)
+    return _Options(tuple(head), entries, accepted)
+
+
+def _option_entry(
+    n: int, count: int, entry: OfferedOption, labels: bool
+) -> tuple[tuple[DecisionLine, ...], HeldOption]:
+    """One entry of ``options``: its lines in the flat block, and its card."""
+    depth = 1
+    if labels and isinstance(entry.given, str) and entry.texts is not None:
+        choice = entry.texts[0]
+        if choice.fault == "missing":
+            line = DecisionLine("refused", depth, f"options[{n}] is blank{_REFUSES}")
+        elif choice.fault == "too long":
+            line = DecisionLine(
+                "refused", depth, _over_limit(f"options[{n}]", choice.text, choice.limit)
             )
-            lines.append(DecisionLine("said", depth + 2, str(entry.given)))
-            continue
-        for text in entry.texts:
-            at = depth + 1
-            if text.key == "consequence":
-                lines.append(DecisionLine("heading", at, "if chosen"))
-                at += 1
-            if text.fault == "missing":
-                lines.append(
-                    DecisionLine("refused", at, f"options[{n}] has no {text.key}{_REFUSES}")
-                )
-            elif text.fault == "too long":
-                lines.append(
-                    DecisionLine(
-                        "refused",
-                        at,
-                        _over_limit(f"options[{n}].{text.key}", text.text, text.limit),
-                    )
-                )
-            else:
-                lines.append(DecisionLine("said", at, text.text))
-    return lines
+        else:
+            return (DecisionLine("said", depth, choice.text),), HeldOption(choice.text, ())
+        return (line,), HeldOption(None, (line,))
+    flat = [DecisionLine("heading", depth, f"option {n} of {count}")]
+    if entry.texts is None:
+        said = [
+            DecisionLine(
+                "refused",
+                depth + 1,
+                f"options[{n}] is not {'a label' if labels else 'an object'}{_REFUSES}",
+            ),
+            DecisionLine("said", depth + 2, str(entry.given)),
+        ]
+        return (*flat, *said), HeldOption(None, tuple(said))
+    label: str | None = None
+    card: list[DecisionLine] = []
+    for text in entry.texts:
+        at = depth + 1
+        if text.key == "consequence":
+            flat.append(DecisionLine("heading", at, "if chosen"))
+            at += 1
+        if text.fault == "missing":
+            line = DecisionLine("refused", at, f"options[{n}] has no {text.key}{_REFUSES}")
+        elif text.fault == "too long":
+            line = DecisionLine(
+                "refused", at, _over_limit(f"options[{n}].{text.key}", text.text, text.limit)
+            )
+        else:
+            line = DecisionLine("said", at, text.text)
+            if text.key == "choice":
+                flat.append(line)
+                label = text.text
+                continue
+        flat.append(line)
+        card.append(line)
+    return tuple(flat), HeldOption(label, tuple(card))
+
+
+def _option_lines(raw: object, labels: bool = False) -> list[DecisionLine]:
+    """``_options_read`` as the flat block's lines."""
+    return _options_read(raw, labels).lines()
 
 
 def _source_lines(tool_input: Mapping[str, Any], optional: bool = False) -> list[DecisionLine]:
@@ -756,21 +814,22 @@ def raised_decision(
     tool_name: str, tool_input: Mapping[str, Any]
 ) -> tuple[DecisionLine, ...] | None:
     """
-    A ``raise_decision`` laid out for the operator approving it, or None for
-    any other call.
+    A ``raise_decision`` laid out for the operator approving it, as one block of
+    lines, or None for any other call.
 
     A call with a ``body`` is the body, the question, what happens if nobody
     answers when the asker said, a standing R5 refuses, the options when it
-    offered any and the sources when it gave any -- the decision pane's order
-    (``ui.decision_view``) up to the evidence, which the arguments below list.
-    A call in the older shape, a ``situation`` and no ``body``, is its situation,
-    question, what happens if nobody answers, each option with its consequence,
-    and the sources. Which of the two it is is the handler's reading
-    (``bus.raise_decision``): a ``situation`` is the older shape only while no
-    ``body`` is given.
+    offered any, a ``recommended`` the bus refuses, and the sources when it gave
+    any. A call in the older shape, a ``situation`` and no ``body``, is its
+    situation, question, what happens if nobody answers, each option with its
+    consequence, and the sources. Which of the two it is is the handler's
+    reading (``bus.raise_decision``): a ``situation`` is the older shape only
+    while no ``body`` is given. The evidence and the recommendation of the older
+    shape are not laid out: the arguments under the block list every one uncut.
 
-    DETAIL's block, drawn above the arguments, which still list every one
-    uncut; the queue row cannot lay out options and only counts them.
+    The block is what the gate has to say of the call, in the order it reads the
+    fields. The panes draw it rearranged as the decision it will be
+    (``held_decision``); this is the reading every line of that comes from.
 
     **Read before the handler is.** A channel raise parks ahead of the bus, so
     nothing here may assume the handler's refusals have happened: a field that
@@ -784,51 +843,203 @@ def raised_decision(
     """
     if tool_name != _BUS_DECIDE:
         return None
-    if tool_input.get("body") is None and str(tool_input.get("situation") or "").strip():
-        lines = [
-            *_text_lines("situation", "situation", tool_input.get("situation")),
-            *_text_lines("question", "question", tool_input.get("question")),
-            *_text_lines("if_unanswered", "if you do not answer", tool_input.get("if_unanswered")),
-            *_standing_lines(tool_input),
-            *_option_lines(tool_input.get("options")),
-            *_source_lines(tool_input),
-        ]
-        return tuple(lines)
-    return tuple(_body_lines(tool_input))
+    read = _read_raise(tool_input)
+    return (
+        *read.going_on,
+        *read.question,
+        *read.if_unanswered,
+        *read.strays,
+        *read.standing,
+        *read.options.lines(),
+        *read.recommended_lines,
+        *read.sources,
+    )
 
 
-def _body_lines(tool_input: Mapping[str, Any]) -> list[DecisionLine]:
+@dataclass(frozen=True, slots=True)
+class HeldDecision:
     """
-    The block for a raise that has a body (or should have), by the handler's
-    rules for that shape: the body and the one-line question are required, what
-    happens unanswered, the options and the sources are drawn only when given,
-    and a ``situation``, ``evidence`` or ``recommendation`` beside the body is
-    refused, since the body holds them.
+    A held ``raise_decision`` grouped as the decision it would be is drawn:
+    the question, the options as cards, what happens unanswered, what is going
+    on, then the facts (``held_decision``).
+
+    Every line of ``raised_decision`` is in one of these groups but the
+    headings that number the options and head a consequence, which the cards
+    stand in for. ``options`` is what is said of the options as a whole -- the
+    heading, and a refusal of their count or their shape -- and ``offered`` each
+    entry. ``recommended`` is the position in ``offered`` of the one the call's
+    ``recommended`` names by its label, or None where it names none of them.
     """
-    lines = [
-        *_text_lines("body", "what is going on", tool_input.get("body"), MAX_DECISION_BODY_CHARS),
-        *_text_lines(
-            "question",
-            "question",
-            tool_input.get("question"),
-            MAX_DECISION_QUESTION_CHARS,
-            one_line=True,
-        ),
-    ]
-    if str(tool_input.get("if_unanswered") or "").strip():
-        lines += _text_lines("if_unanswered", "if you do not answer", tool_input["if_unanswered"])
+
+    question: tuple[DecisionLine, ...]
+    options: tuple[DecisionLine, ...]
+    offered: tuple[HeldOption, ...]
+    recommended: int | None
+    if_unanswered: tuple[DecisionLine, ...]
+    going_on: tuple[DecisionLine, ...]
+    facts: tuple[DecisionLine, ...]
+
+
+def held_decision(tool_name: str, tool_input: Mapping[str, Any]) -> HeldDecision | None:
+    """
+    ``raised_decision`` grouped as the decision it would raise, or None for any
+    other call: the reading is the same one, so the two cannot disagree on what
+    the bus refuses. The facts are the fields given beside a body that the bus
+    refuses, a standing R5 refuses, a refused ``recommended`` and the sources.
+    """
+    if tool_name != _BUS_DECIDE:
+        return None
+    read = _read_raise(tool_input)
+    return HeldDecision(
+        question=read.question,
+        options=read.options.head,
+        offered=tuple(card for _, card in read.options.entries),
+        recommended=read.recommended,
+        if_unanswered=read.if_unanswered,
+        going_on=read.going_on,
+        facts=(*read.strays, *read.standing, *read.recommended_lines, *read.sources),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Raise:
+    """A ``raise_decision`` call's fields as this block reads them, each to its lines."""
+
+    going_on: tuple[DecisionLine, ...]
+    question: tuple[DecisionLine, ...]
+    if_unanswered: tuple[DecisionLine, ...]
+    strays: tuple[DecisionLine, ...]
+    standing: tuple[DecisionLine, ...]
+    options: _Options
+    recommended: int | None
+    recommended_lines: tuple[DecisionLine, ...]
+    sources: tuple[DecisionLine, ...]
+
+
+def _read_raise(tool_input: Mapping[str, Any]) -> _Raise:
+    """
+    The fields of a raise by the handler's rules for its shape. In the older
+    shape every field is required. With a body, the body and the one-line
+    question are; what happens unanswered, the options and the sources are
+    drawn only when given, and a ``situation``, ``evidence`` or
+    ``recommendation`` beside the body is refused, since the body holds them.
+    """
+    older = tool_input.get("body") is None and bool(str(tool_input.get("situation") or "").strip())
+    if older:
+        options = _options_read(tool_input.get("options"))
+        recommended, refused = _recommended_read(tool_input.get("recommended"), options, older)
+        return _Raise(
+            going_on=tuple(_text_lines("situation", "situation", tool_input.get("situation"))),
+            question=tuple(_text_lines("question", "question", tool_input.get("question"))),
+            if_unanswered=tuple(
+                _text_lines(
+                    "if_unanswered", "if you do not answer", tool_input.get("if_unanswered")
+                )
+            ),
+            strays=(),
+            standing=tuple(_standing_lines(tool_input)),
+            options=options,
+            recommended=recommended,
+            recommended_lines=tuple(refused),
+            sources=tuple(_source_lines(tool_input)),
+        )
+    strays: list[DecisionLine] = []
     for name in ("situation", "evidence", "recommendation"):
         text = str(tool_input.get(name) or "")
         if text.strip():
-            lines += [
+            strays += [
                 DecisionLine("heading", 0, name),
                 DecisionLine("refused", 1, f"{name} cannot be given with body{_REFUSES}"),
                 DecisionLine("said", 1, text),
             ]
-    lines += _standing_lines(tool_input)
-    lines += _option_lines(tool_input.get("options"), labels=True)
-    lines += _source_lines(tool_input, optional=True)
-    return lines
+    options = _options_read(tool_input.get("options"), labels=True)
+    recommended, refused = _recommended_read(tool_input.get("recommended"), options, older)
+    return _Raise(
+        going_on=tuple(
+            _text_lines("body", "what is going on", tool_input.get("body"), MAX_DECISION_BODY_CHARS)
+        ),
+        question=tuple(
+            _text_lines(
+                "question",
+                "question",
+                tool_input.get("question"),
+                MAX_DECISION_QUESTION_CHARS,
+                one_line=True,
+            )
+        ),
+        if_unanswered=(
+            tuple(_text_lines("if_unanswered", _UNANSWERED, tool_input["if_unanswered"]))
+            if str(tool_input.get("if_unanswered") or "").strip()
+            else ()
+        ),
+        strays=tuple(strays),
+        standing=tuple(_standing_lines(tool_input)),
+        options=options,
+        recommended=recommended,
+        recommended_lines=tuple(refused),
+        sources=tuple(_source_lines(tool_input, optional=True)),
+    )
+
+
+def _recommended_read(
+    raw: object, options: _Options, older: bool
+) -> tuple[int | None, list[DecisionLine]]:
+    """
+    The position of the option ``recommended`` names, and the lines of what the
+    bus refuses about it, by ``bus._stated_recommended``'s rules: none for a
+    recommendation left out or blank, a label matched as written with the
+    whitespace around it ignored, and one that is the label of two options names
+    neither. Against options the bus refuses, a label that matches none is not
+    said to be refused: their own refusal is why. The older shape takes no
+    ``recommended`` at all.
+    """
+    if older and raw is None:
+        return None, []
+    head = DecisionLine("heading", 0, "recommended")
+    if older:
+        return None, [
+            head,
+            DecisionLine("refused", 1, f"recommended cannot be given with situation{_REFUSES}"),
+            DecisionLine("said", 1, str(raw)),
+        ]
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None, []
+    if not isinstance(raw, str):
+        return None, [
+            head,
+            DecisionLine(
+                "refused",
+                1,
+                f"recommended is not a label: it names an option by its label{_REFUSES}",
+            ),
+            DecisionLine("said", 1, str(raw)),
+        ]
+    if len(raw) > MAX_DECISION_CHOICE_CHARS:
+        return None, [
+            head,
+            DecisionLine("refused", 1, _over_limit("recommended", raw, MAX_DECISION_CHOICE_CHARS)),
+        ]
+    wanted = raw.strip()
+    found = [
+        n
+        for n, (_, card) in enumerate(options.entries)
+        if card.label is not None and card.label.strip() == wanted
+    ]
+    if len(found) == 1:
+        return found[0], []
+    if not options.accepted:
+        return None, []
+    if not options.entries:
+        refusal = "recommended names one of options, and none are given"
+    elif not found:
+        refusal = "recommended is not one of the options"
+    else:
+        refusal = "recommended is the label of " + " and ".join(f"options[{n + 1}]" for n in found)
+    return None, [
+        head,
+        DecisionLine("refused", 1, refusal + _REFUSES),
+        DecisionLine("said", 1, raw),
+    ]
 
 
 @dataclass(frozen=True, slots=True)

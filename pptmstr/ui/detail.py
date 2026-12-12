@@ -104,7 +104,7 @@ from ..checkin import check_in_said
 from ..command import Command, CommandId
 from ..effects import peer_identity, peer_text
 from ..gate.diff import DiffText, diff_line_kind
-from ..gate.rows import command_shown, declared_provenance, raised_decision
+from ..gate.rows import command_shown, declared_provenance
 from ..gate.tools import (
     PEER_DECISION_TOOL,
     PEER_FORWARD_TOOL,
@@ -225,9 +225,6 @@ _KIND_LABEL: dict[ObligationKind, str] = {
     ObligationKind.CHECK_IN: "has a pause's check-in due",
     ObligationKind.ABANDONED: "had a call given up at the gate",
 }
-# The ink of each line of a parked decision's block (``gate.rows.DecisionLine``):
-# the asker's words in the body ink, this tool's headings and notes apart from them.
-_DECISION_INK = {"heading": "text_dim", "said": "text", "note": "accent", "refused": "warn"}
 # A header tooltip's wrap width, in font heights.
 _TOOLTIP_EMS = 36.0
 # A label's size where DETAIL is typeset, as a share of its words' (``_words``):
@@ -1767,19 +1764,8 @@ def _approval(
     if dropped is not None:
         imgui.text_colored(P.warn.vec4, dropped)
     # A decision is laid out as the operator will be asked it, above the
-    # arguments, which still list every field uncut. The agent's words and
-    # this tool's are drawn apart (``DecisionLine.kind``).
-    laid_out = raised_decision(pending.tool_name, pending.args)
-    if laid_out is not None:
-        _section("decision")
-        for line in laid_out:
-            # indent(0.0) is ImGui's default step, not none.
-            step = 12.0 * line.depth
-            if step:
-                imgui.indent(step)
-            imgui.text_colored(getattr(P, _DECISION_INK[line.kind]).vec4, line.text)
-            if step:
-                imgui.unindent(step)
+    # arguments, which still list every field uncut: the queue row's own drawing.
+    inbox.draw_raised_decision(obligation, snap, pane=typeset.Pane.DETAIL)
     # A unified string of white space holds no row and is headed as no diff,
     # whoever would have drawn it.
     has_diff = bool(pending.diff and pending.diff.strip())

@@ -453,6 +453,11 @@ def test_the_pin_follows_what_was_drawn_per_session(monkeypatch: pytest.MonkeyPa
     assert state.pinned == {"s1": "d-1", "s2": "d-o"}
 
 
+def _bodies(frame: Frame) -> list[Any]:
+    """The card's body as each frame opened it; an option's card in it is a child too."""
+    return [c for c in frame.fake.begin_child.call_args_list if c.args[0] == "##body"]
+
+
 def test_the_height_of_the_card_does_not_depend_on_the_question(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -465,7 +470,7 @@ def test_the_height_of_the_card_does_not_depend_on_the_question(
     for shown in ("d-1", "d-2"):
         frame = Frame(monkeypatch)
         frame.draw(snap, CardState(pinned={"s1": shown}), DecisionState())
-        (child,) = frame.fake.begin_child.call_args_list
+        (child,) = _bodies(frame)
         heights.append(child.args[1].y)
         gaps.append(frame.fake.dummy.call_count)
 
@@ -581,7 +586,7 @@ def test_the_body_gives_up_its_lines_in_a_short_window_and_takes_them_back(
     for spare in (math.inf, -50.0, -1000.0, 20.0, 1000.0):
         question_card.draw(snap, state, DecisionState(), frame.outbox, "s1", 1.0, spare=spare)  # type: ignore[arg-type]
 
-    heights = [call.args[1].y for call in frame.fake.begin_child.call_args_list]
+    heights = [call.args[1].y for call in _bodies(frame)]
     assert heights == [full, full - 50.0, least, least + 20.0, full]
 
 

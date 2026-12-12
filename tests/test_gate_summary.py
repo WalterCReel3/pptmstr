@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from pptmstr.gate.park import summarize
-from pptmstr.gate.rows import SOURCES_CHECKED_LATER, DecisionLine, raised_decision
+from pptmstr.gate.rows import SOURCES_CHECKED_LATER, DecisionLine, held_decision, raised_decision
 from pptmstr.model import (
     MAX_DECISION_CHOICE_CHARS,
     MAX_DECISION_CONSEQUENCE_CHARS,
@@ -30,8 +30,9 @@ from pptmstr.model import (
     options_read,
     sources_read,
 )
-from pptmstr.ui import typeset
+from pptmstr.ui import decision_view, typeset
 from tests.test_detail import Pane, parked, record, snapshot
+from tests.test_gate_rows_raised_decision import preview
 
 RAISE = "mcp__pptmstr__raise_decision"
 
@@ -465,9 +466,10 @@ def test_detail_draws_the_block_above_the_arguments_under_either_renderer(
     seam: Any, monkeypatch: pytest.MonkeyPatch, typeset_on: bool
 ) -> None:
     """
-    In a real frame: DETAIL heads a parked raise with the laid-out decision,
-    every line of the block in order, and the arguments section after it.
-    A call that is not a raise draws no block.
+    In a real frame: DETAIL heads a parked raise with the decision it would
+    be, under its band, every line of the gate's in the layout's order
+    (``preview``), and the arguments section after it. A call that is not a
+    raise draws no band.
     """
     typeset.configure(typeset=typeset_on)
     raised = parked(RAISE, dict(_FULL))
@@ -478,13 +480,17 @@ def test_detail_draws_the_block_above_the_arguments_under_either_renderer(
 
     rig.frame(snap)
 
-    block = raised_decision(RAISE, _FULL)
-    assert block is not None
-    start = rig.said.index("section:decision")
-    assert rig.said[start + 1 : start + 1 + len(block)] == [line.text for line in block]
-    assert rig.said.index("section:arguments") > start + len(block)
+    held = held_decision(RAISE, _FULL)
+    assert held is not None
+    band = decision_view.held_band(decision_view.held_asker(snap, raised.node))
+    wanted = preview(held, decision_view.held_asker(snap, raised.node))
+    assert wanted[0] == band
+    at = -1
+    for text in wanted:
+        at = rig.said.index(text, at + 1)
+    assert rig.said.index("section:arguments") > at
 
     rig.focus.move(snap, 1)
     rig.said.clear()
     rig.frame(snap)
-    assert "section:decision" not in rig.said
+    assert not [text for text in rig.said if text.startswith("held at the gate")]
