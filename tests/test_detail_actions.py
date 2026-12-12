@@ -31,7 +31,7 @@ from pptmstr.intents import (
     DecisionDismissed,
     DecisionRaised,
 )
-from pptmstr.model import MAX_DECISION_TEXT_CHARS, Snapshot
+from pptmstr.model import MAX_DECISION_TEXT_CHARS, DecisionOption, Snapshot
 from pptmstr.store import Store
 from pptmstr.ui import (
     command_view,
@@ -128,6 +128,11 @@ class Desk:
             def button(self, label: str, *args: Any) -> bool:
                 pressed = real_imgui.button(label, *args)
                 desk.at.setdefault((desk.pane, label.split("##")[0]), centre())
+                return bool(pressed)
+
+            def invisible_button(self, label: str, *args: Any) -> bool:
+                pressed = real_imgui.invisible_button(label, *args)
+                desk.at.setdefault((desk.pane, label), centre())
                 return bool(pressed)
 
             def text_disabled(self, text: str) -> None:
@@ -412,6 +417,33 @@ def test_in_focus_a_decision_is_answered_from_detail_after_its_confirm(focus_des
     assert focus_desk.bridge.emitted == [DecisionAnswered(decision_id="d-1", answer="keep it")]
 
 
+def _offered(desk: Desk) -> None:
+    """A decision in the shape agents raise, with two options and the first recommended."""
+    asked = dv.decision(
+        "d-1",
+        asker=cr.CHILD,
+        blocks=(),
+        body="Two ways to cut the release.",
+        evidence="",
+        recommendation="",
+        options=(DecisionOption("keep it", ""), DecisionOption("drop it", "")),
+        sources=(),
+        recommended=0,
+    )
+    desk.store.apply(DecisionRaised(cr.CHILD, asked), now=2.0)
+    desk.frame(3)
+
+
+def test_in_focus_an_option_is_picked_in_detail_and_sent_by_the_confirm(focus_desk: Desk) -> None:
+    _offered(focus_desk)
+
+    focus_desk.click(DETAIL, "option 2")
+    assert focus_desk.bridge.emitted == [], "a press on an option only picks it"
+    assert focus_desk.decisions.drafts["d-1"] == "drop it"
+    focus_desk.click(DETAIL, decision_view.CONFIRM[decision_view.Act.SEND])
+    assert focus_desk.bridge.emitted == [DecisionAnswered(decision_id="d-1", answer="drop it")]
+
+
 def test_in_focus_a_decision_is_dismissed_from_detail_after_its_confirm(focus_desk: Desk) -> None:
     _decided(focus_desk)
     focus_desk.click(DETAIL, decision_view.DISMISS)
@@ -432,6 +464,18 @@ def test_in_focus_the_lines_that_send_the_operator_to_the_row_are_gone(focus_des
 
 
 # -- TRIAGE: the queue's row acts, and DETAIL does not ----------------------------------
+
+
+def test_in_triage_an_option_is_picked_on_its_row_and_detail_draws_it_with_no_press(
+    triage_desk: Desk,
+) -> None:
+    _offered(triage_desk)
+    assert "option 1" not in triage_desk.labels(DETAIL)
+
+    triage_desk.click(QUEUE, "option 1")
+    assert triage_desk.bridge.emitted == []
+    triage_desk.click(QUEUE, decision_view.CONFIRM[decision_view.Act.SEND])
+    assert triage_desk.bridge.emitted == [DecisionAnswered(decision_id="d-1", answer="keep it")]
 
 
 def test_in_triage_detail_has_no_control_and_says_where_they_are(triage_desk: Desk) -> None:

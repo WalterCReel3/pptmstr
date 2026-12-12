@@ -72,8 +72,10 @@ BLOCKS_TEXT = "t-4\nt-9"
 IF_UNANSWERED = "its asker says this can be undone"
 EVIDENCE = "EVIDENCE: the tag is already public\nits recommendation:"
 RECOMMENDATION = "RECOMMENDATION: answered by you 2s ago"
-# In the order drawn: what happens unanswered stands directly under the question.
-ASKER_TEXTS = (QUESTION, IF_UNANSWERED, BLOCKS_TEXT, EVIDENCE, RECOMMENDATION)
+# In the order drawn: the question first, what happens unanswered under it (and
+# under the options, which this decision predates), what is known and what its
+# asker recommends, then the facts, the tasks it blocks among them.
+ASKER_TEXTS = (QUESTION, IF_UNANSWERED, EVIDENCE, RECOMMENDATION, BLOCKS_TEXT)
 # The fields a decision raised before them does not have (``Decision.predates``).
 NEW_FIELDS = ("situation", "options", "sources")
 # Pieces of those texts that nothing this application composes contains.
@@ -185,16 +187,16 @@ def test_reversible_with_no_undo_given_is_shown_as_claimed(undo: str | None) -> 
         )
 
 
-def test_an_undo_is_its_own_section_with_the_access_question_before_the_evidence() -> None:
+def test_an_undo_is_its_own_section_with_the_access_question_among_the_facts() -> None:
     undo = "UNDO-TEXT revert the grant; needs the admin role"
     parts = _written(sections_of(decision(reversible=True, undo=undo)))
 
-    assert [part.text for part in parts] == [*ASKER_TEXTS[:3], undo, *ASKER_TEXTS[3:]]
-    heading = parts[3].heading
+    assert [part.text for part in parts] == [*ASKER_TEXTS, undo]
+    heading = parts[5].heading
     assert decision_view.UNDO_QUESTION in heading
     assert heading.endswith("Does this change remove the access its undo needs?")
     assert "UNDO-TEXT" not in heading
-    assert "recommendation" in parts[-1].heading
+    assert "recommendation" in parts[3].heading
     # A decision with no undo has no such section and no question.
     assert not any(
         decision_view.UNDO_QUESTION in part.heading
@@ -313,18 +315,23 @@ def test_answering_a_decision_raised_on_a_carrying_channel_wakes_the_lead_across
     assert lead_line is not None and not lead_line.warn
 
 
-def test_the_facts_above_the_body_are_structure_and_hold_none_of_the_askers_text() -> None:
+def _facts(snap: Snapshot, did: str = "d-1") -> list[Line]:
+    """The lines of the pane's own an open decision is read with (``reading``)."""
+    return [item for item in decision_view.reading(snap, owed(snap, did)) if isinstance(item, Line)]
+
+
+def test_the_facts_are_structure_and_hold_none_of_the_askers_text() -> None:
     store = team()
     raised(store, standing=Standing.TAKEN, reversible=False)
     snap = store.snapshot()
 
-    lines = decision_view.facts(owed(snap), "builder")
+    lines = _facts(snap)
 
     assert [line.text for line in lines] == [
-        "already taken by builder, who asks you to ratify it",
+        "its asker recommends an answer: below, after the evidence",
         "its asker says this cannot be undone",
+        "already taken by builder, who asks you to ratify it",
         "raised before these fields existed: situation, options, sources",
-        "its asker recommends an answer: the last block below",
     ]
     assert not any(text in line.text for line in lines for text in ASKER_TEXTS)
 
@@ -336,9 +343,7 @@ def test_a_stopped_askers_decision_says_so_among_its_facts() -> None:
     row = owed(store.snapshot())
 
     assert row.asker is AskerFate.STOPPED
-    assert decision_view.fate_line(AskerFate.STOPPED, BUILDER) in decision_view.facts(
-        row, "builder"
-    )
+    assert decision_view.fate_line(AskerFate.STOPPED, BUILDER) == _facts(store.snapshot())[-1]
 
 
 def test_an_idle_leads_decision_says_among_its_facts_that_answering_wakes_it() -> None:
@@ -348,21 +353,21 @@ def test_an_idle_leads_decision_says_among_its_facts_that_answering_wakes_it() -
     row = owed(store.snapshot())
 
     assert row.asker is AskerFate.IDLE
-    assert decision_view.fate_line(AskerFate.IDLE, ROOT) in decision_view.facts(row, "lead")
+    assert decision_view.fate_line(AskerFate.IDLE, ROOT) == _facts(store.snapshot())[-1]
 
 
 # -- the five texts -----------------------------------------------------------------
 
 
-def test_the_recommendation_is_its_own_section_and_the_last_one() -> None:
+def test_the_recommendation_is_its_own_section_after_the_evidence() -> None:
     parts = _written(sections_of(decision()))
 
     assert [part.text for part in parts] == list(ASKER_TEXTS)
-    assert parts[3].text == EVIDENCE and parts[4].text == RECOMMENDATION
+    assert parts[2].text == EVIDENCE and parts[3].text == RECOMMENDATION
     # No section carries two of the texts, whichever order they were joined in.
     for part in parts:
         assert sum(text in part.text for text in ASKER_TEXTS) == 1
-    assert "recommendation" in parts[4].heading and "apart from the evidence" in parts[4].heading
+    assert "recommendation" in parts[3].heading and "apart from the evidence" in parts[3].heading
 
 
 # -- the fields raise_decision requires (R1-R4, R7) ------------------------------------
@@ -385,29 +390,27 @@ def full(did: str = "d-1", **fields: object) -> Decision:
     return decision(did, **{**base, **fields})
 
 
-def test_the_body_reads_situation_question_default_options_sources_evidence_recommendation() -> (
-    None
-):
+def test_the_body_reads_question_options_default_situation_evidence_recommendation_facts() -> None:
     parts = sections_of(full(reversible=True, undo="UNDO-TEXT"))
     texts = [part.text for part in parts]
 
     assert texts == [
-        SITUATION,
         QUESTION,
-        IF_UNANSWERED,
-        BLOCKS_TEXT,
         OPTIONS_TEXT,
-        "UNDO-TEXT",
-        "t-9\nnotes/rotation.md",
+        IF_UNANSWERED,
+        SITUATION,
         EVIDENCE,
         RECOMMENDATION,
+        BLOCKS_TEXT,
+        "UNDO-TEXT",
+        "t-9\nnotes/rotation.md",
     ]
     headings = [part.heading for part in parts]
-    assert headings[0].startswith("what is going on")
+    assert headings[1] == "the options:"
     assert headings[2].startswith("if you do not answer")
-    assert headings[4] == "the options:"
-    assert "may not have seen" in headings[6]
-    assert "recommendation" in headings[-1] and "apart from the evidence" in headings[-1]
+    assert headings[3].startswith("what is going on")
+    assert "recommendation" in headings[5] and "apart from the evidence" in headings[5]
+    assert "may not have seen" in headings[-1]
     # Every heading is the pane's: none holds a word of the asker's, and none is
     # the asker's role spoken for it ("as builder tells it").
     for heading in headings:
@@ -415,7 +418,7 @@ def test_the_body_reads_situation_question_default_options_sources_evidence_reco
         assert not any(t in heading for t in (*texts, "SITUATION", "CHOICE", "CONSEQUENCE"))
 
 
-def test_the_recommendation_stays_last_behind_the_one_rule_with_every_field_drawn(
+def test_the_question_leads_and_the_recommendation_follows_the_evidence_behind_the_one_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = team()
@@ -425,13 +428,24 @@ def test_the_recommendation_stays_last_behind_the_one_rule_with_every_field_draw
 
     decision_view.draw_body(snap, owed(snap), limit=decision_view.DETAIL_CHARS, rest="elsewhere")
 
-    quoted = screen.quoted()
-    assert quoted[0] == SITUATION and quoted[1] == QUESTION and quoted[2] == IF_UNANSWERED
-    assert quoted[-2:] == [EVIDENCE, RECOMMENDATION]
+    assert screen.quoted() == [
+        QUESTION,
+        CHOICES[0],
+        CONSEQUENCES[0],
+        CHOICES[1],
+        CONSEQUENCES[1],
+        IF_UNANSWERED,
+        SITUATION,
+        EVIDENCE,
+        RECOMMENDATION,
+        BLOCKS_TEXT,
+        "t-9\nnotes/rotation.md",
+    ]
     kinds = [line.how for line in screen.said]
     assert kinds.count("rule") == 1
     rule = kinds.index("rule")
-    assert [line.text for line in screen.said[rule:] if line.quoted] == [RECOMMENDATION]
+    assert [line.text for line in screen.said[:rule] if line.quoted][-1] == EVIDENCE
+    assert [line.text for line in screen.said[rule:] if line.quoted][0] == RECOMMENDATION
     # Nothing of the asker's is drawn outside the bar.
     for mark in ("SITUATION:", "CHOICE-", "CONSEQUENCE-", "notes/rotation.md"):
         assert not any(mark in line for line in screen.own())
@@ -842,14 +856,17 @@ class Screen:
         self.press = press
         self.typed = typed
         inside = [False]
-        real_author = board_pane.author
+        real_author, real_inline = board_pane.author, board_pane.author_inline
 
-        def author(*args: object, **kwargs: object) -> None:
-            inside[0] = True
-            try:
-                real_author(*args, **kwargs)  # type: ignore[arg-type]
-            finally:
-                inside[0] = False
+        def behind(real):  # type: ignore[no-untyped-def]
+            def author(*args: object, **kwargs: object) -> None:
+                inside[0] = True
+                try:
+                    real(*args, **kwargs)
+                finally:
+                    inside[0] = False
+
+            return author
 
         def record(position: int, how: str = "text"):  # type: ignore[no-untyped-def]
             def call(*args: object, **kwargs: object) -> MagicMock:
@@ -860,6 +877,10 @@ class Screen:
 
         def button(label: str, *args: object, **kwargs: object) -> bool:
             self.said.append(Said(label, inside[0], "button"))
+            return label in self.press
+
+        def card(label: str, *args: object, **kwargs: object) -> bool:
+            self.said.append(Said(label, inside[0], "card"))
             return label in self.press
 
         def node(label: str, *args: object, **kwargs: object) -> bool:
@@ -876,12 +897,15 @@ class Screen:
         fake.InputTextFlags_ = real_imgui.InputTextFlags_
         fake.ChildFlags_ = real_imgui.ChildFlags_
         fake.TreeNodeFlags_ = real_imgui.TreeNodeFlags_
+        fake.Col_ = real_imgui.Col_
+        fake.Cond_ = real_imgui.Cond_
         fake.text_colored.side_effect = record(1)
         fake.text_disabled.side_effect = record(0)
         fake.text.side_effect = record(0)
         fake.text_wrapped.side_effect = record(0)
         fake.separator.side_effect = lambda: self.said.append(Said("----", inside[0], "rule"))
         fake.button.side_effect = button
+        fake.invisible_button.side_effect = card
         fake.small_button.side_effect = button
         fake.tree_node_ex.side_effect = node
         fake.is_key_pressed.return_value = False
@@ -891,7 +915,8 @@ class Screen:
         # Every module that draws, the author bar's ``widgets`` included.
         draw_through(monkeypatch, fake)
         monkeypatch.setattr(widgets, "small_button", fake.small_button)
-        monkeypatch.setattr(board_pane, "author", author)
+        monkeypatch.setattr(board_pane, "author", behind(real_author))
+        monkeypatch.setattr(board_pane, "author_inline", behind(real_inline))
         monkeypatch.setattr(decision_view, "multiline_input", box)
 
     def own(self) -> list[str]:
@@ -972,7 +997,7 @@ def test_a_text_the_asker_left_empty_is_said_to_be_empty_by_the_pane(
     decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
 
     assert screen.own().count(decision_view.NOTHING_WRITTEN) == 2
-    assert screen.quoted() == [QUESTION, BLOCKS_TEXT, EVIDENCE]
+    assert screen.quoted() == [QUESTION, EVIDENCE, BLOCKS_TEXT]
 
 
 def test_a_text_cut_at_the_bound_says_how_much_was_cut_and_where_the_rest_is(
@@ -1449,8 +1474,10 @@ def test_a_closed_decision_shows_everything_the_open_one_did(
     assert set(after.quoted()) == {*ASKER_TEXTS, "no"}
     for line in decision_view.standing_facts(snap.decisions["d-1"], "builder"):
         assert line.text in before.own() and line.text in after.own()
+    # The open decision draws its question first and strong, under no heading.
     for part in decision_view.sections(snap, snap.decisions["d-1"]):
-        assert part.heading in before.own() and part.heading in after.own()
+        assert part.heading in after.own()
+        assert (part.heading in before.own()) is (part.slot is not decision_view.Slot.QUESTION)
 
 
 def test_what_a_closed_decision_adds_is_one_press_away_and_the_list_stays_a_list(
@@ -1578,16 +1605,16 @@ def test_the_unread_lines_are_drawn_whether_or_not_the_list_is_opened(
 # -- what the row says before anything is scrolled ------------------------------------
 
 
-def test_whether_a_recommendation_exists_is_said_among_the_facts_above_the_texts() -> None:
+def test_whether_a_recommendation_exists_is_said_under_the_options() -> None:
     stated = decision_view.recommendation_line(decision())
     silent = decision_view.recommendation_line(decision(recommendation=" \n"))
 
-    assert stated == Line("its asker recommends an answer: the last block below")
+    assert stated == Line("its asker recommends an answer: below, after the evidence")
     assert silent == Line("its asker recommends nothing", warn=True)
     assert RECOMMENDATION not in stated.text
 
 
-def test_the_recommendation_line_is_drawn_before_any_text_of_the_askers(
+def test_the_recommendation_line_is_drawn_under_the_options_where_a_star_would_be(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, snap = _snap_with_one()
@@ -1596,7 +1623,8 @@ def test_the_recommendation_line_is_drawn_before_any_text_of_the_askers(
     decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
 
     said = [line.text for line in screen.said]
-    assert said.index("its asker recommends an answer: the last block below") < said.index(QUESTION)
+    line = said.index("its asker recommends an answer: below, after the evidence")
+    assert said.index("the options:") < line < said.index(IF_UNANSWERED)
 
 
 # -- what it blocks -------------------------------------------------------------------
@@ -2009,7 +2037,7 @@ def test_who_is_said_to_read_the_answer_is_who_the_store_hands_it_to(ending: str
     assert d.id in {x.id for x in snap.decisions_readable_by(ROOT)}
 
 
-def test_the_channel_heads_the_body_in_the_panes_voice_and_no_peer_text_is_unquoted(
+def test_the_channel_is_among_the_facts_in_the_panes_voice_and_no_peer_text_is_unquoted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     snap = linked_leads().snapshot()
@@ -2018,76 +2046,68 @@ def test_the_channel_heads_the_body_in_the_panes_voice_and_no_peer_text_is_unquo
     decision_view.draw_body(snap, owed(snap), limit=decision_view.DETAIL_CHARS, rest="elsewhere")
 
     own = screen.own()
-    assert own[:2] == [RAISED_ON, READ_BY_BOTH.text]
-    colours = [c.args[0] for c in screen.imgui.text_colored.call_args_list[:2]]
-    assert colours == [P.text.vec4, P.warn.vec4]
+    at = own.index(RAISED_ON)
+    assert own[at : at + 2] == [RAISED_ON, READ_BY_BOTH.text]
+    assert own.index("yours to decide: nobody has taken it") < at
+    colours = {str(c.args[1]): c.args[0] for c in screen.imgui.text_colored.call_args_list}
+    assert colours[RAISED_ON] == P.text.vec4 and colours[READ_BY_BOTH.text] == P.warn.vec4
     # The forged title's line break did not become a line of the pane's.
     assert "yours to decide: nobody has taken it" in own
     assert own.count("yours to decide: nobody has taken it") == 1
     assert not any("\n" in line for line in own)
 
 
-def test_the_clipboard_carries_the_channel_lines_ahead_of_the_facts() -> None:
+def test_the_clipboard_carries_the_channel_lines_among_the_facts_as_drawn() -> None:
     snap = linked_leads().snapshot()
 
     text = decision_view.plain_text(snap, owed(snap))
 
-    assert text[:3] == [RAISED_ON, READ_BY_BOTH.text, "yours to decide: nobody has taken it"]
+    at = text.index(RAISED_ON)
+    assert text[at : at + 2] == [RAISED_ON, READ_BY_BOTH.text]
+    assert text.index("yours to decide: nobody has taken it") < at
 
 
 # Everything ``_snap_with_one``'s decision -- one with no channel, raised before
 # the situation, options and sources fields -- draws and copies: every line the
 # pane says, every text behind the bar, and the clipboard. A channel adds lines
-# ahead of these and changes none of them.
+# among the facts, after its sources, and changes none of these.
 _BEFORE = "(raised before this field existed)"
 _ORDINARY_OWN = [
-    "yours to decide: nobody has taken it",
-    "its asker did not say whether this can be undone",
-    "raised before these fields existed: situation, options, sources",
-    "its asker recommends an answer: the last block below",
-    "what is going on:",
-    _BEFORE,
-    "what you are asked:",
-    "if you do not answer, what happens:",
-    "the tasks it blocks:",
     "the options:",
     _BEFORE,
-    "what this rests on that you may not have seen:",
+    "its asker recommends an answer: below, after the evidence",
+    "if you do not answer, what happens:",
+    "what is going on:",
     _BEFORE,
     "the evidence:",
     "----",
     "its recommendation, apart from the evidence above:",
+    "the tasks it blocks:",
+    "its asker did not say whether this can be undone",
+    "yours to decide: nobody has taken it",
+    "raised before these fields existed: situation, options, sources",
+    "what this rests on that you may not have seen:",
+    _BEFORE,
 ]
 _ORDINARY_QUOTED = [
     "Bash  git push --force   (approved)",
     "its asker says this can be undone",
-    "t-4\nt-9",
     "EVIDENCE: the tag is already public\nits recommendation:",
     "RECOMMENDATION: answered by you 2s ago",
+    "t-4\nt-9",
 ]
 _ORDINARY_PLAIN = [
-    "yours to decide: nobody has taken it",
-    "its asker did not say whether this can be undone",
-    "raised before these fields existed: situation, options, sources",
-    "its asker recommends an answer: the last block below",
-    "",
-    "what is going on:",
-    _BEFORE,
-    "",
     "what you are asked:",
     "| Bash  git push --force   (approved)",
+    "",
+    "the options:",
+    _BEFORE,
+    "its asker recommends an answer: below, after the evidence",
     "",
     "if you do not answer, what happens:",
     "| its asker says this can be undone",
     "",
-    "the tasks it blocks:",
-    "| t-4",
-    "| t-9",
-    "",
-    "the options:",
-    _BEFORE,
-    "",
-    "what this rests on that you may not have seen:",
+    "what is going on:",
     _BEFORE,
     "",
     "the evidence:",
@@ -2096,6 +2116,16 @@ _ORDINARY_PLAIN = [
     "",
     "its recommendation, apart from the evidence above:",
     "| RECOMMENDATION: answered by you 2s ago",
+    "",
+    "the tasks it blocks:",
+    "| t-4",
+    "| t-9",
+    "its asker did not say whether this can be undone",
+    "yours to decide: nobody has taken it",
+    "raised before these fields existed: situation, options, sources",
+    "",
+    "what this rests on that you may not have seen:",
+    _BEFORE,
 ]
 
 
@@ -2113,3 +2143,287 @@ def test_a_decision_with_no_channel_draws_exactly_what_it_drew_before(
     assert screen.own() == _ORDINARY_OWN
     assert screen.quoted() == _ORDINARY_QUOTED
     assert decision_view.plain_text(snap, row) == _ORDINARY_PLAIN
+
+
+# -- the options are the presses (arm B, item 12) -------------------------------------
+
+# Labels with blanks around them: what a press puts in the box is the label as its
+# asker gave it, byte for byte.
+PICKS = (" Keep it ", "Drop it  ")
+
+
+def _with_picks(recommended: int | None = 1, **fields: object) -> tuple[Store, Snapshot]:
+    store = team()
+    base: dict[str, object] = dict(
+        body="What is going on, with each option's cost.",
+        evidence="",
+        recommendation="",
+        situation="",
+        sources=(),
+        options=tuple(DecisionOption(label, "") for label in PICKS),
+        recommended=recommended,
+    )
+    raised(store, **{**base, **fields})
+    return store, store.snapshot()
+
+
+def _row(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    state: DecisionState,
+    outbox: _Outbox,
+    *,
+    press: frozenset[str] = frozenset(),
+    typed: str | None = None,
+) -> Screen:
+    """One frame of the inbox row: the attend the queue makes, then the row."""
+    screen = Screen(monkeypatch, press=press, typed=typed)
+    state.attend(snap, "d-1")
+    decision_view.draw_row(snap, state, outbox, owed(snap))  # type: ignore[arg-type]
+    return screen
+
+
+def test_the_question_is_drawn_first_and_strong_and_the_options_follow_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, snap = _with_picks()
+    screen = Screen(monkeypatch)
+
+    decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+
+    assert screen.quoted()[:3] == [QUESTION, *PICKS]
+    (asked,) = [c for c in screen.imgui.text_colored.call_args_list if c.args[1] == QUESTION]
+    assert asked.args[0] == P.text_strong.vec4
+    assert "what you are asked:" not in screen.own()
+
+
+def test_the_star_is_beside_the_option_its_asker_recommends_and_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for recommended in (0, 1, None):
+        _, snap = _with_picks(recommended)
+        screen = Screen(monkeypatch)
+        decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+        texts = [line.text for line in screen.said]
+
+        stars = [n for n, text in enumerate(texts) if text == decision_view.RECOMMENDED]
+        if recommended is None:
+            assert stars == []
+            continue
+        (star,) = stars
+        label = texts.index(PICKS[recommended])
+        others = [texts.index(p) for n, p in enumerate(PICKS) if n != recommended]
+        # After its own label, and before the next card's.
+        assert label < star and all(not label < at < star for at in others)
+        assert all(at < label or at > star for at in others)
+
+
+def test_none_is_picked_until_one_is_pressed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    screen = _row(monkeypatch, snap, state, outbox)
+
+    assert state.drafts == {"d-1": ""} and state.armed() is None and outbox.sent == []
+    borders = [
+        c.args[1]
+        for c in screen.imgui.push_style_color.call_args_list
+        if c.args[0] == real_imgui.Col_.border
+    ]
+    assert borders == [P.border.vec4] * len(PICKS)
+    assert decision_view.OPTIONS_HINT in screen.own()
+    presses = [line.text for line in screen.said if line.how == "card"]
+    assert presses == ["option 1", "option 2"]
+
+
+def test_a_press_on_an_option_fills_the_box_and_arms_its_send_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({"option 2"}))
+
+    assert state.drafts == {"d-1": PICKS[1]}
+    assert state.armed() == ("d-1", Act.SEND)
+    assert outbox.sent == []
+    # Drawn picked the next frame, in the selection's colour, and the box holds it.
+    screen = _row(monkeypatch, snap, state, outbox)
+    borders = [
+        c.args[1]
+        for c in screen.imgui.push_style_color.call_args_list
+        if c.args[0] == real_imgui.Col_.border
+    ]
+    assert borders == [P.border.vec4, P.focus.vec4]
+    assert screen.boxes[-1][1] == PICKS[1]
+
+
+def test_the_second_press_sends_exactly_the_picked_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({"option 1"}))
+    _row(monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
+
+    assert outbox.sent == [DecisionAnswered(decision_id="d-1", answer=PICKS[0])]
+    assert state.armed() is None
+
+
+def test_a_press_on_the_picked_option_again_does_not_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second press is the answer box's, never where the first was: a double click is one."""
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({"option 1"}))
+    _row(monkeypatch, snap, state, outbox, press=frozenset({"option 1"}))
+
+    assert outbox.sent == []
+    assert state.armed() == ("d-1", Act.SEND)
+
+
+def test_with_options_typed_words_are_still_an_answer_and_options_wait_for_an_empty_box(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, typed="my own words")
+    screen = _row(monkeypatch, snap, state, outbox, press=frozenset({"option 2"}))
+    screen.imgui.is_item_hovered.return_value = True
+
+    assert state.drafts == {"d-1": "my own words"} and state.armed() is None
+    screen.imgui.begin_disabled.assert_any_call()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({decision_view.SEND}))
+    _row(monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.SEND]}))
+    assert outbox.sent == [DecisionAnswered(decision_id="d-1", answer="my own words")]
+
+
+def test_a_greyed_option_says_why_when_hovered(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, snap = _with_picks()
+    state = DecisionState(drafts={"d-1": "typed"})
+    screen = Screen(monkeypatch, press=frozenset({"option 1"}))
+    screen.imgui.is_item_hovered.return_value = True
+
+    decision_view.draw_row(snap, state, _Outbox(), owed(snap))  # type: ignore[arg-type]
+
+    assert state.drafts == {"d-1": "typed"}
+    tips = {c.args[0] for c in screen.imgui.set_tooltip.call_args_list}
+    assert decision_view.CLEAR_TO_PICK in tips
+
+
+def test_with_options_dismiss_is_still_two_presses(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, snap = _with_picks()
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({decision_view.DISMISS}))
+    assert outbox.sent == []
+    _row(monkeypatch, snap, state, outbox, press=frozenset({decision_view.CONFIRM[Act.DISMISS]}))
+
+    assert outbox.sent == [DecisionDismissed(decision_id="d-1")]
+
+
+def test_an_option_whose_words_could_not_be_sent_is_never_a_press(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, snap = _with_picks(None, options=(DecisionOption("  ", ""), DecisionOption("ok", "")))
+    state, outbox = DecisionState(), _Outbox()
+
+    _row(monkeypatch, snap, state, outbox, press=frozenset({"option 1"}))
+
+    assert state.drafts == {"d-1": ""} and state.armed() is None
+
+
+def test_where_detail_does_not_act_its_cards_are_no_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, snap = _with_picks()
+    state = DecisionState()
+    screen = Screen(monkeypatch, press=frozenset({"option 1"}))
+
+    decision_view.draw_detail(snap, state, owed(snap), acts=False)
+    assert not [line for line in screen.said if line.how == "card"]
+    assert state.drafts == {}
+
+    screen = Screen(monkeypatch, press=frozenset({"option 1"}))
+    decision_view.draw_detail(snap, state, owed(snap), acts=True)
+    assert state.drafts == {"d-1": PICKS[0]} and state.armed() == ("d-1", Act.SEND)
+
+
+def test_the_older_shape_has_its_consequences_on_its_cards_and_no_star(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = team()
+    store.apply(DecisionRaised(BUILDER, full()), now=5.0)
+    snap = store.snapshot()
+    screen = Screen(monkeypatch)
+
+    decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+
+    quoted = screen.quoted()
+    assert quoted[1:5] == [CHOICES[0], CONSEQUENCES[0], CHOICES[1], CONSEQUENCES[1]]
+    assert decision_view.RECOMMENDED not in screen.own()
+    assert RECOMMENDATION in quoted
+
+
+def test_what_is_going_on_starts_open_and_can_be_shut(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, snap = _with_picks()
+    opened = Screen(monkeypatch)
+    decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+    assert "What is going on, with each option's cost." in opened.quoted()
+    opened.imgui.set_next_item_open.assert_any_call(True, real_imgui.Cond_.once)
+
+    shut = Screen(monkeypatch, shut=frozenset({decision_view.GOING_ON}))
+    decision_view.draw_body(snap, owed(snap), limit=100, rest="elsewhere")
+    assert "What is going on, with each option's cost." not in shut.quoted()
+    assert Said(decision_view.GOING_ON, False, "node") in shut.said
+    # Shut, every fact is still drawn.
+    assert "yours to decide: nobody has taken it" in shut.own()
+
+
+# -- a raise held at the gate, drawn as the decision it would be (arm B, item 13) ---------
+
+HELD_ARGS: dict[str, object] = {
+    "question": "Pin sgp4 at 2.24, or vendor the epoch fix?",
+    "body": "  ",
+    "if_unanswered": "I pin 2.24.",
+    "standing": "operators",
+    "options": ["Pin 2.24", "Vendor the fix", " "],
+    "recommended": "Vendor the fix",
+    "sources": {"t-1": 1},
+}
+
+
+def test_a_held_raise_shows_every_line_the_gate_says_of_it_in_its_ink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptmstr.gate.rows import held_decision, raised_decision
+    from tests.test_gate_rows_raised_decision import RAISE, preview
+
+    held = held_decision(RAISE, HELD_ARGS)
+    lines = raised_decision(RAISE, HELD_ARGS)
+    assert held is not None and lines is not None
+    screen = Screen(monkeypatch)
+
+    decision_view.draw_held(held, "builder", P.state_awaiting)
+
+    drawn = [line.text for line in screen.said]
+    at = -1
+    for text in preview(held, "builder"):
+        at = drawn.index(text, at + 1)
+    inks = {str(c.args[1]): c.args[0] for c in screen.imgui.text_colored.call_args_list}
+    refused = [line.text for line in lines if line.kind == "refused"]
+    assert len(refused) >= 3
+    assert all(inks[text] == P.warn.vec4 for text in refused)
+    assert inks[decision_view.held_band("builder")] == P.state_awaiting.vec4
+    # The asker's words are behind the bar, and the cards are no control.
+    assert "Pin sgp4 at 2.24, or vendor the epoch fix?" in screen.quoted()
+    assert not [line for line in screen.said if line.how in ("card", "button")]
+    # The star on the option ``recommended`` names.
+    star = drawn.index(decision_view.RECOMMENDED)
+    assert (
+        drawn.index("Vendor the fix")
+        < star
+        < drawn.index("options[3] is blank, which the bus refuses")
+    )
+    assert drawn.index("Pin 2.24") < drawn.index("Vendor the fix")

@@ -24,8 +24,11 @@ restore; the pin is what keeps whatever sorts first from displacing the question
 answered. ``CardState`` holds the pin per session.
 
 **The answer is the one in use.** An option button fills the answer box with that
-option's words and arms the second press of ``decision_view.Act.SEND``: it never
-sends. The box then holds exactly what typing the option would have, so what
+option's words and arms the second press of ``decision_view.Act.SEND``
+(``decision_view.pick``, which the option cards of the inbox row and DETAIL press
+too): it never sends. The body draws the options as cards that are no control,
+for what choosing each changes and the ★; the buttons are the card's presses. The
+box then holds exactly what typing the option would have, so what
 ``read_decisions`` hands the asker is the same bytes. Sending is
 ``decision_view.draw_answer_box``'s, and emits the intent the inbox row emits.
 
@@ -47,7 +50,7 @@ from ..bridge import Bridge
 from ..model import DecisionId, DecisionOwed, Snapshot
 from ..theme import P
 from . import decision_view, typeset, widgets
-from .decision_view import Act, DecisionState, Surface
+from .decision_view import DecisionState, Surface
 
 # The body's height, in lines of text. A function of the font and not of the
 # question, so showing the next question does not move the composer under it. In a
@@ -58,7 +61,7 @@ CARD_BODY_LEAST_LINES = 3
 LABEL_CHARS = 48
 
 COMPOSER_NOTE = "a message typed in the box below goes to the session and does not answer this"
-CLEAR_TO_PICK = "clear the box to pick one"
+CLEAR_TO_PICK = decision_view.CLEAR_TO_PICK
 BODY_REST = "DETAIL has it too, and copy puts the whole on the clipboard"
 
 
@@ -252,7 +255,7 @@ def _options(shown: Card, decisions: DecisionState) -> None:
         imgui.dummy(imgui.ImVec2(0.0, imgui.get_text_line_height_with_spacing()))
         return
     decision_id = shown.id
-    taken = bool(decisions.drafts.get(decision_id))
+    taken = decision_view.picks_held(decisions, decision_id)
     labels = [option_label(answer) for answer in shown.answers]
     style = imgui.get_style()
     widths = [imgui.calc_text_size(label).x + style.frame_padding.x * 2 for label in labels]
@@ -265,8 +268,7 @@ def _options(shown: Card, decisions: DecisionState) -> None:
         # ``taken`` as well as the click: a disabled button is greyed, and the rule
         # must not rest on what a greyed button reports.
         if imgui.button(f"{label}###option-{index}") and not taken:
-            decisions.drafts[decision_id] = answer
-            decisions.arm(decision_id, Act.SEND, Surface.CARD)
+            decision_view.pick(decisions, decision_id, answer, Surface.CARD)
         if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
             if taken:
                 imgui.set_tooltip(CLEAR_TO_PICK)
