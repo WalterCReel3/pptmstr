@@ -39,7 +39,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -287,8 +287,9 @@ def test_a_string_handed_to_a_call_that_is_not_a_text_call_is_seen(
     im.new_frame()
     try:
         im.begin("seen")
-        widgets.imgui.push_id(f"an id{NUL}")
-        widgets.imgui.pop_id()
+        # The module's own binding of ``imgui``, which the type stubs do not export.
+        cast(Any, widgets).imgui.push_id(f"an id{NUL}")
+        cast(Any, widgets).imgui.pop_id()
         im.input_text_with_hint("##hint", f"a hint{NUL}", "")
         im.internal.find_window_by_name(f"by name{NUL}")
         im.end()

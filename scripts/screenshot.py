@@ -166,7 +166,7 @@ def main() -> int:
     counter = {"n": 0}
     run = _install(args.scenario, args.out_dir, args.base) if args.scenario else None
 
-    def patched_run(runner: object, *rest: object) -> object:
+    def patched_run(runner: Any, *rest: Any) -> Any:
         user_before = runner.callbacks.before_swap  # type: ignore[attr-defined]
         user_after = runner.callbacks.after_swap  # type: ignore[attr-defined]
 

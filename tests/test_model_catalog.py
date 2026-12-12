@@ -80,7 +80,7 @@ def test_a_credential_with_no_expiry_is_not_treated_as_expired() -> None:
     assert not model_catalog.is_expired(credential, now=2_000_000_000.0)
 
 
-def test_an_expired_credential_is_refused_without_a_network_call(tmp_path) -> None:
+def test_an_expired_credential_is_refused_without_a_network_call(tmp_path: Path) -> None:
     """
     The point of reading ``expiresAt`` at all: a token already known to be dead costs
     a round trip and a 401 to discover. ``anthropic`` is never imported on this path,
@@ -95,7 +95,7 @@ def test_an_expired_credential_is_refused_without_a_network_call(tmp_path) -> No
     assert "expired" in probe.detail
 
 
-def test_a_malformed_credential_file_is_a_reason_not_a_crash(tmp_path) -> None:
+def test_a_malformed_credential_file_is_a_reason_not_a_crash(tmp_path: Path) -> None:
     """
     This runs during startup. A truncated or rewritten credential file must cost the
     probe, not the process.
@@ -109,7 +109,7 @@ def test_a_malformed_credential_file_is_a_reason_not_a_crash(tmp_path) -> None:
     assert "credential" in probe.detail
 
 
-def test_a_missing_credential_file_is_a_reason_not_a_crash(tmp_path) -> None:
+def test_a_missing_credential_file_is_a_reason_not_a_crash(tmp_path: Path) -> None:
     probe = model_catalog.probe_catalog(path=str(tmp_path / "absent.json"))
 
     assert isinstance(probe, model_catalog.Unavailable)

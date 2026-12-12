@@ -24,23 +24,42 @@ import signal
 import threading
 import time
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
+from imgui_bundle import imgui
 
 from pptmstr import cli_version
 from pptmstr import settings as settings_mod
+from pptmstr.boardlog import Board
 from pptmstr.bridge import Bridge
 from pptmstr.cli_version import BelowFloor, FloorCheck, MeetsFloor, Unreadable
 from pptmstr.driver import AgentSession
 from pptmstr.gate.policy import Policy, requires_containment
 from pptmstr.log import LOG, Level
-from pptmstr.model import BEFORE_RESTART, Effort, LaunchSpec
+from pptmstr.model import BEFORE_RESTART, CommandOwed, Effort, LaunchSpec
 from pptmstr.settings import RoleChoice, Settings, legacy_faces
 from pptmstr.store import Store
 from pptmstr.ui.launcher import FailedLaunch
+
+if TYPE_CHECKING:
+    from pptmstr.app import AppState
+    from pptmstr.intents import Intent
+    from pptmstr.sessions import SessionRow
+
+_T = TypeVar("_T")
+
+
+def _noted(into: list[_T], item: _T) -> _T:
+    """
+    ``item``, after it is appended to ``into``: a call that records what it was
+    handed and still gives something back, where ``list.append`` gives ``None``.
+    """
+    into.append(item)
+    return item
+
 
 # Stands in for what `gate.sandbox.containment_settings()` returns. `_launch` passes it
 # through unchanged; `sandbox.enabled` and `sandbox.failIfUnavailable` are the keys
@@ -263,9 +282,9 @@ def _refusals(out: _Outcome) -> list[str]:
     state = out.state
     assert isinstance(state, AppState)
     return [
-        each.future.result().reason
+        result.reason
         for each in state.launches
-        if isinstance(each.future.result(), LaunchRefused)
+        if isinstance(result := each.future.result(), LaunchRefused)
     ]
 
 
@@ -544,7 +563,7 @@ def test_the_frame_reads_the_settings_file_only_when_it_has_changed(
     opened: list[Path] = []
     real = settings_mod._read_text
     monkeypatch.setattr(
-        settings_mod, "_read_text", lambda target: (opened.append(target), real(target))[1]
+        settings_mod, "_read_text", lambda target: (_noted(opened, target), real(target))[1]
     )
     _write_grants(True)
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
@@ -1249,11 +1268,10 @@ def _draw_menus(monkeypatch: pytest.MonkeyPatch, state: Any, click: str) -> _Men
     one entry clicked: the facts read, the bar built and drawn, the choice carried out.
     """
     from pptmstr import app
-    from pptmstr.ui import main_menu
 
     menu = _Menu(click)
     for name in _Menu.DRAWS:
-        monkeypatch.setattr(main_menu.imgui, name, getattr(menu, name))
+        monkeypatch.setattr(imgui, name, getattr(menu, name))
     monkeypatch.setattr(app, "hello_imgui", _runner())
     app._menus(state)
     return menu
@@ -1581,10 +1599,6 @@ def test_a_setting_that_changes_is_carried_out_where_it_takes_effect(
         theme.set_theme("dark")
 
 
-async def _nothing() -> None:
-    return None
-
-
 def test_escape_over_the_settings_dialog_does_not_also_leave_the_layout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1691,7 +1705,8 @@ def _escape_over_the_find_row(
         state.focus.target = OnObligation(f"approval:{parked.id}")
         state.review.editing = parked.id
         state.review.edits[parked.id] = '{"path": "edited"}'
-    state.frame_snap = store.snapshot()
+    snap = store.snapshot()
+    state.frame_snap = snap
     bar = state.transcripts.find
 
     context = imgui.create_context()
@@ -1710,7 +1725,7 @@ def _escape_over_the_find_row(
             imgui.new_frame()
             imgui.set_next_window_focus()
             imgui.begin("##pane")
-            transcript_pane.draw(state.frame_snap, state.transcripts, node)
+            transcript_pane.draw(snap, state.transcripts, node)
             imgui.end()
             imgui.render()
             repeats += bool(imgui.is_key_pressed(imgui.Key.escape))
@@ -1874,11 +1889,12 @@ def test_the_frame_loop_pumps_the_figures_every_frame(monkeypatch: pytest.Monkey
     """
     from pptmstr import app, theme
     from pptmstr.ui import typeset
+    from pptmstr.ui.typeset import figure_host
 
     pumped: list[int] = []
     monkeypatch.setattr(typeset, "pre_frame", lambda: None)
     monkeypatch.setattr(theme, "keep_baked_sizes", lambda generation=None: 0)
-    monkeypatch.setattr(app.figure_host, "pump", lambda: pumped.append(1))
+    monkeypatch.setattr(figure_host, "pump", lambda: pumped.append(1))
     # The keys read ImGui's input, and there is no ImGui context here.
     monkeypatch.setattr(app, "_handle_keys", lambda state: None)
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
@@ -1899,11 +1915,12 @@ def test_the_frame_loop_keeps_the_collector_settled_every_frame(
     """
     from pptmstr import app, theme
     from pptmstr.ui import typeset
+    from pptmstr.ui.typeset import figure_host
 
     seen: list[float] = []
     monkeypatch.setattr(typeset, "pre_frame", lambda: None)
     monkeypatch.setattr(theme, "keep_baked_sizes", lambda generation=None: 0)
-    monkeypatch.setattr(app.figure_host, "pump", lambda: None)
+    monkeypatch.setattr(figure_host, "pump", lambda: None)
     monkeypatch.setattr(app, "_keep_gc_settled", seen.append)
     monkeypatch.setattr(app, "_handle_keys", lambda state: None)
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
@@ -2005,8 +2022,8 @@ def test_the_frame_loop_keeps_the_baked_sizes_once_the_seam_has_had_its_turn(
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
     state.theme_dirty = False
     logged: list[str] = []
-    monkeypatch.setattr(app.LOG, "error", lambda where, said: logged.append(said))
-    monkeypatch.setattr(app.LOG, "debug", lambda where, said: None)
+    monkeypatch.setattr(LOG, "error", lambda where, said: logged.append(said))
+    monkeypatch.setattr(LOG, "debug", lambda where, said: None)
     # The keys read ImGui's input, and there is no ImGui context here.
     monkeypatch.setattr(app, "_handle_keys", lambda state: None)
     app._PANEL_ERRORS.pop("baked sizes", None)
@@ -2064,10 +2081,10 @@ def test_a_pane_that_raises_inside_a_child_has_its_failure_drawn_in_its_own_wind
         real_wrapped(text)
 
     logged: list[str] = []
-    monkeypatch.setattr(app.imgui, "text_colored", colored)
-    monkeypatch.setattr(app.imgui, "text_wrapped", wrapped)
-    monkeypatch.setattr(app.LOG, "error", lambda where, said: logged.append(said))
-    monkeypatch.setattr(app.LOG, "debug", lambda where, said: None)
+    monkeypatch.setattr(imgui, "text_colored", colored)
+    monkeypatch.setattr(imgui, "text_wrapped", wrapped)
+    monkeypatch.setattr(LOG, "error", lambda where, said: logged.append(said))
+    monkeypatch.setattr(LOG, "debug", lambda where, said: None)
     context = imgui.create_context()
     app._PANEL_ERRORS.pop("a pane", None)
     try:
@@ -2123,6 +2140,7 @@ def test_the_frame_tells_the_cursor_which_layout_it_draws(
     from pptmstr.intents import AgentSpawned, ApprovalRequested, ApprovalResolved
     from pptmstr.model import NodeId, PendingApproval
     from pptmstr.ui import typeset
+    from pptmstr.ui.typeset import figure_host
 
     def spawn(node: NodeId) -> AgentSpawned:
         return AgentSpawned(
@@ -2145,7 +2163,7 @@ def test_the_frame_tells_the_cursor_which_layout_it_draws(
 
     monkeypatch.setattr(typeset, "pre_frame", lambda: None)
     monkeypatch.setattr(app, "_keep_baked_sizes", lambda: None)
-    monkeypatch.setattr(app.figure_host, "pump", lambda: None)
+    monkeypatch.setattr(figure_host, "pump", lambda: None)
     monkeypatch.setattr(app, "_keep_gc_settled", lambda now: None)
     # The keys read ImGui's input, and there is no ImGui context here.
     monkeypatch.setattr(app, "_handle_keys", lambda state: None)
@@ -2725,7 +2743,7 @@ class _QuittingBridge:
         self.waited: list[float | None] = []
         self.stopped = 0
 
-    def submit(self, coro):  # type: ignore[no-untyped-def]
+    def submit(self, coro: Coroutine[Any, Any, Any]) -> _QuittingBridge:
         coro.close()
         return self
 
@@ -2759,10 +2777,10 @@ def test_quitting_ends_the_figure_render_process(monkeypatch: pytest.MonkeyPatch
     be reaped. ``_shut_down`` is its one caller, and nothing else in the suite
     notices if that call goes.
     """
-    from pptmstr import app
+    from pptmstr.figures import render as figure_render
 
     ended: list[int] = []
-    monkeypatch.setattr(app.figure_render, "shutdown", lambda: ended.append(1))
+    monkeypatch.setattr(figure_render, "shutdown", lambda: ended.append(1))
     _, raised = _quit(None)
     assert raised is None
     assert ended == [1]
@@ -2966,19 +2984,21 @@ class _Process:
     def __init__(
         self,
         root: Path | None,
-        says: object = None,
+        says: Callable[[AgentSession], Sequence[Intent]] | None = None,
         *,
         takes: bool = True,
         settings: Settings | None = None,
-        state: object = None,
+        state: AppState | None = None,
         legacy: Path | None = None,
     ) -> None:
         from pptmstr import app, boardsync
 
         self.app = app
+        self.state: AppState
+        self.bridge: Bridge
         if state is not None:
-            self.state = state  # type: ignore[assignment]
-            self.bridge = self.state.bridge
+            self.state = state
+            self.bridge = state.bridge
         else:
             self.bridge = Bridge()
             self.state = app.AppState(
@@ -3023,7 +3043,7 @@ class _Process:
                 session.announce()
 
                 async def run() -> None:
-                    for intent in says_(session) if says_ is not None else ():  # type: ignore[operator]
+                    for intent in says_(session) if says_ is not None else ():
                         outer.bridge.emit(intent)
 
                 asyncio.get_running_loop().create_task(run())
@@ -3103,7 +3123,7 @@ async def _nothing() -> None:
 _BUILDER = "agent-0b1"
 
 
-def _a_working_team(session: AgentSession) -> list[object]:
+def _a_working_team(session: AgentSession) -> list[Intent]:
     """
     A lead that declares two tasks and posts a concern, and a builder that takes
     one of them and finishes it.
@@ -3145,7 +3165,7 @@ def _a_working_team(session: AgentSession) -> list[object]:
 
 
 def _one_more_task(task_id: str = "t-3"):  # type: ignore[no-untyped-def]
-    def says(session: AgentSession) -> list[object]:
+    def says(session: AgentSession) -> list[Intent]:
         import time
 
         from pptmstr.intents import TaskDeclared
@@ -3628,7 +3648,7 @@ def test_what_a_resumed_session_does_next_is_appended_behind_the_log_it_restored
         second.frame()
 
     board = boardsync.load(session_id, tmp_path)
-    assert isinstance(board, boardsync.Board)
+    assert isinstance(board, Board)
     assert [t.id for t in board.tasks] == ["t-1", "t-2", "t-3"]
     assert not board.short
 
@@ -3643,7 +3663,7 @@ def test_unhooking_the_observer_leaves_the_log_empty(
     from pptmstr import boardsync
 
     session_id, _ = _first_run(tmp_path / "hooked")
-    assert isinstance(boardsync.load(session_id, tmp_path / "hooked"), boardsync.Board)
+    assert isinstance(boardsync.load(session_id, tmp_path / "hooked"), Board)
 
     real = Store.apply_all
 
@@ -3776,7 +3796,7 @@ def test_a_resume_with_no_log_adopts_an_empty_one_and_says_nothing(tmp_path: Pat
     assert log.recording and log.unkept == 0
     assert board_pane.restore_line(None, log) is None
     board = boardsync.load("never-logged", tmp_path)
-    assert isinstance(board, boardsync.Board) and [t.id for t in board.tasks] == ["t-1"]
+    assert isinstance(board, Board) and [t.id for t in board.tasks] == ["t-1"]
 
 
 def test_a_damaged_log_is_restored_short_and_the_session_runs_unrecorded(
@@ -3877,7 +3897,7 @@ def test_a_session_that_is_taken_and_then_fails_to_start_keeps_its_board_on_its_
 
     session_id, before = _first_run(tmp_path)
 
-    def fails(session: AgentSession) -> list[object]:
+    def fails(session: AgentSession) -> list[Intent]:
         return [AgentFinished(session.node_id, AgentState.FAILED, 1.0, error="could not connect")]
 
     with _Process(tmp_path, fails) as second:
@@ -3905,7 +3925,7 @@ def test_relaunching_a_session_this_process_records_reads_no_log_and_keeps_recor
     loads: list[str] = []
     real = boardsync.load
     monkeypatch.setattr(
-        boardsync, "load", lambda sid, root=None: (loads.append(sid), real(sid, root))[1]
+        boardsync, "load", lambda sid, root=None: (_noted(loads, sid), real(sid, root))[1]
     )
     said = iter([_a_working_team, _one_more_task()])
     with _Process(tmp_path, lambda session: next(said)(session)) as run:
@@ -3921,7 +3941,7 @@ def test_relaunching_a_session_this_process_records_reads_no_log_and_keeps_recor
     assert loads == [] and BoardRestored not in applied and restores == {}
     assert log.recording and not log.stopped and log.unkept == 0
     board = boardsync.load(session_id, tmp_path)
-    assert isinstance(board, boardsync.Board)
+    assert isinstance(board, Board)
     assert [t.id for t in board.tasks] == ["t-1", "t-2", "t-3"] and not board.short
 
 
@@ -4045,7 +4065,7 @@ def test_an_observer_that_cannot_derive_a_fact_does_not_lose_the_batch(
     assert held
     assert not log.recording and log.stopped and log.marked is True
     board = boardsync.load(session_id, tmp_path)
-    assert isinstance(board, boardsync.Board) and board.short and len(board.stopped) == 1
+    assert isinstance(board, Board) and board.short and len(board.stopped) == 1
 
 
 def test_with_the_switch_off_nothing_is_read_written_or_created(
@@ -4217,9 +4237,9 @@ def test_a_start_hands_the_store_each_links_pause_charter_lift_and_check_in_from
         process.frame()
         snap = state.store.snapshot()
         state.frame_snap = snap
-        said: list[object] = []
+        said: list[Intent] = []
         emit = state.bridge.emit
-        state.bridge.emit = said.append  # type: ignore[method-assign]
+        state.bridge.emit = said.append  # type: ignore[method-assign,assignment]
         app._check_for_due_check_ins(state, now=30.0)
         state.bridge.emit = emit  # type: ignore[method-assign]
 
@@ -4444,7 +4464,7 @@ def test_an_agent_has_one_name_on_every_surface_across_two_restarts(tmp_path: Pa
         assert addresses.role_name(snap, old, session_id) == f"builder, {BEFORE_RESTART}"
 
 
-def _logged_team():  # type: ignore[no-untyped-def]
+def _logged_team() -> tuple[str, Board]:
     """
     A log an earlier process left: ``builder`` and ``builder-2`` by id, each
     holding a task, and a ``reviewer`` an older log knew by address alone.
@@ -4691,7 +4711,7 @@ def test_quitting_closes_the_writer_before_the_pool_and_logs_what_did_not_land(
             return ()
 
     class _Bridge(_QuittingBridge):
-        def submit(self, coro):  # type: ignore[no-untyped-def]
+        def submit(self, coro: Coroutine[Any, Any, Any]) -> _QuittingBridge:
             order.append("pool")
             return super().submit(coro)
 
@@ -4748,7 +4768,7 @@ def test_a_session_minted_by_this_launch_is_adopted_and_not_left_to_a_listing(
         log, session_id = run.log(), run.session_id
 
     assert log.recording and not log.stopped and log.unkept == 0
-    assert isinstance(boardsync.load(session_id, tmp_path), boardsync.Board)
+    assert isinstance(boardsync.load(session_id, tmp_path), Board)
 
 
 def test_relaunching_a_session_whose_recording_stopped_does_not_call_it_recorded_again(
@@ -4855,7 +4875,7 @@ def test_a_restored_session_resumed_again_after_one_more_step_is_not_read_back_o
     assert report.adoptable and not report.refused
     assert log.recording and log.unkept == 0
     board = boardsync.load(session_id, tmp_path)
-    assert isinstance(board, boardsync.Board)
+    assert isinstance(board, Board)
     assert [t.id for t in board.tasks] == ["t-1", "t-2", "t-3", "t-4"] and not board.short
 
 
@@ -4880,7 +4900,7 @@ def test_the_inbox_and_detail_are_handed_the_same_decision_drafts_every_frame(
     monkeypatch.setattr(detail, "draw", lambda *a, **kw: handed.append(("detail", a[5])))
     # Both panes report how each draw came out against ImGui's frame count
     # (``app._reviewing``), and there is no ImGui context here to count frames.
-    monkeypatch.setattr(app.imgui, "get_frame_count", lambda: 1)
+    monkeypatch.setattr(imgui, "get_frame_count", lambda: 1)
 
     state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
     state.pool = MagicMock()
@@ -5474,7 +5494,7 @@ def test_resuming_a_closed_card_reads_its_log_then_and_goes_on_recording(
     assert {t.id for t in snap.tasks.values()} == {"t-1", "t-2", "t-3"}
     assert len(restores) == 1 and log.recording and not log.awaiting
     board = boardsync.load(session_id)
-    assert isinstance(board, boardsync.Board)
+    assert isinstance(board, Board)
     assert [t.id for t in board.tasks] == ["t-1", "t-2", "t-3"] and not board.short
     again = sessionfile.read(session_id)
     assert isinstance(again, sessionfile.SessionFile)
@@ -5579,7 +5599,7 @@ def test_a_session_file_change_that_cannot_be_derived_loses_neither_the_batch_no
     assert {"t-3", "t-4"} <= held
     assert log.recording and not log.stopped
     board = boardsync.load(session_id, tmp_path)
-    assert isinstance(board, boardsync.Board) and not board.short
+    assert isinstance(board, Board) and not board.short
     assert [t.id for t in board.tasks] == ["t-1", "t-2", "t-3", "t-4"]
     errors = [text for level, text in _fleet_log_since(mark, "fleet") if level is Level.ERROR]
     assert len(errors) == 1 and "no arm for this" in errors[0]
@@ -5670,7 +5690,9 @@ def _two_histories_and_a_moved_log(tmp_path: Path) -> tuple[str, str]:
     legacy = boardsync.legacy_root()
     shutil.copytree(scratch / moved / "board", legacy / moved)
     shutil.copytree(scratch / twice / "board", legacy / twice)
-    shutil.copytree(scratch / twice / "board", sessionfile.board_dir(twice))  # type: ignore[arg-type]
+    sessions_board = sessionfile.board_dir(twice)
+    assert sessions_board is not None
+    shutil.copytree(scratch / twice / "board", sessions_board)
     return moved, twice
 
 
@@ -5891,7 +5913,7 @@ def test_a_refused_removal_is_kept_for_the_surface_that_asked_and_never_handed_t
 
     bridge = Bridge()
     handed: list[object] = []
-    bridge.settle = lambda effect: handed.append(effect) or False  # type: ignore[method-assign,assignment]
+    bridge.settle = lambda effect: (_noted(handed, effect), False)[1]  # type: ignore[method-assign,assignment]
     state = app.AppState(store=Store(), bridge=bridge, settings=Settings())
     root = ("s-1", None)
     bridge.emit(AgentSpawned(root, None, "t", "m", time.monotonic()))
@@ -6049,7 +6071,7 @@ def test_quitting_says_which_sessions_were_live_and_closes_the_fleet_writer_befo
 
         writer = run.state.fleet_writer
         close = writer.close
-        writer.close = lambda *a, **k: (order.append("fleet"), close(*a, **k))[1]  # type: ignore[method-assign]
+        writer.close = lambda *a, **k: (_noted(order, "fleet"), close(*a, **k))[1]  # type: ignore[method-assign]
 
         class _Pool:
             shutdown_bound_s = 1.0
@@ -6114,16 +6136,16 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     state.frame_now, state.frame_wall = 1.0, 2.0
     state.closed_paths = {"s-closed": "/projects/key/s-closed.jsonl"}
     state.focus.to_node(state.frame_snap, ("s-closed", None), scope=Scope.SESSION)
-    handed: dict[str, list[object]] = {"rail": [], "health": [], "transcript": []}
+    handed: dict[str, list[Any]] = {"rail": [], "health": [], "transcript": []}
     monkeypatch.setattr(rail, "draw", lambda *a, **kw: handed["rail"].append(kw))
     monkeypatch.setattr(health, "draw", lambda *a, **kw: handed["health"].append(kw))
     monkeypatch.setattr(transcript_pane, "draw", lambda *a, **kw: handed["transcript"].append(a))
     monkeypatch.setattr(compose, "draw_conversation", lambda *a, **kw: None)
     monkeypatch.setattr(attention_banner, "draw", lambda *a, **kw: None)
-    monkeypatch.setattr(app.imgui, "begin_child", lambda *a, **kw: True)
-    monkeypatch.setattr(app.imgui, "end_child", lambda: None)
-    monkeypatch.setattr(app.imgui, "separator", lambda: None)
-    monkeypatch.setattr(app.imgui, "get_content_region_avail", lambda: imgui.ImVec2(400.0, 400.0))
+    monkeypatch.setattr(imgui, "begin_child", lambda *a, **kw: True)
+    monkeypatch.setattr(imgui, "end_child", lambda: None)
+    monkeypatch.setattr(imgui, "separator", lambda: None)
+    monkeypatch.setattr(imgui, "get_content_region_avail", lambda: imgui.ImVec2(400.0, 400.0))
 
     panels = app._panels(state)
     for name in ("FLEET", "HEALTH", "CONTEXT", "SESSION"):
@@ -6138,7 +6160,7 @@ def test_the_panes_are_handed_the_frames_wall_clock_the_fold_setting_and_a_close
     # And the menu's New Task, for the fleet's own line (tests/test_fleet_empty.py).
     assert all(callable(kw["new_task"]) for kw in handed["rail"])
     assert handed["health"] == [{"now_wall": 2.0, "pending": None}]
-    assert [a[3] for a in handed["transcript"]] == ["/projects/key/s-closed.jsonl"] * 2  # type: ignore[index]
+    assert [a[3] for a in handed["transcript"]] == ["/projects/key/s-closed.jsonl"] * 2
     assert "state.frame_wall = time.time()" in inspect.getsource(app.begin_frame)
     state.fleet_writer.close()
 
@@ -6200,10 +6222,10 @@ def test_a_reconnect_refusal_reaches_the_health_pane_through_the_apps_one_record
     monkeypatch.setattr(rail, "draw", lambda *a, **kw: None)
     monkeypatch.setattr(transcript_pane, "draw", lambda *a, **kw: None)
     monkeypatch.setattr(compose, "draw_conversation", lambda *a, **kw: None)
-    monkeypatch.setattr(app.imgui, "begin_child", lambda *a, **kw: True)
-    monkeypatch.setattr(app.imgui, "end_child", lambda: None)
-    monkeypatch.setattr(app.imgui, "separator", lambda: None)
-    monkeypatch.setattr(app.imgui, "get_content_region_avail", lambda: imgui.ImVec2(400.0, 400.0))
+    monkeypatch.setattr(imgui, "begin_child", lambda *a, **kw: True)
+    monkeypatch.setattr(imgui, "end_child", lambda: None)
+    monkeypatch.setattr(imgui, "separator", lambda: None)
+    monkeypatch.setattr(imgui, "get_content_region_avail", lambda: imgui.ImVec2(400.0, 400.0))
 
     app._panels(state)["HEALTH"]()
 
@@ -7253,7 +7275,9 @@ def test_a_live_cards_resume_runs_at_its_effort_unless_the_operator_picks_anothe
     app._open_resume(state, rec)
 
     assert _press(state, "s-2", "go on").spec.effort == "xhigh"
-    state.resume.form.effort = None
+    form = state.resume.form
+    assert form is not None
+    form.effort = None
     assert _press(state, "s-2", "go on").spec.effort is None
 
 
@@ -7274,6 +7298,7 @@ def test_a_session_that_ran_here_opens_its_form_with_the_last_thing_this_window_
         run.app._open_resume(run.state, rec)
 
         form = run.state.resume.form
+        assert form is not None
         assert form.facts.last_message == "the second message"
         assert form.facts.policy is Policy.PERMISSIVE, "the session object's, not the record's"
         assert form.facts.subagent_cap == Settings().subagent_cap
@@ -7571,7 +7596,7 @@ def test_a_card_whose_transcript_is_gone_can_always_be_removed(
 # -- a session picked in New Task is resumed by New Task ----------------------------
 
 
-def _picked_row(session_id: str, cwd: str | None) -> object:
+def _picked_row(session_id: str, cwd: str | None) -> SessionRow:
     from pptmstr.sessions import SessionRow
 
     return SessionRow(
@@ -8320,7 +8345,7 @@ def test_every_modal_of_the_applications_counts_as_in_the_way_of_a_notice() -> N
     from pptmstr import app
     from pptmstr.ui import session_menu
 
-    def fresh():  # type: ignore[no-untyped-def]
+    def fresh() -> AppState:
         return app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
 
     state = fresh()
@@ -8475,7 +8500,7 @@ def test_a_gate_moved_while_the_launch_write_is_being_made_is_what_the_file_ends
         for mover in movers:
             mover.join(5.0)
         run.frame()
-        assert len(movers) == 1 and session.policy is Policy.STRICT
+        assert len(movers) == 1 and run.sessions[node].policy is Policy.STRICT
         assert _file(run.session_id).policy is Policy.STRICT
         _restart_settled(run)
 
@@ -8774,9 +8799,7 @@ def test_an_approved_command_reaches_the_shell_byte_for_byte_in_the_sessions_dir
     assert not any(isinstance(o, _owed()) for o in commands.state.store.snapshot().needs_you)
 
 
-def _owed():  # type: ignore[no-untyped-def]
-    from pptmstr.model import CommandOwed
-
+def _owed() -> type[CommandOwed]:
     return CommandOwed
 
 
@@ -9230,7 +9253,7 @@ def test_quitting_kills_what_is_running_and_the_file_says_how_it_ended(
 def test_the_quit_closes_the_commands_before_the_pool_and_survives_their_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pptmstr import app
+    from pptmstr import app, commandrun
 
     order: list[str] = []
     bridge = _QuittingBridge(None)
@@ -9250,11 +9273,11 @@ def test_the_quit_closes_the_commands_before_the_pool_and_survives_their_failure
     state.command_runner = _Runner()  # type: ignore[assignment]
     state.pool = _Pool()  # type: ignore[assignment]
     submit = bridge.submit
-    monkeypatch.setattr(bridge, "submit", lambda coro: (order.append("pool"), submit(coro))[1])
+    monkeypatch.setattr(bridge, "submit", lambda coro: (_noted(order, "pool"), submit(coro))[1])
 
     app._shut_down(state)
 
-    assert order == [f"runner {app.commandrun.CLOSE_TIMEOUT}", "pool"]
+    assert order == [f"runner {commandrun.CLOSE_TIMEOUT}", "pool"]
     assert bridge.stopped == 1
 
 
@@ -9403,7 +9426,8 @@ def test_a_start_reads_each_recalled_sessions_commands_back_ended_and_says_what_
         assert not any(isinstance(o, _owed()) for o in state.store.snapshot().needs_you)
         assert state.command_handed == {} and state.command_pending == set()
         assert state.command_restored == set(held)
-        assert app._command_rows(state).restored == set(held)
+        rows = app._command_rows(state)
+        assert rows is not None and rows.restored == set(held)
 
         assert state.command_files.shortfalls == app.CommandShortfalls(unreadable=1)
         said = [text for _, text in _fleet_log_since(mark, "command")]
@@ -10363,7 +10387,7 @@ def test_a_session_resumed_in_the_window_running_its_command_is_not_told_it_is_u
     asked: list[object] = []
     real = commandrun.survivor
     monkeypatch.setattr(
-        commandrun, "survivor", lambda started: (asked.append(started), real(started))[1]
+        commandrun, "survivor", lambda started: (_noted(asked, started), real(started))[1]
     )
     mark = LOG.snapshot()[1]
 
@@ -10406,6 +10430,7 @@ def test_what_a_commands_own_directory_cost_its_environment_is_logged_at_its_end
     planted = commands.cwd / "bin"
     planted.mkdir()
     runner = commands.state.command_runner
+    assert runner is not None and runner._environ is not None
     runner._environ = {**runner._environ, "PATH": f"{planted}:{runner._environ['PATH']}"}
     commands.state.command_host = commands.app.CommandHost(
         str(commands.shell), commands.app.commandrun.environment_changes(runner._environ)
@@ -10747,7 +10772,7 @@ def _tagged_orphan(commands: _Commands, command_mark: str, script: str, old: str
     import subprocess
 
     from pptmstr import commandfile, commandrun
-    from pptmstr.command import Command, Run
+    from pptmstr.command import COMMAND_TAG, Command, Run
     from tests.test_commandrun import MARK
 
     value = commandrun.mint_tag()
@@ -10755,7 +10780,7 @@ def _tagged_orphan(commands: _Commands, command_mark: str, script: str, old: str
         ["/bin/sh", "-c", script],
         start_new_session=True,
         stdout=subprocess.PIPE,
-        env={**os.environ, MARK: command_mark, commandrun.COMMAND_TAG: value},
+        env={**os.environ, MARK: command_mark, COMMAND_TAG: value},
     )
     record = Command(
         id=old,
@@ -10903,6 +10928,7 @@ def test_a_look_that_found_nothing_says_what_it_could_not_have_found() -> None:
     by its session alone, and what left that session is then not looked for.
     """
     from pptmstr import app, commandrun
+    from pptmstr.command import Survivor
 
     tagged = commandrun.Gone(commandrun.NUMBER_REUSED + commandrun.NONE_TAGGED)
     assert app._looked_again(tagged) == app.GONE + tagged.why
@@ -10912,7 +10938,7 @@ def test_a_look_that_found_nothing_says_what_it_could_not_have_found() -> None:
     rebooted = commandrun.Gone(commandrun.ANOTHER_BOOT)
     assert app._looked_again(rebooted) == app.GONE + commandrun.ANOTHER_BOOT
     assert app._looked_again(commandrun.Unidentified(5, 1)) == app.UNIDENTIFIED
-    left = commandrun.Survivor(pid=5, pgid=5, members=1)
+    left = Survivor(pid=5, pgid=5, members=1)
     assert app._looked_again(left) == app.STILL_THERE
 
 
@@ -10948,10 +10974,11 @@ def test_the_row_is_handed_the_line_that_says_the_command_is_given_its_id(
     runner and not found there is one the operator approves without seeing.
     """
     from pptmstr import app, commandrun
+    from pptmstr.command import COMMAND_TAG
 
-    monkeypatch.delenv(commandrun.COMMAND_TAG, raising=False)
+    monkeypatch.delenv(COMMAND_TAG, raising=False)
     assert app._command_host().stripped_env[-1] == commandrun.TAG_SET
-    monkeypatch.setenv(commandrun.COMMAND_TAG, "cmd-outer")
+    monkeypatch.setenv(COMMAND_TAG, "cmd-outer")
     assert app._command_host().stripped_env[-1] == commandrun.TAG_OVERWRITTEN
     assert "cmd-outer" not in "".join(app._command_host().stripped_env)
 
@@ -11093,7 +11120,7 @@ def test_a_link_and_its_close_survive_a_restart_through_the_channel_log() -> Non
         linked = app.link_leads(first, "brand", frozenset({a, b}), "the brand work")
         assert not isinstance(linked, channel_log.Refused)
         app.apply_intents(first)
-        assert app.close_channel(first, linked.channel_id) is None
+        app.close_channel(first, linked.channel_id)
         app.apply_intents(first)
         held = first.store.snapshot().channels[linked.channel_id]
         assert held.closed_at is not None
@@ -11420,7 +11447,7 @@ def test_a_link_whose_log_is_behind_is_told_once_and_its_close_queues_behind_it(
     state = app._start(_args(), Loaded(Settings()), list_sessions=tuple)  # type: ignore[arg-type]
     assert state.channel_writer is not None
     state.channel_writer.close()
-    state.channel_writer = channel_log.ChannelWriter(Full())
+    state.channel_writer = channel_log.ChannelWriter(cast(channel_log.ChannelLog, Full()))
     try:
         for sid in (a, b):
             state.bridge.emit(AgentSpawned((sid, None), None, "lead", "m", 0.0))
@@ -11777,7 +11804,7 @@ def test_a_close_the_writer_cannot_append_is_said_as_its_link_falling_behind() -
         assert state.not_done == []
         held = next(iter(state.store.snapshot().channels.values()))
 
-        assert app.close_channel(state, held.id) is None  # type: ignore[func-returns-value]
+        app.close_channel(state, held.id)
         assert state.not_done == []
         app.apply_intents(state)
         _settle_channel_writer(state)
@@ -12011,7 +12038,7 @@ def test_a_sweep_report_drained_after_the_operator_closed_its_link_is_still_the_
         assert linked
         app.apply_intents(state)
         (held,) = state.store.snapshot().channels.values()
-        assert app.close_channel(state, held.id) is None
+        app.close_channel(state, held.id)
         app.apply_intents(state)
         log.gate.set()
         _settle_channel_writer(state)

@@ -33,7 +33,7 @@ from pptmstr.model_catalog import DEFAULT_MODEL
 from pptmstr.pool import SessionPool
 from pptmstr.settings import Settings
 from pptmstr.store import Store
-from pptmstr.ui import launcher
+from pptmstr.ui import launcher, widgets
 from pptmstr.ui.launcher import CheckoutRead, LauncherState, WorktreeHeld
 from tests.test_launcher import _notices, _row, _run_draw
 from tests.test_worktree import commit, git
@@ -145,7 +145,7 @@ def test_an_empty_branch_field_reads_no_checkout_when_drawn(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(launcher.worktree_mod, "detect", lambda d, **k: calls.append(d))
+    monkeypatch.setattr(worktree, "detect", lambda d, **k: calls.append(d))
     state = LauncherState(task="x", cwd=str(repo))
 
     _run_draw(monkeypatch, state)
@@ -299,7 +299,7 @@ def test_the_read_before_the_press_asks_no_status_of_any_checkout(
     assert [e for e in events if e["event"] == "start"], "the trace saw the read's git"
     assert [e.get("argv") for e in events if e["event"] == "child_start"] == []
     assert not [e for e in events if e["event"] == "start" and "status" in e["argv"]]
-    assert [n.line for n in said if n.tone is launcher.Tone.WARN] == []
+    assert [n.line for n in said if n.tone is widgets.Tone.WARN] == []
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ def test_a_press_that_accepted_the_changes_asks_no_status(
     def refuses(*a: object, **k: object) -> object:
         raise AssertionError("status was asked of a press that accepted the changes")
 
-    monkeypatch.setattr(launcher.worktree_mod, "uncommitted", refuses)
+    monkeypatch.setattr(worktree, "uncommitted", refuses)
     assert launcher.make_worktree(plan) is None
     assert Path(plan.path).is_dir()
 
@@ -382,7 +382,7 @@ def test_a_status_that_cannot_be_read_holds_the_press_once_too(
         asked.append(directory)
         return worktree.GitFailed("status", 128, "fatal: index file corrupt")
 
-    monkeypatch.setattr(launcher.worktree_mod, "uncommitted", failing)
+    monkeypatch.setattr(worktree, "uncommitted", failing)
     said = launcher.make_worktree(_plan(repo))
     assert isinstance(said, launcher.UncommittedFound)
     assert "could not be read" in said.reason and "index file corrupt" in said.reason
@@ -425,7 +425,7 @@ def test_a_held_draft_comes_back_accepting_the_changes_and_the_next_press_launch
     plan = state.launcher.worktree_plan()
     assert isinstance(plan, NewWorktree) and plan.uncommitted_accepted
     said = launcher.worktree_notices(plan, state.launcher.checkout.answer_for(str(repo)))
-    assert any(n.tone is launcher.Tone.WARN and "goes ahead without them" in n.line for n in said)
+    assert any(n.tone is widgets.Tone.WARN and "goes ahead without them" in n.line for n in said)
 
     _press(state, state.launcher)
     _settle(state)
@@ -655,7 +655,7 @@ def test_an_add_stopped_in_post_checkout_is_held_while_its_hook_still_writes(
     """
     _post_checkout(repo, 'sleep 5; touch "$PWD/hook-done"')
     real = worktree.create
-    monkeypatch.setattr(launcher.worktree_mod, "create", lambda p, b: real(p, b, timeout=1.0))
+    monkeypatch.setattr(worktree, "create", lambda p, b: real(p, b, timeout=1.0))
     stale = _plan(repo)
     done = Path(stale.path) / "hook-done"
     try:
@@ -786,7 +786,7 @@ def test_the_branch_is_made_at_the_commit_read_and_not_at_head_when_made(
         commit(repo, "late.txt")
         return real(placement, base)
 
-    monkeypatch.setattr(launcher.worktree_mod, "create", recorded)
+    monkeypatch.setattr(worktree, "create", recorded)
 
     assert launcher.make_worktree(plan) is None
     assert bases == [read_at]
@@ -975,7 +975,7 @@ def test_with_a_session_picked_the_branch_is_disabled_and_the_resume_runs_where_
     assert spec.cwd == str(repo) and spec.worktree is None
 
     calls: list[str] = []
-    monkeypatch.setattr(launcher.worktree_mod, "detect", lambda d, **k: calls.append(d))
+    monkeypatch.setattr(worktree, "detect", lambda d, **k: calls.append(d))
     fake, _ = _run_draw(monkeypatch, state)
     names = [c[0] for c in fake.method_calls]
     at = next(
@@ -1021,7 +1021,7 @@ def test_the_draw_reads_the_checkout_on_a_worker_and_never_on_its_own_thread(
             threads.setdefault(name, []).append(threading.current_thread())
             return real(directory, **kw)
 
-        monkeypatch.setattr(launcher.worktree_mod, name, recorded)
+        monkeypatch.setattr(worktree, name, recorded)
 
     for name in ("detect", "uncommitted", "head_commit", "list_worktrees"):
         watched(name)
@@ -1344,7 +1344,7 @@ def test_a_press_that_fails_while_another_holds_the_path_leaves_the_others_mark(
             assert a_done.wait(TIMEOUT)
         return real_uncommitted(run_in)
 
-    monkeypatch.setattr(launcher.worktree_mod, "uncommitted", slow_for_b)
+    monkeypatch.setattr(worktree, "uncommitted", slow_for_b)
     said: list[object] = []
     press_b = threading.Thread(
         target=lambda: said.append(launcher.make_worktree(plan)), name="press-b"
@@ -1432,7 +1432,7 @@ def test_an_exception_before_create_leaves_no_mark(
     def boom(run_in: str) -> bool:
         raise RuntimeError("status went away")
 
-    monkeypatch.setattr(launcher.worktree_mod, "uncommitted", boom)
+    monkeypatch.setattr(worktree, "uncommitted", boom)
     with pytest.raises(RuntimeError):
         launcher.make_worktree(plan)
 
@@ -1452,7 +1452,7 @@ def test_an_exception_out_of_create_says_the_state_is_not_known(
     def boom(placement: worktree.Placement, base: str) -> worktree.CreateOutcome:
         raise RuntimeError("create went away")
 
-    monkeypatch.setattr(launcher.worktree_mod, "create", boom)
+    monkeypatch.setattr(worktree, "create", boom)
     with pytest.raises(RuntimeError):
         launcher.make_worktree(plan)
 
@@ -1467,9 +1467,7 @@ def test_a_stopped_git_branch_says_no_worktree_was_added(
 ) -> None:
     """The path it was for does not exist, and the hold says so rather than naming a tree."""
     plan = _plan(repo)
-    monkeypatch.setattr(
-        launcher.worktree_mod, "create", lambda p, b: worktree.BranchTimedOut(p.branch, 10.0)
-    )
+    monkeypatch.setattr(worktree, "create", lambda p, b: worktree.BranchTimedOut(p.branch, 10.0))
     said = _refused(plan)
     assert said is not None and "may exist now" in said
 

@@ -1714,7 +1714,7 @@ class _Frames:
                 note(label)
                 return bool(pressed)
 
-        real_box = decision_view.multiline_input
+        real_box = widgets.multiline_input
 
         def box(label: str, value: str, size: object, *, wrap: bool, flags: int = 0):  # type: ignore[no-untyped-def]
             result = real_box(label, value, size, wrap=wrap, flags=flags)  # type: ignore[arg-type]

@@ -407,9 +407,7 @@ async def main(model: str) -> int:
         )
         return {"content": [{"type": "text", "text": "Recorded."}]}
 
-    async def pre_tool_use(
-        hook_input: dict[str, Any], tool_use_id: str | None, _context: Any
-    ) -> dict[str, Any]:
+    async def pre_tool_use(hook_input: Any, tool_use_id: str | None, _context: Any) -> Any:
         name = str(hook_input.get("tool_name") or "")
         agent_id = hook_input.get("agent_id")
         tool_input = hook_input.get("tool_input") or {}
@@ -488,9 +486,7 @@ async def main(model: str) -> int:
             }
         }
 
-    async def post_tool_use(
-        hook_input: dict[str, Any], tool_use_id: str | None, _context: Any
-    ) -> dict[str, Any]:
+    async def post_tool_use(hook_input: Any, tool_use_id: str | None, _context: Any) -> Any:
         """
         Close question 5 on the wire.
 
@@ -511,9 +507,7 @@ async def main(model: str) -> int:
                 break
         return {}
 
-    async def subagent_stop(
-        hook_input: dict[str, Any], _tool_use_id: str | None, _context: Any
-    ) -> dict[str, Any]:
+    async def subagent_stop(hook_input: Any, _tool_use_id: str | None, _context: Any) -> Any:
         """
         Where question 7's worker evidence is.
 

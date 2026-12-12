@@ -65,7 +65,7 @@ def _release(
     requester: Requester,
 ) -> tuple[launchrequest.Outcome, list[LaunchSpec]]:
     """The shell's half of a release, with ``_go`` taking the spec it is handed."""
-    from pptmstr import app
+    from pptmstr import app, tree
 
     launched: list[LaunchSpec] = []
 
@@ -74,7 +74,7 @@ def _release(
         return app.LaunchStarted("sess-new")
 
     monkeypatch.setattr(app, "_go", go)
-    monkeypatch.setattr(app.tree, "session_base", lambda path: None)
+    monkeypatch.setattr(tree, "session_base", lambda path: None)
     state.pool = object()
     asked = launchrequest.stated(released)
     assert isinstance(asked, launchrequest.Asked), asked

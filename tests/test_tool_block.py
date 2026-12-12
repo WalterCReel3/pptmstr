@@ -13,7 +13,7 @@ from __future__ import annotations
 import functools
 import json
 from collections.abc import Callable, Iterator, Mapping
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -1423,15 +1423,18 @@ def test_a_link_in_a_block_is_the_blocks_link_ink_on_its_ground(palette: theme.P
 def test_the_footer_says_what_is_left_out_then_links_show_all_on_the_buttons_id(
     monkeypatch: pytest.MonkeyPatch, more: str, said: list[str]
 ) -> None:
+    from imgui_bundle import imgui
+
     texts: list[str] = []
     links: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(tool_block.imgui, "text_colored", lambda colour, text: texts.append(text))
-    monkeypatch.setattr(tool_block.imgui, "same_line", lambda *args: None)
-    monkeypatch.setattr(
-        widgets,
-        "link",
-        lambda label, *, inks=None, ident=None: links.append((label, ident)) or True,
-    )
+
+    def link(label: str, *, inks: object = None, ident: str | None = None) -> bool:
+        links.append((label, ident))
+        return True
+
+    monkeypatch.setattr(imgui, "text_colored", lambda colour, text: texts.append(text))
+    monkeypatch.setattr(imgui, "same_line", lambda *args: None)
+    monkeypatch.setattr(widgets, "link", link)
     assert tool_block._affordance(more) is True
     assert texts == said
     assert links == [(tool_block.SHOW_ALL, f"{more}##more")]
@@ -2097,7 +2100,7 @@ def test_a_blocks_views_go_with_its_layout_and_with_the_seam(seam: Any) -> None:
     for _ in range(3):
         rig.frame(seam, lambda: transcript_pane.draw(snap, state, ROOT))
     assert state.block_views.keys() and state.layouts
-    assert {key[0] for key in state.block_views.keys()} <= set(state.layouts)
+    assert {cast(tuple[Any, ...], key)[0] for key in state.block_views.keys()} <= set(state.layouts)
     clock[0] += 10.0 * transcript_pane._FEED_KEEP_S
 
     def let_go() -> None:

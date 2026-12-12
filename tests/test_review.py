@@ -258,11 +258,10 @@ class _Frames:
                 imgui.text_disabled(text)
 
         draw_through(self._monkeypatch, Noting())
-        self._monkeypatch.setattr(inbox, "multiline_input", noting(inbox.multiline_input))
-        self._monkeypatch.setattr(widgets, "multiline_input", noting(widgets.multiline_input))
-        self._monkeypatch.setattr(
-            decision_view, "multiline_input", noting(decision_view.multiline_input)
-        )
+        real_box = widgets.multiline_input
+        self._monkeypatch.setattr(inbox, "multiline_input", noting(real_box))
+        self._monkeypatch.setattr(widgets, "multiline_input", noting(real_box))
+        self._monkeypatch.setattr(decision_view, "multiline_input", noting(real_box))
         return self
 
     def __exit__(self, *exc: object) -> None:

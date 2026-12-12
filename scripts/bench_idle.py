@@ -53,6 +53,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -250,7 +251,7 @@ def main() -> int:
 
     real_run = immapp.run
 
-    def patched_run(runner: object, *rest: object) -> object:
+    def patched_run(runner: Any, *rest: Any) -> Any:
         user_pre = runner.callbacks.pre_new_frame  # type: ignore[attr-defined]
 
         def pre_new_frame() -> None:

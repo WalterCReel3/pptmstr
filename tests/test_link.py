@@ -242,10 +242,20 @@ def _baseline() -> float:
     return float(imgui.get_item_rect_min().y) + float(imgui.get_font_baked().ascent)
 
 
-_BEFORE: dict[str, Callable[[], None]] = {
+def _frame_aligned_text() -> None:
+    imgui.align_text_to_frame_padding()
+    imgui.text("notice")
+
+
+def _field() -> None:
+    imgui.set_next_item_width(200.0)
+    imgui.input_text("##f", "find")
+
+
+_BEFORE: dict[str, Callable[[], object]] = {
     "text": lambda: imgui.text("notice"),
-    "frame-aligned text": lambda: (imgui.align_text_to_frame_padding(), imgui.text("notice")),
-    "a field": lambda: (imgui.set_next_item_width(200.0), imgui.input_text("##f", "find")),
+    "frame-aligned text": _frame_aligned_text,
+    "a field": _field,
     "a small button": lambda: widgets.small_button("copy"),
 }
 

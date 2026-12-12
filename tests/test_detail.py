@@ -14,6 +14,7 @@ import json
 import os
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 from unittest import mock
@@ -410,7 +411,7 @@ def _measuring(fake: MagicMock, *, width: float = 4000.0, hovered: bool = False)
 
 
 def _header_text(
-    monkeypatch, snap: Snapshot, obligation: object, *, width: float = 4000.0
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, obligation: object, *, width: float = 4000.0
 ) -> list[str]:
     """
     Every string ``_header`` drew, with the pixels stubbed out: ``width`` is the
@@ -424,7 +425,7 @@ def _header_text(
     return [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
 
 
-def test_the_header_carries_the_same_count_the_row_does(monkeypatch) -> None:
+def test_the_header_carries_the_same_count_the_row_does(monkeypatch: pytest.MonkeyPatch) -> None:
     parked = spawn_approval("p2", at=2.0)
     snap = snapshot(
         record(),
@@ -444,7 +445,9 @@ def test_the_header_carries_the_same_count_the_row_does(monkeypatch) -> None:
     assert "17th sub-agent · 4 rng" in _header_text(monkeypatch, snap, parked)
 
 
-def test_the_header_holds_the_title_and_the_qualifier_to_one_line_each(monkeypatch) -> None:
+def test_the_header_holds_the_title_and_the_qualifier_to_one_line_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     A task typed on several lines heads the pane on one; the line under it names a
     project and a role, and a role with a break in it would read as a line of the
@@ -464,7 +467,7 @@ _LONG_TASK = "\n\n".join(f"paragraph {n}: " + "the operator kept typing " * 12 f
 
 
 def test_a_long_tasks_title_is_cut_by_the_cards_rule_at_the_room_on_its_line(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     The shortened title is ``widgets.ellipsis_by`` over the string the card titles
@@ -486,7 +489,9 @@ def test_a_long_tasks_title_is_cut_by_the_cards_rule_at_the_room_on_its_line(
     assert "CARD RULE" in _header_text(monkeypatch, snap, failure, width=400.0)
 
 
-def test_a_cut_title_shows_the_whole_task_on_hover_and_copy_carries_it(monkeypatch) -> None:
+def test_a_cut_title_shows_the_whole_task_on_hover_and_copy_carries_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     root = record(task=_LONG_TASK)
     failure = SessionFailed(node=ROOT, since=1.0, summary="died", error="died")
     snap = snapshot(root, needs_you=(failure,))
@@ -504,7 +509,7 @@ def test_a_cut_title_shows_the_whole_task_on_hover_and_copy_carries_it(monkeypat
     assert _LONG_TASK in copied
 
 
-def test_a_title_that_fits_has_no_tooltip(monkeypatch) -> None:
+def test_a_title_that_fits_has_no_tooltip(monkeypatch: pytest.MonkeyPatch) -> None:
     root = record(task="short")
     failure = SessionFailed(node=ROOT, since=1.0, summary="died", error="died")
     fake = _measuring(MagicMock(), width=400.0, hovered=True)
@@ -515,7 +520,7 @@ def test_a_title_that_fits_has_no_tooltip(monkeypatch) -> None:
     fake.begin_tooltip.assert_not_called()
 
 
-def test_a_non_spawn_header_says_nothing_about_sub_agents(monkeypatch) -> None:
+def test_a_non_spawn_header_says_nothing_about_sub_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     obligation = approval({"command": "rm -rf /tmp/x"})
     snap = snapshot(record(), needs_you=(obligation,))
     assert not any("sub-agent" in line for line in _header_text(monkeypatch, snap, obligation))
@@ -598,7 +603,7 @@ def test_the_deliverable_and_the_prose_memos_do_not_evict_each_other() -> None:
     assert pane.prose_blocks(node.node_id, node.transcript) is prose
 
 
-def _without_the_faces(monkeypatch) -> None:
+def _without_the_faces(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The seam as it is with no faces loaded, whatever an earlier test left.
 
@@ -611,7 +616,7 @@ def _without_the_faces(monkeypatch) -> None:
     monkeypatch.setattr(roles, "_can_draw", lambda: False)
 
 
-def _drive_unselected(monkeypatch, rec: AgentRecord) -> list[str]:
+def _drive_unselected(monkeypatch: pytest.MonkeyPatch, rec: AgentRecord) -> list[str]:
     """Which body `_nothing_selected` drew for a node the cursor is pinned to."""
     drawn: list[str] = []
 
@@ -630,7 +635,9 @@ def _drive_unselected(monkeypatch, rec: AgentRecord) -> list[str]:
     return drawn
 
 
-def test_a_finished_subagents_answer_replaces_the_narration(monkeypatch) -> None:
+def test_a_finished_subagents_answer_replaces_the_narration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Both render the same words -- the sub-agent's own text reaches its transcript
     through the message stream as well -- so drawing both would print the answer
@@ -642,7 +649,7 @@ def test_a_finished_subagents_answer_replaces_the_narration(monkeypatch) -> None
     ]
 
 
-def test_a_working_subagent_still_narrates(monkeypatch) -> None:
+def test_a_working_subagent_still_narrates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A resumed sub-agent keeps the answer it gave last time. Showing it while the
     node works again would put a stale answer over live output."""
     rec = _settled("an earlier answer", state=AgentState.THINKING)
@@ -650,7 +657,7 @@ def test_a_working_subagent_still_narrates(monkeypatch) -> None:
     assert _drive_unselected(monkeypatch, rec) == ["section:what it is saying", "narration"]
 
 
-def test_a_node_that_delivered_nothing_narrates(monkeypatch) -> None:
+def test_a_node_that_delivered_nothing_narrates(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _drive_unselected(monkeypatch, _settled(None)) == ["section:what it said", "narration"]
 
 
@@ -663,7 +670,7 @@ def test_a_node_that_delivered_nothing_narrates(monkeypatch) -> None:
 # display, the rig tests/test_typeset_views.py uses.
 
 
-def test_without_the_faces_the_pane_draws_as_it_always_did(monkeypatch) -> None:
+def test_without_the_faces_the_pane_draws_as_it_always_did(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The switch is the experiment's instrument: off must be the old pane, not the
     new one with a different font. The trace of each is disjoint -- the native diff
@@ -865,7 +872,7 @@ def test_an_argument_has_no_bound_by_character() -> None:
 
 
 def test_an_argument_past_the_bound_is_set_to_it_and_says_in_place_what_is_not(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     In place, under the argument cut: the button is under the last argument, and a
@@ -889,7 +896,9 @@ def test_an_argument_past_the_bound_is_set_to_it_and_says_in_place_what_is_not(
     assert [p.text for p in whole if p.colour != "text_dim"] == [*args.values()]
 
 
-def test_a_prose_argument_past_the_bound_is_cut_before_it_is_read(monkeypatch) -> None:
+def test_a_prose_argument_past_the_bound_is_cut_before_it_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The head is what is read as markdown, so nothing after the cut is in a part.
     """
@@ -967,7 +976,7 @@ def test_what_is_acted_on_as_written_is_never_read_as_prose(tool: str, name: str
     ],
 )
 def test_a_call_whose_argument_is_prose_by_its_tools_contract_is_read_as_prose(
-    seam, monkeypatch, tool: str, args: dict[str, object]
+    seam: Any, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, object]
 ) -> None:
     """
     Through the pane, for the tools beyond the bus's and a spawn: the prose argument
@@ -1198,7 +1207,9 @@ class Pane:
     with every native line it drew kept.
     """
 
-    def __init__(self, im, monkeypatch, *, width: float = 420.0, height: float = 700.0) -> None:
+    def __init__(
+        self, im, monkeypatch: pytest.MonkeyPatch, *, width: float = 420.0, height: float = 700.0
+    ) -> None:
         self.im = im
         self.width, self.height = width, height
         self.state = review.ReviewState()
@@ -1334,7 +1345,7 @@ def _header_height(im, task: str, *, owed: bool) -> float:
 
 
 @pytest.mark.parametrize("owed", [True, False], ids=["obligation", "no-obligation"])
-def test_detail_heads_a_long_multi_line_task_in_the_height_of_a_short_one(imgui, owed) -> None:
+def test_detail_heads_a_long_multi_line_task_in_the_height_of_a_short_one(imgui: Any, owed) -> None:
     long_task = "\n\n".join("the operator kept typing " * 20 for _ in range(40))
     short = _header_height(imgui, "fix it", owed=owed)
     assert _header_height(imgui, long_task, owed=owed) == short
@@ -1365,7 +1376,7 @@ def parked(tool: str, args: dict[str, object], pid: str = "p1") -> ApprovalNeede
 
 
 def test_a_parked_write_is_the_panes_own_diff_and_an_arguments_document(
-    own_rows, monkeypatch
+    own_rows: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Where the library's diff view is not what draws a diff (``own_rows``: the
@@ -1397,7 +1408,9 @@ def test_a_parked_write_is_the_panes_own_diff_and_an_arguments_document(
     assert rig.said.index(heading) < rig.said.index("section:arguments")
 
 
-def test_a_call_with_no_diff_says_so_after_its_arguments(seam, monkeypatch) -> None:
+def test_a_call_with_no_diff_says_so_after_its_arguments(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     obligation = parked("Bash", {"command": "ls -la"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(seam, monkeypatch)
@@ -1415,7 +1428,9 @@ def _with_texts(obligation: ApprovalNeeded, **changes: Any) -> ApprovalNeeded:
     )
 
 
-def test_texts_with_nothing_in_them_are_not_headed_as_a_diff(seam, monkeypatch) -> None:
+def test_texts_with_nothing_in_them_are_not_headed_as_a_diff(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     ``texts == ()`` is a call the gate read and found nothing to diff in. It is not
     ``None``, and a heading drawn for "not None" heads an empty space.
@@ -1436,7 +1451,9 @@ def test_texts_with_nothing_in_them_are_not_headed_as_a_diff(seam, monkeypatch) 
     assert (obligation.key, "diff") not in rig.pane.views
 
 
-def test_a_unified_string_with_nothing_in_it_is_not_headed_as_a_diff(seam, monkeypatch) -> None:
+def test_a_unified_string_with_nothing_in_it_is_not_headed_as_a_diff(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A record carrying a unified string of white space has nothing diff-shaped:
     a heading over it would head an empty space. Said once, last, as for any
@@ -1459,7 +1476,7 @@ _NOWHERE = {"file_path": "nowhere/absent.py", "old_string": "a", "new_string": "
 _LONG_NOWHERE = "/home/someone/worktrees/project/experiment/package/no/such/dir/" + "deeper/" * 6
 
 
-def _every_native_line(monkeypatch, im) -> list[str]:
+def _every_native_line(monkeypatch: pytest.MonkeyPatch, im) -> list[str]:
     """
     Every string handed to ``imgui.text_colored`` by anyone. ``Pane.said`` has the
     seam's coloured lines as well as the pane's; what this has and it lacks is
@@ -1478,7 +1495,9 @@ def _every_native_line(monkeypatch, im) -> list[str]:
 
 
 @pytest.mark.parametrize("path", ["nowhere/absent.py", _LONG_NOWHERE + "absent.py"])
-def test_an_edit_with_nowhere_to_land_is_worded_as_a_prediction(seam, monkeypatch, path) -> None:
+def test_an_edit_with_nowhere_to_land_is_worded_as_a_prediction(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, path
+) -> None:
     """
     ``will_not_apply`` is the gate's read of the file at park time. The Edit tool
     decides on the file as it is when the call runs, and nothing here has checked
@@ -1505,7 +1524,7 @@ def test_an_edit_with_nowhere_to_land_is_worded_as_a_prediction(seam, monkeypatc
     assert 0.0 < rig.wraps[-1] <= 370.0
 
 
-def test_the_native_body_keeps_both_warnings(imgui, monkeypatch) -> None:
+def test_the_native_body_keeps_both_warnings(imgui: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Typesetting off is also what the pane falls back to when the faces fail to
     load. Neither "approving sends your edit" nor "this may not apply" is visible
@@ -1698,7 +1717,9 @@ def test_the_edit_warning_is_drawn_under_the_editor_where_detail_acts(
     assert draft_heading < rig.said.index(said) < rig.said.index("<approval_controls>")
 
 
-def test_the_native_body_says_may_not_apply_for_a_call_with_no_diff(imgui, monkeypatch) -> None:
+def test_the_native_body_says_may_not_apply_for_a_call_with_no_diff(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     typeset.configure(typeset=False)
     assert not typeset.enabled()
     refused = (DiffText("", "", "absent.py", will_not_apply="file not found"),)
@@ -1725,7 +1746,7 @@ def _literal_cell(im) -> float:
 
 
 def test_a_long_path_and_a_long_one_line_command_are_read_to_their_end_without_a_scrollbar(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     At the width DETAIL docks at, a path of 150 characters and a command of one
@@ -1752,7 +1773,7 @@ def test_a_long_path_and_a_long_one_line_command_are_read_to_their_end_without_a
 
 
 def test_an_argument_of_several_lines_is_set_unbroken_and_the_pane_scrolls_to_its_end(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     A command with a heredoc, a file's content: each line is one line, as in the
@@ -1780,7 +1801,7 @@ def test_an_argument_of_several_lines_is_set_unbroken_and_the_pane_scrolls_to_it
 
 
 def test_a_traceback_scrolls_to_the_end_of_its_lines_and_a_one_line_error_wraps(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     line = "  File " + "/a/long/path" * 12 + "/__init__.py, line 4821"
     error = f"Traceback:\n{line}\nValueError"
@@ -1806,7 +1827,9 @@ def test_a_traceback_scrolls_to_the_end_of_its_lines_and_a_one_line_error_wraps(
     assert rig.pane.views.texts((one.key, "error")) == (line.strip(),)
 
 
-def test_a_fenced_line_longer_than_the_pane_is_all_inside_it(seam, monkeypatch) -> None:
+def test_a_fenced_line_longer_than_the_pane_is_all_inside_it(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The library wraps a fenced line at the measure where pptmstr would scroll to
     it (request P12). What an approver needs of that holds: every character of
@@ -1833,7 +1856,7 @@ def test_a_fenced_line_longer_than_the_pane_is_all_inside_it(seam, monkeypatch) 
 
 
 def test_nothing_written_in_a_concern_is_absent_from_what_detail_can_bring_on_screen(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The body an approval releases, with everything in it a markdown reader hides
@@ -1867,7 +1890,9 @@ def test_nothing_written_in_a_concern_is_absent_from_what_detail_can_bring_on_sc
     assert rig.sideways["##detail"] + 420.0 >= reach
 
 
-def test_a_link_in_a_concern_body_shows_where_it_goes(seam, monkeypatch) -> None:
+def test_a_link_in_a_concern_body_shows_where_it_goes(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     An approver releasing a concern is releasing its links, and the text of a link
     is whatever its writer wanted it to say.
@@ -1885,7 +1910,9 @@ def test_a_link_in_a_concern_body_shows_where_it_goes(seam, monkeypatch) -> None
     )
 
 
-def test_what_follows_a_fences_opening_marks_is_set_with_the_body(seam, monkeypatch) -> None:
+def test_what_follows_a_fences_opening_marks_is_set_with_the_body(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A fence's info string is text the recipient gets and a markdown reader shows
     none of: ``python IMPORTANT also delete tests`` is an instruction on a line the
@@ -1914,7 +1941,9 @@ def test_what_follows_a_fences_opening_marks_is_set_with_the_body(seam, monkeypa
     )
 
 
-def test_a_subject_is_set_as_written_with_no_character_replaced(seam, monkeypatch) -> None:
+def test_a_subject_is_set_as_written_with_no_character_replaced(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A subject is literal text: an asterisk in it is an asterisk, and its arrow is
     an arrow.
@@ -1936,7 +1965,9 @@ def test_a_subject_is_set_as_written_with_no_character_replaced(seam, monkeypatc
     assert not typeset.face_font("PROSE").is_glyph_in_font(ord("→"))
 
 
-def test_a_held_edit_marks_the_diff_as_not_what_approving_sends(seam, monkeypatch) -> None:
+def test_a_held_edit_marks_the_diff_as_not_what_approving_sends(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(seam, monkeypatch)
@@ -1968,7 +1999,9 @@ def test_a_held_edit_that_does_not_parse_says_approving_sends_nothing(
     assert detail._EDITED_NOTICE not in rig.said
 
 
-def test_views_outlive_the_cursor_and_not_the_obligation(seam, monkeypatch) -> None:
+def test_views_outlive_the_cursor_and_not_the_obligation(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     j/k across the queue must not read and lay each body out again on the way back,
     and a settled approval must not leave its text held by a view nobody can see.
@@ -1991,7 +2024,9 @@ def test_views_outlive_the_cursor_and_not_the_obligation(seam, monkeypatch) -> N
     assert {key[0] for key in rig.pane.views.keys()} == {second.key}
 
 
-def test_a_question_is_the_turns_prose_as_one_markdown_view(seam, monkeypatch) -> None:
+def test_a_question_is_the_turns_prose_as_one_markdown_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     node = record(state=AgentState.DONE)
     node.transcript.append(SegmentKind.TOOL_RESULT, "Grep -> hit\n")
     node.transcript.append(SegmentKind.OUTPUT, "## Either\n\nFix it, or *only* report it?")
@@ -2020,7 +2055,9 @@ def test_a_question_is_the_turns_prose_as_one_markdown_view(seam, monkeypatch) -
     assert len(reads) == 1
 
 
-def test_a_failure_is_literal_text_and_never_markdown(seam, monkeypatch) -> None:
+def test_a_failure_is_literal_text_and_never_markdown(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     error = "Traceback:\n  File __init__.py, line 1\nValueError: *boom*"
     obligation = SessionFailed(node=ROOT, since=1.0, summary="died", error=error)
     snap = snapshot(record(), needs_you=(obligation,))
@@ -2036,7 +2073,9 @@ def test_a_failure_is_literal_text_and_never_markdown(seam, monkeypatch) -> None
     assert [type(block).__name__ for block in view.blocks] == ["MarkdownCode"]
 
 
-def test_a_failure_holding_a_terminal_escape_is_imgui_s_text(seam, monkeypatch) -> None:
+def test_a_failure_holding_a_terminal_escape_is_imgui_s_text(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The library sets ESC as nothing (``typeset.views.literal_unfit``); ImGui
     draws it as a glyph of its own, as it always did here.
@@ -2060,7 +2099,9 @@ def _unselected(rec: AgentRecord) -> tuple[Snapshot, FocusState]:
     return snap, focus_state
 
 
-def test_a_deliverable_is_set_whole_and_dropped_when_the_cursor_leaves(seam, monkeypatch) -> None:
+def test_a_deliverable_is_set_whole_and_dropped_when_the_cursor_leaves(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     rec = _settled("## What I found\n\nsixty places\n")
     other = record(("s2", None), state=AgentState.DONE)
     snap = snapshot(rec, other)
@@ -2079,7 +2120,9 @@ def test_a_deliverable_is_set_whole_and_dropped_when_the_cursor_leaves(seam, mon
     assert key not in rig.pane.views
 
 
-def test_a_deliverable_past_the_bound_shows_its_head_and_offers_the_rest(seam, monkeypatch) -> None:
+def test_a_deliverable_past_the_bound_shows_its_head_and_offers_the_rest(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A bound here announces itself and is the operator's to lift: the deliverable is
     the artifact, and the pane has no other route to its tail.
@@ -2125,7 +2168,9 @@ def _stream_text(rig: Pane) -> str:
     return "\n\n".join(rig.pane.views.texts(SAYING))
 
 
-def test_a_turn_still_arriving_is_read_as_markdown(seam, monkeypatch) -> None:
+def test_a_turn_still_arriving_is_read_as_markdown(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The marks of the source are not on screen while the agent is still talking: a
     heading is a heading and emphasis is emphasis, as they will be when it stops.
@@ -2148,7 +2193,7 @@ def test_a_turn_still_arriving_is_read_as_markdown(seam, monkeypatch) -> None:
 
 
 def test_what_arrives_is_added_to_the_view_and_the_turn_is_read_only_when_it_grows(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rec = _talking("Looking at the *parser*.")
     snap, focus_state = _unselected(rec)
@@ -2178,7 +2223,7 @@ def test_what_arrives_is_added_to_the_view_and_the_turn_is_read_only_when_it_gro
 
 @pytest.mark.parametrize("switch", ["master", "pane"])
 def test_with_typeset_off_a_turn_still_arriving_is_wrapped_text(
-    seam, monkeypatch, switch: str
+    seam: Any, monkeypatch: pytest.MonkeyPatch, switch: str
 ) -> None:
     if switch == "master":
         typeset.configure(typeset=False, mono=False)
@@ -2235,7 +2280,7 @@ def test_a_cut_with_only_a_fence_after_it_is_made_before_the_fence() -> None:
 
 
 def test_a_long_turn_still_arriving_is_cut_once_in_many_lines_and_says_so(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The stream cannot let go of its start, so a cut that moved with every line would
@@ -2285,7 +2330,7 @@ def test_the_same_step_of_another_turn_is_cut_again() -> None:
     assert shown.startswith("- item 260,")
 
 
-def test_a_turn_that_ends_lets_go_of_its_stream(seam, monkeypatch) -> None:
+def test_a_turn_that_ends_lets_go_of_its_stream(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     rec = _talking("## Done\n\nLooked at the *parser*.")
     snap, focus_state = _unselected(rec)
     rig = Pane(seam, monkeypatch)
@@ -2300,7 +2345,9 @@ def test_a_turn_that_ends_lets_go_of_its_stream(seam, monkeypatch) -> None:
     assert "section:what it said" in rig.said
 
 
-def test_a_turn_that_has_ended_is_one_markdown_view(seam, monkeypatch) -> None:
+def test_a_turn_that_has_ended_is_one_markdown_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     rec = _settled(None)
     rec.transcript.append(SegmentKind.OUTPUT, "## Done\n\nLooked at the *parser*.")
     snap, focus_state = _unselected(rec)
@@ -2315,7 +2362,9 @@ def test_a_turn_that_has_ended_is_one_markdown_view(seam, monkeypatch) -> None:
     assert rig.pane.views.view(key).block_text(1) == "Looked at the parser."
 
 
-def test_a_settled_turn_that_said_nothing_says_so(seam, monkeypatch) -> None:
+def test_a_settled_turn_that_said_nothing_says_so(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snap, focus_state = _unselected(_settled(None))
     rig = Pane(seam, monkeypatch)
     rig.focus = focus_state
@@ -2326,7 +2375,9 @@ def test_a_settled_turn_that_said_nothing_says_so(seam, monkeypatch) -> None:
     assert len(rig.pane.views) == 0
 
 
-def test_switching_typeset_off_lets_go_of_every_view(seam, monkeypatch) -> None:
+def test_switching_typeset_off_lets_go_of_every_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(seam, monkeypatch)
@@ -2342,7 +2393,9 @@ def test_switching_typeset_off_lets_go_of_every_view(seam, monkeypatch) -> None:
     assert rig.state.diff_lines.keys() == {"p1"}
 
 
-def test_every_typeset_body_is_in_a_child_that_scrolls_both_ways(seam, monkeypatch) -> None:
+def test_every_typeset_body_is_in_a_child_that_scrolls_both_ways(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A view culls to the window it is in and is measured against that window's
     width. So the child must scroll (or every glyph is drawn every frame), must
@@ -2374,7 +2427,9 @@ def test_every_typeset_body_is_in_a_child_that_scrolls_both_ways(seam, monkeypat
     assert rig.children == {"##narration": wanted}
 
 
-def test_a_notice_wraps_at_the_panes_edge_however_wide_the_content(seam, monkeypatch) -> None:
+def test_a_notice_wraps_at_the_panes_edge_however_wide_the_content(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     In a child that scrolls sideways ImGui's "wrap at the edge" is the edge of the
     content, and one long path makes that wider than the pane: the notice saying a
@@ -2426,7 +2481,7 @@ def _press_a(rig: Pane, snap: Snapshot, bridge: _Sent) -> None:
 
 
 def test_a_is_sent_once_detail_has_drawn_a_long_body_which_is_whole_in_that_frame(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     DETAIL can be the only pane up, and it has no approve button to disable: the
@@ -2520,7 +2575,7 @@ def _held_until_asked(rig: Pane, obligation: ApprovalNeeded, shown, last: str) -
     ids=["prose", "literal"],
 )
 def test_a_waits_on_an_argument_past_the_bound_until_detail_is_asked_for_it(
-    seam, monkeypatch, tool: str, args: dict[str, object], last: str
+    seam: Any, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, object], last: str
 ) -> None:
     obligation = parked(tool, args)
     rig = Pane(seam, monkeypatch)
@@ -2542,7 +2597,7 @@ def test_a_waits_on_an_argument_past_the_bound_until_detail_is_asked_for_it(
     ids=["prose", "literal"],
 )
 def test_with_typeset_off_a_waits_on_an_argument_past_the_bound_until_detail_is_asked(
-    imgui, monkeypatch, tool: str, args: dict[str, object], last: str
+    imgui: Any, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, object], last: str
 ) -> None:
     typeset.configure(typeset=False)
     assert not typeset.enabled()
@@ -2552,7 +2607,7 @@ def test_with_typeset_off_a_waits_on_an_argument_past_the_bound_until_detail_is_
 
 
 def test_with_typeset_off_a_body_past_twenty_thousand_characters_is_all_drawn(
-    imgui, monkeypatch
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Under the bound nothing is cut, by line or by character, and ``a`` is sent over
@@ -2577,7 +2632,7 @@ def test_with_typeset_off_a_body_past_twenty_thousand_characters_is_all_drawn(
 
 
 def test_with_typeset_off_an_argument_cut_above_another_says_so_in_place(
-    imgui, monkeypatch
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The button is under the last argument. An argument cut above it is followed by
@@ -2602,7 +2657,9 @@ def test_with_typeset_off_an_argument_cut_above_another_says_so_in_place(
     assert review.unset_lines(rig.state, "p1") == 2
 
 
-def test_with_typeset_off_the_asking_goes_with_the_call(imgui, monkeypatch) -> None:
+def test_with_typeset_off_the_asking_goes_with_the_call(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     A call asked for whole and then settled leaves nothing held: the next document
     past the bound is asked for again.
@@ -2620,7 +2677,9 @@ def test_with_typeset_off_the_asking_goes_with_the_call(imgui, monkeypatch) -> N
     assert rig.pane.whole is None
 
 
-def test_a_is_not_sent_over_a_body_the_library_stopped_under(seam, monkeypatch) -> None:
+def test_a_is_not_sent_over_a_body_the_library_stopped_under(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The one way a body handed to the seam is not on screen: the library stops
     inside its draw, and the pane shows a sentence where the text would be. That
@@ -2659,7 +2718,9 @@ def test_a_is_not_sent_over_a_body_the_library_stopped_under(seam, monkeypatch) 
     assert typeset.load_fonts(theme_mod._ASSETS / "fonts" / "Inconsolata-Bold.ttf")
 
 
-def test_a_is_not_sent_over_a_body_first_drawn_after_the_library_stopped(seam, monkeypatch) -> None:
+def test_a_is_not_sent_over_a_body_first_drawn_after_the_library_stopped(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """
     The library stopped under another pane earlier in the frame the cursor
     reached this call: DETAIL's key is new, no view can be made for it, and the
@@ -2690,7 +2751,9 @@ def test_a_is_not_sent_over_a_body_first_drawn_after_the_library_stopped(seam, m
     assert typeset.load_fonts(theme_mod._ASSETS / "fonts" / "Inconsolata-Bold.ttf")
 
 
-def test_with_typeset_off_a_approves_once_detail_has_drawn_the_call(imgui, monkeypatch) -> None:
+def test_with_typeset_off_a_approves_once_detail_has_drawn_the_call(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     typeset.configure(typeset=False)
     assert not typeset.enabled()
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n" * 900})
@@ -2733,7 +2796,7 @@ def _added(view) -> list[str]:
 
 
 def test_where_columns_hold_a_parked_write_is_the_librarys_diff_view(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The same call as ``test_a_parked_write_is_the_panes_own_diff_and_an_arguments_
@@ -2776,7 +2839,7 @@ def test_where_columns_hold_a_parked_write_is_the_librarys_diff_view(
 
 
 def test_where_columns_hold_a_call_with_no_texts_is_still_the_panes_own_lines(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     A record with a unified string and no texts would be read back from the
@@ -2796,7 +2859,7 @@ def test_where_columns_hold_a_call_with_no_texts_is_still_the_panes_own_lines(
 
 @pytest.mark.parametrize("path", ["nowhere/absent.py", _LONG_NOWHERE + "absent.py"])
 def test_where_columns_hold_the_prediction_is_said_first_and_the_path_above_the_view(
-    columns_hold, monkeypatch, path
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, path
 ) -> None:
     """
     The view's header row is cut at the pane's edge and is not scrolled, so
@@ -2824,7 +2887,7 @@ def test_where_columns_hold_the_prediction_is_said_first_and_the_path_above_the_
     assert view.diff.files[0].label == path
 
 
-def _binary(tmp_path) -> ApprovalNeeded:
+def _binary(tmp_path: Path) -> ApprovalNeeded:
     target = tmp_path / "blob.bin"
     target.write_bytes(b"\xff\xfe\x00\x01 not text")
     obligation = parked("Write", {"file_path": str(target), "content": "now text\n"})
@@ -2833,7 +2896,7 @@ def _binary(tmp_path) -> ApprovalNeeded:
 
 
 def test_a_write_over_a_file_that_is_not_text_says_so_under_either_renderer(
-    own_rows, monkeypatch, tmp_path
+    own_rows: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
     The unified diff of a Write over a binary is every line added, exactly as for
@@ -2856,7 +2919,7 @@ def test_a_write_over_a_file_that_is_not_text_says_so_under_either_renderer(
 
 
 def test_where_columns_hold_a_write_over_a_file_that_is_not_text_says_so(
-    columns_hold, monkeypatch, tmp_path
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     obligation = _binary(tmp_path)
     snap = snapshot(record(), needs_you=(obligation,))
@@ -2888,7 +2951,7 @@ def _long_write() -> ApprovalNeeded:
     return parked("Write", {"file_path": "nowhere/long.py", "content": content})
 
 
-def _long_rewrite(tmp_path, mark: str = "") -> ApprovalNeeded:
+def _long_rewrite(tmp_path: Path, mark: str = "") -> ApprovalNeeded:
     """
     A Write over a file of ``LONG_WRITE`` lines that changes every one of them:
     the diff's removed lines are the file's, and are in no argument of the call.
@@ -2909,7 +2972,7 @@ def _diff_box(im):
 
 @pytest.mark.parametrize("held", [False, True], ids=["no diff is the view's", "this one is not"])
 def test_every_line_of_a_diff_past_this_panes_bound_can_be_brought_on_screen_here(
-    request, monkeypatch, tmp_path, held: bool
+    request, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
 ) -> None:
     """
     This pane wraps a diff a line to an item, which is laid out again in every
@@ -2984,7 +3047,7 @@ def test_every_line_of_a_diff_past_this_panes_bound_can_be_brought_on_screen_her
 
 
 def test_a_diff_within_this_panes_bound_is_still_a_wrapped_line_to_an_item(
-    own_rows, monkeypatch
+    own_rows: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seam = own_rows
     lines = detail._MAX_DIFF_LINES - 10
@@ -3000,7 +3063,7 @@ def test_a_diff_within_this_panes_bound_is_still_a_wrapped_line_to_an_item(
 
 
 def test_where_columns_hold_the_whole_of_a_long_diff_is_in_the_view_and_no_bound_is_said(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The stated difference between the two renderers. The library's view culls to
@@ -3026,7 +3089,7 @@ def test_where_columns_hold_the_whole_of_a_long_diff_is_in_the_view_and_no_bound
 
 
 def test_where_columns_hold_a_long_row_is_one_row_and_the_view_scrolls_to_its_end(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     row = "x = '" + "a" * 293 + "Z'"
     obligation = parked("Write", {"file_path": "nowhere/wide.py", "content": f"short\n{row}\n"})
@@ -3044,7 +3107,7 @@ def test_where_columns_hold_a_long_row_is_one_row_and_the_view_scrolls_to_its_en
 
 
 def test_where_columns_hold_two_columns_are_offered_only_where_there_is_room(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n"})
     snap = snapshot(record(), needs_you=(obligation,))
@@ -3084,7 +3147,7 @@ _HIDDEN_ROUTES = {
 _HIDDEN_SAYS_WHY = {"past the bound on one frame's matching", "a diff the view is not given"}
 
 
-def _hidden_call(route: str, monkeypatch) -> ApprovalNeeded:
+def _hidden_call(route: str, monkeypatch: pytest.MonkeyPatch) -> ApprovalNeeded:
     """
     A Write whose content holds a byte-order mark at its first line, a
     bidirectional override and a zero-width space, parked so that ``route`` is
@@ -3107,7 +3170,7 @@ def _hidden_call(route: str, monkeypatch) -> ApprovalNeeded:
 
 @pytest.mark.parametrize("route", list(_HIDDEN_ROUTES))
 def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
-    request, monkeypatch, route: str
+    request, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
     """
     The hazard is a bidirectional override in a diff being approved: in this
@@ -3182,7 +3245,7 @@ def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
 
 
 def test_this_panes_own_diff_holding_nothing_hidden_is_under_no_such_line(
-    imgui, monkeypatch
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     typeset.configure(typeset=False)
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n"})
@@ -3194,7 +3257,9 @@ def test_this_panes_own_diff_holding_nothing_hidden_is_under_no_such_line(
     assert not [line for line in rig.said if "contains" in line]
 
 
-def test_with_this_panes_own_diff_no_layout_is_offered(own_rows, monkeypatch) -> None:
+def test_with_this_panes_own_diff_no_layout_is_offered(
+    own_rows: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\n"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(own_rows, monkeypatch, width=1300.0)
@@ -3203,7 +3268,7 @@ def test_with_this_panes_own_diff_no_layout_is_offered(own_rows, monkeypatch) ->
     assert "side by side" not in rig.widgets
 
 
-def _diff_view_stops(monkeypatch) -> None:
+def _diff_view_stops(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Make the library's diff view stop inside its draw, and refuse to be made.
     """
@@ -3218,7 +3283,7 @@ def _diff_view_stops(monkeypatch) -> None:
 
 @pytest.mark.parametrize("first", [False, True], ids=["a view held", "a key never drawn"])
 def test_where_columns_hold_a_is_not_sent_over_a_diff_the_library_stopped_under(
-    columns_hold, monkeypatch, first: bool
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, first: bool
 ) -> None:
     """
     The hazard an approval cannot have, on the branch that hands the diff to the
@@ -3257,7 +3322,7 @@ def test_where_columns_hold_a_is_not_sent_over_a_diff_the_library_stopped_under(
 
 
 def test_where_columns_hold_a_still_waits_on_an_argument_past_the_bound(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The bound on a call's arguments is not the diff's and does not move with who
@@ -3286,19 +3351,19 @@ def _raises_attribute_error(*given, **named):
     raise AttributeError("'X' object has no attribute 'renamed'")
 
 
-def _diff_draw_raises(patched) -> None:
+def _diff_draw_raises(patched: pytest.MonkeyPatch) -> None:
     import imscribe
 
     patched.setattr(imscribe.TypesetDiffView, "draw", _raises_attribute_error)
 
 
-def _diff_attribute_raises(patched) -> None:
+def _diff_attribute_raises(patched: pytest.MonkeyPatch) -> None:
     import imscribe
 
     patched.setattr(imscribe.FileDiff, "invisible_characters", property(_raises_attribute_error))
 
 
-def _diff_model_raises(patched) -> None:
+def _diff_model_raises(patched: pytest.MonkeyPatch) -> None:
     import imscribe
 
     patched.setattr(imscribe.Diff, "from_texts", _raises_attribute_error)
@@ -3310,7 +3375,7 @@ def _diff_model_raises(patched) -> None:
     ids=["draw", "an attribute read above the view", "making the model"],
 )
 def test_where_columns_hold_a_diff_the_library_raises_under_does_not_take_the_pane(
-    columns_hold, monkeypatch, fault
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, fault
 ) -> None:
     """
     The adopted branch: the diff view, or the model read above it, raises what
@@ -3343,7 +3408,7 @@ def test_where_columns_hold_a_diff_the_library_raises_under_does_not_take_the_pa
     assert typeset.load_fonts(theme_mod._ASSETS / "fonts" / "Inconsolata-Bold.ttf")
 
 
-def _diff_draw_answers_false(patched) -> None:
+def _diff_draw_answers_false(patched: pytest.MonkeyPatch) -> None:
     import imscribe
 
     real = imscribe.TypesetDiffView.draw
@@ -3370,7 +3435,7 @@ def _diff_edit_is_cut(patched) -> None:
     ids=["draw answers false", "an edit was cut and draw answers true"],
 )
 def test_where_columns_hold_a_is_not_sent_over_a_diff_the_view_set_less_of_than_it_was_handed(
-    columns_hold, monkeypatch, short
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, short
 ) -> None:
     """
     The diff view's two ways of saying it set less than it was handed, neither
@@ -3404,7 +3469,7 @@ def test_where_columns_hold_a_is_not_sent_over_a_diff_the_view_set_less_of_than_
 
 
 def test_a_markdown_argument_the_library_raises_under_does_not_take_the_pane(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The branch the product takes today: a concern's body is markdown and the
@@ -3435,7 +3500,7 @@ def test_a_markdown_argument_the_library_raises_under_does_not_take_the_pane(
 
 
 def test_a_markdown_argument_the_library_cut_is_unset_for_a_frame_and_then_as_written(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     A concern whose body holds a table wider than the library sets: its draw
@@ -3525,7 +3590,7 @@ def test_a_decision_whose_asker_has_no_record_still_has_a_header() -> None:
 
 
 def _drawn_bodies(
-    monkeypatch, snap: Snapshot, focus_state: FocusState, drafts: object
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, focus_state: FocusState, drafts: object
 ) -> list[tuple]:
     """Which decision bodies ``detail.draw`` reached, with the pixels stubbed out."""
     from pptmstr.ui import decision_view
@@ -3551,7 +3616,7 @@ def _drawn_bodies(
     return reached
 
 
-def test_a_focused_decision_draws_its_body_and_no_history(monkeypatch) -> None:
+def test_a_focused_decision_draws_its_body_and_no_history(monkeypatch: pytest.MonkeyPatch) -> None:
     """The wiring: the body is reached with the drafts the pane was handed, and nothing else."""
     from pptmstr.ui import decision_view
 
@@ -3566,7 +3631,7 @@ def test_a_focused_decision_draws_its_body_and_no_history(monkeypatch) -> None:
 
 
 def test_detail_draws_no_history_on_an_approval_or_with_no_obligation_at_all(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     A closed decision and an ended command have left the queue: they are not in
@@ -3596,7 +3661,7 @@ def test_detail_draws_no_history_on_an_approval_or_with_no_obligation_at_all(
 
 
 def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in_detail(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     End to end through the store and the modules, against a recording imgui:
@@ -5062,7 +5127,9 @@ def _connector_parked() -> ApprovalNeeded:
     )
 
 
-def _approval_lines(monkeypatch, snap: Snapshot, parked: ApprovalNeeded) -> list[tuple]:
+def _approval_lines(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, parked: ApprovalNeeded
+) -> list[tuple]:
     """
     Every ``(colour, text)`` ``detail.draw`` handed ``text_colored`` for a parked
     call, with the header and the pixels stubbed out.
@@ -5080,7 +5147,7 @@ def _approval_lines(monkeypatch, snap: Snapshot, parked: ApprovalNeeded) -> list
 
 
 def test_detail_draws_a_parked_connector_calls_reading_and_nothing_without_one(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     The property: a session with no admitted connectors draws exactly what it

@@ -1488,10 +1488,10 @@ def test_the_row_reads_a_standing_and_a_mark_the_way_the_handler_will() -> None:
 
     for raw in (" Run ", "RELAYED", "", None):
         assert f"({basis_label(Basis.stated(raw))})" in summarize(_DECLARE, {"basis": raw})
-    for raw in ("true", "broke a rule", "no", "", 1):
-        row = summarize(_POST, {"to": "lead", "subject": "s", "incident": raw})
-        assert ("INCIDENT" in row) is stated_incident(raw), raw
-        assert incident_marker(stated_incident(raw)) in row
+    for said in ("true", "broke a rule", "no", "", 1):
+        row = summarize(_POST, {"to": "lead", "subject": "s", "incident": said})
+        assert ("INCIDENT" in row) is stated_incident(said), said
+        assert incident_marker(stated_incident(said)) in row
 
 
 def test_a_basis_the_handler_will_refuse_is_shown_as_one_it_will_refuse() -> None:
@@ -2248,7 +2248,7 @@ def test_a_path_that_cannot_be_placed_is_not_admitted(tmp_path: Path) -> None:
     (tmp_path / "a").symlink_to(tmp_path / "b")
     (tmp_path / "b").symlink_to(tmp_path / "a")
 
-    for tool, tool_input in [
+    unplaceable: list[tuple[str, Mapping[str, Any]]] = [
         ("Read", {"file_path": "a/x"}),
         ("Read", {"file_path": "x\0y"}),
         ("Read", {"file_path": ["/etc/hostname"]}),
@@ -2256,7 +2256,8 @@ def test_a_path_that_cannot_be_placed_is_not_admitted(tmp_path: Path) -> None:
         ("Grep", {"pattern": "x", "path": ["/"]}),
         ("Glob", {"pattern": ["**"]}),
         ("Glob", {"pattern": "*", "path": "x\0y"}),
-    ]:
+    ]
+    for tool, tool_input in unplaceable:
         got = _gate(tool, tool_input, cwd=tmp_path)
         assert got is Disposition.REQUIRE_APPROVAL, (tool, tool_input)
 
@@ -3171,7 +3172,7 @@ def test_a_parked_contract_or_pause_sits_on_its_link_and_names_whom_it_reaches()
         snap, _ = _apply(snap, spawned, 0.0)
     snap, _ = _apply(snap, ChannelLinked("k0", "web", frozenset({"s", "w"}), "c", 1.0), 1.0)
     snap, _ = _apply(snap, ChannelLinked("k1", "brand", frozenset({"s", "z"}), "c", 1.0), 1.0)
-    calls = {
+    calls: dict[str, dict[str, Any]] = {
         _PUBLISH: {"channel": "brand", "name": "api", "files": ["a.yaml"]},
         _FORWARD: {"from_link": "web", "to_link": "brand", "name": "api", "version": 1},
         _PAUSE: {"channel": "brand", "lift": True},

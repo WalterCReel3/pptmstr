@@ -19,6 +19,7 @@ from pptmstr.intents import (
     CommandRefused,
     CommandRequested,
     CommandWithdrawn,
+    Intent,
     StateChanged,
 )
 from pptmstr.model import AgentState, CommandOwed, NodeId, PendingApproval, Snapshot
@@ -28,6 +29,11 @@ from pptmstr.ui.focus import FocusState, OnDeparted, OnNode, OnObligation, Scope
 ROOT: NodeId = ("s1", None)
 CHILD: NodeId = ("s1", "agent-a")
 OTHER: NodeId = ("s2", None)
+
+
+def target_of(focus: FocusState) -> object:
+    """``focus.target`` as the type checker cannot narrow from an earlier assert."""
+    return focus.target
 
 
 def spawn(node: NodeId, parent: NodeId | None = None) -> AgentSpawned:
@@ -354,7 +360,7 @@ def test_an_unchosen_cursor_yields_to_a_queue_in_another_session() -> None:
     snap = store.snapshot()
     focus.settle(snap)
 
-    assert focus.target == OnObligation("approval:p1")
+    assert target_of(focus) == OnObligation("approval:p1")
     assert focus.index(snap) == 0
     assert focus.node(snap) == OTHER
 
@@ -375,7 +381,7 @@ def test_a_sub_agent_the_cursor_merely_landed_on_yields_too() -> None:
     snap = store.snapshot()
     focus.settle(snap)
 
-    assert focus.target == OnObligation("approval:p1")
+    assert target_of(focus) == OnObligation("approval:p1")
     assert focus.node(snap) == ROOT
 
 
@@ -691,7 +697,7 @@ def test_from_where_a_row_was_a_step_down_is_the_row_that_took_its_place() -> No
         assert focus.departed is not None and focus.departed.position(snap) == 1
         return focus, snap
 
-    applied = [
+    applied: list[tuple[Intent, float]] = [
         (spawn(ROOT), 0.0),
         (spawn(CHILD, ROOT), 0.0),
         (ApprovalRequested(ROOT, pending(ROOT, "p1", at=1.0)), 1.0),
@@ -1055,7 +1061,7 @@ def test_in_focus_an_unchosen_cursor_does_not_yield_to_another_session() -> None
     store.apply(ApprovalRequested(ROOT, pending(ROOT, "p2", at=4.0)), now=4.0)
     snap = store.snapshot()
     focus.settle(snap, keep_session=True)
-    assert focus.target == OnObligation("approval:p2")
+    assert target_of(focus) == OnObligation("approval:p2")
 
 
 def test_in_focus_a_sub_agent_rested_on_takes_its_sessions_work_and_no_other() -> None:
@@ -1070,7 +1076,7 @@ def test_in_focus_a_sub_agent_rested_on_takes_its_sessions_work_and_no_other() -
     snap = store.snapshot()
     focus.settle(snap, keep_session=True)
 
-    assert focus.target == OnObligation("approval:p2")
+    assert target_of(focus) == OnObligation("approval:p2")
 
 
 def test_leaving_focus_hands_a_held_session_back_to_the_queue() -> None:
@@ -1089,7 +1095,7 @@ def test_leaving_focus_hands_a_held_session_back_to_the_queue() -> None:
 
     snap = store.snapshot()
     focus.settle(snap, keep_session=False)
-    assert focus.target == OnObligation("approval:p2")
+    assert target_of(focus) == OnObligation("approval:p2")
 
 
 def test_in_focus_a_command_leaving_is_still_marked_where_it_was() -> None:

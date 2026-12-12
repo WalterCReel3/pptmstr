@@ -13,9 +13,9 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -26,6 +26,11 @@ from pptmstr.ui import typeset
 from pptmstr.ui.typeset import Kind, Part, gate, themes, views
 from tests.test_typeset_views import _inks
 from tests.test_typeset_views import frame as _drawn_in
+
+if TYPE_CHECKING:
+    from pptmstr.driver import AgentSession
+    from pptmstr.intents import Intent
+    from tests.test_app import _Process as _ProcessT
 
 ADDRESS = "https://example.com/a"
 LINKED = f"Read [the page]({ADDRESS}) first."
@@ -359,14 +364,14 @@ def test_no_tooltip_where_nothing_is_refused_or_the_policy_is_not_the_apps(
 _PEER_TASKS = ("the api lead", "the web lead")
 
 
-def _says_once_started() -> Callable[[Any], list[object]]:
+def _says_once_started() -> Callable[[AgentSession], list[Intent]]:
     """
     The run of each session the test launches: nothing for a peer (by its
     task), and for any other a task declared on its first line, which stands
     for the first tool call the session makes.
     """
 
-    def says(session: Any) -> list[object]:
+    def says(session: AgentSession) -> list[Intent]:
         from pptmstr.intents import TaskDeclared
         from pptmstr.model import Task
 
@@ -390,7 +395,7 @@ def _launch(process: Any, *links: Any, task: str = "coordinate the leads") -> ob
     return outcome
 
 
-def _a_running_peer(process: Any, peers: set[str]) -> str:
+def _a_running_peer(process: _ProcessT, peers: set[str]) -> str:
     _launch(process, task="the api lead")
     process.frame()
     [peer] = [node[0] for node in process.sessions]
@@ -466,13 +471,15 @@ def test_a_launch_held_behind_a_run_still_ending_links_at_its_late_announce(
     with _Process(tmp_path, _says_once_started()) as process:
         peer = _a_running_peer(process, peers)
         held: list[Any] = []
-        taking = process.state.pool.submit
+        pool = process.state.pool
+        assert pool is not None
+        taking = pool.submit
 
         def hold(session: Any) -> bool:
             held.append(session)
             return True
 
-        process.state.pool.submit = hold  # type: ignore[method-assign]
+        pool.submit = hold  # type: ignore[method-assign]
         _launch(process, LinkAsked(peer, "api", ""))
         process.frame()
         [session] = held
@@ -482,7 +489,7 @@ def test_a_launch_held_behind_a_run_still_ending_links_at_its_late_announce(
         ), "a link was queued before its session was announced"
 
         async def admit() -> None:
-            process.state.pool.submit = taking  # type: ignore[method-assign]
+            pool.submit = taking  # type: ignore[method-assign]
             taking(session)
             await asyncio.sleep(0)
 
@@ -604,11 +611,15 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
         state: Any = process.state
         request_id = f"{author[:8]}-toolu_01"
         node = (author, None)
-        parked = process.bridge.submit(measure(request_id, "/repo", ASKED_ARGS, node)).result(
-            timeout=5.0
-        )
+        # ``measure`` is an ``async def``; the attribute is typed as returning an Awaitable.
+        parked = process.bridge.submit(
+            cast(Coroutine[Any, Any, Any], measure(request_id, "/repo", ASKED_ARGS, node, False))
+        ).result(timeout=5.0)
         unknown = process.bridge.submit(
-            measure(f"{request_id}x", "/repo", {**ASKED_ARGS, "links": ["nope"]}, node)
+            cast(
+                Coroutine[Any, Any, Any],
+                measure(f"{request_id}x", "/repo", {**ASKED_ARGS, "links": ["nope"]}, node, False),
+            )
         ).result(timeout=5.0)
         links = launchrequest.resolve_links(
             None,

@@ -29,6 +29,7 @@ from imgui_bundle import icons_fontawesome_6 as fa
 
 from pptmstr.board.rows import BoardConcern, BoardTask, board_concerns, board_tasks
 from pptmstr.bridge import Bridge
+from pptmstr.intents import ConcernWithdrawn, TaskAmended, TaskClosed
 from pptmstr.model import (
     AgentRecord,
     AgentState,
@@ -171,7 +172,9 @@ def at_root(snap: Snapshot) -> FocusState:
     return focus
 
 
-def drawn(monkeypatch, snap: Snapshot, focus: FocusState | None = None) -> list[str]:
+def drawn(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, focus: FocusState | None = None
+) -> list[str]:
     """Every string the pane passed to imgui, so a bound's announcement is checkable."""
     fake = MagicMock()
     # Every task row opens: what a row draws is asserted here.
@@ -187,7 +190,7 @@ def drawn(monkeypatch, snap: Snapshot, focus: FocusState | None = None) -> list[
     return coloured + disabled + nodes
 
 
-def headings(monkeypatch, snap: Snapshot) -> list[str]:
+def headings(monkeypatch: pytest.MonkeyPatch, snap: Snapshot) -> list[str]:
     """The section headings the pane emitted."""
     seen: list[str] = []
     _fake_imgui(monkeypatch, MagicMock())
@@ -414,7 +417,7 @@ def test_waiting_mail_to_a_party_that_is_not_running_says_so_in_place_of_waiting
     assert "waiting" not in board_pane.concern_label(stuck)
 
 
-def _concern_colours(monkeypatch, *, undeliverable: bool) -> dict[str, object]:
+def _concern_colours(monkeypatch: pytest.MonkeyPatch, *, undeliverable: bool) -> dict[str, object]:
     """The colour each line of the concern log was drawn in."""
     fake = MagicMock()
     _fake_imgui(monkeypatch, fake)
@@ -425,7 +428,7 @@ def _concern_colours(monkeypatch, *, undeliverable: bool) -> dict[str, object]:
 
 
 def test_an_undeliverable_concern_is_drawn_in_the_warning_colour_and_a_waiting_one_is_not(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pptmstr.board.rows import UNDELIVERABLE
 
@@ -437,7 +440,9 @@ def test_an_undeliverable_concern_is_drawn_in_the_warning_colour_and_a_waiting_o
     assert P.warn.vec4 != P.text_dim.vec4
 
 
-def test_a_concern_the_board_marks_undeliverable_reaches_the_pane_marked(monkeypatch) -> None:
+def test_a_concern_the_board_marks_undeliverable_reaches_the_pane_marked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Through ``board_concerns`` and ``draw``, so the mark is the board's own and
     not one this file set: mail posted to a party a restored log named and
@@ -471,10 +476,12 @@ def test_a_concern_the_board_marks_undeliverable_reaches_the_pane_marked(monkeyp
     assert not any("(waiting" in line for line in lines)
 
 
-def test_clearing_undeliverable_withdraws_those_concerns_and_nothing_else(monkeypatch) -> None:
+def test_clearing_undeliverable_withdraws_those_concerns_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ended: NodeId = ("s1", "builder-2")
     gone = dataclasses.replace(record(ended), state=AgentState.DONE)
-    base = {"sender": ROOT, "subject": "s", "body": "b", "posted_at": 1.0, "channel": None}
+    base: dict[str, Any] = dict(sender=ROOT, subject="s", body="b", posted_at=1.0, channel=None)
     cs = (
         Concern(id="c1", recipient=ended, **base),
         Concern(id="c2", recipient=ROOT, **base),
@@ -492,7 +499,7 @@ def test_clearing_undeliverable_withdraws_those_concerns_and_nothing_else(monkey
         monkeypatch, snap, board_pane.BoardState(), {"clear undeliverable (2)##clear-undeliverable"}
     )
 
-    assert emitted == [board_pane.ConcernWithdrawn("c1"), board_pane.ConcernWithdrawn("c4")]
+    assert emitted == [ConcernWithdrawn("c1"), ConcernWithdrawn("c4")]
 
 
 def test_every_concern_state_has_a_label() -> None:
@@ -539,7 +546,7 @@ def test_concerns_keep_the_tail_because_a_conversation_is_watched_at_its_end() -
 # -- absence, and what the pane says instead --------------------------------------
 
 
-def test_a_solo_session_says_it_is_not_a_team(monkeypatch) -> None:
+def test_a_solo_session_says_it_is_not_a_team(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Absent, not empty. Most sessions are solo and would otherwise carry a
     permanently empty table.
@@ -549,12 +556,14 @@ def test_a_solo_session_says_it_is_not_a_team(monkeypatch) -> None:
     assert headings(monkeypatch, board_snapshot(template="solo")) == []
 
 
-def test_a_session_with_no_template_at_all_is_not_a_team(monkeypatch) -> None:
+def test_a_session_with_no_template_at_all_is_not_a_team(monkeypatch: pytest.MonkeyPatch) -> None:
     """Records predating the field, and the fake driver's sub-agents."""
     assert any("not a team" in line for line in drawn(monkeypatch, board_snapshot(template=None)))
 
 
-def test_a_cursor_on_nothing_says_so_rather_than_going_blank(monkeypatch) -> None:
+def test_a_cursor_on_nothing_says_so_rather_than_going_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An empty snapshot has no session to scope a board to, and must not invent one."""
     fake = MagicMock()
     _fake_imgui(monkeypatch, fake)
@@ -562,7 +571,9 @@ def test_a_cursor_on_nothing_says_so_rather_than_going_blank(monkeypatch) -> Non
     assert any("no session" in str(c.args[0]) for c in fake.text_disabled.call_args_list)
 
 
-def test_an_empty_team_board_says_so_rather_than_showing_nothing(monkeypatch) -> None:
+def test_an_empty_team_board_says_so_rather_than_showing_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     A lead that has not declared a task yet and a lead that never will are different
     states, and only one of them is worth waiting on.
@@ -570,7 +581,7 @@ def test_an_empty_team_board_says_so_rather_than_showing_nothing(monkeypatch) ->
     assert any("no tasks declared yet" in line for line in drawn(monkeypatch, board_snapshot()))
 
 
-def test_another_sessions_tasks_are_not_listed(monkeypatch) -> None:
+def test_another_sessions_tasks_are_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The scoping decision, at the level the operator sees it."""
     snap = board_snapshot(Task(id="t1", title="do t1", declared_by=("s2", None)))
     lines = drawn(monkeypatch, snap)
@@ -579,7 +590,7 @@ def test_another_sessions_tasks_are_not_listed(monkeypatch) -> None:
     assert any("no tasks declared yet" in line for line in lines)
 
 
-def test_a_team_with_concerns_gets_a_concern_heading(monkeypatch) -> None:
+def test_a_team_with_concerns_gets_a_concern_heading(monkeypatch: pytest.MonkeyPatch) -> None:
     posted = Concern(
         id="c1",
         sender=QA,
@@ -592,7 +603,7 @@ def test_a_team_with_concerns_gets_a_concern_heading(monkeypatch) -> None:
     assert headings(monkeypatch, board_snapshot(concerns=(posted,))) == ["concerns"]
 
 
-def test_a_team_with_no_concerns_grows_no_concern_heading(monkeypatch) -> None:
+def test_a_team_with_no_concerns_grows_no_concern_heading(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = board_snapshot(Task(id="t1", title="do t1", declared_by=ROOT))
     assert headings(monkeypatch, snap) == []
 
@@ -600,7 +611,7 @@ def test_a_team_with_no_concerns_grows_no_concern_heading(monkeypatch) -> None:
 # -- what reaches the screen ------------------------------------------------------
 
 
-def test_a_declared_task_reaches_the_pane(monkeypatch) -> None:
+def test_a_declared_task_reaches_the_pane(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = board_snapshot(Task(id="t1", title="wire the reducer", declared_by=ROOT))
     lines = drawn(monkeypatch, snap)
 
@@ -608,7 +619,7 @@ def test_a_declared_task_reaches_the_pane(monkeypatch) -> None:
     assert any("t1" in line for line in lines)
 
 
-def test_the_summary_reaches_the_pane_before_the_rows(monkeypatch) -> None:
+def test_the_summary_reaches_the_pane_before_the_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Outside the scrolling child, so it does not scroll away from a long board --
     the line exists to be read without reading the table under it.
@@ -627,7 +638,7 @@ def test_the_summary_reaches_the_pane_before_the_rows(monkeypatch) -> None:
     assert "child" in order[1:]
 
 
-def test_a_board_within_its_bound_announces_nothing(monkeypatch) -> None:
+def test_a_board_within_its_bound_announces_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = board_snapshot(Task(id="t1", title="do t1", declared_by=ROOT))
     assert not any("not shown" in line for line in drawn(monkeypatch, snap))
 
@@ -635,7 +646,7 @@ def test_a_board_within_its_bound_announces_nothing(monkeypatch) -> None:
 _LEAF = 2
 
 
-def _tree_flags(monkeypatch, snap: Snapshot) -> int:
+def _tree_flags(monkeypatch: pytest.MonkeyPatch, snap: Snapshot) -> int:
     """
     The flags the one task row was drawn with.
 
@@ -655,7 +666,7 @@ def _tree_flags(monkeypatch, snap: Snapshot) -> int:
     return int(call.args[1])
 
 
-def test_a_row_with_nothing_to_show_still_opens(monkeypatch) -> None:
+def test_a_row_with_nothing_to_show_still_opens(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     It was a leaf until the body gained the amend control. A task with no
     specification is the one most likely to need one written, so a leaf flag here
@@ -668,14 +679,14 @@ def test_a_row_with_nothing_to_show_still_opens(monkeypatch) -> None:
     assert not _tree_flags(monkeypatch, snap) & _LEAF
 
 
-def test_a_row_with_a_specification_offers_to_open(monkeypatch) -> None:
+def test_a_row_with_a_specification_offers_to_open(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = board_snapshot(
         Task(id="t1", title="do t1", detail="the whole specification", declared_by=ROOT)
     )
     assert not _tree_flags(monkeypatch, snap) & _LEAF
 
 
-def test_a_row_with_only_a_file_list_offers_to_open(monkeypatch) -> None:
+def test_a_row_with_only_a_file_list_offers_to_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Three things can be disclosed and any one of them is enough. Testing only
     `detail` would pass with the other two dropped from the condition.
@@ -689,7 +700,9 @@ def test_a_row_with_only_a_file_list_offers_to_open(monkeypatch) -> None:
 # -- the operator amends a spec (row 6) -------------------------------------------
 
 
-def _amend_run(monkeypatch, snap: Snapshot, pane: board_pane.BoardState, clicks: set[str]):
+def _amend_run(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, pane: board_pane.BoardState, clicks: set[str]
+) -> list[Any]:
     """
     Draw with every button named in `clicks` reporting pressed, and hand back the
     intents the pane emitted.
@@ -716,7 +729,9 @@ def _spec_snapshot() -> Snapshot:
     )
 
 
-def test_opening_the_editor_seeds_the_draft_from_the_current_spec(monkeypatch) -> None:
+def test_opening_the_editor_seeds_the_draft_from_the_current_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     An amendment is almost always an edit of what is there, not a replacement typed
     from nothing. Starting empty would make every correction a retype.
@@ -728,19 +743,17 @@ def test_opening_the_editor_seeds_the_draft_from_the_current_spec(monkeypatch) -
     assert pane.drafts["t1"] == "put the art in DETAIL"
 
 
-def test_amending_emits_the_operators_intent(monkeypatch) -> None:
+def test_amending_emits_the_operators_intent(monkeypatch: pytest.MonkeyPatch) -> None:
     pane = board_pane.BoardState(editing="t1", drafts={"t1": "put the art in NEEDS YOU"})
     emitted = _amend_run(monkeypatch, _spec_snapshot(), pane, {"amend##apply-t1"})
 
-    assert emitted == [
-        board_pane.TaskAmended(task_id="t1", detail="put the art in NEEDS YOU", node_id=None)
-    ]
+    assert emitted == [TaskAmended(task_id="t1", detail="put the art in NEEDS YOU", node_id=None)]
     # node_id None is what marks it the operator's, and the store reads that as the
     # authority to rewrite a spec an agent is bound by.
     assert emitted[0].node_id is None  # type: ignore[attr-defined]
 
 
-def test_amending_closes_the_editor_and_drops_the_draft(monkeypatch) -> None:
+def test_amending_closes_the_editor_and_drops_the_draft(monkeypatch: pytest.MonkeyPatch) -> None:
     pane = board_pane.BoardState(editing="t1", drafts={"t1": "new"})
     _amend_run(monkeypatch, _spec_snapshot(), pane, {"amend##apply-t1"})
 
@@ -748,7 +761,7 @@ def test_amending_closes_the_editor_and_drops_the_draft(monkeypatch) -> None:
     assert "t1" not in pane.drafts
 
 
-def test_cancelling_emits_nothing_and_keeps_no_draft(monkeypatch) -> None:
+def test_cancelling_emits_nothing_and_keeps_no_draft(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A half-written correction that survives is one an operator can send later
     believing they finished it.
@@ -761,7 +774,7 @@ def test_cancelling_emits_nothing_and_keeps_no_draft(monkeypatch) -> None:
     assert "t1" not in pane.drafts
 
 
-def test_drawing_without_touching_a_button_amends_nothing(monkeypatch) -> None:
+def test_drawing_without_touching_a_button_amends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The editor is open; typing into it must not apply on every frame."""
     pane = board_pane.BoardState(editing="t1", drafts={"t1": "mid-sentence"})
     emitted = _amend_run(monkeypatch, _spec_snapshot(), pane, set())
@@ -770,7 +783,7 @@ def test_drawing_without_touching_a_button_amends_nothing(monkeypatch) -> None:
     assert pane.editing == "t1"
 
 
-def test_a_draft_for_a_task_that_left_the_board_is_dropped(monkeypatch) -> None:
+def test_a_draft_for_a_task_that_left_the_board_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """Otherwise drafts accumulate for the life of the process."""
     pane = board_pane.BoardState(editing="gone", drafts={"gone": "x"})
     _amend_run(monkeypatch, _spec_snapshot(), pane, set())
@@ -779,7 +792,7 @@ def test_a_draft_for_a_task_that_left_the_board_is_dropped(monkeypatch) -> None:
     assert pane.editing is None
 
 
-def test_a_task_with_no_spec_can_still_be_given_one(monkeypatch) -> None:
+def test_a_task_with_no_spec_can_still_be_given_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The defect the screenshot found: `t4` and `t5` in the fake fixture had no
     detail, no files and no concerns, so they were leaves with no amend control --
@@ -794,7 +807,7 @@ def test_a_task_with_no_spec_can_still_be_given_one(monkeypatch) -> None:
     assert pane.drafts["t1"] == ""
 
 
-def test_the_operator_reads_the_finding_the_agents_read(monkeypatch) -> None:
+def test_the_operator_reads_the_finding_the_agents_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The pane and `read_board` share one projection; rendering only the subject here
     while the tool renders the body would put the operator and the team back on two
@@ -1456,7 +1469,7 @@ def test_a_result_is_introduced_as_its_claimers_account() -> None:
     assert board_pane.result_heading(board_task(result="ran it")) == "result (basis unstated):"
 
 
-def test_the_operator_reads_the_result_the_agents_read(monkeypatch) -> None:
+def test_the_operator_reads_the_result_the_agents_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     From the record to the screen, not from a hand-built row: a result the store
     holds and the pane does not draw is one the operator -- the first person who
@@ -1470,21 +1483,23 @@ def test_the_operator_reads_the_result_the_agents_read(monkeypatch) -> None:
     assert lines.index("ran 12 tests; lint NOT run") < lines.index("the specification")
 
 
-def test_a_task_with_no_result_draws_no_result_heading(monkeypatch) -> None:
+def test_a_task_with_no_result_draws_no_result_heading(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = drawn(monkeypatch, _finished(""))
 
     assert "the specification" in lines
     assert not any(line.startswith("result") for line in lines)
 
 
-def test_a_long_result_is_bounded_in_the_pane_and_says_so(monkeypatch) -> None:
+def test_a_long_result_is_bounded_in_the_pane_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = drawn(monkeypatch, _finished("r" * (board_pane._MAX_RESULT_CHARS + 7)))
 
     assert "r" * board_pane._MAX_RESULT_CHARS in lines
     assert "... 7 more character(s) not shown" in lines
 
 
-def test_a_result_stays_on_screen_while_the_specification_is_being_amended(monkeypatch) -> None:
+def test_a_result_stays_on_screen_while_the_specification_is_being_amended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The editor replaces the specification and nothing else. An operator rewriting
     what was asked is usually doing it because of what was reported.
@@ -1506,7 +1521,9 @@ def test_a_result_stays_on_screen_while_the_specification_is_being_amended(monke
 # -- how an author says it knows ----------------------------------------------------
 
 
-def test_every_text_on_a_row_is_drawn_beside_what_its_author_said_of_it(monkeypatch) -> None:
+def test_every_text_on_a_row_is_drawn_beside_what_its_author_said_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     From the records to the screen, with a different member on each of the three
     texts so a heading reading the wrong field cannot pass: the declarer relayed
@@ -1539,7 +1556,9 @@ def test_every_text_on_a_row_is_drawn_beside_what_its_author_said_of_it(monkeypa
     assert any(line.endswith("(waiting; says: read)") for line in lines)
 
 
-def test_an_unmarked_row_is_drawn_as_unstated_and_never_as_a_member(monkeypatch) -> None:
+def test_an_unmarked_row_is_drawn_as_unstated_and_never_as_a_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     note = Concern(
         id="c1",
         sender=QA,
@@ -1624,12 +1643,12 @@ def test_a_closed_row_with_a_property_still_draws_its_other_qualifiers(
     fake.indent.assert_called_once()
 
 
-def test_a_row_with_no_property_draws_no_line_for_one(monkeypatch) -> None:
+def test_a_row_with_no_property_draws_no_line_for_one(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = drawn(monkeypatch, _spec_snapshot())
     assert not any("must not break" in line for line in lines)
 
 
-def _row_lines(monkeypatch, task: Task, *, opened: bool) -> list[str]:
+def _row_lines(monkeypatch: pytest.MonkeyPatch, task: Task, *, opened: bool) -> list[str]:
     """What one row draws with its triangle open or, as it ships, closed."""
     snap = board_snapshot(task)
     fake = MagicMock()
@@ -1652,7 +1671,12 @@ _STANDINGS = [
 
 @pytest.mark.parametrize(("result", "basis", "not_run", "said", "unrun"), _STANDINGS)
 def test_a_finished_row_nobody_opened_says_its_basis_and_where_it_stands_on_not_run(
-    monkeypatch, result: str, basis: Basis | None, not_run: str | None, said: str, unrun: str
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+    basis: Basis | None,
+    not_run: str | None,
+    said: str,
+    unrun: str,
 ) -> None:
     """
     Rows ship closed, so the closed row is the one the operator reads. Silence on
@@ -1679,7 +1703,7 @@ def test_a_finished_row_nobody_opened_says_its_basis_and_where_it_stands_on_not_
 
 
 def test_a_finished_row_with_nothing_else_under_its_title_still_says_where_it_stands(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No owner, no property, no dependency, no note: the standing is the only line."""
     task = Task(id="t1", title="do t1", state=TaskState.COMPLETED, declared_by=ROOT)
@@ -1690,7 +1714,7 @@ def test_a_finished_row_with_nothing_else_under_its_title_still_says_where_it_st
 
 @pytest.mark.parametrize("state", [TaskState.PENDING, TaskState.CLAIMED])
 def test_a_row_that_is_not_finished_says_nothing_about_a_result_it_does_not_have(
-    monkeypatch, state: TaskState
+    monkeypatch: pytest.MonkeyPatch, state: TaskState
 ) -> None:
     task = Task(id="t1", title="do t1", state=state, claimed_by=QA, declared_by=ROOT)
     for opened in (False, True):
@@ -1700,7 +1724,12 @@ def test_a_row_that_is_not_finished_says_nothing_about_a_result_it_does_not_have
 
 @pytest.mark.parametrize(("result", "basis", "not_run", "said", "unrun"), _STANDINGS)
 def test_an_opened_finished_row_carries_the_same_standing_in_its_headings(
-    monkeypatch, result: str, basis: Basis | None, not_run: str | None, said: str, unrun: str
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+    basis: Basis | None,
+    not_run: str | None,
+    said: str,
+    unrun: str,
 ) -> None:
     """
     Opening a row must not lose what the closed row said, and must not say it
@@ -1730,7 +1759,7 @@ def test_an_opened_finished_row_carries_the_same_standing_in_its_headings(
 
 
 def _row_colours(
-    monkeypatch, task: Task, *, opened: bool, concerns: tuple[Concern, ...] = ()
+    monkeypatch: pytest.MonkeyPatch, task: Task, *, opened: bool, concerns: tuple[Concern, ...] = ()
 ) -> dict[str, object]:
     """Each line one row draws, against the colour it was drawn in."""
     snap = board_snapshot(task, concerns=concerns)
@@ -1769,7 +1798,11 @@ def _done(**said: object) -> Task:
     ],
 )
 def test_a_closed_rows_standing_is_reassuring_only_when_both_halves_are_stated(
-    monkeypatch, result: str, basis: Basis | None, not_run: str | None, reassuring: bool
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+    basis: Basis | None,
+    not_run: str | None,
+    reassuring: bool,
 ) -> None:
     """
     One line, two statements, one colour. Dim is what this pane draws a line in
@@ -1800,7 +1833,7 @@ def test_a_closed_rows_standing_is_reassuring_only_when_both_halves_are_stated(
     ],
 )
 def test_an_opened_rows_headings_draw_an_unstated_basis_as_a_warning(
-    monkeypatch, stated: Basis | None, spec: object, result: object
+    monkeypatch: pytest.MonkeyPatch, stated: Basis | None, spec: object, result: object
 ) -> None:
     """The same rule behind the triangle, on each heading that carries a basis."""
     task = _done(detail="the spec", basis=stated, result="ran it", result_basis=stated)
@@ -1823,7 +1856,7 @@ def test_an_opened_rows_headings_draw_an_unstated_basis_as_a_warning(
     ],
 )
 def test_a_reason_is_drawn_as_a_warning_when_it_is_an_incident_or_states_no_basis(
-    monkeypatch, basis: Basis | None, incident: bool, colour: object
+    monkeypatch: pytest.MonkeyPatch, basis: Basis | None, incident: bool, colour: object
 ) -> None:
     note = Concern(
         id="c1",
@@ -1849,7 +1882,7 @@ def test_a_reason_is_drawn_as_a_warning_when_it_is_an_incident_or_states_no_basi
 
 
 def test_an_opened_finished_row_with_no_result_says_so_as_the_closed_row_does(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     The opened row is the fuller reading, so it may not say less: a finished row
@@ -1876,7 +1909,7 @@ def test_an_opened_finished_row_with_no_result_says_so_as_the_closed_row_does(
     ],
 )
 def test_a_basis_declared_with_no_specification_text_is_still_shown(
-    monkeypatch, basis: Basis | None, line: str | None, colour: object
+    monkeypatch: pytest.MonkeyPatch, basis: Basis | None, line: str | None, colour: object
 ) -> None:
     """
     A declarer can state how it knows and write no detail. The basis is stored, so
@@ -1913,7 +1946,7 @@ def test_the_unrun_heading_names_each_standing_and_is_empty_for_an_unfinished_ro
     assert board_pane.unrun_heading(row(None, state=TaskState.PENDING, result="")) == ""
 
 
-def test_the_operator_is_shown_what_a_claimer_did_not_run(monkeypatch) -> None:
+def test_the_operator_is_shown_what_a_claimer_did_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     From the record to the screen: an unstated row draws the absence, and a listed
     one draws the claimer's list under its heading and does not also draw the
@@ -1946,7 +1979,9 @@ def _noted(*, incident: bool) -> Snapshot:
     return board_snapshot(_finished("r").tasks["t1"], concerns=(note,))
 
 
-def test_an_incident_is_marked_on_the_row_it_explains_and_in_the_log(monkeypatch) -> None:
+def test_an_incident_is_marked_on_the_row_it_explains_and_in_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     marked = drawn(monkeypatch, _noted(incident=True))
     plain = drawn(monkeypatch, _noted(incident=False))
 
@@ -1964,14 +1999,16 @@ def _held_snapshot() -> Snapshot:
     )
 
 
-def test_opening_the_editor_seeds_the_property_draft_from_the_declared_one(monkeypatch) -> None:
+def test_opening_the_editor_seeds_the_property_draft_from_the_declared_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pane = board_pane.BoardState()
     _amend_run(monkeypatch, _held_snapshot(), pane, {"amend##t1"})
 
     assert pane.property_drafts["t1"] == _HELD
 
 
-def test_amending_only_the_specification_sends_no_property(monkeypatch) -> None:
+def test_amending_only_the_specification_sends_no_property(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The property box was drawn holding the declared sentence and was not touched,
     so the amendment says nothing about it and the reducer leaves it standing.
@@ -1981,10 +2018,12 @@ def test_amending_only_the_specification_sends_no_property(monkeypatch) -> None:
     pane = board_pane.BoardState(editing="t1", drafts={"t1": "a new spec"})
     emitted = _amend_run(monkeypatch, _held_snapshot(), pane, {"amend##apply-t1"})
 
-    assert emitted == [board_pane.TaskAmended(task_id="t1", detail="a new spec", property=None)]
+    assert emitted == [TaskAmended(task_id="t1", detail="a new spec", property=None)]
 
 
-def test_amending_only_the_property_leaves_the_declarers_basis_on_the_board(monkeypatch) -> None:
+def test_amending_only_the_property_leaves_the_declarers_basis_on_the_board(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     From the button to the record. The editor sends the specification box as it
     was drawn, so what keeps the basis is the reducer seeing the same words -- and
@@ -2023,7 +2062,7 @@ def test_amending_only_the_property_leaves_the_declarers_basis_on_the_board(monk
 
 
 def test_a_rewritten_property_is_sent_as_one_line_and_an_emptied_one_withdraws_it(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for typed, sent in (("  never lose\n a claim. ", "never lose a claim."), ("  ", "")):
         pane = board_pane.BoardState(
@@ -2031,11 +2070,13 @@ def test_a_rewritten_property_is_sent_as_one_line_and_an_emptied_one_withdraws_i
         )
         emitted = _amend_run(monkeypatch, _held_snapshot(), pane, {"amend##apply-t1"})
 
-        assert emitted == [board_pane.TaskAmended(task_id="t1", detail="the spec", property=sent)]
+        assert emitted == [TaskAmended(task_id="t1", detail="the spec", property=sent)]
         assert "t1" not in pane.property_drafts
 
 
-def test_a_property_past_the_limit_is_not_applied_and_the_editor_says_why(monkeypatch) -> None:
+def test_a_property_past_the_limit_is_not_applied_and_the_editor_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The reducer refuses nothing, and every surface shows a property whole, so the
     editor is the only bound on one the operator writes. Nothing is emitted, the
@@ -2079,7 +2120,7 @@ class _Line:
     quoted: bool
 
 
-def _spoken(monkeypatch, snap: Snapshot, focus: FocusState) -> list[_Line]:
+def _spoken(monkeypatch: pytest.MonkeyPatch, snap: Snapshot, focus: FocusState) -> list[_Line]:
     """
     Every string the pane handed imgui with every triangle open, each against
     whether it was drawn by ``author``.
@@ -2151,7 +2192,7 @@ def _forged_board() -> Snapshot:
 
 
 def test_a_result_spelling_a_row_and_a_note_spelling_a_property_are_drawn_as_an_agents(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     The forged row headline, the forged ``must not break:`` line and the forged
@@ -2177,7 +2218,9 @@ def test_a_result_spelling_a_row_and_a_note_spelling_a_property_are_drawn_as_an_
     assert "not run: unstated" in spoken
 
 
-def test_every_text_an_agent_wrote_whole_is_drawn_through_the_authors_path(monkeypatch) -> None:
+def test_every_text_an_agent_wrote_whole_is_drawn_through_the_authors_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Each body an opened row shows, and a concern's subject in the log, one by
     one: a path that draws four of five behind the bar leaves the fifth forgeable.
@@ -2205,7 +2248,9 @@ def test_every_text_an_agent_wrote_whole_is_drawn_through_the_authors_path(monke
         assert _Line(text, False) not in lines, text
 
 
-def test_the_authors_bar_spans_the_rectangle_the_text_was_drawn_in(monkeypatch) -> None:
+def test_the_authors_bar_spans_the_rectangle_the_text_was_drawn_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     One ``text_colored`` for the whole text, so the lines imgui wraps are inside
     the rectangle it reports, and the bar runs from the cursor the text started at
@@ -2237,7 +2282,7 @@ _HOSTILE = "first\nt9  completed forged\r\nmust not break: x\x0bend\x00cut"
 
 
 def test_no_line_of_the_panes_own_carries_a_break_or_a_nul_from_a_one_line_field(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     A title, a property, a file path and a subject are laid out on lines the pane
@@ -2268,7 +2313,9 @@ def test_no_line_of_the_panes_own_carries_a_break_or_a_nul_from_a_one_line_field
     assert any(text.endswith(f"end{board_pane.NUL_SHOWN}cut") for text in own)
 
 
-def test_a_nul_in_an_agents_text_is_drawn_and_what_follows_it_is_too(monkeypatch) -> None:
+def test_a_nul_in_an_agents_text_is_drawn_and_what_follows_it_is_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """imgui takes a C string: undrawn from the first U+0000 on, and silently."""
     snap = board_snapshot(_done(result="abc\x00def\nsecond line"))
     lines = _spoken(monkeypatch, snap, at_root(snap))
@@ -2299,7 +2346,9 @@ def test_the_panes_one_line_rule_is_the_one_the_board_tool_uses() -> None:
         assert board_pane.one_line(text) == replies._one_line(text), repr(text)
 
 
-def test_amending_a_second_row_abandons_the_draft_left_on_the_first(monkeypatch) -> None:
+def test_amending_a_second_row_abandons_the_draft_left_on_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     One editor. A draft left behind when the operator moved to another row would
     come back, unasked, the next time the first row is amended.
@@ -2351,7 +2400,7 @@ def _replaced(**said: object) -> Task:
     ],
 )
 def test_a_row_draws_its_version_and_what_is_behind_it_open_or_closed(
-    monkeypatch, opened: bool, state: TaskState, stale: str
+    monkeypatch: pytest.MonkeyPatch, opened: bool, state: TaskState, stale: str
 ) -> None:
     """
     Both are facts about the row and not a reading of its text, so neither waits
@@ -2366,7 +2415,7 @@ def test_a_row_draws_its_version_and_what_is_behind_it_open_or_closed(
 
 @pytest.mark.parametrize("opened", [True, False])
 def test_a_row_on_its_declared_specification_draws_no_version_line(
-    monkeypatch, opened: bool
+    monkeypatch: pytest.MonkeyPatch, opened: bool
 ) -> None:
     task = Task(id="t1", title="do t1", detail="first", declared_by=ROOT, claimed_by=QA)
     lines = _row_lines(
@@ -2377,7 +2426,7 @@ def test_a_row_on_its_declared_specification_draws_no_version_line(
 
 
 def test_a_holder_shown_the_current_specification_draws_the_version_and_no_warning(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     current = dataclasses.replace(_replaced(state=TaskState.CLAIMED), claimed_version=2)
     lines = _row_lines(monkeypatch, current, opened=False)
@@ -2560,7 +2609,7 @@ def test_a_board_not_recorded_because_the_switch_could_not_be_read_is_an_alarm()
     assert line.text == "not recorded: settings could not be read (/c/s.json)"
 
 
-def test_the_pane_draws_the_unread_reason_for_any_session(monkeypatch) -> None:
+def test_the_pane_draws_the_unread_reason_for_any_session(monkeypatch: pytest.MonkeyPatch) -> None:
     logging = board_pane.Logging(unread="board_log in settings.json is not true or false")
 
     lines = _drawn_with(monkeypatch, board_snapshot(_held()), logging)
@@ -2586,7 +2635,9 @@ def test_records_behind_a_break_are_counted_on_a_board_still_being_recorded() ->
     assert "2 record(s)" in line.text and "will not be read back" in line.text
 
 
-def _drawn_with(monkeypatch, snap: Snapshot, logging: board_pane.Logging | None) -> list[str]:
+def _drawn_with(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, logging: board_pane.Logging | None
+) -> list[str]:
     fake = MagicMock()
     fake.tree_node_ex.return_value = False
     _fake_imgui(monkeypatch, fake)
@@ -2597,7 +2648,9 @@ def _drawn_with(monkeypatch, snap: Snapshot, logging: board_pane.Logging | None)
     ]
 
 
-def test_the_pane_draws_both_lines_for_the_session_under_the_cursor(monkeypatch) -> None:
+def test_the_pane_draws_both_lines_for_the_session_under_the_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The wiring: the labels above are worth nothing if ``draw`` does not ask for
     them, or asks about another session's entry.
@@ -2620,13 +2673,17 @@ def test_the_pane_draws_both_lines_for_the_session_under_the_cursor(monkeypatch)
     assert not any("somebody else's" in line for line in lines)
 
 
-def test_a_caller_with_nothing_to_say_about_logs_draws_no_recording_line(monkeypatch) -> None:
+def test_a_caller_with_nothing_to_say_about_logs_draws_no_recording_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     lines = _drawn_with(monkeypatch, board_snapshot(_held()), None)
 
     assert not any("record" in line for line in lines)
 
 
-def test_a_solo_session_holding_board_facts_has_them_drawn_and_says_why(monkeypatch) -> None:
+def test_a_solo_session_holding_board_facts_has_them_drawn_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     A team session resumed under the solo template. Its restored claim is in the
     store and holds its id; "this session is not a team" over it would hide a
@@ -2645,7 +2702,9 @@ def test_a_solo_session_holding_board_facts_has_them_drawn_and_says_why(monkeypa
 # -- the operator closes a task -----------------------------------------------------
 
 
-def _close_run(monkeypatch, snap: Snapshot, pane: board_pane.BoardState, clicks: set[str]):
+def _close_run(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, pane: board_pane.BoardState, clicks: set[str]
+) -> tuple[list[object], list[str], list[str], list[str]]:
     """
     ``_amend_run`` for the close box, handing back what was emitted and what was drawn.
     """
@@ -2687,7 +2746,7 @@ def _claimed_snapshot() -> Snapshot:
 
 @pytest.mark.parametrize("state", [TaskState.PENDING, TaskState.CLAIMED])
 def test_an_unfinished_row_offers_to_close_and_a_finished_one_does_not(
-    monkeypatch, state: TaskState
+    monkeypatch: pytest.MonkeyPatch, state: TaskState
 ) -> None:
     open_row = board_snapshot(Task(id="t1", title="x", declared_by=ROOT, state=state))
     done = board_snapshot(
@@ -2703,7 +2762,9 @@ def test_an_unfinished_row_offers_to_close_and_a_finished_one_does_not(
     assert not board_pane.closable(board_task(state=TaskState.COMPLETED))
 
 
-def test_opening_the_close_box_closes_nothing_and_abandons_an_amendment(monkeypatch) -> None:
+def test_opening_the_close_box_closes_nothing_and_abandons_an_amendment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     One editor at a time, both ways. The first press only opens a box, and it
     says what closing means before a reason is typed.
@@ -2728,7 +2789,9 @@ def test_opening_the_close_box_closes_nothing_and_abandons_an_amendment(monkeypa
     assert pane.close_reasons == {"t1": "left over"}, "cancelling an amendment is not a close"
 
 
-def test_closing_takes_two_presses_and_sends_the_reason_as_typed(monkeypatch) -> None:
+def test_closing_takes_two_presses_and_sends_the_reason_as_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The first press asks; it emits nothing and takes the box away, so the reason
     on screen is the reason that will be sent. The second names the task and
@@ -2748,7 +2811,7 @@ def test_closing_takes_two_presses_and_sends_the_reason_as_typed(monkeypatch) ->
     second, _, _, _ = _close_run(
         monkeypatch, _claimed_snapshot(), pane, {"close t1 for good##close-confirm-t1"}
     )
-    assert second == [board_pane.TaskClosed(task_id="t1", reason=reason)]
+    assert second == [TaskClosed(task_id="t1", reason=reason)]
     assert second[0].node_id is None  # type: ignore[attr-defined]
     assert (pane.closing, pane.close_reasons, pane.close_confirming) == (None, {}, False)
 
@@ -2776,7 +2839,7 @@ def test_the_close_box_promises_only_what_a_close_does() -> None:
 
 @pytest.mark.parametrize("confirming", [False, True], ids=["first press", "second press"])
 def test_a_reason_over_the_bound_is_closed_by_neither_press_and_the_box_says_why(
-    monkeypatch, confirming: bool
+    monkeypatch: pytest.MonkeyPatch, confirming: bool
 ) -> None:
     """
     The reducer does not apply such a close and has nobody to tell, so a press
@@ -2800,7 +2863,9 @@ def test_a_reason_over_the_bound_is_closed_by_neither_press_and_the_box_says_why
     assert board_pane.close_reason_overrun_label("x" * MAX_CLOSE_REASON_CHARS) == ""
 
 
-def test_the_first_press_alone_never_closes_however_often_it_is_drawn(monkeypatch) -> None:
+def test_the_first_press_alone_never_closes_however_often_it_is_drawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pane = board_pane.BoardState(closing="t1", close_reasons={"t1": "x"})
 
     for _ in range(3):
@@ -2813,7 +2878,9 @@ def test_the_first_press_alone_never_closes_however_often_it_is_drawn(monkeypatc
 @pytest.mark.parametrize(
     "click", ["keep editing##close-back-t1", "cancel##close-cancel-t1"], ids=["back", "cancel"]
 )
-def test_backing_out_after_the_first_press_closes_nothing(monkeypatch, click: str) -> None:
+def test_backing_out_after_the_first_press_closes_nothing(
+    monkeypatch: pytest.MonkeyPatch, click: str
+) -> None:
     pane = board_pane.BoardState(closing="t1", close_reasons={"t1": "x"}, close_confirming=True)
 
     emitted, _, _, _ = _close_run(monkeypatch, _claimed_snapshot(), pane, {click})
@@ -2828,7 +2895,7 @@ def test_backing_out_after_the_first_press_closes_nothing(monkeypatch, click: st
 @pytest.mark.parametrize("confirming", [False, True], ids=["typing", "one press in"])
 @pytest.mark.parametrize("fate", ["finished", "gone"])
 def test_a_row_that_finishes_or_leaves_under_the_close_box_takes_the_box_with_it(
-    monkeypatch, confirming: bool, fate: str
+    monkeypatch: pytest.MonkeyPatch, confirming: bool, fate: str
 ) -> None:
     """
     The holder completes the task while the operator is typing why to close it.
@@ -2899,7 +2966,9 @@ def test_a_result_that_only_says_it_was_closed_is_still_drawn_as_its_claimers() 
     assert not board_pane.settled(forged)
 
 
-def test_a_closed_task_reaches_the_pane_from_the_store_marked_closed(monkeypatch) -> None:
+def test_a_closed_task_reaches_the_pane_from_the_store_marked_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The wiring: the reducer's close, through ``board_tasks``, to the drawn line.
     """
@@ -2937,7 +3006,9 @@ def test_a_row_its_declarer_withdrew_reads_as_withdrawn_and_not_as_an_unverified
     assert "operator" not in board_pane.standing_label(row)
 
 
-def test_a_withdrawn_task_reaches_the_pane_from_the_store_marked_withdrawn(monkeypatch) -> None:
+def test_a_withdrawn_task_reaches_the_pane_from_the_store_marked_withdrawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The wiring: the reducer's withdrawal, through ``board_tasks``, to the drawn line."""
     from pptmstr.intents import TaskWithdrawn
     from pptmstr.store import _apply
@@ -2952,7 +3023,9 @@ def test_a_withdrawn_task_reaches_the_pane_from_the_store_marked_withdrawn(monke
     assert not any(line.startswith("[") for line in said), "no owner on a withdrawn row"
 
 
-def test_a_wait_on_another_sessions_id_is_named_as_that_and_says_what_ends_it(monkeypatch) -> None:
+def test_a_wait_on_another_sessions_id_is_named_as_that_and_says_what_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     "never declared" would send the lead to declare an id that is refused. The
     cell says whose it is and the row carries the board's sentence, flattened like
@@ -3210,7 +3283,9 @@ def test_in_dear_imgui_typing_after_the_first_press_changes_nothing_that_is_sent
 
 
 @pytest.mark.parametrize("seed", [3, 7])
-def test_the_board_pane_draws_no_line_of_the_digest(monkeypatch, seed: int) -> None:
+def test_the_board_pane_draws_no_line_of_the_digest(
+    monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
     """
     The digest is the DIGEST pane's. With every triangle open, nothing this pane
     hands imgui is a line the digest composes -- a heading, the lead's mark, an
@@ -3246,7 +3321,9 @@ def test_the_board_pane_draws_no_line_of_the_digest(monkeypatch, seed: int) -> N
 # Snapshots from the reducer (``tests/test_ui_text``).
 
 
-def test_a_recalled_team_session_says_its_board_is_not_loaded(monkeypatch) -> None:
+def test_a_recalled_team_session_says_its_board_is_not_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Not "not a team", which is what the pane says of a session with no board and
     is false of this one, and not an empty board with "no tasks declared yet".
@@ -3260,7 +3337,9 @@ def test_a_recalled_team_session_says_its_board_is_not_loaded(monkeypatch) -> No
     assert headings(monkeypatch, snap) == []
 
 
-def test_a_recalled_session_with_no_transcript_is_not_promised_a_resume(monkeypatch) -> None:
+def test_a_recalled_session_with_no_transcript_is_not_promised_a_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from pptmstr.model import TranscriptPresence
     from tests.test_ui_text import CLOSED_ROOT, FROM_FILE, pointed_at, recalled_snapshot
 
@@ -3271,7 +3350,9 @@ def test_a_recalled_session_with_no_transcript_is_not_promised_a_resume(monkeypa
     assert line.startswith("closed — ") and "gone" in line and "until" not in line
 
 
-def test_a_removed_sessions_board_is_not_drawn_as_a_launch_that_is_not_a_team(monkeypatch) -> None:
+def test_a_removed_sessions_board_is_not_drawn_as_a_launch_that_is_not_a_team(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Its tasks stay in the store, holding their ids, and ``has_board`` is false for
     it. Without the line of its own those two together are the solo-resume case:
@@ -3306,7 +3387,7 @@ def test_a_session_on_the_fleet_has_no_line_in_place_of_its_board() -> None:
     assert board_pane.absent_line(store.snapshot(), "no-such-session") is None
 
 
-def _blocked_by_a_removed_session(monkeypatch) -> tuple[Snapshot, list[str]]:
+def _blocked_by_a_removed_session(monkeypatch: pytest.MonkeyPatch) -> tuple[Snapshot, list[str]]:
     """
     A session on the fleet whose restore left out ``t1`` because the removed
     session's board has it. The report is written by hand -- it is what
@@ -3334,7 +3415,7 @@ def _blocked_by_a_removed_session(monkeypatch) -> tuple[Snapshot, list[str]]:
     return snap, drawn(monkeypatch, snap, pointed_at(snap, RAN_ROOT))
 
 
-def test_an_id_held_by_a_removed_session_is_named_as_that(monkeypatch) -> None:
+def test_an_id_held_by_a_removed_session_is_named_as_that(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     "Another session already has this id" sends the operator to look for a card,
     and this session has none. Only the holder that is off the fleet is called
@@ -3460,7 +3541,7 @@ def test_a_row_says_the_same_things_and_offers_the_same_controls_under_either_re
 
 
 def _header_and_body(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     snap: Snapshot,
     logging: board_pane.Logging | None = None,
     pane: board_pane.BoardState | None = None,
@@ -3497,7 +3578,7 @@ def _restored(**fields: object) -> Snapshot:
     )
 
 
-def test_an_alarm_about_the_log_stays_above_the_scroll(monkeypatch) -> None:
+def test_an_alarm_about_the_log_stays_above_the_scroll(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The property the task must not break: a line saying the board shown is not
     the whole board is drawn before the rows' child window begins.
@@ -3520,7 +3601,7 @@ def test_an_alarm_about_the_log_stays_above_the_scroll(monkeypatch) -> None:
     ],
 )
 def test_a_routine_account_of_the_log_is_not_drawn_on_the_board(
-    monkeypatch, logging: board_pane.Logging
+    monkeypatch: pytest.MonkeyPatch, logging: board_pane.Logging
 ) -> None:
     header, body = _header_and_body(monkeypatch, _restored(), logging)
     routine = board_pane.log_lines(_restored(), logging, "s1")
@@ -3602,14 +3683,18 @@ def _ids(drawn_lines: list[str]) -> set[str]:
     return {line.split("###")[-1] for line in drawn_lines if "###" in line}
 
 
-def test_with_nothing_hidden_every_row_is_drawn_and_no_count_is_said(monkeypatch) -> None:
+def test_with_nothing_hidden_every_row_is_drawn_and_no_count_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     header, body = _header_and_body(monkeypatch, _filter_board())
 
     assert _ids(body) == {"t-open", "t-wait", "t-held", "t-done"}
     assert not any(line.startswith("showing ") for line in header)
 
 
-def test_a_hidden_kind_leaves_the_rows_and_the_summary_still_counts_them(monkeypatch) -> None:
+def test_a_hidden_kind_leaves_the_rows_and_the_summary_still_counts_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     snap = _filter_board()
     pane = board_pane.BoardState(hidden={board_pane.RowKind.DONE, board_pane.RowKind.WAITING})
 
@@ -3622,7 +3707,9 @@ def test_a_hidden_kind_leaves_the_rows_and_the_summary_still_counts_them(monkeyp
     assert "showing 2 of 4" in header
 
 
-def test_pressing_a_chip_hides_its_kind_from_the_next_frame(monkeypatch) -> None:
+def test_pressing_a_chip_hides_its_kind_from_the_next_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     snap = _filter_board()
     pane = board_pane.BoardState()
 
@@ -3637,7 +3724,7 @@ def test_pressing_a_chip_hides_its_kind_from_the_next_frame(monkeypatch) -> None
     assert pane.hidden == set(), "a second press shows it again"
 
 
-def test_the_filter_hides_no_concern(monkeypatch) -> None:
+def test_the_filter_hides_no_concern(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = board_snapshot(
         Task(id="t1", title="x", state=TaskState.COMPLETED, declared_by=ROOT),
         concerns=(concern("c1", subject="about the done one", task_id="t1"),),
@@ -3765,7 +3852,9 @@ def test_the_rail_is_handed_the_board_as_what_a_task_hit_opens(
 # -- a hit on a row the board does not draw says why ----------------------------------
 
 
-def _missed(monkeypatch, pane: board_pane.BoardState, pressed: Collection[str] = ()) -> list[str]:
+def _missed(
+    monkeypatch: pytest.MonkeyPatch, pane: board_pane.BoardState, pressed: Collection[str] = ()
+) -> list[str]:
     """
     What the pane drew above its rows for ``_filter_board``, with ``pressed``
     pressed.
@@ -3775,7 +3864,7 @@ def _missed(monkeypatch, pane: board_pane.BoardState, pressed: Collection[str] =
 
 
 def test_a_hit_on_a_row_the_filter_hides_says_so_and_leaves_the_filter_alone(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hidden = {board_pane.RowKind.DONE, board_pane.RowKind.HELD}
     pane = board_pane.BoardState(hidden=set(hidden))
@@ -3794,7 +3883,9 @@ def test_a_hit_on_a_row_the_filter_hides_says_so_and_leaves_the_filter_alone(
     assert pane.missed is None and pane.opening is None
 
 
-def test_the_line_about_a_missed_hit_ends_when_the_operator_moves_on(monkeypatch) -> None:
+def test_the_line_about_a_missed_hit_ends_when_the_operator_moves_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pane = board_pane.BoardState(hidden={board_pane.RowKind.DONE})
     pane.open_row("s1", "t-done")
     assert "t-done is hidden by the done filter" in _missed(monkeypatch, pane)

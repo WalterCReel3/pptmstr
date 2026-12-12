@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import Iterator
 from typing import cast
 
 import pytest
@@ -26,7 +27,7 @@ TIMEOUT = 5.0
 
 
 @pytest.fixture()
-def bridge():
+def bridge() -> Iterator[Bridge]:
     b = Bridge()
     b.start()
     try:

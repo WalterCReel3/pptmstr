@@ -20,6 +20,7 @@ import asyncio
 import concurrent.futures
 import functools
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -95,10 +96,12 @@ class _Rereads:
 
     def __init__(self, state: Any) -> None:
         self.state = state
-        self.asked: list[tuple[PendingApproval, dict[str, object], concurrent.futures.Future]] = []
+        self.asked: list[
+            tuple[PendingApproval, dict[str, object], concurrent.futures.Future[Any]]
+        ] = []
 
     def __call__(self, pending: PendingApproval, args: dict[str, object]) -> Any:
-        future: concurrent.futures.Future = concurrent.futures.Future()
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
         self.asked.append((pending, dict(args), future))
         return future
 
@@ -153,7 +156,7 @@ def _edit(rs: review.ReviewState, pending: PendingApproval, args: dict[str, Any]
     rs.edits[pending.id] = json.dumps(args)
 
 
-def _release(state: Any, cwd: Path, sent: dict[str, object], rid: str = "ask") -> Any:
+def _release(state: Any, cwd: Path, sent: Mapping[str, object], rid: str = "ask") -> Any:
     """``app._plan_requested`` as ``bus.request_session`` calls it, for what was sent."""
     from pptmstr.app import _plan_requested
 
@@ -630,9 +633,12 @@ def test_a_repo_an_agent_named_is_held_before_any_git_runs_in_it(
     git(decoy, "config", "core.fsmonitor", str(program(decoy / "fsmonitor", marks, "fsmonitor")))
     argvs: list[list[str]] = []
     real = worktree._run
-    monkeypatch.setattr(
-        worktree, "_run", lambda argv, *rest: argvs.append(argv) or real(argv, *rest)
-    )
+
+    def recording(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        argvs.append(argv)
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", recording)
     state = _state()
     held = park(state, steward, named(decoy), confirmed=False)
     assert isinstance(held, RequestHeld) and "named by an agent" in held.reason

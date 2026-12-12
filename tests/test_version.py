@@ -36,6 +36,7 @@ from imscribe import typesetter
 
 from pptmstr import __main__ as entry
 from pptmstr import app, pairing, version
+from pptmstr import settings as settings_mod
 from pptmstr.ui.typeset import gate
 from tests.conftest import child_environment, described, refused_library, without_the_library
 
@@ -801,9 +802,20 @@ def test_the_command_and_the_module_are_one_entry_that_decides_before_the_applic
 ) -> None:
     assert _pyproject()["project"]["scripts"] == {"pptmstr": "pptmstr.__main__:main"}
     order: list[Any] = []
-    monkeypatch.setattr(pairing, "adopt", lambda: order.append("adopt"))
-    monkeypatch.setattr(gate, "settle", lambda: order.append("settle"))
-    monkeypatch.setattr(app, "main", lambda argv: order.append(argv) or 7)
+
+    def adopt() -> None:
+        order.append("adopt")
+
+    def settle() -> None:
+        order.append("settle")
+
+    def main(argv: list[str]) -> int:
+        order.append(argv)
+        return 7
+
+    monkeypatch.setattr(pairing, "adopt", adopt)
+    monkeypatch.setattr(gate, "settle", settle)
+    monkeypatch.setattr(app, "main", main)
 
     assert entry.main(["--fake"]) == 7
 
@@ -817,7 +829,7 @@ def test_the_applications_own_parser_answers_version_the_same_way(
 ) -> None:
     # Whoever calls `app.main` directly, or abbreviates the flag past the entry.
     monkeypatch.setattr(version, "main", lambda: 0)
-    monkeypatch.setattr(app.settings_mod, "load", lambda: pytest.fail("the application started"))
+    monkeypatch.setattr(settings_mod, "load", lambda: pytest.fail("the application started"))
     assert app.main(["--version"]) == 0
     assert app.main(["--vers"]) == 0
 
@@ -854,8 +866,17 @@ def test_version_where_another_options_value_goes_is_the_applications_parser_to_
     order: list[Any] = []
     monkeypatch.setattr(pairing, "adopt", lambda: None)
     monkeypatch.setattr(gate, "settle", lambda: None)
-    monkeypatch.setattr(version, "main", lambda: order.append("report") or 0)
-    monkeypatch.setattr(app, "main", lambda argv: order.append(argv) or 2)
+
+    def report() -> int:
+        order.append("report")
+        return 0
+
+    def main(argv: list[str]) -> int:
+        order.append(argv)
+        return 2
+
+    monkeypatch.setattr(version, "main", report)
+    monkeypatch.setattr(app, "main", main)
     assert entry.main(args) == 2
     assert order == [args]
     with pytest.raises(SystemExit) as refused:
