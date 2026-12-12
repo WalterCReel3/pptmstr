@@ -130,6 +130,7 @@ from .model import (
     LaunchSpec,
     NewWorktree,
     NodeId,
+    PeerQuestionUnanswered,
     PeerStop,
     PendingApproval,
     ProjectRules,
@@ -1752,6 +1753,15 @@ def charter_notice(name: str, charter: str) -> str:
     here because ``waketext`` imports ``channels.text``.
     """
     return f"{waketext.WAKE_HEADING}\n{channel_text.charter_edited_words(name, charter)}"
+
+
+def _ask_answer(state: AppState, row: PeerQuestionUnanswered) -> None:
+    """
+    Wake the lead a question row waits on, as a wake is sent (``_wake``).
+    """
+    if state.pool is not None:
+        text = waketext.answer_asked(row.question, row.channel)
+        state.bridge.submit(_wake(state.pool, root=row.node, text=text))
 
 
 def _tell_charter(state: AppState, before: Snapshot, intent: Intent, after: Snapshot) -> None:
@@ -7334,6 +7344,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 relaunch=lambda spec: _relaunch(state, spec),
                 go_to=lambda node: _go_to_session(state, node),
                 resume=lambda node: _resume_session(state, node),
+                ask=lambda row: _ask_answer(state, row),
             ),
             state.frame_now,
             wrap=state.settings.wrap_inputs,

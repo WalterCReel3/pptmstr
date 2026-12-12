@@ -1895,7 +1895,7 @@ def _expanded(
         relaunch=lambda spec: None,
         **{
             name: (lambda node, name=name: called.append((name, node)))
-            for name in wired.get("live", ("go_to", "resume"))
+            for name in wired.get("live", ("go_to", "resume", "ask"))
         },
     )
     match row:
@@ -1917,7 +1917,7 @@ def test_a_running_leads_question_row_goes_to_it_and_dismisses(
     (row,) = questions(snap)
 
     buttons, drawn, _, called = _expanded(monkeypatch, snap, row, press="go to session z")
-    assert buttons == [("go to session z", True), ("dismiss", True)]
+    assert buttons == [("go to session z", True), ("ask it to answer", True), ("dismiss", True)]
     assert called == [("go_to", Z_LEAD)]
     # Both leads named as every lead is told of them.
     assert (
@@ -1929,6 +1929,20 @@ def test_a_running_leads_question_row_goes_to_it_and_dismisses(
     assert emitted == [PeerQuestionDismissed(concern_id=cid, running=True)]
 
 
+def test_ask_it_to_answer_wakes_the_owing_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    snap, cid = _asked()
+    snap, _ = step(snap, PeerQuestionAged(cid))
+    (row,) = questions(snap)
+    _, _, _, called = _expanded(monkeypatch, snap, row, press="ask it to answer")
+    assert called == [("ask", row)]  # type: ignore[comparison-overlap]
+    woken: list[tuple[NodeId, str]] = []
+    monkeypatch.setattr(app, "_wake", lambda pool, *, root, text: woken.append((root, text)))
+    state = SimpleNamespace(pool=object(), bridge=SimpleNamespace(submit=lambda _: None))
+    app._ask_answer(state, row)  # type: ignore[arg-type]
+    assert [root for root, _ in woken] == [Z_LEAD]
+    assert cid in woken[0][1] and woken[0][1].startswith(waketext.WAKE_HEADING)
+
+
 def test_a_down_leads_question_row_resumes_it_and_dismisses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1937,7 +1951,7 @@ def test_a_down_leads_question_row_resumes_it_and_dismisses(
     (row,) = questions(snap)
 
     buttons, _, _, called = _expanded(monkeypatch, snap, row, press="resume session z")
-    assert buttons == [("resume session z", True), ("dismiss", True)]
+    assert buttons == [("resume session z", True), ("ask it to answer", False), ("dismiss", True)]
     assert called == [("resume", Z_LEAD)]
 
     _, _, emitted, _ = _expanded(monkeypatch, snap, row, press="dismiss")
@@ -1955,11 +1969,11 @@ def test_resume_is_dead_with_no_card_to_resume_from_and_dismiss_still_acts(
     gone_snap = dataclasses.replace(snap, nodes=MappingProxyType(nodes))
 
     buttons, _, _, called = _expanded(monkeypatch, gone_snap, row, press="resume session z")
-    assert buttons == [("resume session z", False), ("dismiss", True)]
+    assert buttons == [("resume session z", False), ("ask it to answer", False), ("dismiss", True)]
     assert called == []
 
     unwired, _, _, _ = _expanded(monkeypatch, snap, row, live=())
-    assert unwired == [("resume session z", False), ("dismiss", True)]
+    assert unwired == [("resume session z", False), ("ask it to answer", False), ("dismiss", True)]
 
 
 @pytest.mark.parametrize(
