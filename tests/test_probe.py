@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -40,7 +41,7 @@ probe = _load()
 
 
 def facts(**changes: object) -> object:
-    base = dict(
+    base: dict[str, Any] = dict(
         system="linux",
         machine="x86_64",
         implementation="CPython",
@@ -495,6 +496,7 @@ def test_an_install_by_name_is_not_replaced_and_one_from_a_file_or_a_build_is(
 
 FAKE_VERSION = """
 import sys
+from typing import Any
 
 
 class _Version(tuple):

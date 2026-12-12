@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections import Counter
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -75,17 +76,17 @@ def record_hook(name: str, data: dict[str, Any]) -> None:
 
 
 async def main() -> int:
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record_hook("PreToolUse", data)
         return {
             "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
         }
 
-    async def subagent_start(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_start(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record_hook("SubagentStart", data)
         return {}
 
-    async def subagent_stop(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_stop(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record_hook("SubagentStop", data)
         return {}
 
@@ -156,7 +157,7 @@ async def main() -> int:
     return 0
 
 
-async def _drain(client: object, grace: float = 25.0):
+async def _drain(client: Any, grace: float = 25.0) -> AsyncIterator[Any]:
     """
     Yield messages until the stream goes quiet, not merely until the first result.
 

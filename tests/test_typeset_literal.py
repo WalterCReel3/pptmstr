@@ -368,13 +368,12 @@ def test_a_literal_part_under_the_mouse_is_its_part_and_its_text(seam: Any) -> N
     assert rect is not None
     seam.get_io().add_mouse_pos_event(rect[0] + 4.0, rect[1] + 4.0)
     found: list[Any] = []
-    frame(
-        seam,
-        lambda: (
-            typeset.document(cache, "k", parts, literal=True),
-            found.append(cache.pointed("k")),
-        ),
-    )
+
+    def draw() -> None:
+        typeset.document(cache, "k", parts, literal=True)
+        found.append(cache.pointed("k"))
+
+    frame(seam, draw)
     assert found[-1] == (1, "literal\nlines")
 
 

@@ -17,12 +17,14 @@ import shutil
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from imgui_bundle import imgui as real_imgui
 
 from pptmstr import brief as brief_mod
 from pptmstr import cli_version, grant, grantfile, grantpresets, templates
+from pptmstr.commandrun import SessionWritable
 from pptmstr.gate import sandbox
 from pptmstr.gate.policy import Policy
 from pptmstr.model_catalog import DEFAULT_MODEL
@@ -961,7 +963,7 @@ def _open_in_a_running_app(
     work: Path,
     own: str,
     size: tuple[float, float],
-    **over: object,
+    **over: Any,
 ) -> Iterator[_Frames]:
     """
     A fresh context, as a run's first open is -- the body has never been drawn, so
@@ -1297,7 +1299,7 @@ def test_a_grant_refused_now_is_shown_refused_and_the_others_stay_armable(
     _kept(f"{inside} run {{x}}", ECHO)
     form = _contained(work, own)
     shown = _confirm_what_is_shown(form)
-    assert isinstance(shown[0].read, launcher.grant.Refused)
+    assert isinstance(shown[0].read, grant.Refused)
     said = [n.line for n in resume_form.kept_grant_notices(1, shown[0])]
     assert said[1].startswith("    refused now, and not armable:")
     assert "which the session can write" in said[1]
@@ -1366,14 +1368,17 @@ def test_a_review_that_resolves_differently_at_the_press_holds_and_is_drawn_unco
     _confirm_what_is_shown(form)
     real = resume_form.review_now
 
-    def moved(lines: tuple[str, ...], writable: object) -> resume_form.Review:
-        found = real(lines, writable)  # type: ignore[arg-type]
-        return tuple(
-            dataclasses.replace(
-                each, read=dataclasses.replace(each.read, program="/opt/elsewhere/echo")
+    def moved(lines: tuple[str, ...], writable: SessionWritable) -> resume_form.Review:
+        found = real(lines, writable)
+        elsewhere = []
+        for each in found:
+            assert isinstance(each.read, grant.Grant)
+            elsewhere.append(
+                dataclasses.replace(
+                    each, read=dataclasses.replace(each.read, program="/opt/elsewhere/echo")
+                )
             )
-            for each in found
-        )
+        return tuple(elsewhere)
 
     monkeypatch.setattr(resume_form, "review_now", moved)
     outcome = press(form, _answered(), checkout=own)
@@ -1454,7 +1459,7 @@ def test_the_kept_dependency_check_is_shown_as_the_built_in_preset(work: Path, o
     assert isinstance(only.read, grant.Grant) and grantpresets.is_builtin(only.read.template)
     said = resume_form.kept_grant_notices(1, only)
     assert any(
-        n.line == f"    {launcher.BUILTIN_LINE}" and n.tone == resume_form.Tone.WARN for n in said
+        n.line == f"    {launcher.BUILTIN_LINE}" and n.tone == widgets.Tone.WARN for n in said
     )
 
 
@@ -1553,7 +1558,7 @@ def test_in_dear_imgui_the_confirmation_box_is_what_arms_the_kept_grants(
         # On the stand-in ``_Frames`` puts in front of imgui, which hands every
         # other name through: the box is ticked as a click on it would tick it.
         monkeypatch.setattr(
-            type(resume_form.imgui), "checkbox", staticmethod(checkbox), raising=False
+            type(cast(Any, resume_form).imgui), "checkbox", staticmethod(checkbox), raising=False
         )
         forms.version_gate = _answered()
         frames.frame(3)

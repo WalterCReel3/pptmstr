@@ -24,6 +24,7 @@ import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from packaging.markers import Marker
@@ -379,7 +380,9 @@ def _checkout(tmp_path: Path, runtime: str | None, dev: str | None) -> Path:
     return root
 
 
-def _run(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def _run(
+    *args: str, cwd: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "lock.py"), *args],
         capture_output=True,
@@ -469,7 +472,7 @@ def index() -> Iterator[str]:
 
 def _make_lock(
     tmp_path: Path, index: str, *, fail: str = "", extra: tuple[str, ...] = ()
-) -> tuple[subprocess.CompletedProcess, Path, list[dict]]:
+) -> tuple[subprocess.CompletedProcess[str], Path, list[dict[str, Any]]]:
     import json
 
     root = tmp_path / "checkout"
@@ -665,7 +668,7 @@ def _bootstrap(
     covers: bool = True,
     replace: str = "",
     environ: dict[str, str] | None = None,
-) -> tuple[subprocess.CompletedProcess, list[str], Path]:
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
     work = tmp_path / "checkout"
     (work / "scripts").mkdir(parents=True)
     shutil.copy2(ROOT / "bootstrap.sh", work / "bootstrap.sh")

@@ -180,7 +180,7 @@ def test_a_number_another_writer_took_is_passed_over(tmp_path: Path) -> None:
 
 def test_confirmations_and_reads_fold_onto_the_versions_they_name() -> None:
     files = (ContractFile("a", 1, "0" * 64, "1" * 40),)
-    records = [
+    records: list[contracts.Record] = [
         Published(1.0, "c", 1, PROVIDER, files, PROVISIONAL, "first"),
         ReadBy(2.0, "c", 1, CONSUMER),
         Confirmed(3.0, "c", 1, PROVIDER),
@@ -297,7 +297,7 @@ def test_a_file_that_grows_past_the_bound_while_copied_is_refused(
     monkeypatch.setattr(contracts, "MAX_VERSION_BYTES", 150)
     real_stat = os.stat
     monkeypatch.setattr(
-        contracts.os,
+        os,
         "stat",
         lambda p, *a, **k: (
             os.stat_result((0, 0, 0, 0, 0, 0, 1, 0, 0, 0))

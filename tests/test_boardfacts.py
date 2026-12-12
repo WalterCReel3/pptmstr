@@ -1617,7 +1617,7 @@ def test_a_close_is_recorded_as_the_operators_and_restores_to_the_task_the_store
                 body=" no longer wanted\n",
                 task_id="t-1",
                 sender_id=(S, "operator/"),
-                recipient_id=B1,
+                recipient_id=(S, "a1"),
             ),
         ),
     ]
@@ -1733,7 +1733,7 @@ def test_a_withdrawal_is_recorded_as_the_declarers_and_restores_withdrawn_and_un
                 body=held,
                 task_id="t-1",
                 sender_id=(S,),
-                recipient_id=B1,
+                recipient_id=(S, "a1"),
             ),
         ),
     ]
@@ -1924,7 +1924,7 @@ def test_a_party_the_log_knows_by_address_alone_is_written_back_by_address_alone
     stand-in as an id would name a different party from the one the rest of the
     log names, and the reclaim that ends the contest would itself be contested.
     """
-    old = [
+    old: list[boardlog.Record] = [
         boardlog.Declared(at=1.0, task_id="t-1", title="T", declared_by="lead"),
         boardlog.Claimed(at=2.0, task_id="t-1", by="builder-2"),
     ]

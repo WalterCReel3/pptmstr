@@ -1153,9 +1153,12 @@ def test_every_role_shows_a_sample_and_none_is_refused(
     """
     said: list[str] = []
     real = views._said
-    monkeypatch.setattr(
-        views, "_said", lambda im, text, ink=None: (said.append(text), real(im, text, ink))[1]
-    )
+
+    def said_noting(im: Any, text: str, ink: Any = None) -> Any:
+        said.append(text)
+        return real(im, text, ink)
+
+    monkeypatch.setattr(views, "_said", said_noting)
     rig.open(dialog.TEXT)
     rig.frames(3)
 

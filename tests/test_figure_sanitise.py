@@ -1130,7 +1130,8 @@ def test_a_widened_fallback_survives_and_is_drawn(
     assert last_fill(out) == colour
     (drawn,) = D.from_svg(out.svg).items
     assert isinstance(drawn, D.PathItem) and drawn.fill
-    assert (D.parse_colour(colour), D.opacity(colour)) == (rgb, pytest.approx(alpha))
+    assert D.parse_colour(colour) == rgb
+    assert D.opacity(colour) == pytest.approx(alpha)
 
 
 @pytest.mark.parametrize(

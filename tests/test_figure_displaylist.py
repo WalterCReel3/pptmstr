@@ -1665,7 +1665,7 @@ def test_the_golden_per_role_counts_edge_attachment_and_label_texts(
     want = GOLDEN[name]
     paths = [i for i in dl.items if isinstance(i, D.PathItem)]
     runs = [i for i in dl.items if isinstance(i, D.TextRun)]
-    got = {
+    got: dict[str, Any] = {
         "natural": (round(dl.width, 1), round(dl.height, 1)),
         "paths": dict(sorted(collections.Counter(D.ROLE_NAMES[p.role] for p in paths).items())),
         "runs": dict(sorted(collections.Counter(D.ROLE_NAMES[r.role] for r in runs).items())),

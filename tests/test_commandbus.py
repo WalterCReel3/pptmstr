@@ -64,6 +64,7 @@ from pptmstr.intents import (
     CommandsRestored,
     CommandStopAsked,
 )
+from pptmstr.log import LOG
 from pptmstr.model import CommandRefusal, NodeId
 from pptmstr.store import Store
 
@@ -1349,7 +1350,7 @@ def test_a_read_that_could_not_be_put_on_disk_is_logged_and_still_held_in_this_w
     from pptmstr import commandfile
 
     warned: list[tuple[str, str]] = []
-    monkeypatch.setattr(cb.LOG, "warn", lambda where, said: warned.append((where, said)))
+    monkeypatch.setattr(LOG, "warn", lambda where, said: warned.append((where, said)))
     monkeypatch.setattr(
         commandfile,
         "write_delivered",
@@ -2014,6 +2015,7 @@ def test_a_reader_is_told_what_the_command_left_running_outside_its_session() ->
         " pid,pgid,sid,lstart,args -p 4301,4302." in text
     )
     assert "WAS STILL RUNNING at its end. Only the operator can end that." in text
+    assert left.end is not None
     for none in ((), None):
         quiet = dataclasses.replace(left, end=dataclasses.replace(left.end, escaped=none))
         said = cb.commands_text([quiet], quiet.id, 5e9, DEV, lambda node: "dev", lambda _: "/log")
@@ -2098,7 +2100,8 @@ def test_the_asker_is_told_the_operator_released_its_session_with_the_command_ru
     listed = cb.commands_text([released], None, 5e9, DEV, lambda n: "dev", lambda _: "/log")
     assert "[started: left running, released by the operator]" in listed
     # It says itself that part of it may be running; the remark is not said again.
-    end = dataclasses.replace(released.end, unconfirmed="why")  # type: ignore[arg-type]
+    assert released.end is not None
+    end = dataclasses.replace(released.end, unconfirmed="why")
     assert [said for said in cb._remarks(end) if said.startswith("So part")] == []
 
 

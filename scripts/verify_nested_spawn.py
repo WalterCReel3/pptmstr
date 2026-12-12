@@ -115,7 +115,7 @@ def record(hook: str, data: dict[str, Any]) -> None:
 
 
 async def main() -> int:
-    async def pre(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("PreToolUse", data)
         return {
             "hookSpecificOutput": {
@@ -125,11 +125,11 @@ async def main() -> int:
             }
         }
 
-    async def started(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def started(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("SubagentStart", data)
         return {}
 
-    async def stopped(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def stopped(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         record("SubagentStop", data)
         return {}
 

@@ -2554,12 +2554,14 @@ def test_the_fold_is_total_and_a_record_it_did_not_apply_never_changes_the_board
     assert boardlog.restore(kept).decisions == tuple(
         dataclasses.replace(d, contested=False) for d in board.decisions
     )
+    assert not any(isinstance(r, Seen) for r in board.contested)
     assert {t.id for t in board.tasks if t.contested} == {
         r.task_id
         for r in board.contested
         if not isinstance(
             r,
-            Posted
+            Seen
+            | Posted
             | PeerPosted
             | Edited
             | Withdrawn

@@ -324,7 +324,7 @@ async def run_arm(name: str, settings: str | None) -> Arm:
     arm = Arm(name)
     commands: dict[str, str] = {}
 
-    async def pre_tool_use(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         if data.get("tool_name") in ("Bash", "Task", "Agent"):
             call_id = str(data.get("tool_use_id") or "")
             tool_input = data.get("tool_input") or {}
@@ -348,7 +348,7 @@ async def run_arm(name: str, settings: str | None) -> Arm:
         }
 
     def _closing(bucket: list[dict[str, Any]]) -> Any:
-        async def hook(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+        async def hook(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
             if data.get("tool_name") == "Bash":
                 call_id = str(data.get("tool_use_id") or "")
                 body = str(data.get("tool_response", "")) or str(data.get("error", ""))
@@ -364,7 +364,7 @@ async def run_arm(name: str, settings: str | None) -> Arm:
 
         return hook
 
-    async def subagent_start(data: dict, tool_use_id: str | None, ctx: dict) -> dict:
+    async def subagent_start(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         arm.subagent_starts += 1
         return {}
 

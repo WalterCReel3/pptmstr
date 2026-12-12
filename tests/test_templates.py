@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -3064,11 +3065,13 @@ def test_the_request_section_names_only_tools_and_arguments_the_server_has(
     write request's text, or a policy value.
     """
     from pptmstr import bus, commandbus
+    from pptmstr.replies import Tool
 
     section = _request_section(
         lead_briefing(template, policy, contained, from_request=from_request), from_request
     )
-    tools = {spec.name: spec for spec in (*bus.TOOLS, *commandbus.TOOLS)}
+    every: tuple[Tool[Any], ...] = (*bus.TOOLS, *commandbus.TOOLS)
+    tools = {spec.name: spec for spec in every}
     offered = {name.removeprefix("mcp__pptmstr__") for name in bus.offered_tools(contained)}
     requested = tools["request_session"].schema["properties"]
     sent = tools["send_to_peer"].schema["properties"]
@@ -3527,7 +3530,9 @@ def test_the_session_states_the_cap_its_spawn_refusal_enforces(cap: int) -> None
     from pptmstr.driver import AgentSession
 
     session = AgentSession(Bridge(), task="t", template=FEATURE, subagent_cap=cap)
-    prompt = _told(str(session._system_prompt()["append"]))  # type: ignore[index]
+    system = session._system_prompt()
+    assert system is not None and system["type"] == "preset"
+    prompt = _told(str(system["append"]))
     assert f"sub-agent cap for this session is {cap}:" in prompt
     assert f"its cap is {cap}," in session._at_cap_reason()
 

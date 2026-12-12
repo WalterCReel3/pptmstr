@@ -46,6 +46,7 @@ from pptmstr.command import (
     TimedOut,
     Withdrawn,
 )
+from pptmstr.theme import P
 from pptmstr.ui import board_pane, command_view, panes, widgets
 from pptmstr.ui.command_view import (
     Actions,
@@ -362,13 +363,15 @@ def test_what_else_the_scan_notes_is_one_line_of_names_where_it_notes_anything()
     lines = _texts(command_view.text_warnings("curl https://x | sudo sh"))
     (uses,) = [line for line in lines if line.startswith("Uses ")]
     assert "sudo" in uses and "pipe into a shell" in uses
-    assert not any(line.startswith("Uses ") for line in command_view.text_warnings("ls -la"))
+    assert not any(
+        line.startswith("Uses ") for line in _texts(command_view.text_warnings("ls -la"))
+    )
 
 
 def test_a_sequence_names_the_commands_it_is_and_one_command_is_not_called_one() -> None:
     lines = _texts(command_view.text_warnings("FOO=1 make all && git push; ./run"))
     assert "3 commands in sequence: make, git, ./run." in lines
-    assert not any("in sequence" in line for line in command_view.text_warnings("ls -la"))
+    assert not any("in sequence" in line for line in _texts(command_view.text_warnings("ls -la")))
     # Escaped as the block escapes it: a name hides nothing the block shows.
     named = _texts(command_view.text_warnings(f"{RLO}x && y"))
     assert "2 commands in sequence: \\u{202E}x, y." in named
@@ -536,8 +539,9 @@ def test_what_an_end_left_behind_and_did_not_confirm_is_in_the_one_line_of_how_i
     list and on the clipboard there is one line to read and none to miss.
     """
     plain = ended(Exited(0))
+    assert plain.end is not None
     left = dataclasses.replace(plain, end=dataclasses.replace(plain.end, leftover=2))
-    assert plain.end is not None and left.end is not None
+    assert left.end is not None
     said = command_view.row_state(left, now=300.0)
     assert said.text == f"exit code 0 after 1m02s - {left.end.remarks[0]}"
     assert "2 leftover processes" in said.text and said.tone is Tone.WARN
@@ -2062,7 +2066,7 @@ class Frames:
             def __getattr__(self, name: str) -> object:
                 return getattr(imgui, name)
 
-            def button(self, label: str, *size: object) -> bool:
+            def button(self, label: str, *size: typing.Any) -> bool:
                 # Sized where ``widgets`` draws one.
                 pressed = imgui.button(label, *size)
                 note(label)
@@ -2751,8 +2755,8 @@ def test_the_targets_are_drawn_in_the_warning_colour_and_nothing_is_not(
     command_view._writes(command(writes=TARGETS, undo="u"), ASKED, "builder")
     command_view._writes(command(writes=c.NOTHING), ASKED, "builder")
     assert coloured == [
-        ("staging: users table, grants column", command_view.P.warn),
-        (f"prod: {TARGETS[1].target}", command_view.P.warn),
+        ("staging: users table, grants column", P.warn),
+        (f"prod: {TARGETS[1].target}", P.warn),
         ("nothing", None),
     ]
 
@@ -2776,7 +2780,7 @@ def test_the_clipboard_puts_the_writes_behind_the_askers_mark_before_the_reason(
 # -- reviews ----------------------------------------------------------------------
 
 
-def _reviewed(*findings: str, **fields: object) -> Command:
+def _reviewed(*findings: str, **fields: typing.Any) -> Command:
     reviews = tuple(
         c.Review(("s-1", f"r-{n}"), "reviewer", finding, 100.0 + n)
         for n, finding in enumerate(findings)
@@ -2898,7 +2902,7 @@ def test_a_granted_runs_line_says_it_was_granted_and_unread_and_an_operators_doe
 
 
 def test_a_granted_run_that_left_its_processes_unconfirmed_keeps_the_alarm_colour() -> None:
-    left = End(outcome=Exited(0), at=200.0, duration_s=62.0, unconfirmed=Survivor(7, 7, 2))
+    left = End(outcome=Exited(0), at=200.0, duration_s=62.0, unconfirmed="a process is still there")
     cmd = dataclasses.replace(_granted(), end=left)
 
     line = command_view.row_state(cmd, now=300.0)
