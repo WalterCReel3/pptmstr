@@ -1773,6 +1773,7 @@ def request_said(
         runs,
         *rules,
         (PANE, f"worktree: {visible(resolved.path)}"),
+        *([(PANE, _clone_said(resolved))] if resolved.clone else []),
         (
             PANE,
             f"branch {visible(resolved.branch)} from {resolved.base[:12]}{named}, read when "
@@ -1790,6 +1791,13 @@ def request_said(
             "hold the launch then",
         ),
     ]
+
+
+def _clone_said(plan: NewWorktree) -> str:
+    return (
+        f"a separate clone of {visible(plan.main_root)}, not a worktree: a session "
+        "there cannot write pptmstr's own git directory"
+    )
 
 
 # Why an ask rule is a denial here, and what does and does not let a call through.

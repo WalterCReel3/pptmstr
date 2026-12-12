@@ -1,13 +1,13 @@
 """
-Two checkouts a request may not make its worktree from (cf-repo-fixes, after
+Two checkouts a request does not make a plain worktree from (cf-repo-fixes, after
 rev-cf):
 
-- **pptmstr's own repository at a rung that writes unattended.** The worktree is
-  placed under ``~/.pptmstr/worktrees``, so the own-checkout refusals that ask
-  about the worktree's path pass it; but a contained ``Bash`` in a linked
-  worktree writes its main repository's git directory (D2 of
+- **pptmstr's own repository at a rung that writes unattended**, which is planned
+  as a separate clone: a contained ``Bash`` in a linked worktree writes its main
+  repository's git directory (D2 of
   planning/2026-10-07-a-session-can-run-in-its-own-worktree.md). Asked at park
-  and again at release, of ``repo`` and of the requester's own directory alike.
+  and again at release, of ``repo`` and of the requester's own directory alike;
+  held only when pptmstr's own trees cannot be read.
 - **A named repository below the requester's own directory**, whose config the
   requester can rewrite between ``worktree.untrusted``'s listings and the git
   call they were made for. The requester's own directory stays allowed.
@@ -37,7 +37,6 @@ _HERE = Path(__file__).resolve().parent.parent
 ROOT: NodeId = ("sess-asker", None)
 RID = "ask"
 ARGS: dict[str, Any] = {"branch": "req-branch", "task": "Build X.\nAll it needs.", "reason": "r"}
-OWN_WORDS = "which is pptmstr's own repository, or which cannot be resolved at all"
 
 
 @pytest.fixture(autouse=True)
@@ -128,27 +127,20 @@ def held(answer: object) -> str:
 # -- pptmstr's own repository -----------------------------------------------------------
 
 
-def test_autonomous_from_pptmstrs_own_main_checkout_is_held(own: Path, steward: Path) -> None:
-    said = held(park(steward, named(own, Policy.AUTONOMOUS)))
-    assert said.startswith(
-        f"the request would be refused: the worktree would be made from {own}, {OWN_WORDS}"
-    )
-    assert "autonomous policy writes that repository's git directory" in said
-
-
-def test_autonomous_from_a_linked_worktree_of_pptmstrs_own_is_held(
-    own: Path, steward: Path
+@pytest.mark.parametrize("named_as", ["main", "linked", "requester"])
+def test_autonomous_from_pptmstrs_own_repository_is_planned_as_a_clone(
+    own: Path, steward: Path, named_as: str
 ) -> None:
-    """The repository is the main one whichever of its checkouts is named."""
-    said = held(park(steward, named(Path(launcher.OWN_CHECKOUT), Policy.AUTONOMOUS)))
-    assert f"made from {own}, {OWN_WORDS}" in said
-
-
-def test_autonomous_from_a_requester_sitting_in_pptmstrs_own_is_held(own: Path) -> None:
-    """``cwd`` alike: no ``repo``, and the requester's directory is a pptmstr checkout."""
-    args = {**ARGS, "policy": Policy.AUTONOMOUS.value}
-    said = held(park(Path(launcher.OWN_CHECKOUT), args))
-    assert f"made from {own}, {OWN_WORDS}" in said
+    """
+    Whichever checkout of the repository is named, or none (the requester's own
+    directory), the plan is a clone of the main one.
+    """
+    linked = Path(launcher.OWN_CHECKOUT)
+    asked = {"main": named(own, Policy.AUTONOMOUS), "linked": named(linked, Policy.AUTONOMOUS)}
+    cwd = linked if named_as == "requester" else steward
+    plan = park(cwd, asked.get(named_as, {**ARGS, "policy": Policy.AUTONOMOUS.value}))
+    assert isinstance(plan, NewWorktree), plan
+    assert plan.clone and plan.main_root == str(own)
 
 
 @pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
@@ -157,7 +149,7 @@ def test_a_reviewed_rung_from_pptmstrs_own_is_planned(
 ) -> None:
     plan = park(steward, named(own, policy))
     assert isinstance(plan, NewWorktree), plan
-    assert plan.main_root == str(own)
+    assert plan.main_root == str(own) and not plan.clone
 
 
 def test_autonomous_from_another_repository_is_planned(
@@ -165,7 +157,7 @@ def test_autonomous_from_another_repository_is_planned(
 ) -> None:
     other = repository(tmp_path / "example-project")
     plan = park(steward, named(other, Policy.AUTONOMOUS))
-    assert isinstance(plan, NewWorktree), plan
+    assert isinstance(plan, NewWorktree) and not plan.clone, plan
 
 
 def test_pptmstr_installed_outside_any_repository_holds_only_its_own_tree(
@@ -192,12 +184,17 @@ def test_pptmstrs_own_repository_unreadable_holds_autonomous_and_is_asked_again(
         return worktree.Unclassified("git could not be run")
 
     other = repository(tmp_path / "example-project")
+    with monkeypatch.context() as unknown:
+        unknown.setattr(app, "_own_repository", lambda: None)
+        said = held(park(steward, named(other, Policy.AUTONOMOUS)))
+    assert "could not be read" in said
     monkeypatch.setattr(worktree, "detect", detect)
-    assert app._own_repository_refusal(Policy.AUTONOMOUS, str(other)) is not None
-    assert app._own_repository_refusal(Policy.AUTONOMOUS, str(other)) is not None
+    plan = NewWorktree(str(other), str(other), "b", str(tmp_path / "p"), "0" * 40)
+    assert isinstance(app._own_repository_plan(plan, Policy.AUTONOMOUS), str)
+    assert isinstance(app._own_repository_plan(plan, Policy.AUTONOMOUS), str)
     # Not kept: a read that failed once is made again.
-    assert asked == [str(unreadable), str(unreadable)]
-    assert app._own_repository_refusal(Policy.PERMISSIVE, str(other)) is None
+    assert asked == [str(unreadable)] * 2
+    assert app._own_repository_plan(plan, Policy.PERMISSIVE) is plan
 
 
 def _release(
@@ -230,17 +227,17 @@ def _release(
     return asyncio.run(app._launch_from_request(state, request)), launched
 
 
-def test_an_edit_to_autonomous_on_pptmstrs_own_is_refused_at_release(
+def test_an_edit_to_autonomous_on_pptmstrs_own_launches_a_clone_at_release(
     own: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Parked at permissive and approved with the rung edited up: nothing launches."""
+    """Parked at permissive as a worktree, approved with the rung edited up."""
     state = _state()
-    assert isinstance(park(steward, named(own, Policy.PERMISSIVE), state), NewWorktree)
+    parked = park(steward, named(own, Policy.PERMISSIVE), state)
+    assert isinstance(parked, NewWorktree) and not parked.clone
     requester = Requester(ROOT, Policy.STRICT, False, str(steward))
-    outcome, launched = _release(state, monkeypatch, named(own, Policy.AUTONOMOUS), requester)
-    assert isinstance(outcome, launchrequest.Refused), outcome
-    assert f"made from {own}, {OWN_WORDS}" in outcome.reason
-    assert launched == []
+    outcome, (spec,) = _release(state, monkeypatch, named(own, Policy.AUTONOMOUS), requester)
+    assert isinstance(outcome, launchrequest.Launched), outcome
+    assert spec.worktree is not None and spec.worktree.clone
 
 
 def test_the_release_launches_the_same_request_at_permissive(
