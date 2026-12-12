@@ -773,7 +773,7 @@ def test_the_approval_keys_do_nothing_on_a_command_row(
         real_imgui.Key.keypad_enter,
         real_imgui.Key.space,
     }
-    fake.is_key_pressed.side_effect = lambda key: key in pressed
+    fake.is_key_pressed.side_effect = lambda key, repeat=True: key in pressed
     draw_through(monkeypatch, fake)
     bridge = MagicMock()
     state = review.ReviewState()

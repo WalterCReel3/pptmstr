@@ -680,7 +680,7 @@ def test_the_header_over_a_decision_row_offers_no_approval_key(frames: _Frames) 
 
     frames.key(imgui.Key.j, "j")
     assert frames.on() == "approval:p1"
-    assert any("a approve · r reject · e edit" in line for line in frames.said)
+    assert any("a approve · n approve, next · r reject · e edit" in line for line in frames.said)
 
 
 def test_each_kind_of_row_is_told_what_the_keyboard_does_on_it() -> None:
@@ -695,6 +695,7 @@ def test_each_kind_of_row_is_told_what_the_keyboard_does_on_it() -> None:
     assert all(hint.startswith("j/k move") for hint in hints.values())
     approving = [kind for kind, hint in hints.items() if "approve" in hint or "reject" in hint]
     assert [kind.value for kind in approving] == ["approval"]
+    assert "n" in dict(review.SHORTCUTS)
     assert inbox.keys_hint(None) == "j/k move"
 
 
