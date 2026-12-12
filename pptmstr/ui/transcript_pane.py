@@ -2246,7 +2246,10 @@ def _trim(feed: TypesetFeed, rows: LogRows) -> float:
     for each in feed.logs.values():
         if each is not rows:
             each.heights.measured.pop(oldest, None)
-    return rows.heights.measured.pop(oldest, rows.heights.estimate)
+    # The room it was given last frame: measured or, never drawn, its own estimate.
+    heights = rows.heights
+    first = heights.tops[1] - heights.tops[0] if heights.keys[:1] == [oldest] else 0.0
+    return heights.measured.pop(oldest, first)
 
 
 def _draw_generation(

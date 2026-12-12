@@ -752,6 +752,10 @@ def test_the_oldest_generation_is_dropped_past_the_bound_and_its_lines_counted(
     assert transcript_pane._trim(feed, rows) == 0.0
     assert len(feed.generations) == 2
     assert accounted(feed) == feed.next_line
+    # Never drawn, it took the room its estimate gave it in the window's tops.
+    monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 6)
+    rows.heights.keys, rows.heights.tops = [feed.generations[0].key], [0.0, 123.0]
+    assert transcript_pane._trim(feed, rows) == 123.0
 
 
 def test_a_generation_on_screen_is_kept_until_the_feed_holds_twice_the_bound(
