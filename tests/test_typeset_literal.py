@@ -382,7 +382,11 @@ def test_a_kept_literal_view_is_switched_to_wrap_and_back_with_its_part(seam: An
     cache, seen = typeset.ViewCache(), []
     for kind in (Kind.LITERAL, Kind.WRAPPED_EXACT, Kind.LITERAL):
         parts = (Part("word " * 300, kind),)
-        frame(seam, lambda parts=parts: typeset.document(cache, "k", parts, literal=True))
+
+        def draw(parts: tuple[Part, ...] = parts) -> object:
+            return typeset.document(cache, "k", parts, literal=True)
+
+        frame(seam, draw)
         (view,) = cache.views("k")
         seen.append((view.code_overflow, view))
     assert [mode for mode, _ in seen] == ["grow", "wrap", "grow"]
@@ -392,7 +396,12 @@ def test_a_kept_literal_view_is_switched_to_wrap_and_back_with_its_part(seam: An
 def test_columns_are_measured_as_drawn(seam: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     made: list[str] = []
     real = gate.literal_view
-    monkeypatch.setattr(gate, "literal_view", lambda t, o="grow": made.append(o) or real(t, o))
+
+    def recording(theme: Any, overflow: str = "grow") -> Any:
+        made.append(overflow)
+        return real(theme, overflow)
+
+    monkeypatch.setattr(gate, "literal_view", recording)
     monkeypatch.setattr(gate, "_COLUMNS", {})
     theme, style = themes.document_theme(), themes.literal_style(Role.LITERAL)
     gate.literal_columns(theme, style, "wrap")
@@ -409,13 +418,12 @@ def test_a_literal_part_under_the_mouse_is_its_part_and_its_text(seam: Any) -> N
     assert rect is not None
     seam.get_io().add_mouse_pos_event(rect[0] + 4.0, rect[1] + 4.0)
     found: list[Any] = []
-    frame(
-        seam,
-        lambda: (
-            typeset.document(cache, "k", parts, literal=True),
-            found.append(cache.pointed("k")),
-        ),
-    )
+
+    def draw() -> None:
+        typeset.document(cache, "k", parts, literal=True)
+        found.append(cache.pointed("k"))
+
+    frame(seam, draw)
     assert found[-1] == (1, "literal\nlines")
 
 

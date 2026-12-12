@@ -686,7 +686,7 @@ def test_an_open_session_menu_holds_the_bare_keys_so_it_stays_the_cards_it_opene
             opened.append(label)
         return shown
 
-    monkeypatch.setattr(main_menu.imgui, "begin_menu", begin_menu)
+    monkeypatch.setattr(imgui, "begin_menu", begin_menu)
     io = imgui.get_io()
 
     def frame() -> None:

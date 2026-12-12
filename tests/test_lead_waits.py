@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pptmstr import app, waketext
 from pptmstr.bridge import Bridge
 from pptmstr.effects import SessionWoken, WakeReason
@@ -23,7 +25,9 @@ def waiting() -> tuple[Snapshot, str]:
     return snap, snap.lead_waits()[0].message
 
 
-def test_the_shell_says_a_wait_due_once_after_the_setting_and_the_store_wakes_once() -> None:
+def test_the_shell_says_a_wait_due_once_after_the_setting_and_the_store_wakes_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = Store()
     for node in (LEAD, Z_LEAD):
         store.apply(_spawned(node, None))
@@ -32,7 +36,7 @@ def test_the_shell_says_a_wait_due_once_after_the_setting_and_the_store_wakes_on
     store.apply(IDLE, now=20.0)
     state = app.AppState(store=store, bridge=Bridge(), settings=Settings(peer_wait_wake_s=120.0))
     said: list[Any] = []
-    state.bridge.emit = said.append
+    monkeypatch.setattr(state.bridge, "emit", said.append)
     for state.frame_now in (139.0, 140.0, 141.0):
         state.frame_snap = store.snapshot()
         app._check_for_waiting_leads(state)
@@ -66,8 +70,8 @@ def test_a_wait_is_no_way_past_the_operators_hold_on_a_looping_link() -> None:
 
 def test_the_store_arm_marks_a_current_message_once_and_names_it_in_the_wake() -> None:
     snap, current = waiting()
-    stale, woken = step(snap, LinkWaitDue("k1", S, "c-stale"))
-    assert woken == [] and stale.peer_wakes == snap.peer_wakes
+    stale, unwoken = step(snap, LinkWaitDue("k1", S, "c-stale"))
+    assert unwoken == [] and stale.peer_wakes == snap.peer_wakes
     marked, (woken,) = step(snap, LinkWaitDue("k1", S, current), now=140.0)
     assert marked.peer_wakes["k1"].waited == current
     line = waketext.wake_line(marked, woken)

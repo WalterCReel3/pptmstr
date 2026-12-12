@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_agent_sdk import HookContext
 from claude_agent_sdk.types import PreToolUseHookInput
 
 from pptmstr.bridge import Bridge
@@ -79,7 +80,9 @@ def _gate_input(tool_name: str, tool_input: dict[str, Any]) -> PreToolUseHookInp
 
 def _gate(session: AgentSession, tool: str, target: str | Path) -> dict[str, Any]:
     out: Any = asyncio.run(
-        session._pre_tool_use(_gate_input(tool, _args(tool, target)), None, None)
+        session._pre_tool_use(
+            _gate_input(tool, _args(tool, target)), None, HookContext(signal=None)
+        )
     )
     decision: dict[str, Any] = out["hookSpecificOutput"]
     return decision

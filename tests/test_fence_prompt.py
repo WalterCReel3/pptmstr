@@ -143,7 +143,11 @@ def test_the_import_probe_is_asked_once_and_not_where_merman_is_absent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[int] = []
-    monkeypatch.setattr(mermaid, "_import_failure", lambda: asked.append(1) or None)
+
+    def import_failure() -> None:
+        asked.append(1)
+
+    monkeypatch.setattr(mermaid, "_import_failure", import_failure)
     monkeypatch.setattr(mermaid, "_FAILURE", [])
     monkeypatch.setattr(mermaid, "_VERSION", [None])
     monkeypatch.setattr(mermaid, "_IMPORTS", [])
@@ -349,7 +353,8 @@ def test_every_worker_is_told_what_the_pane_draws(text: str) -> None:
         # A role with a tool list has no Skill tool, so it is not sent to one.
         drawn = text if role.tools is None else without
         assert team[role.name].prompt == f"{own}\n\n{drawn}"
-        assert team[role.name].tools is None or "Skill" not in team[role.name].tools
+        tools = team[role.name].tools
+        assert tools is None or "Skill" not in tools
 
 
 def test_a_worker_is_told_nothing_more_when_nothing_is_drawn(

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import tempfile
+from collections.abc import Sequence
 
 import pytest
 
@@ -215,7 +216,7 @@ def test_the_stream_arrives_in_pieces_and_adds_up_to_the_finished_report() -> No
     assert cut_inside_markup
     assert _output(driver, "streaming") == _output(driver, "report")
 
-    def after_spawn(t: Transcript) -> list[tuple[SegmentKind, str]]:
+    def after_spawn(t: Transcript) -> Sequence[tuple[SegmentKind, str]]:
         return [
             (s.kind, t.read(s.start, s.end))
             for s in t.segments()

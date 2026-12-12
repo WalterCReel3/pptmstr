@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_agent_sdk import HookContext
 from claude_agent_sdk.types import PreToolUseHookInput
 
 from pptmstr.bridge import Bridge
@@ -36,6 +37,7 @@ from pptmstr.gate.policy import Policy
 SANDBOX = '{"sandbox": {"enabled": true, "failIfUnavailable": true}}'
 _SWITCH = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 _RESUMED = "0b4f7a52-0000-4000-8000-000000000001"
+_CTX = HookContext(signal=None)
 
 
 def test_the_switch_is_the_documented_name() -> None:
@@ -186,7 +188,7 @@ def test_the_gate_refuses_an_unattended_write_into_a_memory_directory(
         tool_input: dict[str, Any] = {key: str(target), "content": "x"}
         if tool == "Edit":
             tool_input |= {"old_string": "a", "new_string": "b"}
-        out: Any = asyncio.run(session._pre_tool_use(_gate_input(tool, tool_input), None, None))
+        out: Any = asyncio.run(session._pre_tool_use(_gate_input(tool, tool_input), None, _CTX))
         decision = out["hookSpecificOutput"]
         assert decision["permissionDecision"] == "deny", (tool, target)
 
@@ -205,7 +207,7 @@ def test_the_gate_still_allows_an_unattended_note_inside_its_own_directory(
                 "Write", {"file_path": str(tmp_path / "notes" / "lessons.md"), "content": "x"}
             ),
             None,
-            None,
+            _CTX,
         )
     )
     assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
@@ -216,7 +218,7 @@ def test_the_gate_refuses_a_headless_write_into_a_memory_directory(tmp_path: Pat
     target = _memory_targets(Path.home())[0]
     out: Any = asyncio.run(
         session._pre_tool_use(
-            _gate_input("Write", {"file_path": str(target), "content": "x"}), None, None
+            _gate_input("Write", {"file_path": str(target), "content": "x"}), None, _CTX
         )
     )
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -230,7 +232,7 @@ def _write(session: AgentSession, target: Path | str, tool: str = "Write") -> st
     tool_input: dict[str, Any] = {key: str(target), "content": "x"}
     if tool == "Edit":
         tool_input |= {"old_string": "a", "new_string": "b"}
-    out: Any = asyncio.run(session._pre_tool_use(_gate_input(tool, tool_input), None, None))
+    out: Any = asyncio.run(session._pre_tool_use(_gate_input(tool, tool_input), None, _CTX))
     decision: str = out["hookSpecificOutput"]["permissionDecision"]
     return decision
 
@@ -314,7 +316,7 @@ def test_a_lookalike_under_claude_is_no_memory_but_a_protected_path(
     session = AgentSession(
         Bridge(), "t", policy=Policy.AUTONOMOUS, containment=SANDBOX, cwd=str(tmp_path)
     )
-    out: Any = asyncio.run(session._pre_tool_use(_gate_input("Write", tool_input), None, None))
+    out: Any = asyncio.run(session._pre_tool_use(_gate_input("Write", tool_input), None, _CTX))
     assert "protected path: " in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 

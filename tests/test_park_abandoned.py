@@ -57,7 +57,7 @@ from pptmstr.pendingtext import pending_text
 from pptmstr.sessionfile import Written
 from pptmstr.store import Store, _apply
 from pptmstr.ui import inbox
-from tests.test_gate import hook_input, pump
+from tests.test_gate import CTX, hook_input, pump
 
 TIMEOUT = 5.0
 S, Z = "s", "z"
@@ -86,9 +86,9 @@ def _cancelled_park(bridge: Bridge, *, teardown: bool) -> list[Intent]:
     session.announce()
     task = bridge.submit(
         session._pre_tool_use(
-            hook_input("Write", file_path="/x", content="y"),  # type: ignore[arg-type]
+            hook_input("Write", file_path="/x", content="y"),
             None,
-            {},  # type: ignore[typeddict-item]
+            CTX,
         )
     )
     seen: list[Intent] = []
@@ -232,9 +232,9 @@ class _ClosingClient:
     async def receive_messages(self) -> Any:
         self.hook = asyncio.ensure_future(
             self.session._pre_tool_use(
-                hook_input("Write", file_path="/x", content="y"),  # type: ignore[arg-type]
+                hook_input("Write", file_path="/x", content="y"),
                 None,
-                {},  # type: ignore[typeddict-item]
+                CTX,
             )
         )
         for _ in range(200):
@@ -290,9 +290,9 @@ def test_the_reproduction_end_to_end_leaves_a_row_and_a_health_mark(bridge: Brid
     )
     task = bridge.submit(
         session._pre_tool_use(
-            hook_input("Write", file_path="/x", content="y"),  # type: ignore[arg-type]
+            hook_input("Write", file_path="/x", content="y"),
             None,
-            {},  # type: ignore[typeddict-item]
+            CTX,
         )
     )
     pump(store, bridge, lambda: bool(store.snapshot().approvals))

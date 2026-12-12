@@ -39,7 +39,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -255,12 +255,13 @@ def main() -> int:
             view = md if at == 0 else live
             origin = view.origin
             if origin is not None:
-                seen["drag"] = (origin[0] + 4.0, origin[1] + 12.0)
-                io.add_mouse_pos_event(*seen["drag"])  # type: ignore[misc]
+                drag = (origin[0] + 4.0, origin[1] + 12.0)
+                seen["drag"] = drag
+                io.add_mouse_pos_event(*drag)
         elif at in (1, 7):
             io.add_mouse_button_event(0, True)
         elif at in (2, 8):
-            x, y = seen["drag"]  # type: ignore[misc]
+            x, y = cast("tuple[float, float]", seen["drag"])
             io.add_mouse_pos_event(x + 160.0, y)
         elif at in (3, 9):
             io.add_mouse_button_event(0, False)

@@ -132,13 +132,13 @@ def _go(spec: Any, monkeypatch: pytest.MonkeyPatch, check: Any) -> tuple[Any, An
     ``app._go`` for ``spec`` with the CLI's version read answering ``check`` and
     the worktree's git stood in for: the outcome, the state and the plans made.
     """
-    from pptmstr import app, templates
+    from pptmstr import app, cli_version, templates
     from pptmstr.bridge import Bridge
     from pptmstr.ui import launcher
     from tests.test_launch_requests_untrusted import _app
 
     made: list[Any] = []
-    monkeypatch.setattr(app.cli_version, "check_installed_cli", lambda *a, **k: check)
+    monkeypatch.setattr(cli_version, "check_installed_cli", lambda *a, **k: check)
     monkeypatch.setattr(launcher, "make_worktree", lambda plan: made.append(plan))
     bridge = Bridge()
     bridge.start()

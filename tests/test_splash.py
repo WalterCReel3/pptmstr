@@ -825,7 +825,8 @@ def _composited(text: theme.Color, alpha: float, background: theme.Color) -> the
     """
     r, g, b, a = _unpack(theme.faded(text, alpha))
     mixed = tuple(a * fg + (1.0 - a) * bg for fg, bg in zip((r, g, b), background.rgb, strict=True))
-    return theme.Color(vec4=imgui.ImVec4(*mixed, 1.0), u32=0)
+    mr, mg, mb = mixed
+    return theme.Color(vec4=imgui.ImVec4(mr, mg, mb, 1.0), u32=0)
 
 
 @pytest.mark.parametrize("palette", list(theme.THEMES.values()), ids=list(theme.THEMES))

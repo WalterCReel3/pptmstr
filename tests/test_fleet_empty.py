@@ -55,7 +55,7 @@ def test_the_chord_shown_is_the_one_new_task_answers_to() -> None:
     (item,) = [
         row
         for row in main_menu._session(facts).rows
-        if getattr(row, "act", None) == main_menu.NewTask()
+        if isinstance(row, main_menu.Item) and row.act == main_menu.NewTask()
     ]
     assert rail.new_task_label() == f" · {item.hint}", "the menu's own chord label"
     assert rail.NEW_TASK == "New Task", "the app's own word for it, not 'start a session'"
@@ -213,9 +213,12 @@ def test_a_session_whose_directory_holds_a_nul_is_grouped_and_drawn(
 
     drawn: list[str] = []
     real = imgui.text_colored
-    monkeypatch.setattr(
-        imgui, "text_colored", lambda colour, text: (drawn.append(text), real(colour, text))
-    )
+
+    def text_colored(colour: Any, text: str) -> None:
+        drawn.append(text)
+        real(colour, text)
+
+    monkeypatch.setattr(imgui, "text_colored", text_colored)
     _draw(imgui, snap, MagicMock())
     assert widgets.one_line("PRO\x00JECT") in drawn, drawn
     assert not any("\x00" in text for text in drawn)

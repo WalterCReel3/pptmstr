@@ -1207,7 +1207,7 @@ def test_an_effort_this_build_does_not_define_reads_as_the_models_own_default(
     asked for that the operator did not choose. One that is a level reads as it.
     """
     for stated, read in (("high", "high"), ("ultra", None), (3, None), (None, None)):
-        assert sessionfile.decode({"effort": stated}, session_id=SID).effort == read
+        assert _record(sessionfile.decode({"effort": stated}, session_id=SID)).effort == read
     assert isinstance(sessionfile.update(SID, {"effort": "ultra"}, tmp_path), sessionfile.Unwritten)
     _written(sessionfile.update(SID, {"effort": "low"}, tmp_path))
     assert _record(sessionfile.read(SID, tmp_path)).effort == "low"

@@ -268,8 +268,8 @@ def main() -> int:
         for cls in (imscribe.TypesetView, imscribe.TypesetStreamView, imscribe.TypesetDiffView):
             if "draw" in vars(cls):
                 counted(cls, "draw", library, cls.__name__, False)
-    except Exception as failure:  # noqa: BLE001 -- said in the report, not fatal
-        library[f"not counted ({type(failure).__name__})"] = 0
+    except Exception as exc:  # noqa: BLE001 -- said in the report, not fatal
+        library[f"not counted ({type(exc).__name__})"] = 0
 
     frames = (args.stops + args.nodes) * args.step
     counter = {"n": 0}
@@ -323,7 +323,9 @@ def main() -> int:
                 stop = counter["n"] // args.step
                 out = args.out / f"stop-{stop}.png"
                 _grab(out)
-                held = sorted({str(key[1]) for key in inbox._VIEWS.keys()})
+                held = sorted(
+                    {str(key[1]) for key in inbox._VIEWS.keys() if isinstance(key, tuple)}
+                )
                 where = handed.pop("where", "a row of the queue")
                 log = handed.get("log", "not drawn")
                 snap, focus = handed.get("snap"), handed.get("focus")

@@ -138,7 +138,8 @@ def test_an_armed_grant_is_recorded_running_and_ordered_to_run(who: NodeId) -> N
     held = after.commands[cid(1)]
     assert held.state is CommandState.RUNNING
     assert held.asker == who and held.asked_at == 100.0
-    assert held.run == dataclasses.replace(handed.run, started_at=100.0)  # type: ignore[arg-type]
+    assert handed.run is not None
+    assert held.run == dataclasses.replace(handed.run, started_at=100.0)
     assert effects == (CommandSettled("rq", cid(1)), CommandToRun(command=held))
     assert not held.edited
 
@@ -218,7 +219,8 @@ def test_an_id_already_held_or_malformed_and_a_bad_timeout_are_refused() -> None
     malformed = dataclasses.replace(granted_command(2), id="../../etc")
     assert refused_with(snap, run_granted(malformed)) is CommandRefusal.BAD_ID
     slow = granted_command(3)
-    slow = dataclasses.replace(slow, run=dataclasses.replace(slow.run, timeout_s=7.0))  # type: ignore[arg-type]
+    assert slow.run is not None
+    slow = dataclasses.replace(slow, run=dataclasses.replace(slow.run, timeout_s=7.0))
     assert refused_with(snap, run_granted(slow)) is CommandRefusal.BAD_TIMEOUT
 
 

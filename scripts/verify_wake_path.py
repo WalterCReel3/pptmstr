@@ -105,9 +105,7 @@ def note(event: str, **fields: Any) -> None:
 
 
 async def main() -> int:
-    async def pre_tool_use(
-        data: dict[str, Any], tool_use_id: str | None, ctx: Any
-    ) -> dict[str, Any]:
+    async def pre_tool_use(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         name = data.get("tool_name", "")
         note(
             "PreToolUse",
@@ -162,9 +160,7 @@ async def main() -> int:
                 edited[field] = f"{edited[field]} [{MARKER}]"
         return _allow(edited)
 
-    async def subagent_start(
-        data: dict[str, Any], tool_use_id: str | None, ctx: Any
-    ) -> dict[str, Any]:
+    async def subagent_start(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         if data.get("agent_type") == "alpha" and not observed.get("alpha_id"):
             observed["alpha_id"] = data.get("agent_id")
         note(
@@ -175,9 +171,7 @@ async def main() -> int:
         )
         return {}
 
-    async def subagent_stop(
-        data: dict[str, Any], tool_use_id: str | None, ctx: Any
-    ) -> dict[str, Any]:
+    async def subagent_stop(data: Any, tool_use_id: str | None, ctx: Any) -> Any:
         last = data.get("last_assistant_message")
         note(
             "SubagentStop",

@@ -11,6 +11,7 @@ every install.
 
 from __future__ import annotations
 
+import platform
 import sys
 import threading
 import time
@@ -807,9 +808,9 @@ def test_a_fence_without_merman_is_refused_with_the_platform_s_reason(
 ) -> None:
     monkeypatch.setattr(host, "_MARKS", OrderedDict())
     monkeypatch.setattr(mermaid, "_VERSION", [None])
-    monkeypatch.setattr(mermaid.platform, "libc_ver", lambda: ("glibc", "2.31"))
-    monkeypatch.setattr(mermaid.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(mermaid.sys, "platform", "linux")
+    monkeypatch.setattr(platform, "libc_ver", lambda: ("glibc", "2.31"))
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "platform", "linux")
     refused = host.mark("mermaid", BODY)
     assert isinstance(refused, Refused)
     assert refused.reason == mermaid.missing_reason("linux", ("glibc", "2.31"), "x86_64")

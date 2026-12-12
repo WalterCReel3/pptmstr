@@ -31,7 +31,7 @@ PALETTE_IDS = [p.name for p in ALL_PALETTES]
 
 
 @pytest.fixture(autouse=True)
-def _restore_theme():
+def _restore_theme() -> Iterator[None]:
     """Theme is module-global; a test that switches it must not leak into the next."""
     before = theme.current().name
     yield
@@ -1061,7 +1061,7 @@ def test_fading_out_of_range_clamps() -> None:
 # -- the typeset faces ---------------------------------------------------------
 
 
-def _fake_runner(monkeypatch) -> None:
+def _fake_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Stand in for the two things ``load_fonts`` asks of a live ``hello_imgui`` runner.
     """
@@ -1075,7 +1075,7 @@ def _fake_runner(monkeypatch) -> None:
     monkeypatch.setattr(theme, "_FACES", {})
 
 
-def test_the_typeset_faces_are_loaded_after_the_ui_font(monkeypatch) -> None:
+def test_the_typeset_faces_are_loaded_after_the_ui_font(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Fonts[0] is ImGui's default. The layout library's faces include a proportional
     one; loaded first, it would become the font of every widget in the application.
@@ -1084,9 +1084,12 @@ def test_the_typeset_faces_are_loaded_after_the_ui_font(monkeypatch) -> None:
 
     order: list[str] = []
     _fake_runner(monkeypatch)
-    monkeypatch.setattr(
-        theme, "_load_face", lambda asset, *, icons: order.append(asset.rsplit("/", 1)[-1]) or 1
-    )
+
+    def load_face(asset: str, *, icons: bool) -> int:
+        order.append(asset.rsplit("/", 1)[-1])
+        return 1
+
+    monkeypatch.setattr(theme, "_load_face", load_face)
     monkeypatch.setattr(
         typeset.gate, "load_fonts", lambda bold=None: order.append(f"typeset:{bold}")
     )
@@ -1095,7 +1098,7 @@ def test_the_typeset_faces_are_loaded_after_the_ui_font(monkeypatch) -> None:
     assert order == ["Inconsolata-Medium.ttf", "Inconsolata-Bold.ttf", f"typeset:{bold}"]
 
 
-def test_a_failure_loading_the_typeset_faces_is_not_fatal(monkeypatch) -> None:
+def test_a_failure_loading_the_typeset_faces_is_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     ``theme.load_fonts``' own contract, extended to the faces the application's
     callback loads after it: the app starts, the panes keep the renderers they had,
@@ -1103,7 +1106,7 @@ def test_a_failure_loading_the_typeset_faces_is_not_fatal(monkeypatch) -> None:
     """
     from pptmstr.ui import typeset
 
-    def explode(bold=None):
+    def explode(bold: object = None) -> None:
         raise RuntimeError("no fontTools")
 
     _fake_runner(monkeypatch)
@@ -1119,7 +1122,9 @@ def test_a_failure_loading_the_typeset_faces_is_not_fatal(monkeypatch) -> None:
         typeset.gate._GATE.failure = None
 
 
-def test_without_a_ui_font_the_typeset_faces_are_not_loaded_at_all(monkeypatch) -> None:
+def test_without_a_ui_font_the_typeset_faces_are_not_loaded_at_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     A missing Inconsolata is survivable: ImGui's built-in font takes over. Loading
     the layout library's faces behind nothing would put Roboto in Fonts[0] instead,
@@ -1135,7 +1140,9 @@ def test_without_a_ui_font_the_typeset_faces_are_not_loaded_at_all(monkeypatch) 
     assert called == []
 
 
-def test_with_typesetting_switched_off_the_faces_are_loaded_all_the_same(monkeypatch) -> None:
+def test_with_typesetting_switched_off_the_faces_are_loaded_all_the_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The load is some twenty milliseconds, so a launch with ``Settings.typeset`` off
     pays it too, and switching the setting on mid-session is a setting and not a

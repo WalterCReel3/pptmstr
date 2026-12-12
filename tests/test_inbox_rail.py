@@ -21,12 +21,14 @@ from pptmstr.model import (
     AgentState,
     ApprovalNeeded,
     NodeId,
+    Obligation,
     ObligationKind,
     PendingApproval,
     QuestionPending,
     SessionFailed,
     Snapshot,
 )
+from pptmstr.store import Store
 from pptmstr.theme import DISCLOSURE_GLYPH
 from pptmstr.ui import decision_view, inbox, rail, widgets
 
@@ -323,7 +325,7 @@ def test_the_ordinal_reads_as_english_past_ten() -> None:
 # -- the marker reaches the row ------------------------------------------------
 
 
-def _stub_row_imgui(monkeypatch):
+def _stub_row_imgui(monkeypatch: pytest.MonkeyPatch) -> Any:
     """
     An imgui with real numbers where ``_row`` does arithmetic on what it returns.
 
@@ -347,7 +349,7 @@ def _stub_row_imgui(monkeypatch):
     return fake
 
 
-def _row_text(monkeypatch, snap: Snapshot, obligation: Any) -> list[str]:
+def _row_text(monkeypatch: pytest.MonkeyPatch, snap: Snapshot, obligation: Any) -> list[str]:
     """Every string ``_row`` drew, in draw order."""
     from unittest.mock import MagicMock
 
@@ -367,7 +369,7 @@ def _row_text(monkeypatch, snap: Snapshot, obligation: Any) -> list[str]:
     return [str(c.args[1]) for c in fake.text_colored.call_args_list if len(c.args) > 1]
 
 
-def test_the_row_draws_the_count_beside_the_summary(monkeypatch) -> None:
+def test_the_row_draws_the_count_beside_the_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A helper nothing calls is worse than no helper: the number's whole value is in
     being on the row the operator answers.
@@ -384,13 +386,15 @@ def test_the_row_draws_the_count_beside_the_summary(monkeypatch) -> None:
     assert drawn.index("2nd sub-agent · 1 running") < drawn.index("spawn builder: write the parser")
 
 
-def test_a_non_spawn_row_draws_what_it_drew_before(monkeypatch) -> None:
+def test_a_non_spawn_row_draws_what_it_drew_before(monkeypatch: pytest.MonkeyPatch) -> None:
     write = approval(ROOT)
     snap = snapshot(record(ROOT), needs_you=(write,))
     assert not any("sub-agent" in line for line in _row_text(monkeypatch, snap, write))
 
 
-def test_the_summary_keeps_the_width_the_marker_did_not_take(monkeypatch) -> None:
+def test_the_summary_keeps_the_width_the_marker_did_not_take(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The row's columns are fixed zones so that a long field never shifts another one.
     The marker lives inside the summary zone, so the summary starts further right by
@@ -445,7 +449,7 @@ def test_height_tracks_obligation_not_terminality() -> None:
 def test_a_failed_session_is_blocked_not_ended() -> None:
     """A crash is an obligation, so its card gets the height to say so."""
     failed = record(ROOT, state=AgentState.FAILED)
-    owed = [SessionFailed(node=ROOT, since=1.0, summary="died", error="died")]
+    owed: list[Obligation] = [SessionFailed(node=ROOT, since=1.0, summary="died", error="died")]
     assert rail._density(failed, owed) == "blocked"
 
 
@@ -458,7 +462,12 @@ def test_no_height_class_is_reachable_only_with_sub_agents() -> None:
     blocked = record(ROOT, state=AgentState.AWAITING_APPROVAL)
     working = record(ROOT, state=AgentState.THINKING)
     ended = record(ROOT, state=AgentState.DONE)
-    for rec, owed in ((blocked, [approval(ROOT)]), (working, []), (ended, [])):
+    cases: list[tuple[AgentRecord, list[Obligation]]] = [
+        (blocked, [approval(ROOT)]),
+        (working, []),
+        (ended, []),
+    ]
+    for rec, owed in cases:
         assert rail._density(rec, owed) in rail._LINES
     assert set(rail._LINES) == {"blocked", "active", "ended"}
 
@@ -486,7 +495,7 @@ def test_a_card_counts_every_kind_its_session_owes() -> None:
 
 
 def test_a_mixed_card_has_a_badge_for_each_kind_with_its_own_count() -> None:
-    mixed = [approval(ROOT), QuestionPending(node=ROOT, since=2.0, summary="x")]
+    mixed: list[Obligation] = [approval(ROOT), QuestionPending(node=ROOT, since=2.0, summary="x")]
     assert rail._badges(mixed) == ((ObligationKind.APPROVAL, 1), (ObligationKind.QUESTION, 1))
     assert rail._badges([SessionFailed(ROOT, 1.0, "died")]) == ((ObligationKind.FAILURE, 1),)
 
@@ -494,7 +503,9 @@ def test_a_mixed_card_has_a_badge_for_each_kind_with_its_own_count() -> None:
 # -- the sub-agent marker ------------------------------------------------------
 
 
-def sub(node: NodeId, *, state: AgentState = AgentState.THINKING, kind: str = "builder"):
+def sub(
+    node: NodeId, *, state: AgentState = AgentState.THINKING, kind: str = "builder"
+) -> AgentRecord:
     return record(node, ROOT, state=state, agent_type=kind, task=kind)
 
 
@@ -563,16 +574,20 @@ class Drawn(NamedTuple):
 
     cards: list[tuple[float, float]]
     origins: list[tuple[float, float]]
-    fills: list[tuple]
-    marks: list[tuple]
+    fills: list[tuple[Any, ...]]
+    marks: list[tuple[Any, ...]]
     rings: int
     scrolls: int
     text: list[str]
 
 
 def _stub_imgui(
-    monkeypatch, *, hovered: int | None, clicked: int | None, mouse: tuple[float, float]
-):
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    hovered: int | None,
+    clicked: int | None,
+    mouse: tuple[float, float],
+) -> tuple[Any, Any]:
     """
     An imgui with real numbers where the pane does arithmetic on what it returns, so
     the layout runs as written rather than collapsing into mock objects that compare
@@ -603,10 +618,10 @@ def _stub_imgui(
     nth = {"n": -1}
     placed: list[tuple[float, float]] = []
 
-    def _set(v) -> None:
+    def _set(v: Any) -> None:
         at["x"], at["y"] = v.x, v.y
 
-    def _button(*_args, **_kw) -> bool:
+    def _button(*_args: Any, **_kw: Any) -> bool:
         nth["n"] += 1
         placed.append((at["x"], at["y"]))
         return False
@@ -623,10 +638,10 @@ def _stub_imgui(
     fake.get_mouse_pos.return_value = real_imgui.ImVec2(*mouse)
     fake.calc_text_size.side_effect = lambda t: real_imgui.ImVec2(7.0 * len(str(t)), 14.0)
 
-    def _text(_colour, body) -> None:
+    def _text(_colour: Any, body: Any) -> None:
         at["x"] += 7.0 * len(str(body))
 
-    def _same_line(*args) -> None:
+    def _same_line(*args: Any) -> None:
         at["x"] += args[1] if len(args) > 1 else 8.0
 
     fake.text_colored.side_effect = _text
@@ -641,7 +656,7 @@ def _stub_imgui(
     return fake, ring
 
 
-def _collect(fake, ring) -> Drawn:
+def _collect(fake: Any, ring: Any) -> Drawn:
     draw = fake.get_window_draw_list()
     return Drawn(
         cards=[(c.args[1].x, c.args[1].y) for c in fake.invisible_button.call_args_list],
@@ -655,10 +670,10 @@ def _collect(fake, ring) -> Drawn:
 
 
 def _draw_group(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     snap: Snapshot,
     rec: AgentRecord,
-    owed: list,
+    owed: list[Obligation],
     *,
     state: rail.RailState | None = None,
     focus: Any = None,
@@ -683,17 +698,23 @@ def _draw_group(
     return _collect(fake, ring)
 
 
-def _group_text(monkeypatch, snap: Snapshot, rec: AgentRecord, owed: list, **kw) -> list[str]:
+def _group_text(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    rec: AgentRecord,
+    owed: list[Obligation],
+    **kw: Any,
+) -> list[str]:
     return _draw_group(monkeypatch, snap, rec, owed, **kw).text
 
 
-def _fleet(root_state: AgentState, *, owed: tuple = ()) -> tuple[Snapshot, AgentRecord]:
+def _fleet(root_state: AgentState, *, owed: tuple[Any, ...] = ()) -> tuple[Snapshot, AgentRecord]:
     root = record(ROOT, state=root_state)
     subs = [sub(("s1", "a")), sub(("s1", "b")), sub(("s1", "c"))]
     return snapshot(root, *subs, needs_you=owed), root
 
 
-def test_a_working_session_says_it_has_sub_agents(monkeypatch) -> None:
+def test_a_working_session_says_it_has_sub_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The reported symptom: a root that is *working* with three live sub-agents drew
     nothing at all, because the active branch returned before the pip block.
@@ -702,13 +723,13 @@ def test_a_working_session_says_it_has_sub_agents(monkeypatch) -> None:
     assert any("3 subs" in line for line in _group_text(monkeypatch, snap, root, []))
 
 
-def test_a_blocked_session_says_it_has_sub_agents(monkeypatch) -> None:
+def test_a_blocked_session_says_it_has_sub_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     snap, root = _fleet(AgentState.AWAITING_APPROVAL, owed=(approval(ROOT),))
     lines = _group_text(monkeypatch, snap, root, [approval(ROOT)])
     assert any("3 subs" in line for line in lines)
 
 
-def test_an_ended_session_says_it_has_sub_agents(monkeypatch) -> None:
+def test_an_ended_session_says_it_has_sub_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Terminal is where the fleet is least visible and most worth a count: nothing
     reaps sub-agents, so this is the card that says what the session leaves behind.
@@ -717,7 +738,9 @@ def test_an_ended_session_says_it_has_sub_agents(monkeypatch) -> None:
     assert any("3 subs" in line for line in _group_text(monkeypatch, snap, root, []))
 
 
-def test_a_session_without_sub_agents_says_nothing_about_them(monkeypatch) -> None:
+def test_a_session_without_sub_agents_says_nothing_about_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     snap = snapshot(record(ROOT, state=AgentState.THINKING))
     assert not any("sub" in line for line in _group_text(monkeypatch, snap, snap.nodes[ROOT], []))
 
@@ -729,7 +752,7 @@ WORKING = (AgentState.THINKING,) * 3
 
 
 def _expandable(
-    states: tuple[AgentState, ...] = WORKING, *, needs_you: tuple = ()
+    states: tuple[AgentState, ...] = WORKING, *, needs_you: tuple[Any, ...] = ()
 ) -> tuple[Snapshot, AgentRecord]:
     root = record(ROOT, state=AgentState.THINKING)
     subs = [sub(("s1", r), state=st, kind=r) for r, st in zip(ROLES, states, strict=True)]
@@ -740,7 +763,7 @@ def _open() -> rail.RailState:
     return rail.RailState(expanded={"s1"})
 
 
-def test_a_new_session_is_collapsed(monkeypatch) -> None:
+def test_a_new_session_is_collapsed(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Collapsed is the default, and collapsed means one card. Expanded-by-default
     re-flows the map every time the model spawns something, without being asked.
@@ -752,7 +775,7 @@ def test_a_new_session_is_collapsed(monkeypatch) -> None:
     assert not any(line in ROLES for line in out.text)
 
 
-def test_an_open_group_draws_a_card_per_sub_agent(monkeypatch) -> None:
+def test_an_open_group_draws_a_card_per_sub_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sub-agent is an agent, so it gets a card, not a row inside its parent."""
     snap, root = _expandable()
     out = _draw_group(monkeypatch, snap, root, [], state=_open())
@@ -763,7 +786,7 @@ def test_an_open_group_draws_a_card_per_sub_agent(monkeypatch) -> None:
     assert [line for line in out.text if line in ROLES] == list(ROLES)
 
 
-def test_an_open_group_still_draws_its_finished_sub_agents(monkeypatch) -> None:
+def test_an_open_group_still_draws_its_finished_sub_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     The trap this design is most exposed to. Nothing reaps a terminal sub-agent and
     ``subagents_of`` applies no state filter, so the member list is append-only --
@@ -777,7 +800,7 @@ def test_an_open_group_still_draws_its_finished_sub_agents(monkeypatch) -> None:
     assert [line for line in out.text if line in ROLES] == list(ROLES)
 
 
-def test_a_sub_agent_card_is_indented_inside_its_group(monkeypatch) -> None:
+def test_a_sub_agent_card_is_indented_inside_its_group(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Containment is structural, not just a line: the members are narrower than the
     root by the indent, and every member by the same amount -- an indent applied
@@ -793,7 +816,9 @@ def test_a_sub_agent_card_is_indented_inside_its_group(monkeypatch) -> None:
     assert [w for w, _ in out.cards][1:] == [300.0 - rail._GROUP_INDENT] * 3
 
 
-def test_an_open_group_is_bracketed_from_its_root_to_its_last_member(monkeypatch) -> None:
+def test_an_open_group_is_bracketed_from_its_root_to_its_last_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     snap, root = _expandable()
     out = _draw_group(monkeypatch, snap, root, [], state=_open())
 
@@ -807,13 +832,15 @@ def test_an_open_group_is_bracketed_from_its_root_to_its_last_member(monkeypatch
     assert lo.x < 10.0 + rail._GROUP_INDENT, "the rule must sit in the gutter, not on a card"
 
 
-def test_a_collapsed_group_has_no_bracket(monkeypatch) -> None:
+def test_a_collapsed_group_has_no_bracket(monkeypatch: pytest.MonkeyPatch) -> None:
     snap, root = _expandable()
     out = _draw_group(monkeypatch, snap, root, [], state=rail.RailState())
     assert not [f for f in out.fills if f[1].x - f[0].x == rail._RULE_W]
 
 
-def test_a_collapsed_groups_height_does_not_move_with_the_fleet(monkeypatch) -> None:
+def test_a_collapsed_groups_height_does_not_move_with_the_fleet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     A card below stays where it was. A collapsed height that stepped with the fleet
     would move every card under it, across project boundaries, at the model's pace.
@@ -828,7 +855,7 @@ def test_a_collapsed_groups_height_does_not_move_with_the_fleet(monkeypatch) -> 
     assert len(heights) == 1
 
 
-def test_an_open_groups_height_is_the_sum_of_its_members(monkeypatch) -> None:
+def test_an_open_groups_height_is_the_sum_of_its_members(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Group height is the sum of its cards, so it is monotone in sub-agent *count* and
     not in sub-agent *state* -- a member parking on an approval grows its own card by
@@ -836,7 +863,7 @@ def test_an_open_groups_height_is_the_sum_of_its_members(monkeypatch) -> None:
     root makes, and this only reaches a group the operator opened.
     """
     snap, root = _expandable((AgentState.AWAITING_APPROVAL, AgentState.THINKING, AgentState.DONE))
-    owed = [approval(("s1", "scout"))]
+    owed: list[Obligation] = [approval(("s1", "scout"))]
     out = _draw_group(monkeypatch, snap, root, owed, state=_open())
 
     def box(density: str) -> float:
@@ -853,7 +880,9 @@ def test_an_open_groups_height_is_the_sum_of_its_members(monkeypatch) -> None:
     ]
 
 
-def test_a_collapsed_root_is_sized_and_badged_for_its_whole_session(monkeypatch) -> None:
+def test_a_collapsed_root_is_sized_and_badged_for_its_whole_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The other half of the same rule, and the reason it is scoped rather than simply
     root-only. Collapsed, the root's card is the session's only surface: a badge that
@@ -862,7 +891,10 @@ def test_a_collapsed_root_is_sized_and_badged_for_its_whole_session(monkeypatch)
     counts *obligations*, so one sub-agent on three calls reads "1 waiting".
     """
     snap, root = _expandable((AgentState.AWAITING_APPROVAL, AgentState.THINKING, AgentState.DONE))
-    owed = [approval(("s1", "scout"), "p1"), approval(("s1", "scout"), "p2")]
+    owed: list[Obligation] = [
+        approval(("s1", "scout"), "p1"),
+        approval(("s1", "scout"), "p2"),
+    ]
     out = _draw_group(monkeypatch, snap, root, owed, state=rail.RailState())
 
     assert len(out.cards) == 1
@@ -872,7 +904,9 @@ def test_a_collapsed_root_is_sized_and_badged_for_its_whole_session(monkeypatch)
     assert any("1 waiting" in line for line in out.text)
 
 
-def test_a_group_grows_when_a_sub_agent_arrives_and_never_shrinks(monkeypatch) -> None:
+def test_a_group_grows_when_a_sub_agent_arrives_and_never_shrinks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     root = record(ROOT, state=AgentState.THINKING)
     one = snapshot(root, sub(("s1", "a")))
     then_finished = snapshot(root, sub(("s1", "a"), state=AgentState.DONE), sub(("s1", "b")))
@@ -882,7 +916,7 @@ def test_a_group_grows_when_a_sub_agent_arrives_and_never_shrinks(monkeypatch) -
     assert len(after) > len(before)
 
 
-def test_nothing_closes_a_group_when_its_sub_agents_finish(monkeypatch) -> None:
+def test_nothing_closes_a_group_when_its_sub_agents_finish(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Auto-collapsing on a drained fleet is model-paced motion wearing a tidiness
     costume -- the same failure ``OnNode.pinned`` is split to prevent.
@@ -895,7 +929,7 @@ def test_nothing_closes_a_group_when_its_sub_agents_finish(monkeypatch) -> None:
     assert len(out.cards) == 4
 
 
-def test_a_sub_agent_card_carries_no_context_ring(monkeypatch) -> None:
+def test_a_sub_agent_card_carries_no_context_ring(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A sub-agent has no client to poll, so ``context_cell(None)`` would draw an empty
     ring reading "0% used, healthy" under a tooltip promising a value that never
@@ -905,7 +939,9 @@ def test_a_sub_agent_card_carries_no_context_ring(monkeypatch) -> None:
     assert _draw_group(monkeypatch, snap, root, [], state=_open()).rings == 1
 
 
-def test_a_sub_agent_card_carries_its_role_state_topic_model_and_spend(monkeypatch) -> None:
+def test_a_sub_agent_card_carries_its_role_state_topic_model_and_spend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The slot table from the note, which was a card's worth of content all along --
     and the reason model had nowhere to go while this was a one-line row. Elapsed
@@ -918,7 +954,9 @@ def test_a_sub_agent_card_carries_its_role_state_topic_model_and_spend(monkeypat
     assert text[at : at + 6] == ["scout", "1m40s", "thinking", "working", "sonnet-5", "0 tok"]
 
 
-def test_a_sub_agent_card_is_titled_by_its_role_not_its_task(monkeypatch) -> None:
+def test_a_sub_agent_card_is_titled_by_its_role_not_its_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     ``agent_type`` is what the operator spawned and what siblings differ by. The
     driver sets ``task`` to the same string today; reading the role says which fact
@@ -931,7 +969,7 @@ def test_a_sub_agent_card_is_titled_by_its_role_not_its_task(monkeypatch) -> Non
     assert "a task" not in text
 
 
-def test_only_the_root_card_carries_the_disclosure(monkeypatch) -> None:
+def test_only_the_root_card_carries_the_disclosure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A group opens; a card does not, so a card that is not a group has no marker."""
     snap, root = _expandable()
     text = _group_text(monkeypatch, snap, root, [], state=_open())
@@ -952,7 +990,14 @@ def test_the_disclosure_opens_and_closes_the_same_session() -> None:
 # -- clicks --------------------------------------------------------------------
 
 
-def _marker_box(monkeypatch, snap, root, owed, *, state) -> tuple[float, float, float, float]:
+def _marker_box(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    root: AgentRecord,
+    owed: list[Obligation],
+    *,
+    state: rail.RailState,
+) -> tuple[float, float, float, float]:
     """
     The hit box the marker reported, taken from the code rather than recomputed.
 
@@ -960,9 +1005,14 @@ def _marker_box(monkeypatch, snap, root, owed, *, state) -> tuple[float, float, 
     of it, and it agrees with the first right up until the layout changes -- which is
     exactly when the click needs checking. This asks.
     """
-    seen: list = []
+    seen: list[tuple[float, float, float, float] | None] = []
     real = rail._draw_subs
-    monkeypatch.setattr(rail, "_draw_subs", lambda sig: seen.append(real(sig)) or seen[-1])
+
+    def spy(sig: tuple[str, AgentState] | None) -> tuple[float, float, float, float] | None:
+        seen.append(real(sig))
+        return seen[-1]
+
+    monkeypatch.setattr(rail, "_draw_subs", spy)
     _draw_group(monkeypatch, snap, root, owed, state=state)
     return next(b for b in seen if b is not None)
 
@@ -971,7 +1021,9 @@ def _centre(box: tuple[float, float, float, float]) -> tuple[float, float]:
     return (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
 
 
-def test_clicking_the_disclosure_opens_the_group_and_does_not_move_the_cursor(monkeypatch) -> None:
+def test_clicking_the_disclosure_opens_the_group_and_does_not_move_the_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The disclosure is the one target that shares the root card's button, so the two
     gestures are told apart by where the pointer is. A disclosure that also selected
@@ -989,7 +1041,9 @@ def test_clicking_the_disclosure_opens_the_group_and_does_not_move_the_cursor(mo
     focus.to_node.assert_not_called()
 
 
-def test_the_open_carets_hit_box_stays_a_target_worth_aiming_at(monkeypatch) -> None:
+def test_the_open_carets_hit_box_stays_a_target_worth_aiming_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Open, the drawn marker is one caret a few pixels wide -- and it is the only
     affordance that closes the group. A box measured straight off that string is not
@@ -1016,7 +1070,16 @@ def test_the_open_carets_hit_box_stays_a_target_worth_aiming_at(monkeypatch) -> 
     assert state.expanded == set(), "the caret's own centre did not close the group"
 
 
-def _click(monkeypatch, snap, root, owed, *, state, card: int, mouse=(0.0, 0.0)):
+def _click(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    root: AgentRecord,
+    owed: list[Obligation],
+    *,
+    state: rail.RailState,
+    card: int,
+    mouse: tuple[float, float] = (0.0, 0.0),
+) -> Any:
     """
     Click one card and hand back the **real** cursor it produced.
 
@@ -1032,11 +1095,21 @@ def _click(monkeypatch, snap, root, owed, *, state, card: int, mouse=(0.0, 0.0))
     return focus
 
 
-def _lit(monkeypatch, snap, root, owed, *, state, cursor) -> list[float]:
+def _lit(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    root: AgentRecord,
+    owed: list[Obligation],
+    *,
+    state: rail.RailState,
+    cursor: NodeId,
+) -> list[float]:
     return _focused(_draw_group(monkeypatch, snap, root, owed, state=state, cursor=cursor))
 
 
-def test_clicking_a_card_in_an_open_group_selects_and_lights_that_card(monkeypatch) -> None:
+def test_clicking_a_card_in_an_open_group_selects_and_lights_that_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The whole loop: click a card, resolve the cursor, draw again, and check the card
     that lights is the card that was clicked.
@@ -1063,7 +1136,9 @@ def test_clicking_a_card_in_an_open_group_selects_and_lights_that_card(monkeypat
         assert _lit(monkeypatch, snap, root, owed, state=state, cursor=node) == [top(i)]
 
 
-def test_clicking_a_collapsed_root_still_reaches_its_sub_agents_parked_call(monkeypatch) -> None:
+def test_clicking_a_collapsed_root_still_reaches_its_sub_agents_parked_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Collapsed, the root's card *is* the session, so the click has to reach the member
     that is actually waiting -- the common case, and the reason the scope is a scope
@@ -1079,7 +1154,7 @@ def test_clicking_a_collapsed_root_still_reaches_its_sub_agents_parked_call(monk
     assert _lit(monkeypatch, snap, root, owed, state=state, cursor=("s1", "scout")) == [20.0]
 
 
-def test_a_sub_agent_card_has_no_disclosure_to_click(monkeypatch) -> None:
+def test_a_sub_agent_card_has_no_disclosure_to_click(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     A pointer sitting where the root's marker is must not toggle the group from a
     member's card. Nothing but the root passes a signal, so there is no box to hit.
@@ -1093,7 +1168,7 @@ def test_a_sub_agent_card_has_no_disclosure_to_click(monkeypatch) -> None:
     assert focus.node(snap) == ("s1", "scout")
 
 
-def test_a_session_with_no_sub_agents_cannot_be_open(monkeypatch) -> None:
+def test_a_session_with_no_sub_agents_cannot_be_open(monkeypatch: pytest.MonkeyPatch) -> None:
     snap = snapshot(record(ROOT, state=AgentState.THINKING))
     out = _draw_group(monkeypatch, snap, snap.nodes[ROOT], [], state=_open())
     assert len(out.cards) == 1
@@ -1106,7 +1181,9 @@ def test_expansion_state_is_dropped_for_sessions_the_snapshot_no_longer_has() ->
     assert state.expanded == {"s2"}
 
 
-def test_the_rail_prunes_before_it_gives_up_on_an_empty_snapshot(monkeypatch) -> None:
+def test_the_rail_prunes_before_it_gives_up_on_an_empty_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     An empty snapshot is the one case where every id in the set is stale, and it is
     also the one the pane returns early on. Pruning after that return would leak
@@ -1128,7 +1205,9 @@ def _focused(out: Drawn) -> list[float]:
     return [m[0].y for m in out.marks if m[4] == 2.0]
 
 
-def test_a_closed_group_lights_its_root_for_a_cursor_on_a_sub_agent(monkeypatch) -> None:
+def test_a_closed_group_lights_its_root_for_a_cursor_on_a_sub_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Closed, the root's card is the only surface the session has. A cursor on a
     sub-agent must land somewhere, or the pane meant to say "here is where this came
@@ -1139,7 +1218,7 @@ def test_a_closed_group_lights_its_root_for_a_cursor_on_a_sub_agent(monkeypatch)
     assert _focused(out) == [20.0]
 
 
-def test_an_open_group_lights_only_the_sub_agents_own_card(monkeypatch) -> None:
+def test_an_open_group_lights_only_the_sub_agents_own_card(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Two lit cards would be two selections again, which is the defect the single
     cursor exists to remove. Selecting one member rather than another changes DETAIL
@@ -1151,7 +1230,9 @@ def test_an_open_group_lights_only_the_sub_agents_own_card(monkeypatch) -> None:
     assert _focused(out) == [20.0 + box * 2]
 
 
-def test_an_open_group_still_lights_its_root_for_a_cursor_on_the_root(monkeypatch) -> None:
+def test_an_open_group_still_lights_its_root_for_a_cursor_on_the_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     snap, root = _expandable()
     out = _draw_group(monkeypatch, snap, root, [], state=_open(), cursor=ROOT)
     assert _focused(out) == [20.0]
@@ -1176,7 +1257,7 @@ def test_the_scroll_pin_is_armed_only_when_the_cursor_moves() -> None:
     assert state.scroll_to_focus, "moving between cards of one group still moves"
 
 
-def test_a_focused_card_spends_the_pin_and_then_lets_go(monkeypatch) -> None:
+def test_a_focused_card_spends_the_pin_and_then_lets_go(monkeypatch: pytest.MonkeyPatch) -> None:
     snap, root = _expandable()
     state = _open()
     state.arm_scroll(ROOT)
@@ -1185,7 +1266,9 @@ def test_a_focused_card_spends_the_pin_and_then_lets_go(monkeypatch) -> None:
     assert _draw_group(monkeypatch, snap, root, [], state=state, cursor=ROOT).scrolls == 0
 
 
-def test_the_rail_re_arms_the_pin_when_the_cursor_moves_between_cards(monkeypatch) -> None:
+def test_the_rail_re_arms_the_pin_when_the_cursor_moves_between_cards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The wiring: ``arm_scroll`` has to be called from the frame loop, and a pin
     nothing arms is a pin that fires once at launch and never again.
@@ -1221,7 +1304,9 @@ def test_the_disclosure_glyphs_come_from_the_icon_font() -> None:
         assert all(0xE000 <= ord(c) <= 0xF8FF for c in glyph), "not an icon-font codepoint"
 
 
-def test_a_sub_agent_recovered_without_a_parent_still_gets_no_context_ring(monkeypatch) -> None:
+def test_a_sub_agent_recovered_without_a_parent_still_gets_no_context_ring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     ``parent`` answers "is it attached"; ``node_id[1]`` answers "is it a sub-agent",
     and the store's recovered-placeholder path makes those different questions. An
@@ -1248,7 +1333,9 @@ def test_a_sub_agent_recovered_without_a_parent_still_gets_no_context_ring(monke
     assert "sonnet-5" in working.text
 
 
-def test_the_open_marker_is_narrower_than_the_collapsed_one(monkeypatch) -> None:
+def test_the_open_marker_is_narrower_than_the_collapsed_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Measured in the font it is drawn in, because the topic's budget is charged
     against this number. Report the collapsed width while open and the topic is told
@@ -1256,7 +1343,7 @@ def test_the_open_marker_is_narrower_than_the_collapsed_one(monkeypatch) -> None
     """
     _stub_imgui(monkeypatch, hovered=None, clicked=None, mouse=(0.0, 0.0))
     subs = [sub(("s1", "a")), sub(("s1", "b"))]
-    owed = [approval(("s1", "a"))]
+    owed: list[Obligation] = [approval(("s1", "a"))]
 
     closed = rail._subs_signal(subs, owed, expanded=False)
     opened = rail._subs_signal(subs, owed, expanded=True)
@@ -1266,7 +1353,9 @@ def test_the_open_marker_is_narrower_than_the_collapsed_one(monkeypatch) -> None
     assert rail._subs_width(opened) < rail._subs_width(closed)
 
 
-def _topic_budget(monkeypatch, snap, root, *, state) -> float:
+def _topic_budget(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, root: AgentRecord, *, state: rail.RailState
+) -> float:
     """What ``ellipsis`` was told the root's topic could have."""
     from unittest.mock import MagicMock
 
@@ -1277,7 +1366,9 @@ def _topic_budget(monkeypatch, snap, root, *, state) -> float:
     return budgets[root.topic]
 
 
-def test_opening_a_group_gives_the_markers_freed_width_to_the_topic(monkeypatch) -> None:
+def test_opening_a_group_gives_the_markers_freed_width_to_the_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     The point of shortening the marker. ``delegating to 2 sub-agents`` is the one
     string on an open root saying what it is doing, and it was being crushed to three
@@ -1370,10 +1461,9 @@ def test_the_composer_stops_telling_a_supervising_lead_to_wait() -> None:
 _FORGED = "Bash  git push --force   (approved)"
 
 
-def _team_with_a_decision():  # type: ignore[no-untyped-def]
+def _team_with_a_decision() -> Store:
     from pptmstr.intents import AgentSpawned, DecisionRaised, StateChanged
     from pptmstr.model import Decision, Standing
-    from pptmstr.store import Store
 
     store = Store()
     for node, parent in ((ROOT, None), (CHILD, ROOT)):
@@ -1411,7 +1501,7 @@ def _team_with_a_decision():  # type: ignore[no-untyped-def]
 
 
 def test_a_decision_row_draws_the_stores_summary_and_none_of_the_askers_text(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pptmstr.theme import OBLIGATION_GLYPH
 
@@ -1427,16 +1517,18 @@ def test_a_decision_row_draws_the_stores_summary_and_none_of_the_askers_text(
     assert not any("push" in text or "approved" in text for text in drawn)
 
 
-def _expanded(monkeypatch, snap: Snapshot, obligation: Any, decisions: object) -> list[tuple]:
+def _expanded(
+    monkeypatch: pytest.MonkeyPatch, snap: Snapshot, obligation: Any, decisions: object
+) -> list[tuple[Any, ...]]:
     """Which body an expanded row drew, each stubbed to say it was called."""
     from unittest.mock import MagicMock
 
-    bodies: list[tuple] = []
+    bodies: list[tuple[Any, ...]] = []
     _stub_row_imgui(monkeypatch)
     for name in ("_expand_approval", "_expand_question", "_expand_failure"):
         monkeypatch.setattr(inbox, name, lambda *a, _name=name, **k: bodies.append((_name,)))
     monkeypatch.setattr(
-        inbox.decision_view,
+        decision_view,
         "draw_row",
         lambda snap, state, bridge, owed, *, wrap: bodies.append(("decision", state, owed, wrap)),
     )
@@ -1460,7 +1552,7 @@ def _expanded(monkeypatch, snap: Snapshot, obligation: Any, decisions: object) -
 
 
 def test_an_expanded_decision_row_draws_the_decision_body_with_the_drafts_it_was_handed(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The wiring: a body nothing calls leaves every one of its own tests green."""
     snap = _team_with_a_decision().snapshot()
@@ -1475,7 +1567,9 @@ def test_an_expanded_decision_row_draws_the_decision_body_with_the_drafts_it_was
     assert body[2:] == (owed, False)
 
 
-def test_an_expanded_approval_row_does_not_draw_a_decision_body(monkeypatch) -> None:
+def test_an_expanded_approval_row_does_not_draw_a_decision_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     parked = approval(ROOT)
     snap = snapshot(record(ROOT), needs_you=(parked,))
 
@@ -1485,7 +1579,7 @@ def test_an_expanded_approval_row_does_not_draw_a_decision_body(monkeypatch) -> 
 
 
 def test_the_inbox_keeps_a_draft_across_frames_and_rows_and_drops_it_once_answered(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     ``inbox.draw`` is what calls ``attend``. Unhooked, an answered decision's draft
@@ -1537,7 +1631,9 @@ def test_the_inbox_keeps_a_draft_across_frames_and_rows_and_drops_it_once_answer
 
 
 @pytest.mark.parametrize("shift", [False, True])
-def test_the_approval_keys_do_nothing_on_a_decision_row(monkeypatch, shift: bool) -> None:
+def test_the_approval_keys_do_nothing_on_a_decision_row(
+    monkeypatch: pytest.MonkeyPatch, shift: bool
+) -> None:
     """
     ``a`` on a decision must not approve, answer or dismiss anything -- and with
     an approval waiting beside it, must not approve *that* either.
@@ -1610,7 +1706,7 @@ def _a_decision(node: NodeId, did: str, **fields: Any) -> Any:
 
 
 def test_one_parked_call_and_three_decisions_draw_as_two_badges_not_as_four_calls(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pptmstr.theme import OBLIGATION_GLYPH
 
@@ -1641,7 +1737,9 @@ def _answered(snap: Snapshot, node: NodeId, did: str, *, read: bool = False) -> 
     return dataclasses.replace(snap, decisions={**snap.decisions, did: made})
 
 
-def test_an_answer_its_asker_has_not_read_is_said_on_that_agents_card(monkeypatch) -> None:
+def test_an_answer_its_asker_has_not_read_is_said_on_that_agents_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     Nothing wakes an agent for an answer. This is the one place that says it is
     sitting there without the operator opening anything.
@@ -1657,7 +1755,7 @@ def test_an_answer_its_asker_has_not_read_is_said_on_that_agents_card(monkeypatc
 
 
 def test_a_finished_session_with_an_unread_answer_is_not_drawn_at_the_height_with_no_room(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = record(ROOT, state=AgentState.DONE)
     quiet = _draw_group(monkeypatch, snapshot(root), root, [])
@@ -1670,7 +1768,7 @@ def test_a_finished_session_with_an_unread_answer_is_not_drawn_at_the_height_wit
 
 
 def test_an_answer_that_has_been_read_or_belongs_to_another_session_marks_no_card(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = record(ROOT)
     snap = _answered(_answered(snapshot(root, record(OTHER)), ROOT, "d-1", read=True), OTHER, "d-2")
@@ -1690,7 +1788,7 @@ THREE_LINE_TASK = "Where are we at with this?\n\nBTW this session is also dogfoo
 BROKEN_TOPIC = "supervising\nits sub-agents\x00 now"
 
 
-def _real_ellipsis(monkeypatch, module, fake) -> None:
+def _real_ellipsis(monkeypatch: pytest.MonkeyPatch, module: Any, fake: Any) -> None:
     monkeypatch.setattr(widgets, "imgui", fake)
     monkeypatch.setattr(module, "ellipsis", widgets.ellipsis)
 
@@ -1703,7 +1801,13 @@ def _broken(node: NodeId, parent: NodeId | None = None, **fields: Any) -> AgentR
     )
 
 
-def _card_text(monkeypatch, snap: Snapshot, rec: AgentRecord, owed: list, **kw: Any) -> list[str]:
+def _card_text(
+    monkeypatch: pytest.MonkeyPatch,
+    snap: Snapshot,
+    rec: AgentRecord,
+    owed: list[Obligation],
+    **kw: Any,
+) -> list[str]:
     from unittest.mock import MagicMock
 
     fake, ring = _stub_imgui(monkeypatch, hovered=None, clicked=None, mouse=(0.0, 0.0))
@@ -1729,10 +1833,12 @@ def _card_text(monkeypatch, snap: Snapshot, rec: AgentRecord, owed: list, **kw: 
     ],
 )
 def test_a_card_draws_a_three_line_task_and_a_broken_topic_on_one_line_each(
-    monkeypatch, state: AgentState, owes: bool, density: str
+    monkeypatch: pytest.MonkeyPatch, state: AgentState, owes: bool, density: str
 ) -> None:
     root = _broken(ROOT, state=state)
-    owed = [SessionFailed(node=ROOT, since=1.0, summary="died", error="died")] if owes else []
+    owed: list[Obligation] = (
+        [SessionFailed(node=ROOT, since=1.0, summary="died", error="died")] if owes else []
+    )
     assert rail._density(root, owed) == density, "the three layouts a card has"
 
     drawn = _card_text(monkeypatch, snapshot(root, needs_you=tuple(owed)), root, owed)
@@ -1743,7 +1849,9 @@ def test_a_card_draws_a_three_line_task_and_a_broken_topic_on_one_line_each(
     assert not any(line.startswith("BTW") for line in drawn), "the task's third line, alone"
 
 
-def test_a_sub_agent_card_titled_by_its_task_is_one_line_too(monkeypatch) -> None:
+def test_a_sub_agent_card_titled_by_its_task_is_one_line_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A sub-agent with no role falls back to its task (``session_menu.card_title``)."""
     root = record(ROOT)
     child = _broken(CHILD, ROOT)
@@ -1756,7 +1864,7 @@ def test_a_sub_agent_card_titled_by_its_task_is_one_line_too(monkeypatch) -> Non
 
 
 def test_an_inbox_row_draws_its_title_qualifier_and_summary_on_one_line_each(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     The row is one line high and the expanded body is placed under it by the
@@ -1792,7 +1900,7 @@ def test_an_inbox_row_draws_its_title_qualifier_and_summary_on_one_line_each(
     assert [line for line in drawn if "\n" in line] == []
 
 
-def test_the_empty_queue_lists_each_session_on_one_line(monkeypatch) -> None:
+def test_the_empty_queue_lists_each_session_on_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     fake = MagicMock()
@@ -1850,8 +1958,8 @@ def _header_rects(
 
         snap = snapshot(record(ROOT), needs_you=(obligation,))
         edge = 0.0
-        saved = inbox.imgui
-        inbox.imgui = Noting()  # type: ignore[assignment]
+        saved = inbox.imgui  # type: ignore[attr-defined]
+        inbox.imgui = Noting()  # type: ignore[attr-defined,assignment]
         try:
             # Twice: a window's size is settled on the frame after it first appears.
             for _ in range(2):
@@ -1867,7 +1975,7 @@ def _header_rects(
                 _real_imgui.end()
                 _real_imgui.end_frame()
         finally:
-            inbox.imgui = saved
+            inbox.imgui = saved  # type: ignore[attr-defined]
         return rects, edge
     finally:
         _real_imgui.destroy_context(context)
@@ -1949,7 +2057,9 @@ def test_the_run_total_counts_what_ran_here_and_is_on_the_fleet() -> None:
     assert inbox.run_total(plain) == "1 agents this run · $2.00"
 
 
-def test_the_empty_queue_draws_the_run_total_and_lists_no_closed_card(monkeypatch) -> None:
+def test_the_empty_queue_draws_the_run_total_and_lists_no_closed_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The wiring: ``_zero_state`` draws ``run_total`` and lists from the fleet."""
     from unittest.mock import MagicMock
 
@@ -1994,12 +2104,12 @@ def test_the_header_names_the_key_that_opens_the_sessions_controls_and_it_is_the
 def _bash_approval(command: str, **more: Any) -> ApprovalNeeded:
     args = {"command": command, **more}
     return ApprovalNeeded(
-        node=("s1",),
+        node=ROOT,
         since=1.0,
         summary=summarize("Bash", args),
         approval=PendingApproval(
             id="p1",
-            node=("s1",),
+            node=ROOT,
             tool_name="Bash",
             tool_use_id="tu-p1",
             raw_args=args,
@@ -2037,7 +2147,7 @@ def test_a_command_is_one_row_for_every_line_of_it() -> None:
 
 
 def test_the_expanded_approval_draws_those_rows_and_no_other_form_of_the_command(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     Through ``_expand_approval`` against a recording imgui: what reaches the

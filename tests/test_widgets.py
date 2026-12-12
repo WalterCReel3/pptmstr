@@ -10,6 +10,11 @@ Ctrl+Enter no longer sends.
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -20,6 +25,25 @@ from pptmstr.ui import widgets
 WORD_WRAP = int(imgui.InputTextFlags_.word_wrap)
 TAB = int(imgui.InputTextFlags_.allow_tab_input)
 CTRL_ENTER_NEWLINE = int(imgui.InputTextFlags_.ctrl_enter_for_new_line)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_script(name: str) -> ModuleType:
+    """
+    ``scripts/<name>.py`` as a module, loaded by path.
+
+    ``scripts/`` has no ``__init__.py``, so mypy knows each file by its bare name;
+    ``from scripts.x import y`` would give it a second name and abort the run.
+    """
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_submit_binding_is_enter_returns_true_without_the_inverter() -> None:
@@ -43,7 +67,7 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append({"label": label, "value": value, "size": size, "flags": flags})
         return (False, value)
 
-    monkeypatch.setattr(widgets.imgui, "input_text_multiline", fake)
+    monkeypatch.setattr(imgui, "input_text_multiline", fake)
     return calls
 
 
@@ -179,19 +203,23 @@ def test_the_stress_board_and_thread_draw_only_the_rows_in_their_window(
     from pptmstr.bridge import Bridge
     from pptmstr.ui import board_pane, detail, typeset
     from pptmstr.ui.focus import FocusState, Scope
-    from scripts.bench_panes import stress_snapshot
 
     monkeypatch.setattr(typeset, "enabled", lambda pane=None: False)
     drawn: list[str] = []
     for module, name in ((board_pane, "_task_row"), (detail, "_thread_message")):
         real = getattr(module, name)
-        monkeypatch.setattr(module, name, lambda *a, n=name, f=real: (drawn.append(n), f(*a)))
-    snap = stress_snapshot()
+
+        def counted(*a: Any, n: str = name, f: Any = real) -> Any:
+            drawn.append(n)
+            return f(*a)
+
+        monkeypatch.setattr(module, name, counted)
+    snap = _load_script("bench_panes").stress_snapshot()
     focus = FocusState()
     focus.to_node(snap, ("stress-1", None), scope=Scope.SESSION)
     board, thread = board_pane.BoardState(), detail.DetailState()
     # A 700 px window holds 41 lines: a task row is one or two, a message a dozen.
-    panes = {
+    panes: dict[str, tuple[Callable[[], object], int]] = {
         "_task_row": (lambda: board_pane.draw(snap, focus, board, Bridge()), 45),
         "_thread_message": (lambda: detail.thread(snap, snap.channels["k1"], 1e4, thread), 10),
     }

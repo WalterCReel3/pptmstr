@@ -1009,7 +1009,7 @@ def _resumed_round() -> Store:
     process and one still free; the board is restored, the team starts, and the
     new lead declares a third task and the new builder finishes the free one.
     """
-    old = [
+    old: list[boardlog.Record] = [
         boardlog.Declared(
             at=_CLOCK.wall - 50.0,
             task_id="t1",

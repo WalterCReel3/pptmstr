@@ -181,8 +181,8 @@ def report(store: Store, session: AgentSession, stranded: int) -> None:
     # string.
     for concern in snap.concerns.values():
         session_ok = concern.sender[0] == session.session_id
-        role = session.role_of(concern.sender)
-        print(f"   {concern.id}: stamped session={session_ok} resolves_to={role!r}")
+        resolved = session.role_of(concern.sender)
+        print(f"   {concern.id}: stamped session={session_ok} resolves_to={resolved!r}")
 
     delivered = [c for c in snap.concerns.values() if c.state is ConcernState.DELIVERED]
     cross = [c for c in snap.concerns.values() if c.sender != c.recipient and c.recipient[1]]
