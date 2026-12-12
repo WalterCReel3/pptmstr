@@ -555,6 +555,11 @@ class Raised:
     # (``model.Decision.body``). "" in a record written before the field, which
     # is a key a build older than it ignores.
     body: str = ""
+    # The position in ``choices`` of the option the asker recommends
+    # (``model.Decision.recommended``), or None for none named -- which is what a
+    # record written before the field reads as, and a key a build older than it
+    # ignores, losing the recommendation and nothing of the decision.
+    recommended: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -942,6 +947,7 @@ class RestoredDecision:
     options: tuple[model.DecisionOption, ...] = ()
     sources: tuple[str, ...] | None = None
     body: str = ""
+    recommended: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1375,6 +1381,7 @@ def _raised(record: Raised) -> RestoredDecision:
         options=_options(record.choices, record.consequences),
         sources=record.sources if record.sources_stated else None,
         body=record.body,
+        recommended=record.recommended,
     )
 
 

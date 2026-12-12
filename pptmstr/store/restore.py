@@ -625,8 +625,9 @@ def _restored_decision(
 
     What only one arm writes is refused where no arm writes it: an answer longer
     than ``DecisionAnswered`` takes, and a first delivery of a decision that was
-    neither answered nor dismissed. A standing this build does not define has
-    no member to restore as.
+    neither answered nor dismissed, and a recommendation that is not one of the
+    decision's options. A standing this build does not define has no member to
+    restore as.
 
     A decision on a channel is a lead's (``DecisionRefusal.NOT_A_LEAD``), so one
     whose asker is a sub-agent is refused, and its channel must be its link's
@@ -665,6 +666,10 @@ def _restored_decision(
         asker[1] is not None or not channel_as_linked(logged.channel, logged.link, channels)
     ):
         return Unplaced.INCOHERENT
+    # The raise arm files a recommendation only as the position of one of the
+    # options it files with it.
+    if logged.recommended is not None and not 0 <= logged.recommended < len(logged.options):
+        return Unplaced.INCOHERENT
     return Decision(
         id=logged.id,
         asker=asker,
@@ -685,6 +690,7 @@ def _restored_decision(
         options=logged.options,
         sources=logged.sources,
         body=logged.body,
+        recommended=logged.recommended,
     )
 
 

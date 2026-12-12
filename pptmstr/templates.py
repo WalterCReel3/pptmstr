@@ -780,7 +780,8 @@ def _raise_field_lines(indent: str) -> list[str]:
         "that says in plain words what is going on, each option with what choosing "
         "it changes, and what you would choose, and `question` is what you ask, in a "
         f"sentence. `options` are {MIN_DECISION_OPTIONS} to {MAX_DECISION_OPTIONS} short "
-        "labels that become the operator's buttons, and `sources` name what it rests "
+        "labels that become the operator's buttons, `recommended` is the label of the option "
+        "you would choose, written as it is there, and `sources` name what it rests "
         "on that the operator may not have seen, as a JSON list: `[]` for nothing, and "
         'not the string `"[]"`. '
         "`question`, `body` and `standing` are required, and the rest are optional.",

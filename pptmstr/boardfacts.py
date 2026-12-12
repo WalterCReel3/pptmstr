@@ -247,6 +247,7 @@ def outcomes(before: Snapshot, intent: Intent, after: Snapshot, now: float) -> t
                         sources=raised.sources or (),
                         sources_stated=raised.sources is not None,
                         body=raised.body,
+                        recommended=raised.recommended,
                     ),
                 ),
             )

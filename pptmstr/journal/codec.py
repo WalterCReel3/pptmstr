@@ -29,7 +29,18 @@ from typing import Any, ClassVar, Generic, Protocol, TypeVar, get_type_hints
 # one of these shapes, which is what lets one codec serve all of them. ``bool |
 # None`` is a three-valued statement -- yes, no, not said -- which is a different
 # thing from a flag whose False claims nothing (``boardlog.Raised.reversible``).
-_FIELD_TYPES: tuple[Any, ...] = (str, str | None, float, int, bool, bool | None, tuple[str, ...])
+# ``int | None`` is a count or position that may be unstated
+# (``boardlog.Raised.recommended``).
+_FIELD_TYPES: tuple[Any, ...] = (
+    str,
+    str | None,
+    float,
+    int,
+    int | None,
+    bool,
+    bool | None,
+    tuple[str, ...],
+)
 
 # The most of a failure's reason a ``RecordingStopped`` carries. A reason is an
 # exception's text and has no bound of its own, and the marker has to land in the
@@ -230,6 +241,10 @@ def _as(value: Any, hint: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, int):
             return Malformed("not an integer")
         return value
+    if hint == int | None:
+        if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+            return value
+        return Malformed("not an integer or null")
     if hint is str:
         return value if isinstance(value, str) else Malformed("not text")
     if hint == bool | None:
