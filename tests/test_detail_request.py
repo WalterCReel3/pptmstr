@@ -9,6 +9,7 @@ screen, so it is such a surface, and it says the same lines under the editor too
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 from unittest.mock import MagicMock
@@ -20,6 +21,7 @@ from pptmstr.model import ApprovalNeeded, NewWorktree, NodeId, PendingApproval, 
 from pptmstr.theme import P
 from pptmstr.ui import detail, inbox, review, typeset
 from tests.conftest import draw_through
+from tests.test_launch_requests_row_links import _world
 
 ROOT: NodeId = ("s", None)
 PLAN = NewWorktree(
@@ -189,3 +191,139 @@ def test_draw_hands_the_approval_body_the_snapshot(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(detail, "_approval", lambda *a, **k: reached.append(k.get("snap")))
     detail.draw(snap, focus, review.ReviewState(), detail.DetailState(), 10.0)
     assert reached == [snap]
+
+
+# --- read as the operator reads it (planning/2026-12-12-arm-b-ui.md, item 11) ---
+
+SHAPED = {
+    **ARGS,
+    "task": "Build X.\nThen test it.",
+    "template": "feature",
+    "model": "claude-sonnet-5",
+    "effort": "medium",
+    "policy": "autonomous",
+    "repo": "/elsewhere",
+}
+
+
+def test_a_request_reads_as_its_fields_and_then_what_approve_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Branch, task, why and its shape, then every line the row says of what approve
+    starts under that heading, then the links. An argument with no field of its
+    own is still listed; none that has one is listed twice.
+    """
+    fake = _fake(monkeypatch)
+    parked = _parked(PLAN)
+    parked = dataclasses.replace(
+        parked, approval=dataclasses.replace(parked.approval, raw_args=dict(SHAPED))
+    )
+    snap = _world()
+    detail._approval(review.ReviewState(), detail.DetailState(), parked, snap=snap)
+    drawn = _drawn(fake)
+
+    marks = [
+        "feat-x",
+        detail.TASK_LABEL,
+        "Build X.\nThen test it.",
+        detail.WHY_LABEL,
+        "because",
+        detail.request_shape(SHAPED),
+        "repo",
+        "/elsewhere",
+        detail.REQUEST_STARTS,
+        *_row_says(parked),
+        *[text for _, text in inbox.request_links_said(snap, parked.approval)],
+    ]
+    at = [drawn.index(mark) for mark in marks]
+    assert at == sorted(at)
+    # Not listed as arguments: "task" is drawn once, as its field's label.
+    assert drawn.count(detail.TASK_LABEL) == 1
+    for name in ("branch", "reason", "template", "model", "effort", "policy"):
+        assert name not in drawn
+
+
+def test_a_requests_warnings_keep_their_ink_under_what_approve_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _fake(monkeypatch)
+    parked = _parked(PLAN)
+    detail._approval(review.ReviewState(), detail.DetailState(), parked)
+    inks = {str(call.args[1]): call.args[0] for call in fake.text_colored.call_args_list}
+    for who, text in inbox.request_said(parked.approval):
+        assert inks[text] is (P.warn.vec4 if who == inbox.WARN else P.text_dim.vec4), text
+
+
+def test_the_shape_line_says_what_a_request_does_not_state() -> None:
+    assert detail.request_shape(SHAPED) == (
+        "template feature · model claude-sonnet-5 · medium effort · asks for autonomous"
+    )
+    assert detail.request_shape(ARGS) == (
+        "no template · the default model · the default effort · no rung asked for: strict"
+    )
+    assert detail.request_shape({"model": ["a", "b"]}).split(" · ")[1] == "model ['a', 'b']"
+
+
+def test_a_task_past_the_bound_holds_approve_until_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _fake(monkeypatch)
+    monkeypatch.setattr(review, "SETTLED_LINES", 3)
+    parked = _parked(PLAN)
+    task = "one\ntwo\nthree\nfour\nfive"
+    parked = dataclasses.replace(
+        parked, approval=dataclasses.replace(parked.approval, raw_args={**ARGS, "task": task})
+    )
+    pane = detail.DetailState()
+    unset = detail._approval(review.ReviewState(), pane, parked)
+    drawn = _drawn(fake)
+    assert unset == 2 and "one\ntwo\nthree" in drawn and task not in drawn
+    assert "… 2 more lines not set" in drawn
+
+    pane.whole = (parked.key, "request")
+    fake.reset_mock()
+    assert detail._approval(review.ReviewState(), pane, parked) == 0
+    assert task in _drawn(fake)
+
+
+def test_a_holds_remedy_is_set_in_the_code_face_where_the_foot_is_proportional(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    DETAIL's foot is in the proportional face; the remedy names a path, so it is
+    set in the code face there, under the presses. The queue's row is the chrome
+    and draws it as it did, beside apply.
+    """
+    from contextlib import contextmanager
+
+    faces: list[typeset.Weight] = []
+
+    @contextmanager
+    def font(weight: typeset.Weight, size: float | None = None) -> Any:
+        faces.append(weight)
+        yield
+
+    fake = _fake(monkeypatch)
+    monkeypatch.setattr(typeset, "font", font)
+    held = _parked(RequestHeld("taken", remedy=("confirm repo /r/x", "{}"))).approval
+
+    inbox.approval_controls(review.ReviewState(), MagicMock(), held, 0, code_face=True)
+    assert faces == [typeset.Weight.CODE]
+    assert _drawn(fake)[-1] == "apply: confirm repo /r/x"
+    assert [c.args[0] for c in fake.button.call_args_list] == ["apply###remedy", "reject", "edit"]
+
+    faces.clear()
+    fake.reset_mock()
+    inbox.approval_controls(review.ReviewState(), MagicMock(), held, 0)
+    assert faces == []
+    assert [c.args[0] for c in fake.text.call_args_list] == ["confirm repo /r/x"]
+
+
+def test_detail_sets_its_remedy_in_the_code_face_where_it_is_typeset() -> None:
+    """The wiring: DETAIL's foot asks for the code face exactly when its words are proportional."""
+    import inspect
+
+    source = inspect.getsource(detail._controls)
+    assert "code = typeset.enabled(typeset.Pane.DETAIL)" in source
+    assert "code_face=code" in source

@@ -1280,9 +1280,10 @@ def _controls(
         case ApprovalNeeded(approval=pending):
             # The refusal of an approve not sent is the seam's where this pane's
             # own switch is on (``inbox.approval_controls``, ``set_in``).
-            set_in = (pane.views, obligation.key) if typeset.enabled(typeset.Pane.DETAIL) else None
+            code = typeset.enabled(typeset.Pane.DETAIL)
+            set_in = (pane.views, obligation.key) if code else None
             return lambda unset: inbox.approval_controls(
-                state, bridge, pending, unset, set_in=set_in
+                state, bridge, pending, unset, set_in=set_in, code_face=code
             )
         case DecisionOwed():
             if decisions is None:
@@ -1716,7 +1717,12 @@ def _approval(
     # row's own functions so the two surfaces that can approve it say the same
     # words. Above the editor too: an edit of ``repo`` is read again before it
     # can lift a hold or launch, and the row says so.
-    if snap is not None:
+    editing = acts and state.editing == pending.id
+    # A request for a session read as the operator reads it says what approve
+    # starts under its own fields, below (``_session_request``); under the
+    # editor, and for every other call, where the row says it.
+    request = review.is_session_request(pending) and not editing
+    if snap is not None and not request:
         inbox.draw_write_request(
             snap,
             pending,
@@ -1724,9 +1730,10 @@ def _approval(
             _REQUESTERS,
             typeset_on=typeset.enabled(typeset.Pane.DETAIL),
         )
-    inbox.request_resolution(state, pending)
+    if not request:
+        inbox.request_resolution(state, pending)
     frame = int(imgui.get_frame_count())
-    if acts and state.editing == pending.id:
+    if editing:
         # The draft, in ImGui's own input and all of it: nothing is unset. The
         # editor says under it what the draft does to a declaration's provenance.
         inbox.editor(state, pending, wrap=wrap)
@@ -1784,10 +1791,17 @@ def _approval(
         # all the same, where the diff would be.
         unset = 0
         _may_not_apply(pending.texts)
+    if request:
+        unset += _session_request(state, pane, pending, obligation.key, snap)
     if typeset.enabled(typeset.Pane.DETAIL):
         unset += _typeset_arguments(pane, pending, obligation.key)
     else:
         unset += _arguments(pane, pending, obligation.key)
+    if request:
+        _section(REQUEST_STARTS)
+        inbox.request_resolution(state, pending)
+        if snap is not None:
+            inbox.draw_request_links(snap, pending, state.edits.get(pending.id))
     # What ``review.withheld`` holds an approve on: lines of this body the frame
     # did not put on screen. Those past the bound that have not been asked for,
     # under either renderer, and all of a text the library stopped under.
@@ -1824,9 +1838,12 @@ def _typeset_arguments(pane: DetailState, pending: PendingApproval, subject: str
 def _arguments_heading(pending: PendingApproval, listed: Mapping[str, Any]) -> bool:
     """
     The "arguments" heading, and "(none)" under it for a call that has none;
-    False where nothing goes under it.
+    False where nothing goes under it. A request for a session whose every
+    argument is one of its own fields (``_session_request``) has no heading.
     """
     if not listed and _well_command(pending) is None:
+        if review.is_session_request(pending):
+            return False
         _section("arguments")
         imgui.text_disabled("(none)")
         return False
@@ -1879,14 +1896,116 @@ def _well(pending: PendingApproval, whole: bool) -> tuple[int, int]:
     return left, review.SETTLED_LINES + left if left else 0
 
 
+# The arguments a request for a session is read by in DETAIL, as its own
+# fields over what approve starts (``_session_request``), and in this order.
+_REQUEST_FIELDS = ("branch", "task", "reason", "template", "model", "effort", "policy")
+REQUEST_STARTS = "what approve starts"
+TASK_LABEL = "task"
+WHY_LABEL = "why"
+
+
 def listed_arguments(pending: PendingApproval) -> Mapping[str, Any]:
     """
     The arguments this pane lists under its "arguments" heading: all of them,
-    but a Bash call's command, which is in its well (``_well``).
+    but a Bash call's command, which is in its well (``_well``), and a request
+    for a session's own fields, which are read above (``_session_request``).
     """
-    if _well_command(pending) is None:
+    drawn: tuple[str, ...] = ()
+    if _well_command(pending) is not None:
+        drawn = ("command",)
+    elif review.is_session_request(pending):
+        drawn = _REQUEST_FIELDS
+    if not drawn:
         return pending.args
-    return {name: value for name, value in pending.args.items() if name != "command"}
+    return {name: value for name, value in pending.args.items() if name not in drawn}
+
+
+def request_shape(args: Mapping[str, Any]) -> str:
+    """
+    A request for a session's shape and rung on one line, from its arguments as
+    a pane may read them: "template feature · model claude-sonnet-5 · medium
+    effort · asks for strict". What it does not state is said as what it gets.
+    """
+
+    def said(name: str) -> str | None:
+        value = args.get(name)
+        return None if value is None else one_line(render_value(value))
+
+    template, model, effort, policy = (said(n) for n in ("template", "model", "effort", "policy"))
+    return " · ".join(
+        (
+            "no template" if template is None else f"template {template}",
+            "the default model" if model is None else f"model {model}",
+            "the default effort" if effort is None else f"{effort} effort",
+            "no rung asked for: strict" if policy is None else f"asks for {policy}",
+        )
+    )
+
+
+def _session_request(
+    state: review.ReviewState,
+    pane: DetailState,
+    pending: PendingApproval,
+    subject: str,
+    snap: Snapshot | None,
+) -> int:
+    """
+    A request for a session read as the operator reads it: its branch as a
+    title; the task and why, the asker's words behind the author bar, each
+    under a small label, with what the row says of a write request the task
+    carries out under the task; and its shape and rung on one line
+    (``request_shape``). What approve starts is said after the arguments left.
+
+    The task and why are each set as far as the bound until they are asked
+    for whole, as every argument is, and are one document to ask for. Answers
+    the lines of them the frame did not set.
+    """
+    args = pending.args
+    typeset_on = typeset.enabled(typeset.Pane.DETAIL)
+    asked_for = (subject, "request")
+    whole = pane.whole == asked_for
+    branch = args.get("branch")
+    with _words():
+        if typeset_on:
+            px = float(imgui.get_font_size())
+            with typeset.font(typeset.Weight.BOLD, px):
+                imgui.text_colored(P.text_strong.vec4, one_line(render_value(branch)))
+        else:
+            imgui.text_colored(P.text_strong.vec4, one_line(render_value(branch)))
+    column = command_view.label_column(typeset.Pane.DETAIL, (TASK_LABEL, WHY_LABEL))
+    unset = more = 0
+    for label, name in ((TASK_LABEL, "task"), (WHY_LABEL, "reason")):
+        text, rest = bounded(render_value(args.get(name, "")), whole)
+        key = (subject, name)
+
+        def asked(text: str = text, rest: int = rest, key: tuple[str, str] = key) -> None:
+            if not text.strip():
+                imgui.text_disabled(command_view.NOTHING_WRITTEN)
+            else:
+                _REQUESTERS.draw(key, text, typeset_on=typeset_on)
+            if rest:
+                imgui.text_colored(P.warn.vec4, _not_set(rest))
+
+        command_view.labelled(typeset.Pane.DETAIL, column, label, asked)
+        more += rest
+        unset += rest + (_REQUESTERS.views.unbuilt(key) or 0)
+        if name == "task" and snap is not None:
+            inbox.draw_write_request(
+                snap,
+                pending,
+                state.edits.get(pending.id),
+                _REQUESTERS,
+                typeset_on=typeset_on,
+                links=False,
+            )
+    with _words():
+        imgui.text_colored(P.text_dim.vec4, request_shape(args))
+    if more:
+        # Its own id: the arguments under it can offer a button of the same words.
+        imgui.push_id("request")
+        _offer_rest(pane, asked_for, more, review.SETTLED_LINES + more)
+        imgui.pop_id()
+    return unset
 
 
 def _may_not_apply(texts: Sequence[DiffText] | None) -> None:

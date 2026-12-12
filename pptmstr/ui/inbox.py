@@ -1645,12 +1645,14 @@ def draw_write_request(
     requesters: AuthorViews,
     *,
     typeset_on: bool,
+    links: bool = True,
 ) -> None:
     """
     ``write_request_said``, drawn: each hand in its own colour, a requester's text
     behind the author bar, then the peer each link of a request for a session
     reaches (``request_links_said``). The inbox row and DETAIL both draw it, with
-    the kept edit as ``draft``.
+    the kept edit as ``draft``. ``links`` False leaves the links to
+    ``draw_request_links``, for a pane that says them elsewhere.
 
     A requester's text is a typeset document behind the same bar when
     ``typeset_on`` -- the caller's own pane is typeset this frame, which each pane
@@ -1658,7 +1660,23 @@ def draw_write_request(
     otherwise.
     """
     said = write_request_said(snap, pending, draft)
-    said += request_links_said(snap, pending, draft)
+    if links:
+        said += request_links_said(snap, pending, draft)
+    _draw_said(pending, said, requesters, typeset_on)
+
+
+def draw_request_links(snap: Snapshot, pending: PendingApproval, draft: str | None) -> None:
+    """``request_links_said``, drawn as ``draw_write_request`` draws it."""
+    _draw_said(pending, request_links_said(snap, pending, draft), _REQUESTERS, False)
+
+
+def _draw_said(
+    pending: PendingApproval,
+    said: Sequence[tuple[str, str]],
+    requesters: AuthorViews,
+    typeset_on: bool,
+) -> None:
+    """Each (who, text) of ``write_request_said``'s terms, in its hand's colour."""
     for index, (who, text) in enumerate(said):
         match who:
             case "requester":
@@ -2020,6 +2038,7 @@ def approval_controls(
     unset: int,
     *,
     set_in: tuple[typeset.ViewCache, str] | None = None,
+    code_face: bool = False,
 ) -> None:
     """
     What a parked call is acted on with, under its body: the edit's error, an
@@ -2033,6 +2052,10 @@ def approval_controls(
 
     ``set_in`` is for ``refusal_line``: the views of the pane drawing it and the
     obligation's key where that pane, asked of its own switch, is typeset.
+
+    ``code_face`` is a caller that draws these in a proportional face: the path
+    a hold's remedy names is then set in the typeset family's code face, as a
+    path is everywhere.
     """
     imgui.spacing()
     if state.edit_error:
@@ -2067,8 +2090,11 @@ def approval_controls(
             if imgui.button("apply###remedy"):
                 review.take_remedy(state, pending)
             imgui.same_line()
-            imgui.text(visible(reading.remedy[0]))
-        imgui.same_line()
+            if not code_face:
+                imgui.text(visible(reading.remedy[0]))
+                imgui.same_line()
+        else:
+            imgui.same_line()
     else:
         imgui.begin_disabled(unset > 0 or review.approve_held(state, pending))
         if imgui.button("approve"):
@@ -2091,6 +2117,11 @@ def approval_controls(
     elif imgui.button("edit"):
         state.editing = pending.id
         state.edits.setdefault(pending.id, review.pretty_args(pending))
+    if code_face and isinstance(reading, RequestHeld) and reading.remedy is not None:
+        # Under the presses and not beside apply: the code face is wider, and
+        # wrapped beside it the remedy pushes reject and edit off the pane.
+        with typeset.font(typeset.Weight.CODE, float(imgui.get_font_size())):
+            imgui.text_colored(P.text.vec4, f"apply: {visible(reading.remedy[0])}")
     # Chrome, not the seam's: where the body is the seam's, the seam left it short.
     if unset > 0:
         _warning(_NOT_ON_SCREEN)
