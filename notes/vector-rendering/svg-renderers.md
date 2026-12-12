@@ -7,7 +7,7 @@ imscribe pane.
 
 **How each claim is marked.**
 - **[ran]**: a command was executed against the project venv
-  (`/home/wreel/Source/pptmstr/.venv`, CPython 3.11.2, imgui-bundle 1.92.900).
+  (`<main checkout>/.venv`, CPython 3.11.2, imgui-bundle 1.92.900).
 - **[read]**: established by reading the named file or URL.
 - **[inferred]**: reasoning from those, with nothing read that states it.
 - **[unverified]**: recalled or plausible, and not checked.

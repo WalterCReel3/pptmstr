@@ -3,7 +3,7 @@
 **Dated:** 2026-10-13 · **Status:** the crash and the drawing defect are fixed on
 `enhanced-sessions`, uncommitted, `make check` green at 6002 passed and 3 xfailed, read by no
 reviewer; the launcher is a design note, nothing built · **Found by:** the operator,
-running this branch against `~/Source/stm32-research`
+running this branch against a private research repository
 
 Tags as in the sibling records: **(D)** the operator's words, **(R)** a recommendation, not
 agreed, **(O)** open. "Measured" means the lead read it off the session's own files or the
@@ -28,7 +28,7 @@ ended at 11:59:14Z with
     its session died: CLIJSONDecodeError: Failed to decode JSON: JSON message exceeded
     maximum buffer size of 1048576 bytes...
 
-**Measured, from the transcripts under `~/.claude/projects/-home-wreel-Source-stm32-research/`:**
+**Measured, from the transcripts under `~/.claude/projects/-<home>-Source-stm32-research/`:**
 
 - At 11:59:14.269Z the reviewer called `Read` on a PDF that `WebFetch` had saved, `pages: "1-6"`.
   The tool result is one line of **1,287,886 bytes**: a text part and six page images as base64

@@ -33,7 +33,7 @@ from pptmstr import settings  # noqa: E402
 assert Path(pptmstr.__file__).resolve().is_relative_to(ROOT), pptmstr.__file__
 _cfg = settings.config_dir()
 assert _cfg.is_relative_to(SANDBOX), _cfg
-assert not str(_cfg).startswith(str(Path("/home/wreel/.config"))), _cfg
+assert not str(_cfg).startswith(str(Path.home() / ".config")), _cfg
 
 
 def source_of(relpath: str) -> str:

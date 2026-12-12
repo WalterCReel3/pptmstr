@@ -5,7 +5,7 @@ exists (pptmstr/settings.py:116); model.Task has no version/history/amendment st
 falls through to REQUIRE_APPROVAL for an unlisted tool; intents.TaskAmended's docstring says only the
 operator may emit it. Everything else is the planner's claim: check it against the file before building on it.
 
-Source of the features: ~/Source/imgui-adv-text/docs/postmortem-2026-10-swap-and-three-sessions.md,
+Source of the features: <imgui-adv-text checkout>/docs/postmortem-2026-10-swap-and-three-sessions.md,
 '## For pptmstr'. Open operator questions Q1-Q10 and the lead's recommendation for each:
 planning/2026-10-12-session-control-and-the-inter-team-record-in-one-sequence.md, 'To answer'.
 NONE has been answered; each step bakes its question in the cheapest-to-overturn form.

@@ -8,7 +8,7 @@ and the Outstanding list of
 [`2026-09-27-containment-took-the-operators-mcp-tools-with-it.md`](2026-09-27-containment-took-the-operators-mcp-tools-with-it.md).
 · **Evidence:** HEAD `a28f951` plus the working tree of this round. The SDK facts are **read**
 from the installed `claude_agent_sdk` 0.2.167 (bundled CLI 2.1.300, `_cli_version.py`), resolved
-through this worktree's composite `.venv` to `~/Source/pptmstr/.venv`. pptmstr facts are **read**
+through this worktree's composite `.venv` to `<main checkout>/.venv`. pptmstr facts are **read**
 from the tree. The retrospective's account of the outage is **relayed**, and is itself tagged
 [lead] there: reported by a lead, not observed by its author. Nothing in this record was run.
 

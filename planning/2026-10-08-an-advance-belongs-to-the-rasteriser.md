@@ -1,7 +1,7 @@
 # An advance belongs to the rasteriser
 
 **Dated:** 2026-10-08 · **Status:** a proposal for advtext's author; nothing in
-`/home/wreel/Source/imgui-adv-text` was written and nothing in `pptmstr/` was changed ·
+`<imgui-adv-text checkout>` was written and nothing in `pptmstr/` was changed ·
 **Deliverable:** `planning/patches/advtext-hinting.patch`, removed from the tree and kept in
 git history at `af8598e` (§12 summarises it) ·
 **Extends** [`2026-10-07-advtext-sets-the-text.md`](2026-10-07-advtext-sets-the-text.md)
@@ -340,7 +340,7 @@ ignored `docs/tex.web`. The patch touches none of those three files, so it appli
 or without the uncommitted work.
 
 ```sh
-cd /home/wreel/Source/imgui-adv-text
+cd <imgui-adv-text checkout>
 git -C /path/to/pptmstr show af8598e:planning/patches/advtext-hinting.patch > /tmp/advtext-hinting.patch
 git apply --check /tmp/advtext-hinting.patch
 git apply         /tmp/advtext-hinting.patch

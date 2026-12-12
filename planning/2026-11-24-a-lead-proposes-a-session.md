@@ -832,11 +832,11 @@ Each says what this design does until someone changes it.
 - **K3 — whose checkout is the base.** **Settled (cf-k3, the lead's decision, 2026-11-25):
   the request may name it.** An optional `repo`, the absolute path of a git checkout's top
   level, is the checkout the worktree is made from; omitted, it is the requester's recorded
-  `cwd`, as before. Why: in the operator's dogfood run the steward ran in `~/Source/steward`,
+  `cwd`, as before. Why: in the operator's dogfood run the steward ran in a scratch directory that is no repository,
   which is no repository, so the route coordinator → steward → launch could not start a session
-  on `~/Source/example-project`, and the operator said "This is dumb. I want the steward to
+  on the example-project checkout, and the operator said "This is dumb. I want the steward to
   create that session." (**relayed** by the coordinator: brief A1,
-  `/home/wreel/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md` §1, which this
+  the coordinator's dogfood evidence log of 2026-11-25 (not in this repository) §1, which this
   builder did not open). *Why not an operator-set allowlist of repositories* (the brief's
   alternative): the operator already approves every launch on a row that shows the repository,
   and an allowlist adds a configuration surface for no extra protection -- the operator's own

@@ -5,7 +5,7 @@
 record); it governs `wrap`, `composer`, `body`, `decview`, `card`, `authors`, `banner`,
 `guidance` and `gate` · **Requested by:** the operator, 2026-12-03, in four statements quoted
 under "The problem" · **Source of the requirements:**
-`/home/wreel/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md` §§12, 13, 19, 22,
+the coordinator's dogfood evidence log of 2026-11-25 (not in this repository) §§12, 13, 19, 22,
 23, 24, read-only · **Engages:**
 [`2026-11-30-decisions-reach-the-operator.md`](2026-11-30-decisions-reach-the-operator.md)
 (its R1–R3 made `situation`, `options` and `sources` required; this record reverses that and

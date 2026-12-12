@@ -4,20 +4,20 @@ Research for board task `seams`, 2026-10-18. Host side only: what in imscribe
 (and pptmstr's wrapper) would carry a non-glyph figure. How an SVG or a Mermaid
 source becomes pixels is the `svg` / `mermaid` tasks' question, not this one's.
 
-**Trees read.** imscribe at `~/Source/imscribe`, HEAD `64b752c`. pptmstr pins
+**Trees read.** imscribe at `<imscribe checkout>`, HEAD `64b752c`. pptmstr pins
 `af06f77` (`imscribe.ref`); `git diff --stat af06f77 HEAD` touches only
 `ASSIGNMENTS.md`, `HANDOFF-pptmstr.md` and `docs/status.md`, so every source
-citation below holds for the pinned commit. imtypeset at `~/Source/imtypeset`,
+citation below holds for the pinned commit. imtypeset at `<imtypeset checkout>`,
 HEAD `4f887d3`; the pin is `0bac066` (`imtypeset.ref`), and
 `git diff --stat 0bac066 HEAD -- include` is empty, so the header citations
 hold for the pin. pptmstr citations are this worktree (`feat-vector-rendering`).
 
 **Basis.** Everything is read unless it says *run* or *inferred*. Two things
-were run, both in `$TMPDIR` with `~/Source/pptmstr/.venv` (imscribe 0.2.0
+were run, both in `$TMPDIR` with `<main checkout>/.venv` (imscribe 0.2.0
 installed): a parse/stream probe (section 1, 4), and
 `pytest tests/test_typeset_hosts.py` in imscribe's own venv: **27 passed, 4
 errored** -- the four `test_in_a_window_*` tests could not run here because the
-`window` fixture writes into `~/Source/imscribe/artifacts/`
+`window` fixture writes into `<imscribe checkout>/artifacts/`
 (`tests/conftest.py:510`), which is read-only to this session. So the hosted
 widget has **not** been seen drawing in a real window by this research.
 
@@ -111,7 +111,7 @@ is exactly the shape the existing diff host keys on (section 2).
 > `ImTypesetBlockKind_Host = 5`: "A rectangle Extent tall that the library
 > leaves empty, for a widget of the host's: GetDocumentBlockGeometry() says
 > where it is. Its text is what a copy that covers it gives."
-> -- `~/Source/imtypeset/include/imtypeset.h:730-733`; `Extent` "Host: its
+> -- `<imtypeset checkout>/include/imtypeset.h:730-733`; `Extent` "Host: its
 > height in pixels" (`:917`); `SetDocumentBlockExtent` for "a host widget that
 > grew" (`:2137-2138`).
 
@@ -173,7 +173,7 @@ figure box; the live library cannot. None of this reaches a pptmstr pane.
 1. lays out and draws the text natively: `doc.draw(None, (x, y), ...)`
    (`:3149`) -> imtypeset's ctypes `Document.draw` ->
    `ImTypeset_DrawDocument(handle, draw_list=None => current window's, ...)`
-   (`~/Source/imtypeset/python/imtypeset/__init__.py:2689-2711`). Glyph
+   (`<imtypeset checkout>/python/imtypeset/__init__.py:2689-2711`). Glyph
    vertices are written into the `ImDrawList` by C++, not by Python.
 2. finds which hosted rectangles meet the clip rect (`_find_hosts`, culling at
    `typeset_view.py:3337-3343`);

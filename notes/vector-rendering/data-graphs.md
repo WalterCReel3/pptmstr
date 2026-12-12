@@ -42,7 +42,7 @@ script is described alongside), **[read]** a file or URL read in this session,
 
 ## A. Native immediate-mode, as shipped in imgui-bundle 1.92.900
 
-Installed package: `/home/wreel/Source/pptmstr/.venv/lib/python3.11/site-packages/imgui_bundle`,
+Installed package: `<main checkout>/.venv/lib/python3.11/site-packages/imgui_bundle`,
 `pip show imgui-bundle` → 1.92.900; package directory 44 MB. [run]
 
 `imgui_bundle.has_submodule(name)` is `True` for `implot`, `implot3d`,
@@ -116,7 +116,7 @@ Nothing Claude emits unprompted names ImPlot calls. Options:
    (```` ```csv chart=line ````). Claude writes CSV well; the info-string
    convention is invented. imscribe already parses the info string into
    `MarkdownCode.language` and can show it (`show_fence_info`) [read:
-   `~/Source/imscribe/imscribe/typeset_markdown.py` `_code`,
+   `<imscribe checkout>/imscribe/typeset_markdown.py` `_code`,
    `ReaderOptions.show_fence_info`]. [judgement on Claude's fluency]
 3. **A Vega-Lite subset interpreted natively**: accept ```` ```vega-lite ````
    whose `data` is inline `values`, `mark` in {line, point, bar, area, rule,

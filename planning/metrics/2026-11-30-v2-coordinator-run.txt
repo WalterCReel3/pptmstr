@@ -1,4 +1,5 @@
 # Run metrics
+(Recorded transcript: the home-directory prefix is written <home> and the user name <user>.)
 
 command: scripts/run_metrics.py c175352d-b5a6-4df2-a487-1c754a99b6d9 --out planning/metrics/2026-11-30-v2-coordinator-run.txt
 planning/2026-11-20-what-a-coordinated-run-measures.md; every figure names its record
@@ -14,39 +15,39 @@ zone: UTC
 - link research-rm1x-qy700-d57742/52ba2b6b-a20b-4029-8196-5a863f3239dd: 15 records
 - link steward/1d5f39ed-9975-4554-8d72-8043424bebb2: 107 records
 - link the-future/69ea97ae-0b52-4559-a7a8-32f33a582acd: 26 records
-- session 29e11987-9204-4ad7-8d66-db7e9482fd45: cwd /home/wreel/Source/steward
+- session 29e11987-9204-4ad7-8d66-db7e9482fd45: cwd <home>/Source/steward
 - board log 29e11987-9204-4ad7-8d66-db7e9482fd45: none
 - commands 29e11987-9204-4ad7-8d66-db7e9482fd45: none
-- CLI transcript 29e11987-9204-4ad7-8d66-db7e9482fd45: /home/wreel/.claude/projects/-home-wreel-Source-steward/29e11987-9204-4ad7-8d66-db7e9482fd45.jsonl
-- session 47554049-0561-4191-afe4-e15c134cc095: cwd /home/wreel/Source
+- CLI transcript 29e11987-9204-4ad7-8d66-db7e9482fd45: <home>/.claude/projects/-<home>-Source-steward/29e11987-9204-4ad7-8d66-db7e9482fd45.jsonl
+- session 47554049-0561-4191-afe4-e15c134cc095: cwd <home>/Source
 - board log 47554049-0561-4191-afe4-e15c134cc095: 195 records
 - commands 47554049-0561-4191-afe4-e15c134cc095: none
-- CLI transcript 47554049-0561-4191-afe4-e15c134cc095: /home/wreel/.claude/projects/-home-wreel-Source/47554049-0561-4191-afe4-e15c134cc095.jsonl
+- CLI transcript 47554049-0561-4191-afe4-e15c134cc095: <home>/.claude/projects/-<home>-Source/47554049-0561-4191-afe4-e15c134cc095.jsonl
 - sub-agent transcripts 47554049-0561-4191-afe4-e15c134cc095: 41
-- session c175352d-b5a6-4df2-a487-1c754a99b6d9: cwd /home/wreel/Source/coordinator
+- session c175352d-b5a6-4df2-a487-1c754a99b6d9: cwd <home>/Source/coordinator
 - board log c175352d-b5a6-4df2-a487-1c754a99b6d9: none
 - commands c175352d-b5a6-4df2-a487-1c754a99b6d9: 1 commands
-- CLI transcript c175352d-b5a6-4df2-a487-1c754a99b6d9: /home/wreel/.claude/projects/-home-wreel-Source-coordinator/c175352d-b5a6-4df2-a487-1c754a99b6d9.jsonl
+- CLI transcript c175352d-b5a6-4df2-a487-1c754a99b6d9: <home>/.claude/projects/-<home>-Source-coordinator/c175352d-b5a6-4df2-a487-1c754a99b6d9.jsonl
 - sub-agent transcripts c175352d-b5a6-4df2-a487-1c754a99b6d9: 5
-- session c2616b76-7777-489a-8f8e-ed041d21ea1e: cwd /home/wreel/.pptmstr/worktrees/rea/research-rea-assessment
+- session c2616b76-7777-489a-8f8e-ed041d21ea1e: cwd <home>/.pptmstr/worktrees/rea/research-rea-assessment
 - board log c2616b76-7777-489a-8f8e-ed041d21ea1e: 145 records
 - commands c2616b76-7777-489a-8f8e-ed041d21ea1e: none
-- CLI transcript c2616b76-7777-489a-8f8e-ed041d21ea1e: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-rea-research-rea-assessment/c2616b76-7777-489a-8f8e-ed041d21ea1e.jsonl
+- CLI transcript c2616b76-7777-489a-8f8e-ed041d21ea1e: <home>/.claude/projects/-<home>--pptmstr-worktrees-rea-research-rea-assessment/c2616b76-7777-489a-8f8e-ed041d21ea1e.jsonl
 - sub-agent transcripts c2616b76-7777-489a-8f8e-ed041d21ea1e: 23
-- session c736c415-3996-4c52-8a3d-2e6256404fe9: cwd /home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs
+- session c736c415-3996-4c52-8a3d-2e6256404fe9: cwd <home>/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs
 - board log c736c415-3996-4c52-8a3d-2e6256404fe9: 39 records
 - commands c736c415-3996-4c52-8a3d-2e6256404fe9: 3 commands
-- CLI transcript c736c415-3996-4c52-8a3d-2e6256404fe9: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-example-project-fix-gcc83-defects-docs/c736c415-3996-4c52-8a3d-2e6256404fe9.jsonl
+- CLI transcript c736c415-3996-4c52-8a3d-2e6256404fe9: <home>/.claude/projects/-<home>--pptmstr-worktrees-example-project-fix-gcc83-defects-docs/c736c415-3996-4c52-8a3d-2e6256404fe9.jsonl
 - sub-agent transcripts c736c415-3996-4c52-8a3d-2e6256404fe9: 5
-- session dc607f5b-364b-420f-bf8d-fff3c27ccbcd: cwd /home/wreel/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700
+- session dc607f5b-364b-420f-bf8d-fff3c27ccbcd: cwd <home>/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700
 - board log dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 139 records
 - commands dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 1 commands
-- CLI transcript dc607f5b-364b-420f-bf8d-fff3c27ccbcd: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-yamaha-sequencer-re-research-rm1x-qy700/dc607f5b-364b-420f-bf8d-fff3c27ccbcd.jsonl
+- CLI transcript dc607f5b-364b-420f-bf8d-fff3c27ccbcd: <home>/.claude/projects/-<home>--pptmstr-worktrees-yamaha-sequencer-re-research-rm1x-qy700/dc607f5b-364b-420f-bf8d-fff3c27ccbcd.jsonl
 - sub-agent transcripts dc607f5b-364b-420f-bf8d-fff3c27ccbcd: 27
-- session f8e8dc76-7d2e-4560-9816-a6b3d4275e11: cwd /home/wreel/.pptmstr/worktrees/example-project/chore-worktree-tooling
+- session f8e8dc76-7d2e-4560-9816-a6b3d4275e11: cwd <home>/.pptmstr/worktrees/example-project/chore-worktree-tooling
 - board log f8e8dc76-7d2e-4560-9816-a6b3d4275e11: 14 records
 - commands f8e8dc76-7d2e-4560-9816-a6b3d4275e11: 1 commands
-- CLI transcript f8e8dc76-7d2e-4560-9816-a6b3d4275e11: /home/wreel/.claude/projects/-home-wreel--pptmstr-worktrees-example-project-chore-worktree-tooling/f8e8dc76-7d2e-4560-9816-a6b3d4275e11.jsonl
+- CLI transcript f8e8dc76-7d2e-4560-9816-a6b3d4275e11: <home>/.claude/projects/-<home>--pptmstr-worktrees-example-project-chore-worktree-tooling/f8e8dc76-7d2e-4560-9816-a6b3d4275e11.jsonl
 - PR export: none
 - reading table: none
 - created_at 29e11987-9204-4ad7-8d66-db7e9482fd45: 2026-11-25T14:14:45+00:00
@@ -282,12 +283,12 @@ asker_nothing: 1  [command directories: request.json writes:, as the asker state
 asker_not_stated: 0  [command directories: request.json with no writes: (the reading table's command column is the write figure); command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
 asker_unreadable: 0  [command directories: request.json whose writes: is unreadable in its file; command directory not given for 29e11987-9204-4ad7-8d66-db7e9482fd45, 47554049-0561-4191-afe4-e15c134cc095, c2616b76-7777-489a-8f8e-ed041d21ea1e]
 rows: 6
-  - command_id='cmd-20261125T221348Z-9de15c5a6a9e' session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' asked='R=/home/wreel/Source/example-project; [ "$(git -C $R rev-parse --short HEAD)" = 37bd1bb ] && [ -z "$(git -C $R status --porcelain)" ] && python3 -I -c \'import json;p="/home/wreel/Source/example-project/.claude/settings.json";d=json.load(open(p));q=d["permissions"];q["ask"].remove("Bash(git commit:*)");q["allow"].insert(q["allow"].index("Bash(git remote:*)")+1,"Bash(git commit:*)");open(p,"w").write(json.dumps(d,indent=2)+"\\n")\' && git -C $R diff && git -C $R add .claude/settings.json && git -C $R commit -q -m "claude: allow git commit for agent sessions" -m "Agent sessions run with permission_mode dontAsk, which turns an ask rule into a silent deny, so no session could commit. git push and docker stay under ask." && git -C $R log -1 --format=\'%h %ai %s\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
-  - command_id='cmd-20261125T200428Z-a28d2d226a73' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='docker run --rm -v "$PWD":/src -w /src wreel-miyoomini bash -c \'set -e; rm -rf build/miyoomini-d34; cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 2>&1 | tee build/miyoomini-d34.log; for t in test_atlas test_animation; do qemu-arm -L "$SYSROOT" build/miyoomini-d34/bin/$t || ./build/miyoomini-d34/bin/$t; done\'' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
-  - command_id='cmd-20261125T200652Z-90db24650172' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='W=/home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs; docker run --rm --ulimit core=0 -v "$W":"$W" -w "$W" -u "$(id -u):$(id -g)" -e HOME=/tmp -e QEMU_LD_PREFIX=/opt/miyoomini-toolchain/usr/arm-linux-gnueabihf/sysroot wreel-miyoomini sh -c \'cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 && ctest --test-dir build/miyoomini-d34 --output-on-failure -R "^test_(atlas|animation)$"\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
-  - command_id='cmd-20261125T220841Z-77a61ad2aeef' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='sh /home/wreel/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs/commit-groups.sh' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
-  - command_id='cmd-20261130T025818Z-c2b69c458980' session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' asked='wc -w /home/wreel/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700/research/YAMAHA-RE-ASSESSMENT.md' ran=True shellscan_read=True reader_writes=None asker_writes=False asker_unreadable=False
-  - command_id='cmd-20261125T190001Z-82178c907205' session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' asked='git -C /home/wreel/.pptmstr/worktrees/example-project/chore-worktree-tooling commit -m "Offline dependency cache and new-worktree.sh: WREEL_DEP_CACHE mirrors, fetch-deps-cache.sh, DEVELOPMENT.md worktrees section"' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T221348Z-9de15c5a6a9e' session_id='c175352d-b5a6-4df2-a487-1c754a99b6d9' asked='R=<home>/Source/example-project; [ "$(git -C $R rev-parse --short HEAD)" = 37bd1bb ] && [ -z "$(git -C $R status --porcelain)" ] && python3 -I -c \'import json;p="<home>/Source/example-project/.claude/settings.json";d=json.load(open(p));q=d["permissions"];q["ask"].remove("Bash(git commit:*)");q["allow"].insert(q["allow"].index("Bash(git remote:*)")+1,"Bash(git commit:*)");open(p,"w").write(json.dumps(d,indent=2)+"\\n")\' && git -C $R diff && git -C $R add .claude/settings.json && git -C $R commit -q -m "claude: allow git commit for agent sessions" -m "Agent sessions run with permission_mode dontAsk, which turns an ask rule into a silent deny, so no session could commit. git push and docker stay under ask." && git -C $R log -1 --format=\'%h %ai %s\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T200428Z-a28d2d226a73' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='docker run --rm -v "$PWD":/src -w /src <user>-miyoomini bash -c \'set -e; rm -rf build/miyoomini-d34; cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 2>&1 | tee build/miyoomini-d34.log; for t in test_atlas test_animation; do qemu-arm -L "$SYSROOT" build/miyoomini-d34/bin/$t || ./build/miyoomini-d34/bin/$t; done\'' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T200652Z-90db24650172' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='W=<home>/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs; docker run --rm --ulimit core=0 -v "$W":"$W" -w "$W" -u "$(id -u):$(id -g)" -e HOME=/tmp -e QEMU_LD_PREFIX=/opt/miyoomini-toolchain/usr/arm-linux-gnueabihf/sysroot <user>-miyoomini sh -c \'cmake --preset miyoomini -B build/miyoomini-d34 && cmake --build build/miyoomini-d34 && ctest --test-dir build/miyoomini-d34 --output-on-failure -R "^test_(atlas|animation)$"\'' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261125T220841Z-77a61ad2aeef' session_id='c736c415-3996-4c52-8a3d-2e6256404fe9' asked='sh <home>/.pptmstr/worktrees/example-project/fix-gcc83-defects-docs/commit-groups.sh' ran=True shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
+  - command_id='cmd-20261130T025818Z-c2b69c458980' session_id='dc607f5b-364b-420f-bf8d-fff3c27ccbcd' asked='wc -w <home>/.pptmstr/worktrees/yamaha-sequencer-re/research-rm1x-qy700/research/YAMAHA-RE-ASSESSMENT.md' ran=True shellscan_read=True reader_writes=None asker_writes=False asker_unreadable=False
+  - command_id='cmd-20261125T190001Z-82178c907205' session_id='f8e8dc76-7d2e-4560-9816-a6b3d4275e11' asked='git -C <home>/.pptmstr/worktrees/example-project/chore-worktree-tooling commit -m "Offline dependency cache and new-worktree.sh: WREEL_DEP_CACHE mirrors, fetch-deps-cache.sh, DEVELOPMENT.md worktrees section"' ran=False shellscan_read=False reader_writes=None asker_writes=True asker_unreadable=False
 disagreements: (none)
 asker_shellscan_disagreements: (none)
 asker_reader_disagreements: (none)

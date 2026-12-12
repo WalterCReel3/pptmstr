@@ -3,9 +3,9 @@
 **Dated:** 2026-11-29 (written 2026-11-30) · **Status:** a record of the round, with
 groups B, C and D built and A designed · **Board task:** fb-records2
 **Sources (relayed):**
-- the brief: `/home/wreel/Source/coordinator/briefs/pptmstr-coordinator-feedback-2026-11-29.md`
+- the brief: the coordinator's feedback brief of 2026-11-29 (not in this repository)
   (from the V2 coordinator lead, session c175352d, run 2026-11-25 to 2026-11-29);
-- its evidence log: `/home/wreel/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md`.
+- its evidence log: the coordinator's dogfood evidence log of 2026-11-25 (not in this repository).
 
 **Companion:** [`2026-11-29-a-session-never-fails-silently.md`](2026-11-29-a-session-never-fails-silently.md),
 which designs group A.

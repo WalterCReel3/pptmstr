@@ -54,7 +54,7 @@ from claude_agent_sdk import (  # noqa: E402
     ResultMessage,
 )
 
-MISSING = "/home/wreel/Source/pptmstr/no_such_file_probe_xyz.txt"
+MISSING = f"{ROOT}/no_such_file_probe_xyz.txt"
 
 # The edited-approval case. The sub-agent is told to echo the first string; the gate
 # swaps the command for one echoing the second, so whichever appears in the tool

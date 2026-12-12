@@ -5,8 +5,8 @@ findings of 2026-11-30 (board task sf-regress), once a record of their own, are 
 in at the end ("Where each item came from") ·
 **Board task:** fb-a-design2 ·
 **Sources (relayed):** the brief's group A,
-`/home/wreel/Source/coordinator/briefs/pptmstr-coordinator-feedback-2026-11-29.md`, and
-its evidence log, `/home/wreel/Source/coordinator/feedback/2026-11-25-coordinator-dogfood.md`.
+the coordinator's feedback brief of 2026-11-29 (not in this repository), and
+its evidence log, the coordinator's dogfood evidence log of 2026-11-25 (not in this repository).
 **Engages:** [`2026-11-29-the-second-dogfood-brief.md`](2026-11-29-the-second-dogfood-brief.md),
 [`2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md`](2026-08-22-an-approval-parked-overnight-is-not-a-wedged-host.md),
 [`2026-08-22-four-items-buy-back-session-time.md`](2026-08-22-four-items-buy-back-session-time.md) (its P1/P2 addendum),
@@ -49,7 +49,7 @@ Four need correcting before anyone builds on them.
    `AgentFinished(DONE)` whenever `self._failure is None`. It does not check
    `teardown_requested`, although the `CancelledError` arm does. `AgentState.DONE`
    is documented as "the operator closed the session". The SDK transport
-   (`subprocess_cli.py`, read in `/home/wreel/Source/pptmstr/.venv`) raises
+   (`subprocess_cli.py`, read in `<main checkout>/.venv`) raises
    `ProcessError` on a non-zero exit, so a crash or an OOM kill should reach the
    `except Exception` arm as FAILED. Whether that error actually propagates
    through the SDK's query reader into `receive_messages` was not traced. A
@@ -798,7 +798,7 @@ other lead is on".
 **Executed:**
 - reads of the tree with `grep` and `sed`;
 - `grep` over the bundled CLI binary at
-  `/home/wreel/Source/pptmstr/.venv/lib/python3.11/site-packages/claude_agent_sdk/_bundled/claude`
+  `<main checkout>/.venv/lib/python3.11/site-packages/claude_agent_sdk/_bundled/claude`
   for the abort text and the `deferred_tools_delta` and `replacedNames` paths;
 - the git reads of the last section.
 

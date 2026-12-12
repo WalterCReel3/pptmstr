@@ -490,7 +490,7 @@ by this launch or already one. This is D2 applied. Its relation to `launcher.ref
   first.
 - The two do not compose by themselves. A sibling worktree of pptmstr's own repository is outside
   the checkout by path, so `refusal_for` permits it (run 2026-10-07: `None` for
-  `/home/wreel/Source/pptmstr-worktrees/x`). With D2 that is the intended answer — the files are a
+  `<main checkout>-worktrees/x`). With D2 that is the intended answer — the files are a
   separate copy of `approval.py` — but the git directory is not separate, and D2's table is what
   an agent there can do to pptmstr's own repository.
 - A refusal from `refusal_for` does not stop the launch: `granted_policy` (`launcher.py:686-698`)

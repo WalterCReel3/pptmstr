@@ -150,7 +150,7 @@ Python submodules [ran `dir(imgui_bundle)`]: `hello_imgui`, `imgui`, `immapp`,
 
 | Item | Finding | Basis |
 |---|---|---|
-| Pin | `imtypeset.ref` = `0bac066…`. The installed wheel's `_attestation.json` names the same commit and `imtypeset_version` 0.4.3, built against the bundle's `_imgui_bundle…so` (sha256 `56427434…`). `~/Source/imtypeset` HEAD is `4f887d3`, newer than the pin. Everything below was read at the pinned commit (`git show 0bac066:src/draw.h`). | [ran] `git cat-file`, `git log`; [read] attestation |
+| Pin | `imtypeset.ref` = `0bac066…`. The installed wheel's `_attestation.json` names the same commit and `imtypeset_version` 0.4.3, built against the bundle's `_imgui_bundle…so` (sha256 `56427434…`). `<imtypeset checkout>` HEAD is `4f887d3`, newer than the pin. Everything below was read at the pinned commit (`git show 0bac066:src/draw.h`). | [ran] `git cat-file`, `git log`; [read] attestation |
 | How glyphs reach `ImDrawList` | Each glyph becomes the quad one `ImDrawList::AddText` would make, from ImGui's atlas at the baked pixel size, written straight into `PrimReserve`d space in batches of up to 1,024 quads. "Nothing is resampled." Positions are pixel-snapped per rigid span (`snap_px`), and the baseline is ImGui's baked ascent. There is also a second output, `draw_to_buffers` (vertices and indices in caller-owned buffers). | [read] `src/draw.h` header comment, `src/draw.cpp` `ListSink`, `BATCH_QUADS` |
 | Entry points from Python | `ts.text(...)`. `Paragraph(text, runs).draw(draw_list_addr, pos, selection)` draws at a given top-left. `Paragraph.draw_to_buffers(pos, clip_rect)`. `Run(start, end, face, scale, color, flags, tag)`. `calc_text_size`, `glyph_advance`, `device_glyph_advance`, `font_metrics`. | [read] `.venv/.../imtypeset/__init__.py` (`__all__`, `Paragraph.draw`), `_capi.py` `Run` |
 | Could display-list text runs use it? | **Yes, for axis-aligned runs in imscribe's faces.** Use `font_metrics` and `calc_text_size` to resolve `text-anchor` and `dominant-baseline` in the front end, then `Paragraph.draw(dl, (x, top))`. Mermaid labels and graph axes are all horizontal, so this covers them. **No:** rotated or skewed text, `textPath`, and text under a non-uniform scale. The quads are axis-aligned atlas bitmaps snapped to the pixel grid. Those runs would need glyph outlines as filled paths (fontTools, as imscribe's `backends/svg.py` does). Outlines have counters, so they need the hole-capable fill from §4, or the raster fallback. | [inferred] from the rows above |
@@ -265,7 +265,7 @@ this script as it stands beside this note.
   `imgui_md.pyi`, `imgui_microtex.pyi`, `immvision.pyi`, `imgui_fig.py`;
   `nm -D`/`strings` on `_imgui_bundle.cpython-311-x86_64-linux-gnu.so`;
   `imtypeset/__init__.py`, `_capi.py`, `_attestation.json`.
-- `~/Source/imtypeset` at `0bac06608be358aec7cf9a3ee72c6abc623146e3`:
+- `<imtypeset checkout>` at `0bac06608be358aec7cf9a3ee72c6abc623146e3`:
   `src/draw.h`, `src/draw.cpp`.
 - https://github.com/ocornut/imgui/releases/tag/v1.90.5 ·
   https://github.com/ocornut/imgui/releases/tag/v1.93.0

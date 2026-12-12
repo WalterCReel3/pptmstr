@@ -202,7 +202,7 @@ def test_a_wrapped_line_loses_nothing_gains_nothing_and_no_escape_is_cut_in_two(
 
 
 def test_a_cut_is_never_made_beside_a_space_where_the_line_has_anywhere_else() -> None:
-    line = "sudo rm -rf / home/wreel --no-preserve-root && echo done > /dev/null"
+    line = "sudo rm -rf / home/alice --no-preserve-root && echo done > /dev/null"
 
     for width in range(24, len(line)):
         rows = command_view.wrap_shown(line, width)

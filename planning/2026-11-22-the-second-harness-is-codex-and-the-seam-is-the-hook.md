@@ -12,7 +12,7 @@ its "not run" statement) and the checkouts under `.astra-research/` (untracked, 
 the repository): `openai-agents-python` 0.25.0 and `openai-python` 3.57.0 at commits of 2026-11-20, the
 `openai-codex` 0.171.0 wheel unpacked, and `openai/codex` at main `3cae922` (shallow; tag
 `rust-v0.171.0` was read through raw GitHub fetches, not from disk). The installed
-`claude-agent-sdk` is 0.2.167 with CLI 2.1.300, read at `/home/wreel/Source/pptmstr/.venv/`
+`claude-agent-sdk` is 0.2.167 with CLI 2.1.300, read at `<main checkout>/.venv/`
 because this worktree's `.venv` is a composite pointer to it.
 
 ## The answer in one paragraph

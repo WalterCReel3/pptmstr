@@ -1,7 +1,7 @@
 # The transcript outlives the window; our record of it does not
 
 **Dated:** 2026-08-14 · **Status:** open, not started ·
-**Source:** a read of `instructkr/claw-code` at `7030d26` (`~/Source/claw-code`), a
+**Source:** a read of `instructkr/claw-code` at `7030d26` (a local checkout), a
 clean-room reimplementation of the Claude Code harness — ~34K lines of Rust under
 `rust/crates/`, plus a Python tree that is a file-path inventory rather than a port
 
@@ -51,7 +51,7 @@ But the CLI writes a JSONL transcript per session id under a cwd slug whether we
 or not. Measured:
 
 ```sh
-find ~/.claude/projects/-home-wreel-Source-pptmstr -name '*.jsonl' | wc -l   # 149
+find ~/.claude/projects/-<home>-Source-pptmstr -name '*.jsonl' | wc -l   # 149
 ```
 
 So closing the window does not lose the conversation. It loses **our record of it**:
@@ -236,7 +236,7 @@ not a detail.
 
 ## Sources
 
-- `~/Source/claw-code` at `7030d26`, read 2026-08-14: `rust/crates/runtime/src/`
+- the local `claw-code` checkout at `7030d26`, read 2026-08-14: `rust/crates/runtime/src/`
   (`permissions.rs`, `sandbox.rs`, `session.rs`, `compact.rs`, `hooks.rs`),
   `rust/crates/tools/src/lib.rs`, `rust/crates/server/src/lib.rs`, `PARITY.md`
 - `claude_agent_sdk/types.py` at CLI 2.1.226 — `SessionStore` and the

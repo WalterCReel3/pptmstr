@@ -1,4 +1,4 @@
-Probe outputs, run 2026-11-06T10:50:20-05:00 from /home/wreel/.pptmstr/worktrees/pptmstr/chore-refactor-work with .venv/bin/python (Python 3.11.2), git HEAD b72a48a
+Probe outputs, run 2026-11-06T10:50:20-05:00 from <home>/.pptmstr/worktrees/pptmstr/chore-refactor-work with .venv/bin/python (Python 3.11.2), git HEAD b72a48a
 Each script: .venv/bin/python planning/2026-11-06-refactor-graph/probes/<script>
 
 ################################################################

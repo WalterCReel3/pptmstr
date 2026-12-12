@@ -265,12 +265,12 @@ def test_cwd_is_recorded_and_inherited_by_subagents() -> None:
     is the shape of every sync bug this codebase has had.
     """
     store = Store()
-    store.apply(spawn(ROOT, cwd="/home/wreel/Source/orbital"), now=0.0)
+    store.apply(spawn(ROOT, cwd="/home/alice/Source/orbital"), now=0.0)
     store.apply(spawn(CHILD, ROOT), now=1.0)
 
     snap = store.snapshot()
-    assert snap.nodes[ROOT].cwd == "/home/wreel/Source/orbital"
-    assert snap.nodes[CHILD].cwd == "/home/wreel/Source/orbital"
+    assert snap.nodes[ROOT].cwd == "/home/alice/Source/orbital"
+    assert snap.nodes[CHILD].cwd == "/home/alice/Source/orbital"
 
 
 def test_a_recovered_node_inherits_its_session_directory() -> None:
@@ -279,10 +279,10 @@ def test_a_recovered_node_inherits_its_session_directory() -> None:
     land in the right project lane, or a recovered node is filed on its own.
     """
     store = Store()
-    store.apply(spawn(ROOT, cwd="/home/wreel/Source/orbital"), now=0.0)
+    store.apply(spawn(ROOT, cwd="/home/alice/Source/orbital"), now=0.0)
     store.apply(ApprovalRequested(CHILD, pending(CHILD, "p1", at=1.0)), now=1.0)
 
-    assert store.snapshot().nodes[CHILD].cwd == "/home/wreel/Source/orbital"
+    assert store.snapshot().nodes[CHILD].cwd == "/home/alice/Source/orbital"
 
 
 # -- a supervising lead is not an obligation -------------------------------------

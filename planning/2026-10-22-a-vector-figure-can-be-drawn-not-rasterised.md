@@ -20,7 +20,7 @@ statement ·
 the results and notes of board tasks `native-mermaid`, `native-fix`,
 `raster-removal`, `native-cost`, `text-caps` and `native-gate-2`; imscribe's
 `docs/cpp-extension.md`; imtypeset's `docs/vector-output.md`, `docs/versioning.md`
-and `docs/plan-0.5.0.md` at `~/Source/imtypeset` HEAD `4f887d3` ·
+and `docs/plan-0.5.0.md` at `<imtypeset checkout>` HEAD `4f887d3` ·
 **Engages with:** [`2026-10-18-vector-displays-beside-typeset-text.md`](2026-10-18-vector-displays-beside-typeset-text.md)
 §5 (the rejected "tessellating SVG into `ImDrawList`", which §1 below reverses for
 Mermaid), §8 ("The svg fence is dropped") and §11 to §11.3; `pptmstr/figures/host.py`

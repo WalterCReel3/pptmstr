@@ -16,7 +16,7 @@ What cost was a session dying with work in its hands.
 ## What is measured here, and what is inferred
 
 Everything in the table below was computed from the session transcripts under
-`~/.claude/projects/-home-wreel-Source-pptmstr/`, by summing `usage` records per session
+`~/.claude/projects/-<home>-Source-pptmstr/`, by summing `usage` records per session
 and per subagent file. The decision and interception counts were taken by reading this
 run's own transcript. Nothing in the table is recalled or estimated.
 

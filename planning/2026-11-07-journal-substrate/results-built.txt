@@ -1,6 +1,6 @@
 scratch: $TMPDIR/b1-readback-z1ty1_pq
 python 3.11.2
-build: /home/wreel/.pptmstr/worktrees/pptmstr/chore-refactor-work; before B1: 3d57bb4
+build: <home>/.pptmstr/worktrees/pptmstr/chore-refactor-work; before B1: 3d57bb4
 2. a board log this build wrote: every kind, awkward values
   ok   what this build wrote is byte-for-byte golden[board] (66af79e's) -- 133 files
   ok   this build reads back what it appended (133 records)

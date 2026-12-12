@@ -49,7 +49,7 @@ this section is the builder's reasoning under that decision.
   id-keyed directory if it exists, else `legacy_session_dir(cwd, id)` under `~/.claude/projects`,
   the old formula exactly. Nothing migrates. On the operator's machine on 2026-10-15 there were
   about 360 brief directories at the old location, five of them under slugs the CLI never wrote
-  (`adv-text-experiment` ×3, a `walter.reel` path, one CLI-made worktree). A legacy brief keeps
+  (`adv-text-experiment` ×3, an `alice.smith` home path, one CLI-made worktree). A legacy brief keeps
   the old limit — found only from the cwd it was written under.
 - **`~/.claude` is still not denied wholesale** to a contained command, now because legacy briefs
   are still handed to resumed sessions.

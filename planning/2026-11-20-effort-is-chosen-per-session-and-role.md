@@ -7,7 +7,7 @@ reads it. · **Found by:** inventory item F2 of
 the research brief `~/Documents/2026-11-02-a-team-is-priced-by-its-roles.md` (a brief, not a
 decision). · **Evidence:** working tree of `feat-coordinator-and-bug-fixes` on 2026-11-20 (HEAD
 `a28f951`, other tasks mid-edit). The SDK facts in §1 are **read** from the installed package
-(`claude_agent_sdk` 0.2.167, bundled CLI 2.1.300, under `/home/wreel/Source/pptmstr/.venv`, which
+(`claude_agent_sdk` 0.2.167, bundled CLI 2.1.300, under `<main checkout>/.venv`, which
 is what this worktree's `.venv/bin/python` imports) and from Anthropic's docs fetched today; the
 CLI's `--help` was **run**. Tree claims are **read** and cited by symbol. No session was launched
 and nothing was measured: whether a set effort reaches an agent is the first build task, not a
