@@ -119,6 +119,7 @@ from pptmstr.ui import (  # noqa: E402
     settings_dialog,
     transcript_pane,
     typeset,
+    widgets,
 )
 from pptmstr.ui.compose import ComposeState  # noqa: E402
 from pptmstr.ui.focus import FocusState, Scope  # noqa: E402
@@ -600,15 +601,14 @@ def bench_transcript_views(harness: Harness, turns: int, frames: int) -> list[Ro
     view for each markdown run between two literal ones. Each scenario is drawn
     with the pane's bounds as they are (``_TYPESET_WINDOW``, ``_TYPESET_KEEP``)
     and with both lifted, so that every turn is held; and with a document that
-    is out of the window left to rest, as the pane does, and drawn all the same
+    is out of the window left undrawn, as the pane does, and drawn all the same
     (``rests`` forced off). The size column is what the feed held at the end.
     """
     rows: list[Row] = []
     bounds = (transcript_pane._TYPESET_WINDOW, transcript_pane._TYPESET_KEEP)
-    document = typeset.document
+    visible = widgets.visible
 
-    def drawn_all(*args: Any, **given: Any) -> Any:
-        return document(*args, **{**given, "rests": False})
+    drawn_all = lambda tops, top, bottom: range(len(tops) - 1)  # noqa: E731
 
     for bounded in (True, False):
         for rests in (True, False):
@@ -636,7 +636,7 @@ def bench_transcript_views(harness: Harness, turns: int, frames: int) -> list[Ro
 
                 if not bounded:
                     transcript_pane._TYPESET_WINDOW = transcript_pane._TYPESET_KEEP = 10**9
-                typeset.document = document if rests else drawn_all
+                widgets.visible = visible if rests else drawn_all
                 try:
                     row = measure(
                         harness,
@@ -651,7 +651,7 @@ def bench_transcript_views(harness: Harness, turns: int, frames: int) -> list[Ro
                     )
                 finally:
                     transcript_pane._TYPESET_WINDOW, transcript_pane._TYPESET_KEEP = bounds
-                    typeset.document = document
+                    widgets.visible = visible
                 feed = state.feeds.get(ROOT_NODE)
                 if feed is None or not row.seam_calls:
                     raise RuntimeError("the log was not drawn through the seam")

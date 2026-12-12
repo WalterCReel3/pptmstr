@@ -384,7 +384,7 @@ def seam_frame(im: Any, body: Callable[[], None], guard: bool = True) -> None:
 
 def document(cache: Any) -> Callable[[], None]:
     def body() -> None:
-        typeset.document(cache, "doc", (typeset.Part(DOCUMENT),), rests=True, apart=True)
+        typeset.document(cache, "doc", (typeset.Part(DOCUMENT),), apart=True)
 
     return body
 

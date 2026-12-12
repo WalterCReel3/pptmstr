@@ -145,7 +145,7 @@ import re
 import time
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from imgui_bundle import imgui
 
@@ -206,7 +206,8 @@ holding 400 lines, 20 at 1,000, 30 at 1,500, 40 at 2,000, 60 at 3,000 and 198 at
 10,000. 1,500 keeps that frame within two of sixty a second;
 the ten thousand lines of planning/2026-10-15-ui-rework.md U3 would make a drag
 five frames a second. Lines past the bound are in the earlier-lines view, which
-draws every line for 0.9 ms a frame at 10,000 (the module docstring).
+draws every line for 0.9 ms a frame at 10,000 (the module docstring). Those
+frames drew every generation held; ``widgets.virtual_rows`` draws those in sight.
 
 The lines dropped are counted on the earlier-lines button, and shown by it.
 """
@@ -463,20 +464,11 @@ class OpenRun:
 class Generation:
     """
     Consecutive closed runs set as one ``typeset.document``, under one key.
-
-    The measurements are of the last frame the generation was drawn: ``extent``
-    is how far it moved the cursor and ``in_sight`` whether any of that was on
-    screen.
     """
 
     serial: int
     runs: list[ClosedRun] = field(default_factory=list)
     lines: int = 0
-    extent: float = 0.0
-    in_sight: bool = False
-    # Where it started in the window's content, for a find that has to bring a
-    # generation the window is not drawing into view before its view can.
-    top: float = 0.0
     _revision: int = 0
     _shown: tuple[ClosedRun, ...] = ()
     _parts: tuple[typeset.Part, ...] = ()
@@ -680,6 +672,24 @@ def _literal(text: str) -> str:
 
 
 @dataclass
+class LogRows:
+    """
+    A feed as one log window draws it: its generations' heights at that window's
+    width, the ones it drew last frame, and where its text ended in it, from its top.
+
+    SESSION and CONTEXT can show one node at two widths in the same frame, so each
+    keeps its own: shared, each window's draw would clear the heights the other
+    measured (their epoch holds the width), and every row would be one never drawn.
+    """
+
+    heights: widgets.RowHeights = field(
+        default_factory=lambda: widgets.RowHeights(lines=_GENERATION_LINES)
+    )
+    drawn: list[Hashable] = field(default_factory=list)
+    end: float = 0.0
+
+
+@dataclass
 class TypesetFeed:
     """
     One node's lines as what ``RenderMode.TYPESET`` draws: generations of closed
@@ -713,8 +723,8 @@ class TypesetFeed:
     # The first line not fed whole, and how many of its characters have been.
     next_line: int = 0
     partial: int = 0
-    # Where the text ended in the window when it was last drawn, from its top.
-    end: float = 0.0
+    # How each log window draws the generations, by the id of its child.
+    logs: dict[int, LogRows] = field(default_factory=dict)
     _serial: int = 0
 
     def advance(self, source: NodeTranscript) -> None:
@@ -1225,7 +1235,7 @@ class _Blocks:
 
     In TYPESET a run of tool lines is a ``Hosted`` part of its generation's
     document, so its blocks scroll in the one window with the runs the library
-    sets, and a generation out of sight rests as it did. In WRAP a run is drawn
+    sets, and a generation out of sight is not drawn. In WRAP a run is drawn
     where its first line falls.
 
     ``pinned`` is the frame's published length (I7): a result whose line is past
@@ -1268,7 +1278,7 @@ class _Blocks:
         merged them, ``found[current]`` the current one. The current one is
         brought into view by the draw that reaches it while the pane's
         ``block_reveal`` names it, which may be a later frame than the step to
-        it: a generation at rest draws no block.
+        it: a generation out of the window draws no block.
         """
         self.marked = frozenset(hit.anchor for hit in found if isinstance(hit, BlockHit))
         held = found[current] if 0 <= current < len(found) else None
@@ -1477,7 +1487,7 @@ class _Blocks:
         and of a layout once its block has not been drawn for ``_FEED_KEEP_S``.
 
         A layout is a few rows, and a block goes out of sight whenever its
-        generation rests, so it is kept as long as the feed that would draw it
+        generation does, so it is kept as long as the feed that would draw it
         again is (``_FEED_KEEP_S``): a scroll back up does not lay out again. A
         viewer's rows are the whole entry, up to a mebibyte, and are made again
         on the next expansion.
@@ -2126,11 +2136,10 @@ def _draw_typeset(
         return
 
     show = state.show_reasoning
-    # Every key drawn this frame, in the order drawn.
-    live: list[Hashable] = []
 
+    rows = feed.logs.setdefault(log, LogRows())
     announced = feed.skipped > 0
-    lost = _trim(feed)
+    lost = _trim(feed, rows)
     top = imgui.get_cursor_pos_y()
     if feed.skipped:
         _earlier(state, feed.skipped, _visible_before(state, cache, feed.skipped))
@@ -2155,8 +2164,16 @@ def _draw_typeset(
             first = feed.open.run
         if first is not None and first < len(cache.run_spans):
             blocks.floor = cache.run_spans[first][0]
-    for generation in feed.generations:
-        _draw_generation(feed, generation, show, live, blocks, snap)
+    drawn = widgets.virtual_rows(
+        feed.generations,
+        lambda generation: generation.key,
+        lambda generation: _draw_generation(feed.views, generation, show, blocks, snap),
+        rows.heights,
+        reveal=None if moved in rows.drawn else moved,
+    )
+    rows.drawn = rows.heights.keys[drawn.start : drawn.stop]
+    live = list(rows.heights.keys)
+    _copy_undrawn(feed, rows)
     if shown is not None:
         _draw_run(feed.views, shown, live, blocks, snap)
     feed.views.prune(live)
@@ -2170,7 +2187,7 @@ def _draw_typeset(
     _draw_typeset_menu(state, feed, cache)
 
     end = imgui.get_cursor_pos_y()
-    if moved:
+    if moved is not None:
         state.follow_tail = False
         state.held = True
     following = state.follow_tail
@@ -2181,34 +2198,39 @@ def _draw_typeset(
         # tail, that is the furthest it could scroll last frame, and however much
         # the text has grown since.
         pinned = following and state.follow_tail
-        base = imgui.get_scroll_max_y() + end - feed.end if pinned else imgui.get_scroll_y()
+        base = imgui.get_scroll_max_y() + end - rows.end if pinned else imgui.get_scroll_y()
         imgui.set_scroll_y(max(0.0, base - lost))
-    feed.end = end - lost
+    rows.end = end - lost
     _end_log(state, log)
 
 
-def _trim(feed: TypesetFeed) -> float:
+def _trim(feed: TypesetFeed, rows: LogRows) -> float:
     """
     Drop the oldest generation once the feed holds more than ``_TYPESET_KEEP`` lines.
-    Returns the room it took in the window last frame, or ``0.0`` if none was dropped.
+    Returns the room it took last frame in the window ``rows`` are drawn in, or
+    ``0.0`` if none was dropped.
 
-    One a frame. A generation the operator has on screen is left until the feed
-    holds twice the bound: taking away what is being read is the worse of the two
-    until then.
+    One a draw. A generation the operator has on screen in any log is left until
+    the feed holds twice the bound: taking away what is being read is the worse of
+    the two until then.
     """
     held = feed.held
     if len(feed.generations) < 2 or held <= _TYPESET_KEEP:
         return 0.0
-    if feed.generations[0].in_sight and held <= 2 * _TYPESET_KEEP:
+    oldest = feed.generations[0].key
+    if any(oldest in each.drawn for each in feed.logs.values()) and held <= 2 * _TYPESET_KEEP:
         return 0.0
-    return feed.drop_oldest().extent
+    feed.drop_oldest()
+    for each in feed.logs.values():
+        if each is not rows:
+            each.heights.measured.pop(oldest, None)
+    return rows.heights.measured.pop(oldest, rows.heights.estimate)
 
 
 def _draw_generation(
-    feed: TypesetFeed,
+    views: typeset.ViewCache,
     generation: Generation,
     show: bool,
-    live: list[Hashable],
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
 ) -> None:
@@ -2222,14 +2244,8 @@ def _draw_generation(
     library's block gap under that run and not ImGui's item spacing, 2.1 px
     lower for a paragraph under a paragraph, in the frame it closed.
 
-    Out of the window and unchanged, the document rests (``typeset.document``):
-    a generation is twenty views or more, and the scrollback is most of the log.
-
     Under each prose run that names an id the store resolves is a part the host
-    draws its gloss in (``_GlossPart``). Which runs have one is read again only
-    while the generation is in sight or has never been drawn: a resting one is
-    not drawn, and reading every run of the scrollback each time the store moves
-    is the cost the rest is there to save.
+    draws its gloss in (``_GlossPart``); which have one is read as it is drawn.
     """
     if blocks is not None:
         generation.mark(
@@ -2240,13 +2256,7 @@ def _draw_generation(
                 and (marks := _run_marks(blocks.transcript, blocks.cache, run.run))
             }
         )
-    start = imgui.get_cursor_pos_y()
-    generation.top = start
-    wide = max(1.0, imgui.get_content_region_avail().x)
-    generation.in_sight = generation.extent > 0.0 and imgui.is_rect_visible(
-        imgui.ImVec2(wide, generation.extent)
-    )
-    if snap is not None and (generation.in_sight or generation.extent == 0.0):
+    if snap is not None:
         generation.gloss(
             frozenset(
                 run.run
@@ -2256,7 +2266,6 @@ def _draw_generation(
         )
     parts = generation.parts(show)
     if parts:
-        live.append(generation.key)
         owners = generation.owners(show)
 
         def host(index: int, part: typeset.Part) -> bool | None:
@@ -2264,16 +2273,7 @@ def _draw_generation(
                 return None if snap is None else _draw_gloss(snap, owners[index])
             return False if blocks is None else blocks.draw_run(owners[index].run)
 
-        typeset.document(
-            feed.views,
-            generation.key,
-            parts,
-            rests=True,
-            apart=True,
-            literal=True,
-            host=host,
-        )
-    generation.extent = imgui.get_cursor_pos_y() - start
+        typeset.document(views, generation.key, parts, apart=True, literal=True, host=host)
 
 
 def _gloss_key(run: int) -> str:
@@ -2303,11 +2303,13 @@ def _typeset_matches(
     as the key of the view, the view, and the library's match in it
     (``typeset.find_matches``).
 
-    The views are the ones the last frame drew. Text ImGui draws here has no view
-    and is not searched, and the lines above the window are not in any view. The
-    log's views hold no block a host draws: a literal run is a code block.
+    A generation not yet drawn is read for it (``ViewCache.read``). Text ImGui draws
+    here has no view and is not searched, and the lines above the feed are not in
+    any view. The log's views hold no block a host draws: a literal run is a code block.
     """
     keys = [generation.key for generation in feed.generations]
+    for generation in feed.generations if needle else ():
+        feed.views.read(generation.key, generation.parts(show_reasoning), apart=True, literal=True)
     shown = feed.shown_open(show_reasoning)
     if shown is not None:
         keys.append(_run_key(shown.run))
@@ -2399,18 +2401,18 @@ def _hand_marks(bar: FindBar, found: Sequence[Any]) -> None:
     bar.marked = handed
 
 
-def _reveal(state: TranscriptState, feed: TypesetFeed, found: Sequence[Any]) -> bool:
+def _reveal(state: TranscriptState, feed: TypesetFeed, found: Sequence[Any]) -> Hashable | None:
     """
-    Bring the current match into view if the find row asked for it. Returns whether
-    it did.
+    Bring the current match into view if the find row asked for it. Returns the
+    key of the generation or open run that holds it, or ``None`` when not asked.
 
     The view's own ``scroll_to`` does it, in the view's next draws. A generation
-    that was out of the window last frame is not drawn (``_draw_generation``), so
-    the window is first scrolled to where that generation starts.
+    the last frame did not draw is drawn first, at the top of the window
+    (``widgets.virtual_rows``' ``reveal``).
     """
     bar = state.find
     if not bar.reveal or not found:
-        return False
+        return None
     bar.reveal = False
     item = found[bar.current]
     state.block_reveal = None
@@ -2418,16 +2420,11 @@ def _reveal(state: TranscriptState, feed: TypesetFeed, found: Sequence[Any]) -> 
         _reveal_block(state, item)
         for held in feed.generations:
             if any(run.run == item.run for run in held.runs):
-                if not held.in_sight:
-                    imgui.set_scroll_y(max(0.0, held.top - imgui.get_window_height() / 3.0))
-                break
-        return True
+                return held.key
+        return _run_key(item.run)
     key, view, match = item
-    generation = feed.generation(key)
-    if generation is not None and not generation.in_sight:
-        imgui.set_scroll_y(max(0.0, generation.top - imgui.get_window_height() / 3.0))
     view.scroll_to(match.block, match.start, align=1.0 / 3.0)
-    return True
+    return cast(Hashable, key)
 
 
 def _typeset_pointed(
@@ -2458,6 +2455,20 @@ def _typeset_run(feed: TypesetFeed, key: Hashable, part: int, show: bool) -> int
         return key[1] if isinstance(key, tuple) and isinstance(key[1], int) else None
     runs = generation.owners(show)
     return runs[part].run if 0 <= part < len(runs) else None
+
+
+def _copy_undrawn(feed: TypesetFeed, rows: LogRows) -> None:
+    """
+    Ctrl+C copies the selection of a generation the window did not draw: a view
+    reads the chord in its own draw, under the library's conditions.
+    """
+    io = imgui.get_io()
+    if io.want_text_input or not io.key_ctrl or not imgui.is_key_pressed(imgui.Key.c, False):
+        return
+    for key in rows.heights.keys:
+        if key not in rows.drawn and (selected := feed.views.selected(key)):
+            imgui.set_clipboard_text(selected)
+            return
 
 
 def _draw_typeset_menu(state: TranscriptState, feed: TypesetFeed, cache: NodeTranscript) -> None:

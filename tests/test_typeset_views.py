@@ -2506,21 +2506,6 @@ def test_a_block_is_traced_back_to_the_part_it_came_from(seam: Any) -> None:
     assert cache.part_at("missing", 0) is None
 
 
-def _library_draws(monkeypatch: pytest.MonkeyPatch) -> set[int]:
-    """
-    The library's views drawn from here on, by ``id``.
-    """
-    drawn: set[int] = set()
-    real = imscribe.TypesetView.draw
-
-    def draw(self: Any, **given: Any) -> bool:
-        drawn.add(id(self))
-        return bool(real(self, **given))
-
-    monkeypatch.setattr(imscribe.TypesetView, "draw", draw)
-    return drawn
-
-
 def test_what_is_under_the_mouse_is_a_part_and_the_text_of_its_block(
     seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2600,79 +2585,6 @@ def test_a_stream_under_the_mouse_is_part_zero(seam: Any) -> None:
     finally:
         io.add_mouse_pos_event(-1.0, -1.0)
         frame(seam, lambda: None)
-
-
-def test_a_document_out_of_the_window_rests_and_takes_the_room_it_took(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    A view is a call into the library wherever it is. A pane with many of them
-    asks that a document nobody can see be left alone, and what is under it must
-    not move for that: the room is the last draw's own measurement.
-    """
-    cache = typeset.ViewCache()
-    parts = (
-        Part("# One\n\nfirst paragraph\n"),
-        Part("literal\nrows", Kind.LITERAL),
-        Part("last\n"),
-    )
-    drawn = _library_draws(monkeypatch)
-    ends: list[tuple[float, float]] = []
-
-    def body(given: tuple[Part, ...] = parts, **how: Any) -> None:
-        # A measure of its own: the window's changes when its scrollbar comes.
-        tall = typeset.document(cache, "k", given, **{"rests": True, "width": 500.0, **how})
-        ends.append((tall, seam.get_cursor_pos_y()))
-
-    def one(lead: float, given: tuple[Part, ...] = parts, **how: Any) -> int:
-        drawn.clear()
-        frame(seam, lambda: body(given, **how), lead=lead)
-        return len(drawn)
-
-    below = WINDOW[1] + 400.0
-    assert one(below) == 2, "its first draw is a draw: nothing has been measured"
-    assert one(below) == 0
-    assert ends[1] == ends[0] and ends[0][0] > 40.0
-    assert cache.unbuilt("k") == 0 and cache.texts("k")[2] == "literal\nrows"
-    assert cache.pointed("k") is None
-
-    # In the window it is drawn, and with the mouse on it something is under
-    # the mouse. Out of it again, at once, the view's own answer is a frame
-    # old and still says so: nothing of a resting document is under the mouse.
-    io = seam.get_io()
-    try:
-        assert one(0.0) == 2
-        left, top, _, bottom = cache.views("k")[0].block_rect(1)
-        io.add_mouse_pos_event(left + 12.0, (top + bottom) / 2.0)
-        assert one(0.0) == 2 and one(0.0) == 2
-        assert cache.pointed("k") == (0, "first paragraph")
-        assert one(below) == 0
-        assert cache.views("k")[0].block_under_mouse() == 1, "the view answered: nothing is tested"
-        assert cache.pointed("k") is None
-    finally:
-        io.add_mouse_pos_event(-1.0, -1.0)
-        frame(seam, lambda: None)
-    assert one(below) == 0
-    assert one(below, rests=False) == 2, "and wherever it is, unless the pane asks"
-    assert one(below, tuple(parts)) == 0, "the same tuple"
-    assert one(below, (*parts[:2], Part("last\n"))) == 2, "an equal one is compared, so drawn"
-    assert one(below) == 2 and one(below) == 0
-    assert one(below, width=400.0) == 2, "another measure is another layout"
-    assert one(below, width=400.0) == 0
-    theme.set_theme("light")
-    assert one(below, width=400.0) == 2, "another theme is other inks"
-    theme.set_theme("dark")
-    assert one(below, width=400.0) == 2
-    assert one(below, width=400.0) == 0
-
-    # The selection in force is copied by keys its view reads in its draw.
-    first = cache.views("k")[0]
-    try:
-        first.select_all()
-        assert one(below, width=400.0) == 2
-    finally:
-        first.clear_selection()
-    assert one(below, width=400.0) == 0
 
 
 def test_parts_set_apart_are_a_view_each_and_stand_where_they_stood_alone(seam: Any) -> None:

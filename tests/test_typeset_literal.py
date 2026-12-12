@@ -402,7 +402,8 @@ def test_no_approval_surface_asks_for_literal_text_to_be_the_librarys() -> None:
     ui = ROOT / "pptmstr" / "ui"
     assert _literal_callers(ui / "inbox.py") == set()
     assert _literal_callers(ui / "detail.py") == {"_failure"}
-    assert _literal_callers(ui / "transcript_pane.py") == {"_draw_generation", "_draw_run"}
+    log = {"_draw_generation", "_draw_run", "_typeset_matches"}
+    assert _literal_callers(ui / "transcript_pane.py") == log
 
 
 def test_a_literal_view_that_sets_less_than_it_was_handed_is_unset_and_then_imgui_s(
