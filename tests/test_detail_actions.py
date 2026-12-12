@@ -590,8 +590,8 @@ def _resting_foot(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     answered: list[float] = []
     real = detail._foot_height
 
-    def spy(pane: detail.DetailState) -> float:
-        answered.append(real(pane))
+    def spy(pane: detail.DetailState, room: float) -> float:
+        answered.append(real(pane, room))
         return answered[-1]
 
     monkeypatch.setattr(detail, "_foot_height", spy)

@@ -115,6 +115,19 @@ def test_the_older_shape_cannot_carry_it() -> None:
     assert store.snapshot().decisions == {}
 
 
+@pytest.mark.parametrize("blank", ["", "  \n"])
+def test_the_older_shape_takes_a_blank_one_as_none(blank: str) -> None:
+    """A blank ``recommended`` names no option, in the older shape as in the newer."""
+    store = Store()
+    _team(store)
+    with _live_bus() as bus:
+        said = bus.call(store, "raise_decision", {**_ASKED, "recommended": blank}, sender=DEV)
+
+    assert "recommended" not in said
+    (filed,) = store.snapshot().decisions.values()
+    assert filed.recommended is None
+
+
 def test_a_refused_recommendation_files_nothing() -> None:
     store = Store()
     _team(store)
