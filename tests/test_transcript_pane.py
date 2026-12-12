@@ -752,6 +752,10 @@ def test_the_oldest_generation_is_dropped_past_the_bound_and_its_lines_counted(
     assert transcript_pane._trim(feed, rows) == 0.0
     assert len(feed.generations) == 2
     assert accounted(feed) == feed.next_line
+    # Never drawn, it took the room its estimate gave it in the window's tops.
+    monkeypatch.setattr(transcript_pane, "_TYPESET_KEEP", 6)
+    rows.heights.keys, rows.heights.tops = [feed.generations[0].key], [0.0, 123.0]
+    assert transcript_pane._trim(feed, rows) == 123.0
 
 
 def test_a_generation_on_screen_is_kept_until_the_feed_holds_twice_the_bound(
@@ -3149,3 +3153,45 @@ def test_escape_in_the_find_field_keeps_what_was_typed(pane: Any) -> None:
     assert view.state.find.needle == "checksum"
     view.press(im.Key.mod_ctrl, im.Key.f)
     assert view.state.find.open and view.state.find.needle == "checksum"
+
+
+def test_a_generation_never_drawn_is_estimated_from_what_it_holds(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long generation estimates taller than a short one, each near what it measures."""
+    monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
+    transcript = Transcript()
+    for turn in range(8):
+        transcript.append(SegmentKind.OUTPUT, paragraphs(4 if turn % 2 else 20, f"{turn}"))
+        transcript.append(SegmentKind.TOOL_CALL, f"Read(file_{turn}.py)\n")
+    state, snap = typeset_state(), session(transcript)
+    draw(seam, snap, state)
+    feed = state.feeds[ROOT]
+    rows = only_log(feed)
+    held, tops = feed.generations, rows.heights.tops
+    guess = {g.key: high - low for g, low, high in zip(held, tops, tops[1:], strict=False)}
+    left = [each.key for each in held if each.key not in rows.drawn]
+    monkeypatch.setattr(widgets, "visible", lambda tops, top, bottom: range(len(tops) - 1))
+    draw(seam, snap, state)
+    assert len(left) >= 4 and guess[left[1]] > 3 * guess[left[0]]
+    assert all(0.8 < rows.heights.measured[key] / guess[key] < 1.25 for key in left)
+
+
+def test_scrolling_up_through_generations_never_drawn_keeps_the_text_in_place(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A height replaces its estimate as it meets the window: the text moves by the notch."""
+    monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
+    snap, _ = watched(seam, state := typeset_state(), 121)
+    feed, io = state.feeds[ROOT], seam.get_io()
+    rows = only_log(feed)
+    rows.heights.epoch = ()  # Every height is forgotten, as at a new width.
+    io.add_mouse_pos_event(80.0, 140.0)
+    steps: list[dict[Any, float]] = []
+    for _ in range(14):
+        io.add_mouse_wheel_event(0.0, 1.0)
+        draw(seam, snap, state)
+        draw(seam, snap, state)  # The scroll a height asks for is taken a frame later.
+        steps.append({key: feed.views.views(key)[0].origin[1] for key in rows.drawn})
+    by = [b[k] - a[k] for a, b in zip(steps, steps[1:], strict=False) for k in a.keys() & b.keys()]
+    assert len(rows.heights.measured) >= 6 and len(by) > 20 and max(by) - min(by) <= 2.0
