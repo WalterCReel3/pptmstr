@@ -858,6 +858,13 @@ _RECOMMENDED_IS = (
 )
 
 
+def _recommends_none(raw: object) -> bool:
+    """
+    Whether a raise's ``recommended`` names no option: left out, or blank.
+    """
+    return raw is None or (isinstance(raw, str) and not raw.strip())
+
+
 def _stated_recommended(
     raw: object, options: tuple[DecisionOption, ...], offered: bool
 ) -> tuple[int | None, str | None]:
@@ -875,7 +882,7 @@ def _stated_recommended(
     ignored; one that is the label of two options names neither. A blank one is
     none, as a blank ``undo`` is.
     """
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    if _recommends_none(raw):
         return None, None
     if not isinstance(raw, str):
         return None, (
@@ -3607,7 +3614,7 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
         problems.append(unoffered)
     recommended: int | None = None
     if older:
-        if args.get("recommended") is not None:
+        if not _recommends_none(args.get("recommended")):
             problems.append(
                 "recommended cannot be given with situation: a raise in that shape says what "
                 "it recommends in recommendation."

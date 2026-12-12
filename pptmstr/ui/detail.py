@@ -231,6 +231,9 @@ _TOOLTIP_EMS = 36.0
 # A label's size where DETAIL is typeset, as a share of its words' (``_words``):
 # the step a tool card's captions take below its text.
 _LABEL_SCALE = 0.8
+# The fewest lines of body a pane that acts keeps above its foot before the foot
+# gives up the room a taller kind's controls would need (``_foot_height``).
+_BODY_LINES = 3.0
 # The lines a thread row is taken to fill until it is drawn (``widgets.RowHeights``):
 # a heading, its marks, a subject and a few of a body.
 _THREAD_ROW_LINES = 6.0
@@ -593,7 +596,9 @@ def draw(
         controls = _controls(snap, state, pane, obligation, decisions, commands, bridge, wrap=wrap)
     if controls is None:
         pane.foot_drawn = 0.0
-    foot = 0.0 if controls is None else _foot_height(pane)
+    foot = (
+        0.0 if controls is None else _foot_height(pane, float(imgui.get_content_region_avail().y))
+    )
     unset = 0
     drew = _begin_body("##detail", typeset_on, foot)
     if drew:
@@ -1303,9 +1308,10 @@ def _controls(
             assert_never(obligation)
 
 
-def _foot_height(pane: DetailState) -> float:
+def _foot_height(pane: DetailState, room: float) -> float:
     """
-    How much of the pane's height its foot keeps for the controls.
+    How much of the pane's height its foot keeps for the controls, of the
+    ``room`` under the heading that the body and the foot share.
 
     **One height for every kind**: the tallest set of controls at rest, a
     decision's answer box with its presses and the line under them
@@ -1319,9 +1325,19 @@ def _foot_height(pane: DetailState) -> float:
     that does not parse, a body not on screen, why run is not offered -- made
     them more than that. The foot grows rather than cut a line of them off, and
     is back to its one height in the frame after the line goes.
+
+    **The controls' own height in a short pane**: where the one height would
+    leave the body less than ``_BODY_LINES`` lines, the foot is what the
+    controls took in the last frame, so an approval's body keeps the room a
+    decision's answer box would have held empty. The body's edge then moves
+    between kinds, which a pane this short pays rather than a body too small to
+    read, and a pane shorter still than the heading and the controls scrolls.
     """
     with _words():
         rest = 1.0 + float(imgui.get_style().item_spacing.y) + decision_view.answer_box_height()
+    least = _BODY_LINES * float(imgui.get_text_line_height_with_spacing())
+    if room - rest < least and pane.foot_drawn > 0.0:
+        return pane.foot_drawn
     return max(rest, pane.foot_drawn)
 
 

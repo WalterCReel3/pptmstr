@@ -252,9 +252,13 @@ def flow(width: float) -> None:
     edge, which a window clips without a mark. Called where ``same_line``
     would be, between two items of the line.
     """
+    start = float(imgui.get_cursor_pos_x())
     imgui.same_line()
     if float(imgui.get_content_region_avail().x) < width:
-        # Ends the line where it stands, at the height it already has.
+        # Ends the line at the height it already has, from the line's start:
+        # ``new_line`` where ``same_line`` left the cursor would count the gap
+        # after the last item as content, past the pane's edge where it is full.
+        imgui.set_cursor_pos_x(start)
         imgui.new_line()
 
 
