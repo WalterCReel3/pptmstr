@@ -234,6 +234,8 @@ class Settings:
     # or ``false`` is the default, and nothing is refused over it; a file that
     # cannot be read says off.
     launch_grants: bool = False
+    # DETAIL's pins as ``ui.focus.encode_pin`` writes them; plain data, free of the UI.
+    detail_pins: tuple[dict[str, Any], ...] = ()
 
     def merged(self, **changes: Any) -> Settings:
         return replace(self, **changes)
@@ -317,6 +319,11 @@ def _roles(value: Any) -> tuple[RoleChoice, ...] | None:
             )
         )
     return tuple(sorted(out, key=lambda each: each.role))
+
+
+def _pins(value: Any) -> tuple[dict[str, Any], ...] | None:
+    # Entries that are not mappings are dropped; ``ui.focus.decode_pin`` judges the rest.
+    return tuple(e for e in value if isinstance(e, dict)) if isinstance(value, list) else None
 
 
 def _panes(value: Any) -> tuple[tuple[str, bool], ...] | None:
@@ -525,6 +532,7 @@ _DECODERS: dict[str, Any] = {
     "read_only_connector_tools": _read_only_tools,
     "typeset_roles": _roles,
     "typeset_panes": _panes,
+    "detail_pins": _pins,
     "peer_answer_age_s": _positive_seconds,
 }
 """

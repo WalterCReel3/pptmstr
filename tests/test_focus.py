@@ -1256,3 +1256,24 @@ def test_alt_left_reaches_go_back_through_the_frames_key_handler() -> None:
     finally:
         imgui.destroy_context(context)
     assert focus.target == rows[1]
+
+
+def test_pins_survive_the_settings_file_and_unreadable_ones_are_dropped(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from pptmstr import settings as settings_mod
+    from pptmstr.ui.focus import OnLink, decode_pin, encode_pin
+
+    pins = [OnNode(ROOT, pinned=True), OnNode(CHILD, pinned=True), OnLink("l1", CHILD, "api")]
+    assert encode_pin(OnObligation("approval:a1")) is None
+    path = tmp_path / "settings.json"
+    kept = tuple(p for pin in pins if (p := encode_pin(pin)))
+    settings_mod.save(replace(settings_mod.Settings(), detail_pins=kept), path, unread=None)
+    assert [decode_pin(raw) for raw in settings_mod.load(path).detail_pins] == pins
+
+    path.write_text(
+        '{"detail_pins": [3, {"kind": "link"}, {"kind": "node", "node": [1, 2]}, {"kind": "x"}]}'
+    )
+    assert [decode_pin(raw) for raw in settings_mod.load(path).detail_pins] == [None] * 3
+    path.write_text('{"detail_pins": 7}')
+    assert settings_mod.load(path).detail_pins == ()
