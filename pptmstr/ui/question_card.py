@@ -211,7 +211,10 @@ def draw(
     imgui.separator()
     # Per decision, so the body's scroll position is not carried to the next question.
     imgui.push_id(f"question-card:{shown.id}")
-    imgui.text_colored(P.text_strong.vec4, header(snap, shown, now))
+    if typeset.enabled(typeset.Pane.CONTEXT):
+        typeset.label(header(snap, shown, now), colour=P.text_strong)
+    else:
+        imgui.text_colored(P.text_strong.vec4, header(snap, shown, now))
     line_h = imgui.get_text_line_height_with_spacing()
     state.body = max(
         CARD_BODY_LEAST_LINES * line_h, min(CARD_BODY_LINES * line_h, state.body + spare)

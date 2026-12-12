@@ -1574,7 +1574,7 @@ def test_a_on_the_frame_the_cursor_lands_on_a_row_never_drawn_sends_nothing(
 
     assert pane.focus.index(pane.snap) == 1
     assert sent == []
-    assert review.NOT_DRAWN in said
+    assert review.NOT_DRAWN in inbox._VIEWS.texts((pane.snap.needs_you[1].key, "refusal"))
 
     # The frame above drew it, whole; the same key now approves it.
     press(pane, seam, seam.Key.a)
