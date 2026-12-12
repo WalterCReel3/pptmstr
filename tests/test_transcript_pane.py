@@ -1313,7 +1313,8 @@ def test_a_right_click_offers_the_block_and_the_run_under_the_mouse_and_the_sele
         with monkeypatch.context() as foot:
             # At the log's foot, wherever the test before left this window's log.
             foot.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(1e9))
-            for _ in range(3):
+            # A hosted table is hovered from the frame after it moves under the mouse.
+            for _ in range(4):
                 draw(seam, snap, state)
         feed = state.feeds[ROOT]
         (held,) = feed.generations
