@@ -50,17 +50,61 @@ from . import session_menu, widgets
 from .focus import FocusState
 
 # What each kind is called, singular and plural, in the order the line lists them:
-# what is held for the operator first, which is what goes unseen longest.
-_NAMES: tuple[tuple[ObligationKind, str, str], ...] = (
-    (ObligationKind.APPROVAL, "approval", "approvals"),
-    (ObligationKind.PEER_HELD, "link with mail held", "links with mail held"),
-    (ObligationKind.CHECK_IN, "link check-in due", "link check-ins due"),
-    (ObligationKind.COMMAND, "command to run", "commands to run"),
-    (ObligationKind.DECISION, "question in another session", "questions in other sessions"),
-    (ObligationKind.PEER_QUESTION, "unanswered link question", "unanswered link questions"),
-    (ObligationKind.QUESTION, "session waiting for a reply", "sessions waiting for a reply"),
-    (ObligationKind.FAILURE, "failed session", "failed sessions"),
-    (ObligationKind.ABANDONED, "abandoned call", "abandoned calls"),
+# what is held for the operator first, which is what goes unseen longest. The short
+# names are the line's, so that every count and every age fits a pane of ordinary
+# width; the long names are its tooltip's, which says the same counts in full.
+_NAMES: tuple[tuple[ObligationKind, str, str, str, str], ...] = (
+    (ObligationKind.APPROVAL, "approval", "approvals", "approval", "approvals"),
+    (
+        ObligationKind.PEER_HELD,
+        "held link",
+        "held links",
+        "link with mail held",
+        "links with mail held",
+    ),
+    (
+        ObligationKind.CHECK_IN,
+        "check-in due",
+        "check-ins due",
+        "link check-in due",
+        "link check-ins due",
+    ),
+    (ObligationKind.COMMAND, "command", "commands", "command to run", "commands to run"),
+    (
+        ObligationKind.DECISION,
+        "question elsewhere",
+        "questions elsewhere",
+        "question in another session",
+        "questions in other sessions",
+    ),
+    (
+        ObligationKind.PEER_QUESTION,
+        "link question",
+        "link questions",
+        "unanswered link question",
+        "unanswered link questions",
+    ),
+    (
+        ObligationKind.QUESTION,
+        "reply due",
+        "replies due",
+        "session waiting for a reply",
+        "sessions waiting for a reply",
+    ),
+    (
+        ObligationKind.FAILURE,
+        "failed session",
+        "failed sessions",
+        "failed session",
+        "failed sessions",
+    ),
+    (
+        ObligationKind.ABANDONED,
+        "abandoned call",
+        "abandoned calls",
+        "abandoned call",
+        "abandoned calls",
+    ),
 )
 
 PICK = "click to open the oldest in NEEDS YOU"
@@ -68,9 +112,11 @@ PICK = "click to open the oldest in NEEDS YOU"
 
 @dataclass(frozen=True, slots=True)
 class Banner:
-    """The line, and the row a click on it points the cursor at."""
+    """The line, the same counts in full for its tooltip, and the row a click points at."""
 
     text: str
+    # The line with each kind's long name: the tooltip's.
+    whole: str
     # The oldest of the rows the line counts.
     oldest: Obligation
     # How many rows it counts.
@@ -101,27 +147,33 @@ def banner(snap: Snapshot, session_id: str | None, now: float) -> Banner | None:
     waits. ``now`` is on the store's clock, as every row's ``since`` is.
 
     Each kind is a count and the age of the oldest of it: "3 approvals, oldest 8h45m ·
-    1 link check-in due, oldest 12m00s". The sessions the API's rate limit stopped are one
-    item, whatever their number, naming them: one cause is not N failed sessions.
+    1 check-in due, oldest 12m00s"; ``whole`` says "1 link check-in due" there. The sessions
+    the API's rate limit stopped are one item, whatever their number, naming them: one
+    cause is not N failed sessions.
     """
     rows = counted(snap, session_id)
     if not rows:
         return None
     stopped = [row for row in rows if isinstance(row, SessionFailed) and row.rate_limited]
     said: list[str] = []
-    for kind, one, many in _NAMES:
+    whole: list[str] = []
+    for kind, one, many, long_one, long_many in _NAMES:
         of_kind = [row for row in rows if row.kind is kind and row not in stopped]
         if not of_kind:
             continue
         age = widgets.format_elapsed(now - min(row.since for row in of_kind))
-        said.append(f"{len(of_kind)} {one if len(of_kind) == 1 else many}, oldest {age}")
+        single = len(of_kind) == 1
+        said.append(f"{len(of_kind)} {one if single else many}, oldest {age}")
+        whole.append(f"{len(of_kind)} {long_one if single else long_many}, oldest {age}")
     if stopped:
         names = dict.fromkeys(
             widgets.one_line(session_menu.peer_label(snap, row.node[0])) for row in stopped
         )
         said.append(f"{RATE_LIMIT_REACHED}: stopped {', '.join(names)}")
+        whole.append(said[-1])
     return Banner(
         text=" · ".join(said),
+        whole=" · ".join(whole),
         oldest=min(rows, key=lambda row: row.since),
         count=len(rows),
     )
@@ -137,8 +189,9 @@ def draw(
     """
     The banner, if anything counts; its line left empty otherwise, so the card and the
     composer below it do not move as it comes and goes. One line, clipped to the pane
-    with its cut marked, the whole in a tooltip. A click moves the cursor to the oldest
-    row it counts and calls ``opened`` (bring DETAIL in front).
+    with its cut marked, the same counts with each kind's long name in a tooltip. A
+    click moves the cursor to the oldest row it counts and calls ``opened`` (bring
+    DETAIL in front).
     """
     shown = banner(snap, session_id, now)
     if shown is None:
@@ -150,7 +203,7 @@ def draw(
     clicked, _ = imgui.selectable(f"{widgets.ellipsis(shown.text, room)}###attention-banner", False)
     imgui.pop_style_color()
     if imgui.is_item_hovered():
-        imgui.set_tooltip(f"{shown.text}\n{PICK}")
+        imgui.set_tooltip(f"{shown.whole}\n{PICK}")
     if clicked:
         focus.to_obligation(shown.oldest)
         if opened is not None:

@@ -69,7 +69,7 @@ def test_a_question_of_another_session_is_counted_as_one_in_another_session() ->
     store = team()
     raised(store, "d-o", at=NOW - 90.0, raised_at=5.0, asker=OTHER)
 
-    assert line(store.snapshot(), "s1") == "1 question in another session, oldest 1m30s"
+    assert line(store.snapshot(), "s1") == "1 question elsewhere, oldest 1m30s"
     # Focused on the asker's own session, it is the card's.
     assert line(store.snapshot(), "s2") is None
 
@@ -78,7 +78,7 @@ def test_with_no_session_in_focus_every_question_is_counted() -> None:
     store = team()
     raised(store, "d-1", at=5.0, raised_at=5.0)
 
-    assert line(store.snapshot(), None) == f"1 question in another session, oldest {_age(store)}"
+    assert line(store.snapshot(), None) == f"1 question elsewhere, oldest {_age(store)}"
 
 
 def _age(store: Store) -> str:
@@ -96,7 +96,7 @@ def test_the_overnight_approvals_and_the_check_in_are_said_with_their_age() -> N
         aged(check_in_due(ROOT), 5 * HOUR),
     )
 
-    assert line(snap) == "3 approvals, oldest 8h45m · 1 link check-in due, oldest 5h00m"
+    assert line(snap) == "3 approvals, oldest 8h45m · 1 check-in due, oldest 5h00m"
 
 
 def test_the_focused_sessions_ended_turn_is_its_composers_and_another_sessions_is_counted() -> None:
@@ -106,8 +106,8 @@ def test_the_focused_sessions_ended_turn_is_its_composers_and_another_sessions_i
         QuestionPending(node=OTHER, since=NOW - 60.0, summary="s"),
     )
 
-    assert line(snap, "s1") == "1 session waiting for a reply, oldest 1m00s"
-    assert line(snap, "s2") == "1 session waiting for a reply, oldest 1m00s"
+    assert line(snap, "s1") == "1 reply due, oldest 1m00s"
+    assert line(snap, "s2") == "1 reply due, oldest 1m00s"
 
 
 def test_the_focused_sessions_own_approvals_are_counted_since_the_card_shows_none() -> None:
@@ -117,7 +117,25 @@ def test_the_focused_sessions_own_approvals_are_counted_since_the_card_shows_non
 
 
 def test_every_kind_the_operator_owes_has_a_name_and_none_is_dropped() -> None:
-    assert {kind for kind, _, _ in attention_banner._NAMES} == set(ObligationKind)
+    assert {names[0] for names in attention_banner._NAMES} == set(ObligationKind)
+
+
+def test_the_line_names_kinds_shortly_and_its_tooltip_says_the_same_counts_in_full() -> None:
+    store = team()
+    snap = with_rows(
+        store,
+        aged(check_in_due(ROOT), 3 * HOUR),
+        QuestionPending(node=ROOT, since=NOW - 60.0, summary="s"),
+        QuestionPending(node=OTHER, since=NOW - 30.0, summary="s"),
+    )
+
+    shown = attention_banner.banner(snap, None, NOW)
+
+    assert shown is not None
+    assert shown.text == "1 check-in due, oldest 3h00m · 2 replies due, oldest 1m00s"
+    assert shown.whole == (
+        "1 link check-in due, oldest 3h00m · 2 sessions waiting for a reply, oldest 1m00s"
+    )
 
 
 def test_each_kind_is_counted_once_in_the_line() -> None:
@@ -138,13 +156,13 @@ def test_each_kind_is_counted_once_in_the_line() -> None:
     assert shown is not None
     assert shown.count == len(snap.needs_you) == 7
     assert shown.text.count(" · ") == 6
-    assert shown.text.startswith("1 approval, oldest 50s · 1 link with mail held")
+    assert shown.text.startswith("1 approval, oldest 50s · 1 held link")
 
 
 def test_the_held_things_come_before_the_ordinary_ones_in_the_line() -> None:
     snap = with_rows(team(), aged(failure(OTHER), 900.0), aged(check_in_due(ROOT), 10.0))
 
-    assert line(snap) == "1 link check-in due, oldest 10s · 1 failed session, oldest 15m00s"
+    assert line(snap) == "1 check-in due, oldest 10s · 1 failed session, oldest 15m00s"
 
 
 def test_sessions_stopped_by_the_rate_limit_are_one_item_naming_them() -> None:
@@ -243,7 +261,7 @@ def test_one_selectable_with_a_fixed_id_is_drawn_and_a_click_moves_the_cursor(
     attention_banner.draw(snap, focus, "s1", NOW, opened)
 
     [call] = fake_imgui.selectable.call_args_list
-    assert call.args[0] == "1 link check-in due, oldest 3h00m###attention-banner"
+    assert call.args[0] == "1 check-in due, oldest 3h00m###attention-banner"
     focus.to_obligation.assert_called_once_with(old)
     opened.assert_called_once_with()
 
@@ -300,3 +318,15 @@ def test_drawn_by_the_real_imgui_it_is_one_line_empty_or_not_and_no_click_moves_
 
     assert 0.0 < held <= imgui.get_text_line_height_with_spacing() + 8.0
     assert empty == held, "the line is kept when nothing counts, so the composer does not move"
+
+
+def test_the_tooltip_names_each_kind_in_full(fake_imgui: MagicMock) -> None:
+    snap = with_rows(team(), aged(check_in_due(ROOT), 3 * HOUR))
+    fake_imgui.selectable.return_value = (False, False)
+    fake_imgui.is_item_hovered.return_value = True
+
+    attention_banner.draw(snap, MagicMock(), "s1", NOW)
+
+    fake_imgui.set_tooltip.assert_called_once_with(
+        f"1 link check-in due, oldest 3h00m\n{attention_banner.PICK}"
+    )
