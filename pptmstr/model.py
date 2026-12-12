@@ -1950,10 +1950,12 @@ class NewWorktree:
     ``base`` is the object id that checkout's ``HEAD`` named when it was read and
     the modal showed (``planning/2026-10-15-ui-rework.md`` W1), so the branch is made
     at the commit the operator saw and not at whatever ``HEAD`` is when the worktree
-    is made. ``path`` is final text before anything is on disk, and it is the
-    launch's ``cwd``. ``uncommitted_accepted`` is True when an earlier press of this
-    draft was held because ``run_in`` had uncommitted changes, and the operator
-    pressed again: the worktree is then made without asking a second time.
+    is made. ``base_ref`` is what ``base`` was resolved from: ``HEAD``, or the
+    ``base`` a request named, which is then what a press checks. ``path`` is final
+    text before anything is on disk, and it is the launch's ``cwd``.
+    ``uncommitted_accepted`` is True when an earlier press of this draft was held
+    because ``run_in`` had uncommitted changes, and the operator pressed again: the
+    worktree is then made without asking a second time.
     """
 
     run_in: str
@@ -1962,6 +1964,7 @@ class NewWorktree:
     path: str
     base: str
     uncommitted_accepted: bool = False
+    base_ref: str = "HEAD"
 
 
 @dataclass(frozen=True, slots=True)

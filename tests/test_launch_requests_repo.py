@@ -273,7 +273,7 @@ def test_a_relative_repo_is_held_before_any_git(
     assert said.startswith("the request would be refused: repo must be an absolute path")
 
 
-def _no_git(directory: str) -> Any:
+def _no_git(directory: str, base_ref: str = "HEAD") -> Any:
     raise AssertionError(f"git was run in {directory}")
 
 
@@ -472,6 +472,76 @@ def test_the_named_repos_git_runs_inside_untrusted(
     assert isinstance(park(_state(), steward, named(project)), NewWorktree)
     assert seen and all(guarded for _, guarded in seen), seen
     assert {where for where, _ in seen} <= {str(project)}, seen
+
+
+# -- base: the branch is made at the commit-ish the request names -------------------------
+
+
+@pytest.fixture
+def stacked(project: Path) -> str:
+    """A branch ``side`` one commit ahead of ``main`` (still checked out); its commit."""
+    git(project, "switch", "-q", "-c", "side")
+    (project / "b.txt").write_text("b\n")
+    git(project, "add", "b.txt")
+    git(project, "commit", "-q", "-m", "side")
+    side = git(project, "rev-parse", "HEAD").strip()
+    git(project, "switch", "-q", "main")
+    return side
+
+
+def test_a_base_makes_the_branch_at_that_commit_and_not_at_head(
+    steward: Path, project: Path, stacked: str
+) -> None:
+    state = _state()
+    args = named(project, base="side")
+
+    plan = park(state, steward, args)
+    assert isinstance(plan, NewWorktree)
+    assert (plan.base, plan.base_ref) == (stacked, "side")
+    row = PendingApproval(
+        "ask", ROOT, launchrequest.QUALIFIED, "tu-1", args, "s", 1.0, resolved=plan
+    )
+    assert any("(base side)" in text for _, text in inbox.request_said(row))
+    assert isinstance(release(state, steward, args), launchrequest.Planned)
+
+    # The checkout's HEAD moving is no reason to refuse: the ref asked for is what is held.
+    git(project, "commit", "-q", "--allow-empty", "-m", "later")
+    assert approve(state) is None
+    assert git(project, "rev-parse", BRANCH).strip() == stacked
+    assert git(project, "rev-parse", "main").strip() != stacked
+
+
+def test_a_base_that_moves_between_park_and_press_refuses_naming_the_ref(
+    steward: Path, project: Path, stacked: str
+) -> None:
+    state = _state()
+    assert isinstance(park(state, steward, named(project, base="side")), NewWorktree)
+    assert isinstance(release(state, steward, named(project, base="side")), launchrequest.Planned)
+    git(project, "branch", "-f", "side", "main")
+
+    refused = approve(state)
+
+    assert isinstance(refused, launcher.WorktreeRefused)
+    assert f"the side of {project} moved after the request parked" in refused.reason
+    assert BRANCH not in git(project, "branch", "--list", BRANCH)
+
+
+def test_a_park_with_a_base_runs_only_read_only_git(
+    steward: Path, project: Path, stacked: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing before the approve may run a filter, a hook or write a ref (S4)."""
+    subcommands: set[str] = set()
+    real = worktree._run
+
+    def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        rest = argv[argv.index("-C") + 2 :]
+        words = [w for i, w in enumerate(rest) if not w.startswith("-") and rest[i - 1] != "-c"]
+        subcommands.add(" ".join(words[:2]) if words[0] in ("worktree", "cat-file") else words[0])
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", run)
+    assert isinstance(park(_state(), steward, named(project, base="side")), NewWorktree)
+    assert subcommands <= {"config", "rev-parse", "worktree list", "ls-tree", "cat-file blob"}
 
 
 # -- the handler: the checkout it plans from is the one released --------------------------

@@ -364,7 +364,7 @@ def test_the_park_reads_the_requesters_checkout_under_untrusted(
 
     seen: list[bool] = []
 
-    def read(directory: str) -> launcher.CheckoutRead:
+    def read(directory: str, base_ref: str = "HEAD") -> launcher.CheckoutRead:
         seen.append(worktree._UNTRUSTED.get())
         return launcher.CheckoutRead(directory, worktree.NotARepository())
 
