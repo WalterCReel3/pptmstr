@@ -1265,8 +1265,11 @@ def test_a_right_click_offers_the_block_and_the_run_under_the_mouse_and_the_sele
     selecting: Any = None
     try:
         io.add_mouse_pos_event(80.0, 140.0)
-        for _ in range(3):
-            draw(seam, snap, state)
+        with monkeypatch.context() as foot:
+            # At the log's foot, wherever the test before left this window's log.
+            foot.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(1e9))
+            for _ in range(3):
+                draw(seam, snap, state)
         feed = state.feeds[ROOT]
         (held,) = feed.generations
         assert state.typeset_target is not None
