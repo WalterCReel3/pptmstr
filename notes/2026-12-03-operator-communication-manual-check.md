@@ -35,7 +35,7 @@ are tests that need the library (not itemised here), so they did not run in that
 them; they were not individually inspected.
 
 The tests ran against `imscribe 0.2.0` and `imtypeset 0.4.3.192900` (the installed pair, from
-`/home/wreel/Source/pptmstr/.venv`'s site-packages), per the run's own header lines.
+`<main checkout>/.venv`'s site-packages), per the run's own header lines.
 
 ### The gate is display-only (read)
 

@@ -44,7 +44,7 @@ Claude Code's documentation says:
 - Subagents do not load the main conversation's auto memory, except a fork.
 
 This session's own context agrees, observed and not measured: it runs in a pptmstr worktree, and the
-memory it was handed is the main checkout's (`-home-wreel-Source-pptmstr/memory/MEMORY.md`). **The
+memory it was handed is the main checkout's (`-<home>-Source-pptmstr/memory/MEMORY.md`). **The
 directory an unattended session is told to write is the one every later session of the repository
 loads at start, attended ones and the operator's own included.**
 

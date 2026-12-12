@@ -171,7 +171,7 @@ conversation rather than a side channel.
 ┌ menu ─────────────────────────────────────────────────────────────────┐
 │ ┌ SESSIONS ─┐ ┌ session · pptmstr ───────────┐ ┌ HEALTH ────────────┐ │
 │ │▾ pptmstr  │ │  …reasoning, streaming…      │ │ sonnet-5           │ │
-│ │  ●Explore │ │  Read(store.py)  268 lines   │ │ ~/Source/pptmstr   │ │
+│ │  ●Explore │ │  Read(store.py)  268 lines   │ │ <main checkout>    │ │
 │ │  ◐code-rev│ │ ╔═ wants to Write demo.txt ═╗ │ │ ◕ 90k · 44k left   │ │
 │ │▾ orbital  │ │ ║ +++ /tmp/demo.txt        ║ │ │ $0.42 · 61k tok    │ │
 │ │  ●session │ │ ║ +hello                   ║ │ │                    │ │

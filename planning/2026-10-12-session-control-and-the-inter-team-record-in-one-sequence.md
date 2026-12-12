@@ -8,7 +8,7 @@ operator request, quoted below · **Stitches:**
 [`2026-10-07-a-session-can-run-in-its-own-worktree.md`](2026-10-07-a-session-can-run-in-its-own-worktree.md),
 [`2026-10-07-a-session-can-continue-under-a-different-mode.md`](2026-10-07-a-session-can-continue-under-a-different-mode.md),
 and two postmortems outside this repository,
-`~/Source/imgui-adv-text/docs/postmortem-2026-10-adoption-and-demo.md` and
+`<imgui-adv-text checkout>/docs/postmortem-2026-10-adoption-and-demo.md` and
 `postmortem-2026-10-swap-and-three-sessions.md` (its closing section, "For pptmstr")
 
 This record says what one team session built from those four sources, what it decided without
@@ -37,7 +37,7 @@ builder's shell were both refused (measured). Nothing drawn by Dear ImGui was se
 
 **D1.** "Look for the recent planning around sessions control (worktrees, expanding and
 contracting permissions). Then find the postmortem documents around inter-team communication for
-pptmstr in `~/Source/imgui-adv-text/docs`. I want you to stitch together a set of work to enhance
+pptmstr in `<imgui-adv-text checkout>/docs`. I want you to stitch together a set of work to enhance
 pptmstr with these features. If you have any questions, concerns or need me to run something with
 elevated permissions then let me know."
 

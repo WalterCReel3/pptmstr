@@ -47,7 +47,7 @@ measured about 2340% CPU and 5.9 GB of memory for one run. The host reached a lo
 ## 3. Two coordinators share one launch directory
 
 The V2 coordinator and the current coordinator both keep state files in
-`~/Source/coordinator`, and nothing keeps them apart.
+the coordinator's own directory, and nothing keeps them apart.
 
 - **Source:** the coordinator.
 - **Status:** not decided.

@@ -40,7 +40,7 @@ Four arms, each on its own fresh fixture:
   marker.
 
 The CLI arms (a, b, c) need credentials and network that pptmstr's sandbox denies
-(`/home/wreel/.claude/.credentials.json` is denied to a sandboxed command), so they are
+(`~/.claude/.credentials.json` is denied to a sandboxed command), so they are
 run by the operator outside the sandbox with:
 
     .venv/bin/python scripts/probe_cli_git_status.py

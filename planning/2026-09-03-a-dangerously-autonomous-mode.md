@@ -420,7 +420,7 @@ assumption is confirmed by execution rather than inferred from documentation.
 
 **Q2 — is the command actually confined? YES, and the control arm is what makes that meaningful.**
 Unconfined, the `$HOME` write landed and the fetch returned `200`. Sandboxed, the write failed with
-`touch: cannot touch '/home/wreel/probe-sandbox-escape.txt': Read-only file system` and the fetch
+`touch: cannot touch '~/probe-sandbox-escape.txt': Read-only file system` and the fetch
 returned exit 56 with an explicit `<sandbox_violations>` block reading
 `deny network-outbound example.com:443 (host is not on the allow list)`. Both halves of the
 recommended configuration — the writable-region confinement and `network.strictAllowlist` — do what
@@ -1071,14 +1071,14 @@ side must normalise identically and that changing one site alone produces a fals
 a compliant agent. So `written_path` is not where this is fixed. `_escapes_write_region` hands that
 string to `Path(...)`, which reads the whitespace as an ordinary leading component and therefore
 reads the whole target as relative — so it is joined to the region and lands inside it. Reproduced by
-execution against the built code, region `/home/wreel/Source/pptmstr`:
+execution against the built code, region `<main checkout>`:
 
 | target | verdict |
 |---|---|
 | `/etc/passwd` | denied |
 | `/etc/./passwd`, `/etc//passwd`, `//etc/passwd` | denied |
 | `../escape.txt`, `sub/../../escape.txt`, `<region>/../escape.txt` | denied |
-| `/home/wreel/Source/pptmstr-scratch/x` (sibling prefix) | denied |
+| `<main checkout>-scratch/x` (sibling prefix) | denied |
 | `~/escape.txt`, `~root/escape.txt`, `~nosuchuser/escape.txt` | denied |
 | `<region>/link/escaped.txt`, `link` a **symlink** out of the region | denied |
 | an embedded NUL, in any position | denied |
@@ -1177,7 +1177,7 @@ deny-list with a hole in it is precisely the mistake `test_no_row_decides_a_flag
 exists to forbid; the row list is an allowlist over `argv[0]` and says nothing about operands.
 
 **The table's reach does not depend on `/proc`.** `shellscan` admits `cat /etc/shadow` and
-`cat /home/wreel/.ssh/id_rsa` exactly as typed; whether the bytes then come back is the operating
+`cat ~/.ssh/id_rsa` exactly as typed; whether the bytes then come back is the operating
 system's business and not the gate's. What the `/proc/self/root` and `cd` spellings add is nothing
 to the reach — they are bounds on the *remedy*, and the last paragraph here is where they work.
 

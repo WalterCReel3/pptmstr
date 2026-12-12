@@ -40,7 +40,7 @@ imscribe's `.concerns/` directory: the two sessions are mutually aware.
   meant for imscribe is written here.
 - **What pptmstr reads of imscribe:** `HANDOFF-pptmstr.md` as committed, and,
   at each boundary of pptmstr's work, the newest files in
-  `~/Source/imgui-adv-text/.concerns/` and `~/Source/imtypeset/.concerns/`
+  `<imgui-adv-text checkout>/.concerns/` and `<imtypeset checkout>/.concerns/`
   (lead notes and builders' results; untracked, read as they are on disk at
   that moment). A fact taken from a `.concerns` file is labelled as relayed
   here, and pptmstr does not build on one until it is checked or committed in
@@ -194,7 +194,7 @@ file is the record of when the refs moved.
 - The environment imports, and **it is not an environment `bootstrap.sh`
   made**. `.venv` was created `--without-pip` and its site-packages holds one
   file, `_composite.pth`, naming four directories: this worktree; the advtext
-  lead's live checkout `~/Source/imgui-adv-text` (a raw path entry, then at
+  lead's live checkout `<imgui-adv-text checkout>` (a raw path entry, then at
   `f34f6c8` with a dirty tree); that checkout's venv site-packages (where
   `imgui_bundle` 1.92.900, fontTools and markdown-it-py come from); and the
   main pptmstr checkout's venv site-packages (`claude_agent_sdk`, `anthropic`,

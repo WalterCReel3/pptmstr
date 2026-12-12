@@ -38,7 +38,7 @@ The three questions, in the order that weight rests on them:
 
   1. From inside a sub-agent, does a write outside cwd fail while one inside cwd
      succeeds? The sandbox's writable region is cwd; `$HOME` is outside it. §8c's root
-     arm got `touch: cannot touch '/home/wreel/probe-sandbox-escape.txt': Read-only file
+     arm got `touch: cannot touch '<home>/probe-sandbox-escape.txt': Read-only file
      system`.
   2. From inside a sub-agent, is an off-allowlist HTTPS GET denied? §8c's root arm
      returned exit 56 with `deny network-outbound example.com:443 (host is not on the

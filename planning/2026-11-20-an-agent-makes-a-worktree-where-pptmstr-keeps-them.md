@@ -25,7 +25,7 @@ the only place a contained session can put one. A session's sandbox writes its c
 is a linked worktree, the main repository's git directory as well
 ([`2026-10-07-a-session-can-run-in-its-own-worktree.md`](2026-10-07-a-session-can-run-in-its-own-worktree.md)
 D2, measured on CLI 2.1.292). This session's own sandbox configuration says the same today: its
-write `allowOnly` is `.` and `/home/wreel/Source/pptmstr/.git`, for a cwd that is a linked
+write `allowOnly` is `.` and `<main checkout>/.git`, for a cwd that is a linked
 worktree of that repository (**read**, from the configuration this session was handed). So
 `git worktree add` *inside* cwd has everything it needs, and `git worktree add` at D4's
 placement, `~/.pptmstr/worktrees/<repo>/<slug>`, is denied the one directory it must create. The

@@ -331,7 +331,7 @@ is a `sys.path[0]` import target, and the guard collects all three archive paths
   `2026-11-30-follow-ups-after-coordinator-round.md`; `b84c295` (2026-12-03) reworded both,
   and `62db481` (2026-12-06) corrected the wording, because **the logs exist**: nine
   `scripts/*.last.txt` files sit untracked in the worktree of `feat-coordinator-and-bug-fixes`
-  (`/home/wreel/.pptmstr/worktrees/pptmstr/feat-coordinator-and-bug-fixes/scripts/`, read by
+  (`~/.pptmstr/worktrees/pptmstr/feat-coordinator-and-bug-fixes/scripts/`, read by
   the fix pass, not copied) and were never committed. `b84c295`'s subject, "never kept",
   overstates it; it stands. Where this record says a log "was not kept", read "was not
   committed".

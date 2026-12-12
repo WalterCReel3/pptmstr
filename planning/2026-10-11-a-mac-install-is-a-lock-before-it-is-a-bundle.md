@@ -456,7 +456,7 @@ P43), then the records.
   "with the strict xfails as they are" holds: 23 and 3, and none XPASSed.
 - **`make check`, final tree** (*run*): with the library 11367 passed, 0
   skipped, 23 xfailed; `IMSCRIBE_NO_TYPESET=1` 10602 passed, 785 skipped, 3
-  xfailed; lint and mypy clean. Before that run `~/Source/imgui-adv-text/.venv`
+  xfailed; lint and mypy clean. Before that run `<imgui-adv-text checkout>/.venv`
   had gone, which this worktree's composite `.venv` drew `imgui-bundle` and
   imtypeset from: the published `imgui-bundle` 1.92.900 and imtypeset
   0.4.3.192900 wheels were installed into `.venv` itself and the `.deps` pair

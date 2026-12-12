@@ -17,7 +17,7 @@ decisions and are not repeated here ·
 is the tree and this is the summary.
 
 **The branch moves DETAIL, the NEEDS YOU expansion, the context log, BOARD and BRIEF
-onto the layout library `advtext` (`/home/wreel/Source/imgui-adv-text`), behind one
+onto the layout library `advtext` (`<imgui-adv-text checkout>`), behind one
 module and one setting. Nothing was deleted to do it: `Settings.typeset` off is every
 pane as it was. The session ran unattended; apart from the three operator messages
 quoted in §1, every decision below was an agent's, and no person has seen a frame of
@@ -34,7 +34,7 @@ where the tree disagreed with what was reported.
 ## 1. What was asked
 
 The launch premise, verbatim in substance: develop an experimental branch that uses
-the work in `/home/wreel/Source/imgui-adv-text`, with these ideas "but not limited to"
+the work in `<imgui-adv-text checkout>`, with these ideas "but not limited to"
 them —
 
 - Detail pane display of markdown

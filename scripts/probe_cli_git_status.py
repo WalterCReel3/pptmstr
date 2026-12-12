@@ -117,7 +117,7 @@ session raised before a result) or a non-zero exit from a direct CLI call means 
 CLI may have stopped before it built its prompt or ran its hooks, so a missing marker
 is printed as ``inconclusive``. A marker that is present is a YES whatever the exit.
 
-**The CLI arms cannot run inside pptmstr's sandbox.** ``/home/wreel/.claude/.credentials.json``
+**The CLI arms cannot run inside pptmstr's sandbox.** ``~/.claude/.credentials.json``
 is denied to a sandboxed command, so ``claude -p`` cannot authenticate here. Run with
 ``--fixture-only`` this script therefore runs only what is decidable without the CLI:
 the control arm (d), and a self-check that runs plain ``git status`` in P and confirms

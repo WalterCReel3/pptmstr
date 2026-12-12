@@ -19,7 +19,7 @@ a new session for this."
 
 ## Why
 
-On 2026-10-17 the ui-rework lead produced the screenshots, loops and crops for the holond-brand
+On 2026-10-17 the ui-rework lead produced the screenshots, loops and crops for the brand-site
 session's product page (v1–v4). The two leads had no channel between them, so they talked through
 files. Each wrote only in its own tree and polled the other's with
 `scripts/watch_dir.sh`. The rules were `shots/lander/PROTOCOL.md`, improvised by the ui-rework
@@ -761,8 +761,8 @@ separate choices.
 #### R3: what the 2026-10-17 file-protocol run measures (run, `r3_count.py`, plus read)
 
 - **Question and method.** What did the file-protocol run between the pptmstr lead and the
-  holond-brand lead actually do? Folders read: the pptmstr outbox
-  `ui-rework/shots/lander/outbox/` and the brand `/home/wreel/holond-brand/.concerns/`.
+  brand-site lead actually do? Folders read: the pptmstr outbox
+  `ui-rework/shots/lander/outbox/` and the brand the brand lead's `.concerns/` folder.
   - `r3_count.py <outbox> <.concerns>` uses file mtime as the clock, never the typed name
     stamp.
   - It parses each protocol filename and the `re:` / `needs-answer:` headers.
@@ -1041,7 +1041,7 @@ separate choices.
 
 - **R3 and everything built on it** (the 41-message count, name-stamp skew, latencies,
   crossing reading, party counts, hop-cost model) depended on file mtimes in two folders: the
-  ui-rework worktree `shots/lander/outbox/` and `/home/wreel/holond-brand/.concerns/`. That
+  ui-rework worktree `shots/lander/outbox/` and the brand lead's `.concerns/` folder. That
   state is outside this tree and was still changing; a re-run counts new messages.
   `r3_count.py` also holds the hand-set `CLASSIFY` table, which cannot be re-checked without
   the messages. The "first-reply" and non-ack figures, the crossing reading and the party

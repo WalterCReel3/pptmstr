@@ -81,7 +81,7 @@ The spot-checks behind the recommendation:
 - **The seam exists in the pinned imscribe.** `Hosted` and `HostFor` are at
   `imscribe/ui/typeset_view.py:683-706`. `_draw_hosts` (`:3349-3371`) sets the
   cursor and calls `hosted.draw` from Python, and pushes no clip rect. [read,
-  ~/Source/imscribe at `64b752c`; `imscribe-seams.md` reports that the pinned
+  <imscribe checkout> at `64b752c`; `imscribe-seams.md` reports that the pinned
   `af06f77` differs only in three docs]
 - **A top-level fence commits when its closing line ends**
   (`imscribe/typeset_markdown.py:2244-2246`). A fence inside a list or quote is
@@ -672,7 +672,7 @@ the stream is closed; `answer-open-too` always answers; `fix-a` is a
 committed (or closed) fence, and the host answers only the mark. Each call
 logs `(number, committed, closed, answered)`. [ran]
 
-    cd <worktree> && /home/wreel/Source/pptmstr/.venv/bin/python -m pytest \
+    cd <worktree> && <main checkout>/.venv/bin/python -m pytest \
         -p tests.conftest $TMPDIR/s1/test_s1_probe.py -s -q -p no:cacheprovider --rootdir=.
 
     after "Intro paragraph.\n\n```svg\n<svg .../>\n": committed=1 live=1 same_obj_as_prev=False
@@ -1352,7 +1352,7 @@ Upstream asks, filed when slice 1 exists, not before:
 
 Board task `fence-lessons`, 2026-10-21. The source is operator session
 `7b792e36`, the CLI transcript
-`~/.claude/projects/-home-wreel--pptmstr-worktrees-pptmstr-feat-vector-rendering/7b792e36-238f-4764-b541-b4feae743401.jsonl`.
+`~/.claude/projects/-<home>--pptmstr-worktrees-pptmstr-feat-vector-rendering/7b792e36-238f-4764-b541-b4feae743401.jsonl`.
 It ran on Opus 5 through pptmstr's gate, before the fence prompt existed
 (§8 slice 4 was not yet built). "L*n*" below is a 1-based line of that file
 (`sed -n '<n>p'`). Everything in this section was read from the transcript by

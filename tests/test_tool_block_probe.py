@@ -340,7 +340,7 @@ def test_per_tool_content(proofs: tuple[Any, tuple[Any, ...]]) -> None:
     assert ("caption", "add", "new file") in _proof(cases, "Write", "done").caption
     assert ("caption", "warn", "overwrote") in _proof(cases, "Write", "second").caption
     grep = _proof(cases, "Grep", "second")
-    assert grep.body[0][0] == ("mono", "accent", "/home/wreel/src/tle/tle/parse.py:1")
+    assert grep.body[0][0] == ("mono", "accent", "/home/alice/src/tle/tle/parse.py:1")
     assert ("caption", "text", "6 results") in _proof(cases, "WebSearch", "done").caption
     todo = _proof(cases, "TodoWrite", "done")
     assert [row[0][2] for row in todo.body] == ["[x] ", "[x] ", "[>] ", "[ ] ", "[ ] "]

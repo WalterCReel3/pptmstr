@@ -341,13 +341,13 @@ def test_a_recalled_cards_last_message_and_project_are_searched() -> None:
                 "a task",
                 "m",
                 Recalled(last_message="please rerun the flaky test"),
-                cwd="/work/holond-site/sub",
-                session_base="/work/holond-site",
+                cwd="/work/brand-site/sub",
+                session_base="/work/brand-site",
             ),
         ),
     )
     assert named(find(snap, "flaky")) == [(("cr", None), Kind.SESSION, None)]
-    assert named(find(snap, "holond-site")) == [(("cr", None), Kind.SESSION, None)]
+    assert named(find(snap, "brand-site")) == [(("cr", None), Kind.SESSION, None)]
     assert find(snap, "sub").hits == ()
 
 

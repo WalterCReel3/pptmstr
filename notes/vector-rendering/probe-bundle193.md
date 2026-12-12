@@ -560,7 +560,7 @@ opaque-vertex bounding boxes:
 ### What changes under the API
 
 - **[ran] Renames: none hit pptmstr or imscribe on 1.92.900.** The `api` mode
-  scanned `pptmstr/` and `~/Source/imscribe/imscribe` for every `imgui.x`,
+  scanned `pptmstr/` and `<imscribe checkout>/imscribe` for every `imgui.x`,
   `imgui.x.y`, `hello_imgui.x` and `immapp.x` name: 323 distinct, 0 missing.
   That is the control.
 - **[op-run] The same scan on 1.93.0: 323 distinct, 323 checked, 0 missing.**
@@ -733,7 +733,7 @@ above):
 
     # headless, any venv with imgui-bundle (and numpy for the windowed modes)
     PY=/tmp/claude-1000/b193/v193/bin/python
-    $PY scripts/bundle193_probe.py all --out OUT --scan pptmstr ~/Source/imscribe/imscribe
+    $PY scripts/bundle193_probe.py all --out OUT --scan pptmstr <imscribe checkout>/imscribe
     xvfb-run -a -s "-screen 0 1600x1200x24" $PY scripts/bundle193_probe.py shots --out OUT
     xvfb-run -a -s "-screen 0 1600x1200x24" $PY scripts/bundle193_probe.py mermaid --out OUT
     # everything, both versions, in scratch venvs (needs network)
@@ -766,9 +766,9 @@ To answer the [unanswered] fallback rows, `render_case` in the probe needs
   page).
 - pypi.org: `imgui-bundle/1.93.0/json`, `simple/imtypeset/`.
 - Local:
-  - `~/Source/imscribe/README.md` ("The pins to hold together") and
+  - `<imscribe checkout>/README.md` ("The pins to hold together") and
     `docs/imgui-risks.md`
-  - `~/Source/imtypeset/docs/CHANGELOG.md`, `docs/releasing.md`,
+  - `<imtypeset checkout>/docs/CHANGELOG.md`, `docs/releasing.md`,
     `docs/advtext-rework-plan.md` §3.3, `python/host/bundle_pins.toml`,
     `src/draw.cpp`
   - the 7b792e36 transcript, line 101

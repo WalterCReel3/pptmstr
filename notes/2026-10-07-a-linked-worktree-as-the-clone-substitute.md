@@ -46,7 +46,7 @@ convention; nothing has needed to solve that yet.
 None of either column is inside the worktree directory. Its `.git` is a one-line file
 pointing at the admin dir. So:
 
-- A commit made in the worktree writes to `/home/wreel/Source/pptmstr/.git`. A session
+- A commit made in the worktree writes to `<main checkout>/.git`. A session
   whose writable region is strictly its cwd cannot commit from here; a session that can
   commit from here can reach the main checkout's git directory. Which of those the
   sandbox produces is §4.
@@ -70,7 +70,7 @@ The worktree is a checkout of committed files and nothing else.
 
 Set the launcher's cwd to the worktree path. This is the "clone substitute" direction.
 
-**[V]** `launcher.refusal_for(<worktree>)` with `OWN_CHECKOUT=/home/wreel/Source/pptmstr`
+**[V]** `launcher.refusal_for(<worktree>)` with `OWN_CHECKOUT=<main checkout>`
 returns `None`: the unattended mode is **permitted** for this directory. The check is
 `tree.lies_inside_checkout`, a resolved-path containment test **[R]**; the worktree is
 outside the checkout by path, so it passes.
@@ -84,7 +84,7 @@ matters is §4.
 ### Running pptmstr itself out of the worktree
 
 **[V]** With the worktree as `OWN_CHECKOUT`, `refusal_for` refuses the worktree and
-**permits `/home/wreel/Source/pptmstr`**. Symmetric with the above and consistent with
+**permits `<main checkout>`**. Symmetric with the above and consistent with
 the check's design, but worth knowing before running a second pptmstr from here: each
 instance protects only its own tree, and the two trees are one repository.
 
@@ -93,14 +93,14 @@ instance protects only its own tree, and the two trees are one repository.
 **[V]** For this path the CLI's project slug and pptmstr's brief slug differ:
 
 ```
-claude_agent_sdk._internal.sessions._sanitize_path  -> -home-wreel--pptmstr-worktrees-pptmstr-adv-text-experiment
-pptmstr.brief.session_dir(...).parent.parent.name   -> -home-wreel-.pptmstr-worktrees-pptmstr-adv-text-experiment
+claude_agent_sdk._internal.sessions._sanitize_path  -> -<home>--pptmstr-worktrees-pptmstr-adv-text-experiment
+pptmstr.brief.session_dir(...).parent.parent.name   -> -<home>-.pptmstr-worktrees-pptmstr-adv-text-experiment
 ```
 
 The SDK replaces every non-alphanumeric with `-`; `brief.session_dir` replaces only the
 path separator. `brief.session_dir`'s docstring says the slug "is the CLI's own" and
 that briefs sit beside the transcripts; for any cwd containing `.` or `_` they do not.
-`~/.claude/projects/-home-walter.reel-Source-example-project/` already shows it: it
+`~/.claude/projects/-home-alice.smith-Source-example-project/` already shows it: it
 holds `briefs/` and no transcript **[V]**. Every tree under `~/.pptmstr/` hits this
 because of the leading dot.
 

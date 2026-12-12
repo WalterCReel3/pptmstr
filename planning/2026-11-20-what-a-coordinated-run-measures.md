@@ -16,7 +16,7 @@ that returns nothing for `CompactionObserved` and `ApprovalResolved` without wri
 store"; the link record
 [`2026-11-20-a-link-owns-its-conversation.md`](2026-11-20-a-link-owns-its-conversation.md);
 the precedents named below. **Run** (read-only, one command): the entry types of one CLI transcript
-on this machine (`~/.claude/projects/-home-wreel--pptmstr-worktrees-pptmstr-feat-inter-team-linking/21144193-….jsonl`),
+on this machine (`~/.claude/projects/-<home>--pptmstr-worktrees-pptmstr-feat-inter-team-linking/21144193-….jsonl`),
 counted with a throwaway Python one-liner, to confirm the `compact_boundary` entry's shape and that
 operator prompts are `user` entries with string content. Nothing else was run, and no metric below
 has been computed for any run. **Relayed**: the retrospective's own observations, and the field

@@ -42,7 +42,7 @@ Its replacement:
 The two most-reported Opus 5 over-delivery symptoms are comment bloat and unrequested
 `.md` files. **Those are the two deleted rules.** Both presets — the long one and the
 lean one — were confirmed present in the installed CLI at
-`/home/wreel/.local/share/claude/versions/2.1.220`, selected by model. So a user who
+`~/.local/share/claude/versions/2.1.220`, selected by model. So a user who
 upgraded inside Claude Code would see both symptoms appear with the model weights
 playing no part at all.
 

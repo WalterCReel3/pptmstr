@@ -373,7 +373,7 @@ ADMITTED = [
     # context, and thence the API. Whether the session also has somewhere to
     # send them is decided in `approval.py` and not here -- this table has no
     # egress row, and `curl`, `wget` and `ssh` are in `REFUSED` above.
-    "cat /Users/walter.reel/.aws/credentials",
+    "cat /Users/alice.smith/.aws/credentials",
     # The same row for a path where that parity does **not** hold, which is why
     # it is pinned separately. Measured 2026-09-23: the CLI's `Read` refuses
     # `/proc/self/environ` -- "this device file would block or produce infinite
@@ -418,8 +418,8 @@ ADMITTED = [
     # `cd`, added new the same day. `cd X && ...` is the shape that matters --
     # `cd` on its own buys nothing, which is why it is worth zero without
     # sequence support and is only meaningful alongside the widening above.
-    "cd /Users/walter.reel/Source/pptmstr",
-    "cd /Users/walter.reel/Source/pptmstr && git status",
+    "cd /Users/alice.smith/Source/pptmstr",
+    "cd /Users/alice.smith/Source/pptmstr && git status",
     "cd -",
     "cd ..",
     # Pinned because they bound a remedy, not because anyone wants them. `cd`
@@ -1302,11 +1302,11 @@ def test_the_credential_read_that_parks_is_not_the_one_that_is_admitted() -> Non
     been deleted, and deleting the row would make this pass while removing
     the thing it is about.
     """
-    for command in ("cat ~/.aws/credentials", "cat ~walter.reel/.aws/credentials"):
+    for command in ("cat ~/.aws/credentials", "cat ~alice.smith/.aws/credentials"):
         assert refusal(command) == "shell metacharacter '~'"
     for command in ("cat $HOME/.aws/credentials", "cat ${HOME}/.aws/credentials"):
         assert refusal(command) == "shell metacharacter '$'"
-    assert refusal("cat /Users/walter.reel/.aws/credentials") is None
+    assert refusal("cat /Users/alice.smith/.aws/credentials") is None
 
 
 def test_the_tilde_rule_depends_on_the_split_and_the_scan_between_them() -> None:

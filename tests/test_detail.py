@@ -747,7 +747,7 @@ def test_text_breaks_at_its_spaces_only_when_that_alters_none_of_it() -> None:
 _WRAPPED_AT_72 = (
     "The reducer returns the old snapshot unchanged for an intent whose\n"
     "target is gone, which is why the watchdog never fires for a closed node:\n"
-    "see /home/wreel/Source/pptmstr/pptmstr/ui/a_module_name_far_too_long_to_wrap.py\n"
+    "see /home/alice/Source/pptmstr/pptmstr/ui/a_module_name_far_too_long_to_wrap.py\n"
     "and the test beside it, which pins the behaviour against the current\n"
     "line rather than an invented one."
 )
@@ -1752,7 +1752,7 @@ def test_a_long_path_and_a_long_one_line_command_are_read_to_their_end_without_a
     At the width DETAIL docks at, a path of 150 characters and a command of one
     long line: all of each is inside the pane, and what is copied is what was sent.
     """
-    path = "/home/wreel/Source/orbital/src/" + "deep/" * 20 + "near_earth_initialisation.py"
+    path = "/home/alice/Source/orbital/src/" + "deep/" * 20 + "near_earth_initialisation.py"
     command = (
         "cd ~/Source/orbital  &&  pytest -q tests/test_tle_parser.py::test_checksum"
         " --maxfail=1 --tb=short -p no:cacheprovider"

@@ -362,12 +362,12 @@ def build_cases() -> tuple[Transcript, tuple[Case, ...]]:
             "toolu_edit",
             "Edit",
             {
-                "file_path": "/home/wreel/src/tle/tle/parse.py",
+                "file_path": "/home/alice/src/tle/tle/parse.py",
                 "old_string": "        if ch.isdigit():\n            total += int(ch)\n",
                 "new_string": "        if ch.isdigit():\n            total += int(ch)\n"
                 '        elif ch == "-":\n            total += 1\n',
             },
-            "The file /home/wreel/src/tle/tle/parse.py has been updated. Here's the result of"
+            "The file /home/alice/src/tle/tle/parse.py has been updated. Here's the result of"
             " running `cat -n` on a snippet of the edited file:\n"
             + "\n".join(f"{n:>6}\t{line}" for n, line in enumerate(_READ_LINES[3:9], 4)),
             False,
@@ -376,7 +376,7 @@ def build_cases() -> tuple[Transcript, tuple[Case, ...]]:
         (
             "toolu_read",
             "Read",
-            {"file_path": "/home/wreel/src/tle/tle/parse.py", "offset": 1, "limit": 12},
+            {"file_path": "/home/alice/src/tle/tle/parse.py", "offset": 1, "limit": 12},
             "\n".join(f"{n:>6}\t{line}" for n, line in enumerate(_READ_LINES, 1)),
             False,
             False,
@@ -1831,7 +1831,7 @@ def draw_proof(p: Proof, key: str) -> float:
 # (tool, column) -> (name, input, content or None, is_error, live, note). Columns:
 # "done", "second" (a long output, or the tool's other shape), "error", "running",
 # "no result". ``note`` says where a result text was not found verbatim in the CLI.
-_PY = "/home/wreel/src/tle/tle/parse.py"
+_PY = "/home/alice/src/tle/tle/parse.py"
 _LONG_PROMPT = "\n".join(
     [
         "Read tle/parse.py and tests/test_parse.py. The checksum ignores a minus sign,",
@@ -1994,9 +1994,9 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             '        elif ch == "-":\n            total += 1\n    return total % 10\n'
         ),
     }
-    write = {"file_path": "/home/wreel/src/tle/tests/test_minus.py", "content": _WRITE_BODY}
-    grep = {"pattern": "checksum\\(", "path": "/home/wreel/src/tle"}
-    glob = {"pattern": "**/test_*.py", "path": "/home/wreel/src/tle"}
+    write = {"file_path": "/home/alice/src/tle/tests/test_minus.py", "content": _WRITE_BODY}
+    grep = {"pattern": "checksum\\(", "path": "/home/alice/src/tle"}
+    glob = {"pattern": "**/test_*.py", "path": "/home/alice/src/tle"}
     fetch = {
         "url": "https://celestrak.org/columns/v04n03/#FAQ04",
         "prompt": "How is the TLE checksum computed, and does a minus sign count?",
@@ -2009,7 +2009,7 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
     }
     todos = {"todos": _TODOS}
     nb = {
-        "notebook_path": "/home/wreel/src/tle/notes/orbits.ipynb",
+        "notebook_path": "/home/alice/src/tle/notes/orbits.ipynb",
         "cell_id": "c7f3a1",
         "new_source": (
             "from tle.parse import checksum\n\nfor line in LINES:\n    print(checksum(line))"
@@ -2100,7 +2100,7 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Read",
             "error",
             "Read",
-            {"file_path": "/home/wreel/src/tle/tle/pars.py"},
+            {"file_path": "/home/alice/src/tle/tle/pars.py"},
             "<tool_use_error>File does not exist.</tool_use_error>",
             True,
             False,
@@ -2188,7 +2188,7 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Grep",
             grep,
             "Found 3 "
-            "files\n/home/wreel/src/tle/tle/parse.py\n/home/wreel/src/tle/tle/cli.py\n/home/wreel/src/tle/tests/test_parse.py",
+            "files\n/home/alice/src/tle/tle/parse.py\n/home/alice/src/tle/tle/cli.py\n/home/alice/src/tle/tests/test_parse.py",
             False,
             False,
             "",
@@ -2199,13 +2199,13 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Grep",
             {
                 "pattern": "checksum\\(",
-                "path": "/home/wreel/src/tle",
+                "path": "/home/alice/src/tle",
                 "output_mode": c,
                 "-n": True,
                 "type": "py",
             },
             "\n".join(
-                f"/home/wreel/src/tle/{f}:{n}:    {t}"
+                f"/home/alice/src/tle/{f}:{n}:    {t}"
                 for f, n, t in [
                     ("tle/parse.py", 1, "def checksum(line: str) -> int:"),
                     ("tle/parse.py", 40, "if checksum(line) != int(line[68]):"),
@@ -2225,8 +2225,8 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Grep",
             "error",
             "Grep",
-            {"pattern": "checksum", "path": "/home/wreel/src/tl"},
-            "<tool_use_error>Path does not exist: /home/wreel/src/tl.</tool_use_error>",
+            {"pattern": "checksum", "path": "/home/alice/src/tl"},
+            "<tool_use_error>Path does not exist: /home/alice/src/tl.</tool_use_error>",
             True,
             False,
             "the CLI appends a cwd note and a 'Did you mean' to this; cut here",
@@ -2239,7 +2239,7 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "done",
             "Glob",
             glob,
-            "/home/wreel/src/tle/tests/test_parse.py\n/home/wreel/src/tle/tests/test_minus.py",
+            "/home/alice/src/tle/tests/test_parse.py\n/home/alice/src/tle/tests/test_minus.py",
             False,
             False,
             "",
@@ -2250,7 +2250,7 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Glob",
             {"pattern": "**/*.py"},
             "\n".join(
-                f"/home/wreel/src/tle/{p}"
+                f"/home/alice/src/tle/{p}"
                 for p in [
                     "tle/__init__.py",
                     "tle/parse.py",
@@ -2273,8 +2273,8 @@ def _proof_calls() -> list[tuple[str, str, str, dict[str, Any], object, bool, bo
             "Glob",
             "error",
             "Glob",
-            {"pattern": "*.py", "path": "/home/wreel/src/tl"},
-            "<tool_use_error>Directory does not exist: /home/wreel/src/tl</tool_use_error>",
+            {"pattern": "*.py", "path": "/home/alice/src/tl"},
+            "<tool_use_error>Directory does not exist: /home/alice/src/tl</tool_use_error>",
             True,
             False,
             "",

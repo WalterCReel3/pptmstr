@@ -5,7 +5,7 @@ before any PR starts. · **Replaces:** #26 (`2d11739`), reverted by #31 (`9cd46f
 the audit `research/MERGE-AUDIT-26-27.md` (§13 included) and its decisions record, and the
 scrapped fix's `planning/2026-12-06-fixing-merges-26-and-27-forward.md` (branch
 `fix/merges-26-27` at `a9ca49c`). The audit is not merged into `main`, so it is cited by
-finding id, not linked: `git -C ~/Source/pptmstr-review show review/merges-26-27:research/MERGE-AUDIT-26-27.md`.
+finding id, not linked: `git -C <main checkout>-review show review/merges-26-27:research/MERGE-AUDIT-26-27.md`.
 
 **Basis.** Code citations are **read** at `9cd46f7`. **Run:** a `grep -a` of the bundled
 CLI 2.1.300 finds `TaskStop` among its tools and no `KillShell` tool. What `TaskStop` does to
