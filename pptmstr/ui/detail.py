@@ -50,7 +50,8 @@ everything else is still ImGui's**, through the seam, in views held in
   continuing (``command_view.command_block``): an approval's text is not the
   library's, and a break the pane made must not read as one the command has.
 * **An approval's diff is the library's diff view where the library that is
-  running keeps a column, and this pane's own lines where it does not**
+  running keeps a column and every line fits the pane, and this pane's own
+  lines, which wrap, where it does not**
   (``typeset.diff_adopted``, a measurement; ``typeset.diffs`` has the numbers,
   and on the library pptmstr is built against the answer is yes). See
   ``_diff`` for what differs between the two and what may not.
@@ -103,7 +104,7 @@ from ..channels.text import charter_edit_lines, message_marks, wall_said
 from ..checkin import check_in_said
 from ..command import Command, CommandId
 from ..effects import peer_identity, peer_text
-from ..gate.diff import DiffText, diff_line_kind
+from ..gate.diff import DiffText
 from ..gate.rows import command_shown, declared_provenance
 from ..gate.tools import (
     PEER_DECISION_TOOL,
@@ -268,12 +269,9 @@ _PARKED_WORDS = (
     ("manifest", "its manifest, in that lead's words:"),
 )
 
-_DIFF_COLOUR = {
-    "add": "diff_add",
-    "remove": "diff_remove",
-    "meta": "accent",
-    "context": "diff_context",
-}
+# Said over this pane's own lines where two columns were asked for and a line
+# of the diff is wider than they hold.
+_NOT_SIDE_BY_SIDE = "a line is wider than two columns hold: one column, long lines wrapped"
 
 
 @dataclass(frozen=True, slots=True)
@@ -2023,15 +2021,19 @@ def _diff(
 
     **Who draws the rows is the seam's answer** (``inbox.library_diff``, the
     question the inbox row asks of the same call): the library's diff view
-    where its columns hold, and otherwise, and whenever that view is not what
-    draws this diff, this pane's own lines (``_diff_lines``). The heading and
-    the prediction are the same lines either way, said before either.
+    where its columns hold and every line fits the pane in the layout asked
+    for (``typeset.diffs.too_wide``), and otherwise, and whenever that view is
+    not what draws this diff, this pane's own lines (``_diff_lines``), which
+    wrap. The heading and the prediction are the same lines either way, said
+    before either.
 
     **What differs, and is meant to.** This pane's own lines are the unified
     string. The library's view is made from the call's texts, culls to the
-    pane, and has no bound: every row of the change is in it, a row is never
-    broken, and one wider than the pane is scrolled to by the view's own bar.
-    Two columns are offered where the pane is ``_SIDE_BY_SIDE_PX`` wide.
+    pane, and has no bound: every row of the change is in it, and a row is
+    never broken, which is why a diff with a line wider than the pane is not
+    drawn by it. Two columns are offered where the pane is
+    ``_SIDE_BY_SIDE_PX`` wide; where a line is wider than they hold, the
+    pane's own lines are one column and say so.
 
     **What may not differ: every line of the diff can be brought on screen in
     this pane, whoever draws it.** The diff shows what the arguments below do
@@ -2053,15 +2055,21 @@ def _diff(
     _may_not_apply(pending.texts)
     key = (subject, "diff")
     held = inbox.library_diff(state, pending) if typeset.enabled(typeset.Pane.DETAIL) else None
+    side_by_side = False
     if held is not None:
         roomy = imgui.get_content_region_avail().x >= _SIDE_BY_SIDE_PX
         if roomy:
             _, pane.side_by_side = imgui.checkbox("side by side", pane.side_by_side)
+        side_by_side = roomy and pane.side_by_side
+        # The library's view never breaks a row; this pane's lines wrap.
+        if typeset.diffs.too_wide(pane.views, key, held, side_by_side=side_by_side, warning=False):
+            if side_by_side:
+                imgui.text_colored(P.text_dim.vec4, _NOT_SIDE_BY_SIDE)
+            held = None
+    if held is not None:
         # The prediction is said above, from the record: the view's copy would
         # be in a header row, which is cut at the pane's edge.
-        shown = typeset.diff(
-            pane.views, key, held, side_by_side=roomy and pane.side_by_side, warning=False
-        )
+        shown = typeset.diff(pane.views, key, held, side_by_side=side_by_side, warning=False)
         if shown is not None:
             return pane.views.unbuilt(key) or 0
     else:
@@ -2075,28 +2083,30 @@ def _diff(
 
 def _diff_lines(lines: Sequence[str], view: Hashable) -> None:
     """
-    A unified diff in ImGui's own text, every line of it.
+    A unified diff in ImGui's own text, every line of it, a line wider than the
+    pane wrapped onto rows that are marked as continuing it, past its gutter
+    (``inbox.diff_rows``, ``inbox.draw_diff_row``).
 
-    As far as ``_MAX_DIFF_LINES`` a line is an item, wrapped at the pane's edge.
-    Wrapped text is laid out again every frame, so a longer diff is not drawn
-    that way: it is the inbox row's rows (``inbox._diff_rows``) -- a line to a
-    row, unbroken, in a child that scrolls both ways and draws only the rows
-    in sight -- under one line saying so. All of it is in reach either way,
-    which is why nothing here is reported as not on screen.
+    As far as ``_MAX_DIFF_LINES`` the rows are drawn in place, every one of
+    them every frame. A longer diff is the inbox row's rows (``inbox._diff_rows``):
+    the same rows, in a child that scrolls and draws only the rows in sight,
+    under one line saying so. All of it is in reach either way, which is why
+    nothing here is reported as not on screen.
     """
     if len(lines) > _MAX_DIFF_LINES:
         imgui.text_colored(
             P.text_dim.vec4,
-            f"{len(lines):,} lines is more than this pane wraps ({_MAX_DIFF_LINES:,}): "
-            "every line is in the box below, which scrolls",
+            f"{len(lines):,} lines is more than this pane draws in place "
+            f"({_MAX_DIFF_LINES:,}): every line is in the box below, which scrolls",
         )
         inbox._diff_rows(lines, view)
         return
-    for line in lines:
-        # text_wrapped has no coloured variant, and the wrap pos pushed by draw()
-        # applies to text_colored too -- so this stays text_colored and keeps the
-        # +/- gutter as the non-hue channel (design §6.1).
-        imgui.text_colored(getattr(P, _DIFF_COLOUR[diff_line_kind(line)]).vec4, line or " ")
+    # The rows are cut to the pane already, and a wrap ImGui made as well would
+    # be a break with no mark on it.
+    imgui.push_text_wrap_pos(-1.0)
+    for row in inbox.diff_rows(view, lines, imgui.get_content_region_avail().x):
+        inbox.draw_diff_row(row, lines)
+    imgui.pop_text_wrap_pos()
 
 
 def _arguments(pane: DetailState, pending: PendingApproval, subject: str) -> int:

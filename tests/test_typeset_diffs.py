@@ -450,7 +450,7 @@ def test_a_diff_the_library_stops_under_says_so_and_reports_its_rows_missing(
     frame(seam, lambda: tall.append(typeset.diff(cache, "k", texts)))
     assert tall[0] is not None and tall[0] > 0.0
     assert cache.unbuilt("k") == 3, "one removed and two added"
-    assert said == ["x.py"], "the stop is the seam's own wrapped text, under the file's label"
+    assert said == [], "the stop is the seam's own wrapped text; the header holds the label"
     typeset.pre_frame()
     assert not typeset.can_draw()
     monkeypatch.undo()
@@ -616,14 +616,19 @@ def test_what_is_wrong_with_a_file_is_said_above_its_diff_before_its_name(
         ("blob.bin  (existing file is not readable as text; shown as new)  (new file)", False),
         ("crlf.txt  (line endings only: CRLF -> LF)", False),
     )
-    # Drawn, a diff says those lines, and nothing else is said of it.
+    # Drawn, a diff says the warnings, and nothing else is said of it: every
+    # label is short enough for its header row in this window, which names it.
     cache = typeset.ViewCache()
     said = _native_lines(seam, monkeypatch)
     stated = _said_by_the_seam(monkeypatch)
     frame(seam, lambda: typeset.diff(cache, "k", texts))
-    drawn = [line for line, _ in diffs.above(cache.view("k").diff)]
-    assert said == drawn and len(drawn) == 6 and stated == []
-    assert drawn[0] == "contains invisible or bidirectional control characters: U+202E"
+    view = cache.view("k")
+    assert {header.file for header in view.headers() if header.text_fits} == {0, 1, 2, 3}
+    assert said == [line for line, warns in diffs.above(view.diff) if warns] and stated == []
+    assert said == [
+        "contains invisible or bidirectional control characters: U+202E",
+        "contains control characters: U+0007",
+    ]
 
 
 def test_what_a_file_holds_unseen_is_said_before_what_the_gate_predicts_of_it() -> None:
@@ -725,7 +730,7 @@ def test_a_diff_holding_what_cannot_be_seen_is_the_views_on_its_columns_under_it
     lines = _native_lines(columns_hold, monkeypatch)
     view, lefts = _drawn_row(columns_hold, text)
     assert view is not None and said == []
-    assert lines == [f"contains {words}", "x"]
+    assert lines == [f"contains {words}"], "the label is the header row's, which holds it"
     placeholder = "".join(diffs.PLACEHOLDER if diffs._hides(char) else char for char in text)
     assert placeholder != text
     _, expected = _drawn_row(columns_hold, placeholder)
@@ -2006,8 +2011,7 @@ def test_a_two_cell_letter_is_pointed_at_and_selected_in_its_two_cells(
     assert lines == [
         "contains characters the code face has no glyph for, drawn from another face: "
         + ", ".join(f"U+{ord(char):04X}" for char in sorted(set(TWO_CELLS) & set(text))),
-        "x.py",
-    ], "said over the view"
+    ], "said over the view; the label is the header row's, which holds it"
     monkeypatch.undo()
     view = drawn["view"]
     cell = view.grid.cell
@@ -2252,3 +2256,254 @@ def test_a_pane_that_says_a_files_warnings_itself_has_them_left_out_of_the_model
     edit = (DiffText("a", "b", "x.py", will_not_apply="anchor not found in file"),)
     assert typeset.diff_model(edit).files[0].will_not_apply.startswith("may not apply")
     assert typeset.diff_model(edit, warned=False).files[0].will_not_apply == ""
+
+
+# -- a file is named once; a row wider than the view is the pane's ---------------------
+
+_MID_LABEL = "src/" + "pkg/" * 10 + "module.py"
+"""
+A path whose header row fits a view of about 500 px and not one of 400.
+"""
+
+
+def _label_lines_and_fit(
+    seam: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    texts: tuple[DiffText, ...],
+    wide: float,
+    height_cap: float | None = None,
+) -> tuple[list[str], dict[int, bool | None]]:
+    """
+    The second frame of ``texts`` drawn ``wide`` px wide: the lines said above
+    the view, and whether each file's header row held its text whole at the
+    draw, by the library's answer for the width it last drew at.
+
+    The second, because ImGui gives a child the vertical scrollbar its content
+    needs from the frame after it first measured that content: in the first
+    a capped view is drawn the bar's width wider than in every later one.
+    """
+    cache = typeset.ViewCache()
+
+    def body() -> None:
+        typeset.diff(cache, "k", texts, width=wide, height_cap=height_cap)
+
+    narrow(seam, body, width=900.0)
+    with monkeypatch.context() as patched:
+        said = _native_lines(seam, patched)
+        narrow(seam, body, width=900.0)
+    view = cache.view("k")
+    assert view is not None
+    return said, {header.file: header.text_fits for header in view.headers()}
+
+
+def test_a_files_label_is_marked_for_the_header_only_where_the_header_draws_it_as_written(
+    seam: Any,
+) -> None:
+    """
+    ``above`` marks a file's label line with the file it names where the
+    view's header row draws that label as it is written. A label holding a
+    character the view sets a placeholder for, or one it borrows from another
+    face, is drawn otherwise in the header, so its line above is plain: said
+    whatever the width.
+    """
+    texts = (
+        DiffText("a\n", "b\n", "plain.py"),
+        DiffText("a\n", "b\n", "bidi‮.py"),
+        DiffText("a\n", "b\n", "аpp.py"),
+        DiffText("a\n", "b\n", "café.py"),
+    )
+    lines = [line for line, warns in diffs.above(typeset.diff_model(texts)) if not warns]
+    assert lines == ["plain.py", "bidi‮.py", "аpp.py", "café.py"]
+    assert [isinstance(line, diffs._Named) for line in lines] == [True, False, False, True]
+    assert [line.file for line in lines if isinstance(line, diffs._Named)] == [0, 3]
+
+
+@pytest.mark.parametrize("capped", [False, True], ids=["whole", "under a height cap"])
+def test_a_file_is_named_once_at_every_width_and_always_whole_somewhere(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """
+    Item 15: the approval diff names its file once. At every width across the
+    one where the header row stops holding the label, the label is said above
+    the view exactly when the header row, as drawn, does not hold it whole.
+    Under a height cap the child's scrollbar narrows the header row, and the
+    label is never in neither place.
+    """
+    body = "".join(f"line {n}\n" for n in range(40))
+    texts = (DiffText(body, body.replace("line 7", "LINE 7"), _MID_LABEL),)
+    cap = 5 * typeset.diff_row_height() if capped else None
+    seen = set()
+    for wide in range(360, 640, 6):
+        said, fits = _label_lines_and_fit(columns_hold, monkeypatch, texts, float(wide), cap)
+        assert fits[0] is not None
+        above = _MID_LABEL in said
+        seen.add(above)
+        assert above != fits[0], (wide, said, fits)
+    assert seen == {True, False}, "the sweep crosses the width where the header stops holding it"
+
+
+def test_a_long_label_beside_a_short_one_is_said_above_and_the_short_one_is_not(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Per file: the label the header row cuts is said above the view, wrapped;
+    the one it holds whole is said by the header row alone.
+    """
+    texts = (DiffText("a\n", "b\n", LONG_LABEL), DiffText("a\n", "b\n", "short.py"))
+    said, fits = _label_lines_and_fit(columns_hold, monkeypatch, texts, 420.0)
+    assert fits == {0: False, 1: True}
+    assert said == [LONG_LABEL]
+
+
+def test_a_label_the_header_draws_otherwise_than_written_is_said_above_even_where_it_fits(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    texts = (DiffText("a\n", "b\n", "bidi‮.py"),)
+    said, fits = _label_lines_and_fit(columns_hold, monkeypatch, texts, 600.0)
+    assert fits == {0: True}
+    assert said == [
+        "contains invisible or bidirectional control characters: U+202E",
+        "bidi‮.py",
+    ]
+
+
+_LONG_ROW = "x = '" + "a" * 120 + "'"
+
+
+def _too_wide_in_a_frame(seam: Any, *asked: tuple[Any, ...], **named: Any) -> list[bool]:
+    """
+    ``too_wide`` asked in one frame, once for each tuple of positional
+    arguments, with ``named`` for every one.
+    """
+    out: list[bool] = []
+    frame(seam, lambda: out.extend(diffs.too_wide(*given, **named) for given in asked))
+    return out
+
+
+def test_a_diff_is_too_wide_exactly_where_its_view_would_scroll_sideways(
+    columns_hold: Any,
+) -> None:
+    """
+    The answer is the library's own width for the diff (``content_width``):
+    a pixel narrower than it is too wide, it and wider are not. A diff of short
+    rows is not too wide at a pane's width; one with a row of 126 characters
+    is. Side by side is two code columns, so wider than unified.
+    """
+    cache = typeset.ViewCache()
+    short = diffs.Parked((DiffText("a\n", "b\n", "x.py"),))
+    long = diffs.Parked((DiffText("a\n", f"{_LONG_ROW}\n", "x.py"),))
+    measure = gate.diff_view(long.model(), diffs.themes.diff_theme())
+    exact = measure.content_width
+    measure.close()
+    assert exact > 126 * 7
+
+    assert _too_wide_in_a_frame(columns_hold, (cache, "s", short, 600.0)) == [False]
+    assert _too_wide_in_a_frame(
+        columns_hold,
+        (cache, "l", long, 600.0),
+        (cache, "l", long, exact - 1.0),
+        (cache, "l", long, exact),
+        (cache, "l", long, exact + 40.0),
+    ) == [True, True, False, False]
+    assert _too_wide_in_a_frame(columns_hold, (cache, "l", long, exact), side_by_side=True) == [
+        True
+    ]
+
+
+def test_under_a_height_cap_the_childs_scrollbar_is_taken_from_the_width(
+    columns_hold: Any,
+) -> None:
+    """
+    A diff taller than its cap is drawn in a child with a vertical scrollbar,
+    which narrows the rows: at the width that holds the widest row with no
+    cap, the capped view would scroll sideways. A diff shorter than its cap
+    has no such bar.
+    """
+    cache = typeset.ViewCache()
+    body = "".join(f"line {n}\n" for n in range(30))
+    tall = diffs.Parked((DiffText(body, body + f"{_LONG_ROW}\n", "x.py"),))
+    measure = gate.diff_view(tall.model(), diffs.themes.diff_theme())
+    exact = measure.content_width
+    measure.close()
+    row = typeset.diff_row_height()
+    assert _too_wide_in_a_frame(columns_hold, (cache, "t", tall, exact)) == [False]
+    assert _too_wide_in_a_frame(columns_hold, (cache, "t", tall, exact), height_cap=5 * row) == [
+        True
+    ]
+    assert _too_wide_in_a_frame(columns_hold, (cache, "t", tall, exact), height_cap=100 * row) == [
+        False
+    ]
+
+
+def test_whether_a_diff_is_too_wide_is_measured_once_a_diff_and_layout(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Asked every frame, at every width a pane is dragged through: one view is
+    made for a diff in a layout, holding no document of the library's, and a
+    frame after that makes none.
+    """
+    made: list[Any] = []
+    real = gate.diff_view
+
+    def counting(*given: Any, **named: Any) -> Any:
+        view = real(*given, **named)
+        made.append(view)
+        return view
+
+    monkeypatch.setattr(gate, "diff_view", counting)
+    cache = typeset.ViewCache()
+    held = diffs.Parked((DiffText("a\n", f"{_LONG_ROW}\n", "y.py"),))
+    for wide in (300.0, 500.0, 900.0, 1400.0):
+        _too_wide_in_a_frame(columns_hold, (cache, "k", held, wide))
+    assert len(made) == 1
+    assert made[0].native_documents == ()
+    _too_wide_in_a_frame(columns_hold, (cache, "k", held, 900.0), side_by_side=True)
+    _too_wide_in_a_frame(columns_hold, (cache, "k", held, 600.0), side_by_side=True)
+    assert len(made) == 2
+
+
+def test_too_wide_asks_of_the_diff_the_panes_view_shows(columns_hold: Any) -> None:
+    """
+    Where ``diff()`` holds a view of the same source under the key, what that
+    view shows is what is measured: context a click brought in can be wider
+    than the model handed over. Another key, or another source, is the model.
+    """
+    cache = typeset.ViewCache()
+    held = diffs.Parked((DiffText("a\n", "b\n", "x.py"),))
+    frame(columns_hold, lambda: typeset.diff(cache, "k", held))
+    view = cache.view("k")
+    assert view is not None
+    assert _too_wide_in_a_frame(columns_hold, (cache, "k", held, 600.0)) == [False]
+    # What a click on collapsed context does to what the view shows, stood in.
+    view.set_diff(typeset.diff_model((DiffText("a\n", f"b\n{_LONG_ROW}\n", "x.py"),)))
+    other = diffs.Parked((DiffText("a\n", "b\n", "x.py"),))
+    assert _too_wide_in_a_frame(
+        columns_hold, (cache, "k", held, 600.0), (cache, "other", held, 600.0)
+    ) == [True, False]
+    assert _too_wide_in_a_frame(columns_hold, (cache, "k", other, 600.0)) == [False]
+
+
+def test_where_the_library_cannot_answer_a_diff_is_too_wide_and_a_failure_stops_it(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The pane's own rows show every line at any width, so they are the answer
+    where the library cannot be asked; where it fails while asked, that is the
+    library stopping, as under ``diff()``.
+    """
+    cache = typeset.ViewCache()
+    held = diffs.Parked((DiffText("a\n", "b\n", "z.py"),))
+    empty = diffs.Parked(())
+    assert _too_wide_in_a_frame(columns_hold, (cache, "e", empty, 600.0)) == [False]
+
+    def broken(*given: Any, **named: Any) -> Any:
+        raise RuntimeError("the library broke")
+
+    monkeypatch.setattr(gate, "diff_view", broken)
+    assert _too_wide_in_a_frame(columns_hold, (cache, "k", held, 600.0)) == [True]
+    typeset.pre_frame()
+    assert not typeset.can_draw(), "the next frame is every pane's own renderer"
+    assert _too_wide_in_a_frame(columns_hold, (cache, "k", held, 600.0)) == [True]
+    monkeypatch.undo()
+    assert typeset.load_fonts(BOLD), "a load is the way back"

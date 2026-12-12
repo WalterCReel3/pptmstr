@@ -36,10 +36,11 @@ import functools
 import math
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from typing import Any, TypeVar, assert_never
+from typing import Any, NamedTuple, TypeVar, assert_never
 
 from imgui_bundle import imgui
 
@@ -185,10 +186,10 @@ _PARTS: dict[Hashable, tuple[object, tuple[typeset.Part, ...]]] = {}
 # writes nothing, so the start is read as well.
 _PREVIEWS: dict[Hashable, tuple[tuple[int, int], int, str]] = {}
 
-# The width of the widest row of a diff, beside the lines it was measured over,
-# under the view's key and pruned with it: every row of a whole-file Write is
-# measured once and not once a frame.
-_WIDTHS: dict[Hashable, tuple[object, float]] = {}
+# A diff's lines as measured and as cut to a width (``_Measured``), under the
+# view's key and pruned with it: every line of a whole-file Write is measured
+# once and not once a frame, and cut again only at a width it was not cut to.
+_WIDTHS: dict[Hashable, _Measured] = {}
 
 # What a diff drawn as a pane's own rows holds that cannot be seen, as the
 # sentence said over those rows (``hidden_in_rows``), beside the unified string
@@ -2211,62 +2212,209 @@ def _diff_lines(state: review.ReviewState, pending: PendingApproval) -> list[str
     return lines
 
 
-def _widest(view: Hashable, lines: Sequence[str]) -> float:
+# What a diff row's gutter says where the row continues the line above it. A
+# line of a unified diff opens with ``+``, ``-``, a space, ``@`` or ``\\``, and
+# this is drawn dim in the gutter, so it reads as neither a line's first
+# character nor a new line. Latin-1, which every face pptmstr draws in has.
+CONTINUES = "»"
+
+# How many widths one diff's cut rows are kept at: a call is drawn in the row
+# and in DETAIL at two widths every frame, and a pane being resized passes
+# through more.
+_CUTS_KEPT = 4
+
+_DIFF_INK = {
+    "add": "diff_add",
+    "remove": "diff_remove",
+    "meta": "accent",
+    "context": "diff_context",
+}
+
+
+class DiffRow(NamedTuple):
     """
-    The width of the widest of ``lines`` in the current font, measured again only
-    when ``lines`` is another object: ``_diff_lines`` hands back the same list
-    for as long as the call is in the queue.
+    One drawn row of a diff: which of its lines, the characters of it on this
+    row, and whether the row continues that line (and so is drawn past the
+    gutter under ``CONTINUES``) rather than opening it.
     """
+
+    line: int
+    text: str
+    continues: bool
+
+
+class _Measured:
+    """
+    A diff's lines as one font measures them, and the rows they were cut into
+    at each of the last ``_CUTS_KEPT`` widths.
+    """
+
+    __slots__ = ("lines", "font", "widths", "cuts")
+
+    def __init__(self, lines: Sequence[str], font: tuple[float, str]) -> None:
+        self.lines = lines
+        self.font = font
+        self.widths = tuple(imgui.calc_text_size(line).x for line in lines)
+        self.cuts: dict[int, tuple[DiffRow, ...]] = {}
+
+
+def diff_hang(line: str, measure: Callable[[str], float]) -> float:
+    """
+    How far a continuation of ``line`` is drawn past the row's left edge: past
+    the line's gutter character, and past ``CONTINUES`` where that is wider.
+    """
+    return max(measure(line[:1]), measure(CONTINUES)) if line else 0.0
+
+
+def wrap_diff_line(line: str, width: float, measure: Callable[[str], float]) -> tuple[str, ...]:
+    """
+    One line of a unified diff cut into the pieces drawn on its rows: the first
+    as wide as ``width`` at most, gutter character and all, and each after it as
+    wide as ``width`` less ``diff_hang`` at most. ``measure`` is a string's
+    width in the face the rows are drawn in.
+
+    The pieces joined are ``line``: nothing is added, dropped or trimmed, which
+    rules out a word wrap, since it swallows the spaces it breaks at. A cut is
+    made as far right as it can be that is
+
+    1. not before a combining mark, which belongs with the letter before it, and
+    2. not beside a space, so no space is the last character of a row or the
+       first of a continuation, where it would read as nothing or as an indent.
+
+    Where no cut in the last quarter of the piece satisfies 2 (a run of spaces
+    that long), 2 is dropped. A piece holds a character at least, however
+    narrow ``width``, so every line ends.
+    """
+    if measure(line) <= width:
+        return (line,)
+    room = width
+    rest_room = width - diff_hang(line, measure)
+    pieces: list[str] = []
+    rest = line
+    while len(rest) > 1 and measure(rest) > room:
+        cut = _cut(rest, room, measure)
+        pieces.append(rest[:cut])
+        rest = rest[cut:]
+        room = rest_room
+    pieces.append(rest)
+    return tuple(pieces)
+
+
+def _cut(text: str, room: float, measure: Callable[[str], float]) -> int:
+    """
+    Where ``wrap_diff_line`` cuts ``text``, which is wider than ``room``: an index
+    in ``1 .. len(text) - 1``.
+    """
+    low, high = 1, len(text) - 1
+    fit = 1
+    while low <= high:
+        mid = (low + high) // 2
+        if measure(text[:mid]) <= room:
+            fit, low = mid, mid + 1
+        else:
+            high = mid - 1
+    while fit > 1 and unicodedata.combining(text[fit]):
+        fit -= 1
+    for cut in range(fit, fit - fit // 4 - 1, -1):
+        if cut < 1:
+            break
+        if text[cut - 1] != " " and text[cut] != " " and not unicodedata.combining(text[cut]):
+            return cut
+    return fit
+
+
+def diff_rows(view: Hashable, lines: Sequence[str], width: float) -> tuple[DiffRow, ...]:
+    """
+    ``lines`` as rows no wider than ``width`` in the current font: each line on
+    a row of its own, and a line wider than that cut by ``wrap_diff_line``, its
+    first piece under its own gutter and the rest marked as continuing it.
+
+    Measured once for as long as ``_diff_lines`` hands back the same list in the
+    same font (``_WIDTHS``), and cut once a width; only the lines wider than the
+    width are measured again to cut them.
+    """
+    font = (float(imgui.get_font_size()), str(imgui.get_font().get_debug_name()))
     held = _WIDTHS.get(view)
-    if held is None or held[0] is not lines:
-        wide = max((imgui.calc_text_size(line).x for line in lines), default=0.0)
-        held = _WIDTHS[view] = (lines, wide)
-    return held[1]
+    if held is None or held.lines is not lines or held.font != font:
+        held = _WIDTHS[view] = _Measured(lines, font)
+    # Whole pixels, so a width that wobbles below one is the rows already cut.
+    room = max(1, int(width))
+    rows = held.cuts.get(room)
+    if rows is None:
+        cut: list[DiffRow] = []
+        for index, (line, wide) in enumerate(zip(lines, held.widths, strict=True)):
+            if wide <= room:
+                cut.append(DiffRow(index, line, False))
+                continue
+            for position, piece in enumerate(wrap_diff_line(line, room, _text_width)):
+                cut.append(DiffRow(index, piece, position > 0))
+        rows = tuple(cut)
+        if len(held.cuts) >= _CUTS_KEPT:
+            del held.cuts[next(iter(held.cuts))]
+        held.cuts[room] = rows
+    return rows
+
+
+def _text_width(text: str) -> float:
+    return float(imgui.calc_text_size(text).x)
+
+
+def draw_diff_row(row: DiffRow, lines: Sequence[str]) -> None:
+    """
+    One row of a diff in ImGui's own text, in its line's colour. A continuation
+    is drawn past the gutter, under ``CONTINUES``.
+
+    The +/- gutter stays in the text whatever the colour, on the row that opens
+    the line: the non-hue channel is what keeps a diff readable in high contrast
+    and to a colour-deficient operator (6.1).
+    """
+    line = lines[row.line]
+    ink = getattr(P, _DIFF_INK[diff_line_kind(line)])
+    if row.continues:
+        left = imgui.get_cursor_pos_x()
+        imgui.text_colored(P.text_dim.vec4, CONTINUES)
+        imgui.same_line(left + diff_hang(line, _text_width), 0.0)
+    imgui.text_colored(ink.vec4, row.text or " ")
 
 
 def _diff_rows(lines: Sequence[str], view: Hashable) -> None:
     """
-    A unified diff a line to a row in ImGui's own text, in a child that fits it
-    up to ``_BODY_LINES``. **This pane's own renderer of a diff**: drawn with
-    typeset text off, and with it on wherever the library's diff view is not
+    A unified diff in ImGui's own text, in a child that fits it up to
+    ``_BODY_LINES``. **This pane's own renderer of a diff**: drawn with typeset
+    text off, and with it on wherever the library's diff view is not
     (``_typeset_body``).
 
     A short diff that still needs scrolling is the thing that makes an operator
-    stop reading them, so the child is no taller than its lines.
+    stop reading them, so the child is no taller than its rows.
 
-    **A row is not broken, and the child says when one runs past its edge.** The
-    wheel scrolls a child sideways whether or not it has a scrollbar, so the end
-    of a long row is reachable either way; the scrollbar is what shows there is
-    an end to reach, on the row whose approve releases it. It is drawn only when
-    a row is wider than the child, and the child is then taller by the bar, so
-    that the bar does not cover a line of a diff that otherwise fits.
+    **A line wider than the child wraps** (``diff_rows``), so nothing is out of
+    reach sideways and the child has no horizontal scrollbar. Every row is one
+    line of text high, continuations included, so the child draws only the rows
+    in sight (``ListClipper``) however long the diff.
+
+    The rows are cut to the child's width as known before it opens: less its
+    padding, and less the vertical scrollbar where they are taller than the
+    child, which then always has one so the width they were cut to is the
+    width they are drawn at from the first frame.
     """
     line_h = imgui.get_text_line_height_with_spacing()
     style = imgui.get_style()
     inner = imgui.get_content_region_avail().x - 8.0 - 2.0 * style.window_padding.x
-    bar = style.scrollbar_size if _widest(view, lines) > inner else 0.0
-    body_h = min(_BODY_LINES * line_h, line_h * len(lines) + 10.0 + bar)
-    if imgui.begin_child(
-        "##body",
-        imgui.ImVec2(-8.0, body_h),
-        imgui.ChildFlags_.borders,
-        imgui.WindowFlags_.horizontal_scrollbar,
-    ):
-        colours = {
-            "add": P.diff_add,
-            "remove": P.diff_remove,
-            "meta": P.accent,
-            "context": P.diff_context,
-        }
+    cap = _BODY_LINES * line_h
+    # The rows, less the spacing under the last, inside the child's padding.
+    around = 2.0 * style.window_padding.y - style.item_spacing.y
+    rows = diff_rows(view, lines, inner)
+    flags = 0
+    if line_h * len(rows) + around > cap:
+        rows = diff_rows(view, lines, inner - style.scrollbar_size)
+        flags = imgui.WindowFlags_.always_vertical_scrollbar.value
+    body_h = min(cap, line_h * len(rows) + around)
+    if imgui.begin_child("##body", imgui.ImVec2(-8.0, body_h), imgui.ChildFlags_.borders, flags):
         clipper = imgui.ListClipper()
-        clipper.begin(len(lines))
+        clipper.begin(len(rows))
         while clipper.step():
             for index in range(clipper.display_start, clipper.display_end):
-                line = lines[index]
-                # The +/- gutter stays in the text regardless of colour: the
-                # non-hue channel is what keeps a diff readable in high
-                # contrast and to a colour-deficient operator (6.1).
-                imgui.text_colored(colours[diff_line_kind(line)].vec4, line or " ")
+                draw_diff_row(rows[index], lines)
         clipper.end()
     imgui.end_child()
 
@@ -2567,11 +2715,13 @@ def _typeset_body(state: review.ReviewState, pending: PendingApproval, key: str)
 
     **The diff is the library's diff view where the library that is running
     keeps a column** (``library_diff``: a measurement, this call's texts, and
-    a bound on what one frame is asked to make), no taller than ``_BODY_LINES``
-    of its own rows, scrolling inside itself past that and sideways to a long
-    row by its own bar. **Otherwise, and whenever that view is not what draws
-    this diff** (``typeset.diff`` answers ``None``, having said why), **it is
-    this pane's own rows** (``_diff_rows``), as it is without the library.
+    a bound on what one frame is asked to make) and every line of the diff
+    fits the row (``typeset.diffs.too_wide``), no taller than ``_BODY_LINES``
+    of its own rows and scrolling inside itself past that. **Otherwise, and
+    whenever that view is not what draws this diff** (``typeset.diff`` answers
+    ``None``, having said why), **it is this pane's own rows** (``_diff_rows``),
+    as it is without the library: they wrap a line the library's view could
+    only reach by scrolling sideways.
     A diff the library stopped under, or set less of than it was handed, is
     counted as not on screen, like a body.
     **Arguments are literal text**, which the seam hands to ImGui. **A
@@ -2595,6 +2745,12 @@ def _typeset_body(state: review.ReviewState, pending: PendingApproval, key: str)
     if lines:
         view = (key, "diff")
         held = library_diff(state, pending)
+        height_cap = _BODY_LINES * typeset.diff_row_height()
+        if held is not None and typeset.diffs.too_wide(
+            _VIEWS, view, held, wide, height_cap=height_cap, warning=False
+        ):
+            # The library's view never breaks a row; these rows wrap.
+            held = None
         if held is not None:
             # The prediction is the row's to say, above: the view's copy would
             # be in a header row, which is cut at the row's edge.
@@ -2602,7 +2758,7 @@ def _typeset_body(state: review.ReviewState, pending: PendingApproval, key: str)
                 _VIEWS,
                 view,
                 held,
-                height_cap=_BODY_LINES * typeset.diff_row_height(),
+                height_cap=height_cap,
                 width=wide,
                 warning=False,
             )

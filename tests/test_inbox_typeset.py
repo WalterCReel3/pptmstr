@@ -20,6 +20,7 @@ first on ``columns_hold`` and the second on ``own_rows``
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -336,6 +337,70 @@ def test_the_gates_prediction_is_each_reason_once() -> None:
     assert inbox.refusals(twice) == ("file not found",)
 
 
+def cells(text: str) -> float:
+    """
+    A face of 8-pixel cells, where ``CONTINUES`` is one cell like any letter.
+    """
+    return 8.0 * len(text)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "+" + "word " * 40,
+        "-" + "x" * 97,
+        " " + "    indented = call(a, b)  # " + "c" * 60,
+        "+" + "a" * 20 + " " * 40 + "b" * 20,
+        "+" + "e\u0301" * 50,
+        "+" + "x" * 17 + "e\u0301" + " " + "y" * 40,
+        "@@ -1,3 +1,4 @@ " + "def f():" * 10,
+    ],
+    ids=[
+        "words",
+        "no space",
+        "indented",
+        "a run of spaces",
+        "combining marks",
+        "a mark before a space",
+        "a hunk header",
+    ],
+)
+def test_a_wrapped_diff_line_is_its_pieces_joined_each_within_its_room(line: str) -> None:
+    """
+    Nothing is added, dropped or trimmed; the first piece is in the width, gutter
+    and all, and each after it in the width less the hang; no piece is cut
+    beside a space where a cut in its last quarter is not, and no combining
+    mark is parted from its letter.
+    """
+    width = 160.0
+    pieces = inbox.wrap_diff_line(line, width, cells)
+    hang = inbox.diff_hang(line, cells)
+    assert hang == 8.0
+    assert "".join(pieces) == line and len(pieces) > 1
+    assert cells(pieces[0]) <= width
+    assert all(cells(piece) <= width - hang for piece in pieces[1:])
+    assert pieces[0][0] == line[0], "the gutter opens the first piece"
+    for before, after in zip(pieces, pieces[1:], strict=False):
+        assert not unicodedata.combining(after[0])
+        if " " * 6 not in line:
+            assert before[-1] != " " and after[0] != " "
+
+
+def test_a_line_that_fits_is_one_piece_and_one_too_narrow_for_a_letter_still_ends() -> None:
+    assert inbox.wrap_diff_line("+short", 160.0, cells) == ("+short",)
+    assert inbox.wrap_diff_line("", 160.0, cells) == ("",)
+    assert inbox.wrap_diff_line("+abc", 4.0, cells) == ("+", "a", "b", "c")
+
+
+def test_a_continuation_hangs_past_the_wider_of_the_gutter_and_the_mark() -> None:
+    def wide_mark(text: str) -> float:
+        return sum(20.0 if char == inbox.CONTINUES else 8.0 for char in text)
+
+    assert inbox.diff_hang("+x", wide_mark) == 20.0
+    pieces = inbox.wrap_diff_line("+" + "x" * 50, 100.0, wide_mark)
+    assert all(wide_mark(piece) <= 80.0 for piece in pieces[1:])
+
+
 # -- drawn ---------------------------------------------------------------------
 
 
@@ -394,38 +459,64 @@ def either_renderer(request: pytest.FixtureRequest, imgui: Any) -> Any:
     return imgui
 
 
-def test_a_diff_row_wider_than_the_row_has_a_bar_and_its_last_character_in_reach(
-    either_renderer: Any,
+def drawn_rows(im: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
+    """
+    Every string the pane hands ``imgui.text_colored`` inside the row's diff
+    child, beside the left edge of where it is drawn, from here on.
+    """
+    rows: list[tuple[str, float]] = []
+    real = im.text_colored
+
+    def recording(colour: Any, text: str) -> None:
+        if "##body" in im.internal.get_current_window().name:
+            rows.append((text, float(im.get_cursor_screen_pos().x)))
+        real(colour, text)
+
+    monkeypatch.setattr(im, "text_colored", recording)
+    return rows
+
+
+def test_a_diff_line_wider_than_the_row_wraps_its_gutter_first_and_its_rest_marked(
+    either_renderer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    The row the approve button is on does not break a diff's rows. The end of a
-    300-character one is inside what the child scrolls to, and the child shows
-    that it scrolls: with no bar the wheel still reaches it and nothing says so.
+    The row the approve button is on wraps a diff's line rather than scrolling
+    sideways to it. The 300-character line is on several rows of the child:
+    its ``+`` opens the first, and each row after it is marked as continuing
+    it and drawn past the gutter, so no continuation reads as a line of its
+    own. Joined, the rows are the line, and nothing in the child is out of
+    reach sideways.
     """
     im = either_renderer
     call = wide_write(5)
     pane = Pane(call)
-    # Three: a window knows its scroll range from the frame before, and gains its
-    # scrollbars on the frame after that.
-    for _ in range(3):
+    for _ in range(2):
         pane.draw(im)
+    rows = drawn_rows(im, monkeypatch)
+    pane.draw(im)
 
     child = native_body(im)
-    left, right = child.dc.cursor_start_pos.x, child.inner_clip_rect.max.x
-    reach, bar = child.scroll_max.x, child.scrollbar_x
-    # Measured in a frame of its own, which is the end of the child's.
-    im.new_frame()
-    widest = max(im.calc_text_size(line).x for line in pane.state.diff_lines[call.id])
-    im.render()
-    assert left + widest > right + 1000.0, "the fixture must run past the row"
-    assert left + widest <= right + reach
-    assert bar, "and there is a bar to reach it by"
+    assert child.scroll_max.x == 0.0 and not child.scrollbar_x
+    line = next(text for text in pane.state.diff_lines[call.id] if text.endswith("Z'"))
+    first = next(n for n, (text, _) in enumerate(rows) if line.startswith(text) and text)
+    assert rows[first][0].startswith("+x = 'a")
+    pieces, n = [rows[first][0]], first + 1
+    while n < len(rows) and rows[n][0] == inbox.CONTINUES:
+        assert rows[n][1] == rows[first][1], "the mark is in the gutter"
+        assert rows[n + 1][1] > rows[first][1], "the rest hangs past the gutter"
+        assert not rows[n + 1][0].startswith("+")
+        pieces.append(rows[n + 1][0])
+        n += 2
+    assert len(pieces) > 3 and "".join(pieces) == line
+    right = child.inner_clip_rect.max.x
+    assert all(x + im.calc_text_size(text).x <= right + 0.5 for text, x in rows[first:n])
 
 
-def test_a_bar_under_a_short_diff_costs_it_no_line(either_renderer: Any) -> None:
+def test_a_wrapped_diff_that_fits_is_as_tall_as_its_rows(either_renderer: Any) -> None:
     """
-    A diff that fits is not scrolled down to be read, with a wide row in it or
-    without: the child is taller by the bar, and only when there is one.
+    A diff that fits is not scrolled down to be read, with a long line in it or
+    without: the child is taller by the rows the long line wraps onto, and has
+    no bar of either kind.
     """
     im = either_renderer
     narrow, wide = write(5, "narrow"), wide_write(5, "wide")
@@ -435,20 +526,54 @@ def test_a_bar_under_a_short_diff_costs_it_no_line(either_renderer: Any) -> None
         for _ in range(3):
             pane.draw(im)
         seen[call.id] = native_body(im)
-    assert len(pane.state.diff_lines[wide.id]) == len((narrow.diff or "").splitlines())
+    lines = pane.state.diff_lines[wide.id]
+    assert len(lines) == len((narrow.diff or "").splitlines())
+    ((_, held),) = inbox._WIDTHS.items()
+    (rows,) = held.cuts.values()
+    extra = len(rows) - len(lines)
+    assert extra >= 3
 
-    assert not seen["narrow"].scrollbar_x and seen["wide"].scrollbar_x
-    bar = im.get_style().scrollbar_size
-    assert seen["wide"].size.y == pytest.approx(seen["narrow"].size.y + bar)
-    assert seen["wide"].scroll_max.y == pytest.approx(seen["narrow"].scroll_max.y)
+    for child in seen.values():
+        assert not child.scrollbar_x and not child.scrollbar_y
+        assert child.scroll_max.y == 0.0 and child.scroll_max.x == 0.0
+    pitch = im.get_text_line_height_with_spacing()
+    assert seen["wide"].size.y == pytest.approx(seen["narrow"].size.y + extra * pitch)
+
+
+def test_a_wrapped_diff_taller_than_the_cap_scrolls_and_is_cut_short_of_its_bar(
+    either_renderer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Past the cap the child scrolls, its bar there from the first frame it is
+    drawn, and the rows are cut to the room beside the bar: a row cut for the
+    whole width would run under the bar.
+    """
+    im = either_renderer
+    content = "x = '" + "a" * 293 + "Z'\n" + "".join(f"line_{n} = {n}\n" for n in range(400))
+    call = parked("Write", {"file_path": "no/such/dir/file.py", "content": content})
+    pane = Pane(call)
+    rows = drawn_rows(im, monkeypatch)
+    pane.draw(im)
+    child = native_body(im)
+    assert child.scrollbar_y
+    right = child.inner_clip_rect.max.x
+    assert inbox.CONTINUES in [text for text, _ in rows], "the long line is in sight"
+    assert all(x + im.calc_text_size(text).x <= right + 0.5 for text, x in rows)
+    assert child.size.y == pytest.approx(cap(im), abs=1.0)
 
 
 def test_a_diffs_width_is_measured_once_and_forgotten_with_the_call(
     either_renderer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """
+    Every line is measured when the call is first drawn, and the long one cut
+    once a width: a frame at a width already cut measures no line of the diff.
+    """
     im = either_renderer
     call = wide_write(400)
     pane = Pane(call)
+    # The second frame is the first at the width the pane settles at.
+    pane.draw(im)
     pane.draw(im)
     assert key(call, "diff") in inbox._WIDTHS
 
@@ -461,7 +586,10 @@ def test_a_diffs_width_is_measured_once_and_forgotten_with_the_call(
 
     monkeypatch.setattr(im, "calc_text_size", counting)
     pane.draw(im)
-    assert not [text for text in measured if text in pane.state.diff_lines[call.id]]
+    lines = pane.state.diff_lines[call.id]
+    wide = next(line for line in lines if line.endswith("Z'"))
+    # A cut measures the line's beginnings: none of those either.
+    assert not [text for text in measured if text in lines or text[:12] == wide[:12]]
 
     pane.store.apply(ApprovalResolved(ROOT, call.id, approved=True))
     pane.draw(im)
@@ -945,28 +1073,42 @@ def test_where_columns_hold_a_parked_write_is_the_librarys_diff_view_no_taller_t
     tall = inbox._VIEWS.height(key(call, "diff"))
     label = im.get_text_line_height_with_spacing()
     assert tall is not None and tall - label <= inbox._BODY_LINES * row + 8.0
-    assert "no/such/dir/file.py  (new file)" in said, "the header row's words, above the view"
+    assert "no/such/dir/file.py  (new file)" not in said, "named once, by the header row"
+    assert [header.text_fits for header in view.headers()] == [True]
     assert not [line for line in said if line.startswith("+line_")]
     assert review.unset_lines(pane.state, call.id) == 0
 
 
-def test_where_columns_hold_a_row_wider_than_the_view_is_one_row_and_its_end_is_in_reach(
-    columns_hold: Any,
+def test_where_columns_hold_a_line_wider_than_the_view_is_the_rows_own_wrapped_rows(
+    columns_hold: Any, said: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """
+    The library's view never breaks a row, so a diff with a line wider than the
+    row is the row's own rows, which wrap (``typeset.diffs.too_wide``): no view
+    is made under the row's key, every line is said, and the long one is on
+    rows marked as continuing it. The same diff with its long line cut short
+    is the library's view.
+    """
     im = columns_hold
     call = wide_write(5)
     pane = Pane(call)
     pane.draw(im)
-    view = diff_view(call)
-    widest = max(added(view), key=len)
-    assert len(widest) == 300 and widest.endswith("Z'")
-    measure = rig.WINDOW[0]
-    assert view.content_width >= 300 * 8.0 > 2 * measure
-    assert view.height_for(measure) > view.content_height, "taller by the bar that reaches it"
-    view.scroll_x = 10**6
     pane.draw(im)
-    assert view.scroll_x > 1500
-    assert view.content_width - view.scroll_x <= measure
+    assert typeset.diff_adopted() and typeset.diff_draws(call)
+    assert diff_view(call) is None and not no_native_body(im)
+    assert native_body(im).scroll_max.x == 0.0
+    line = next(text for text in pane.state.diff_lines[call.id] if text.endswith("Z'"))
+    assert inbox.CONTINUES in said and line not in said
+    assert [
+        text for text in pane.state.diff_lines[call.id] if text != line and text not in said
+    ] == []
+    assert review.unset_lines(pane.state, call.id) == 0
+
+    inbox._WIDTHS.clear()
+    fits = write(5, "fits")
+    pane = Pane(fits)
+    pane.draw(im)
+    assert diff_view(fits) is not None and no_native_body(im)
 
 
 def test_where_columns_hold_a_call_with_no_texts_is_still_the_rows_own_child(
@@ -994,8 +1136,9 @@ def test_where_columns_hold_the_prediction_is_said_before_the_path_and_not_by_th
     pane = Pane(call)
     pane.draw(columns_hold)
     assert [line for line in said if "may not apply" in line] == ["may not apply: file not found"]
-    assert said.index("may not apply: file not found") < said.index("no/such.py")
-    assert [file.will_not_apply for file in diff_view(call).diff.files] == [""]
+    view = diff_view(call)
+    assert "no/such.py" not in said and view.headers()[0].text_fits, "the path is the header's"
+    assert [file.will_not_apply for file in view.diff.files] == [""]
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["own rows", "the library's view"])
@@ -1095,11 +1238,16 @@ def test_where_columns_hold_a_diff_the_library_stopped_under_cannot_be_approved_
 ) -> None:
     """
     The hazard an approval cannot have, on the branch that hands the diff to the
-    library. The library stops inside the diff view's draw, or refuses to make
-    a view for a row the cursor has just reached: the row shows a sentence
-    where the diff would be, says the body is not on screen, and a click on
-    approve sends nothing. The next frame is the row's own rows, and the click
-    lands.
+    library. The library stops inside the diff view's draw: the row shows a
+    sentence where the diff would be, says the body is not on screen, and a
+    click on approve sends nothing. The next frame is the row's own rows, and
+    the click lands.
+
+    Where it refuses to make a view for a row the cursor has just reached, it
+    is asked first whether the diff's lines fit (``typeset.diffs.too_wide``),
+    which stops it and answers that they do not: the row's own rows are drawn
+    in that same frame, every line, and the click lands as it does on the
+    first frame of any row's own rows.
     """
     im = columns_hold
     call = write(5)
@@ -1113,6 +1261,17 @@ def test_where_columns_hold_a_diff_the_library_stopped_under_cannot_be_approved_
 
     said.clear()
     pane.draw(im)
+    if first:
+        assert len([line for line in said if line.startswith("+line_")]) == 5
+        assert inbox._VIEWS.unbuilt(key(call, "diff")) is None
+        assert review.unset_lines(pane.state, call.id) == 0
+        assert inbox._NOT_ON_SCREEN not in said
+        assert clicks == [False] and sent == [call.id], "as over any row's own rows"
+        pane.draw(im)
+        assert not typeset.enabled(typeset.Pane.INBOX), "the library stopped"
+        monkeypatch.undo()
+        assert typeset.load_fonts(rig.BOLD)
+        return
     assert inbox._VIEWS.unbuilt(key(call, "diff")) == 5
     assert pane.state.bodies[call.id]["inbox"][1] == 5
     assert review.withheld(pane.state, call) == review.NOT_WHOLE
@@ -2284,6 +2443,11 @@ def test_where_columns_hold_a_diff_the_library_raises_under_does_not_take_the_pa
     on every frame the approval was queued. It is the library stopping: the
     row shows the sentence, holds the click, and is its own rows from the next
     frame, where the click lands.
+
+    A model that cannot be made is met first by the question whether the
+    diff's lines fit (``typeset.diffs.too_wide``), which stops the library and
+    answers that they do not: the row's own rows are drawn in that frame, every
+    line, and nothing is held.
     """
     im = columns_hold
     call = write(5)
@@ -2293,6 +2457,16 @@ def test_where_columns_hold_a_diff_the_library_raises_under_does_not_take_the_pa
     fault(monkeypatch)
 
     pane.draw(im)
+    if fault is _diff_model_raises:
+        assert len([line for line in said if line.startswith("+line_")]) == 5
+        assert review.unset_lines(pane.state, call.id) == 0
+        assert inbox._NOT_ON_SCREEN not in said
+        pane.draw(im)
+        assert not typeset.enabled(typeset.Pane.INBOX)
+        assert "AttributeError" in (typeset.unavailable_reason() or "")
+        monkeypatch.undo()
+        assert typeset.load_fonts(rig.BOLD)
+        return
     assert (inbox._VIEWS.unbuilt(key(call, "diff")) or 0) > 0
     assert review.withheld(pane.state, call) == review.NOT_WHOLE
     assert clicks == [True] and sent == []
@@ -2489,6 +2663,7 @@ _ROUTES = {
     "a call with no texts": ("columns_hold", "the row"),
     "past the bound on one frame's matching": ("columns_hold", "the row"),
     "a diff the view is not given": ("columns_hold", "the row, handed back"),
+    "a line wider than the view": ("columns_hold", "the row"),
     "the library's view": ("columns_hold", "the view"),
 }
 
@@ -2519,6 +2694,8 @@ def hidden_call(route: str, monkeypatch: pytest.MonkeyPatch) -> PendingApproval:
     if route == "typeset off":
         typeset.configure(typeset=False)
     content = HIDDEN + ("area = a\u20dd * r\n" if route == "a diff the view is not given" else "")
+    if route == "a line wider than the view":
+        content += "x = '" + "a" * 293 + "Z'\n"
     call = parked("Write", {"file_path": "no/such/dir/file.py", "content": content})
     if route == "a call with no texts":
         call = dataclasses.replace(call, texts=None)

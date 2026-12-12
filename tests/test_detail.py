@@ -743,7 +743,8 @@ def test_without_the_faces_the_pane_draws_as_it_always_did(monkeypatch: pytest.M
     assert state.diff_lines == {"p1": ["+x"]}
     assert len(pane.views) == 0
     fake.begin_child.assert_called_once_with("##detail")
-    fake.push_text_wrap_pos.assert_called_with(0.0)
+    # The body's wrap; the diff's rows push no wrap of ImGui's (``_diff_lines``).
+    assert fake.push_text_wrap_pos.call_args_list[0] == ((0.0,),)
 
 
 def _kinds(parts: tuple[detail.typeset.Part, ...]) -> list[tuple[str, str]]:
@@ -2904,7 +2905,7 @@ def test_where_columns_hold_a_parked_write_is_the_librarys_diff_view(
     The same call as ``test_a_parked_write_is_the_panes_own_diff_and_an_arguments_
     document``, where the library that is running keeps a column: the rows are
     the library's diff view of the call's texts, under the same heading, with
-    the file's label said above the view; none of this pane's own diff lines
+    the file named once, by the view's header row; none of this pane's own diff lines
     is drawn, and the arguments are as they were.
     """
     content = "a = 1\nb = 2\n"
@@ -2928,7 +2929,8 @@ def test_where_columns_hold_a_parked_write_is_the_librarys_diff_view(
     assert "+a = 1" not in everything and "+b = 2" not in everything
     heading = next(line for line in rig.said if line.startswith("section:diff"))
     assert heading == f"section:diff · {len(rig.state.diff_lines['p1']):,} lines"
-    assert "nowhere/new.py  (new file)" in everything, "the header row's words, above the view"
+    assert "nowhere/new.py  (new file)" not in everything, "named once, by the header row"
+    assert [header.text_fits for header in view.headers()] == [True]
     assert "no diff for this call" not in rig.said
     assert rig.said.index(heading) < rig.said.index("section:arguments")
     assert views.texts((obligation.key, "arguments")) == (
@@ -2966,9 +2968,10 @@ def test_where_columns_hold_the_prediction_is_said_first_and_the_path_above_the_
     """
     The view's header row is cut at the pane's edge and is not scrolled, so
     neither the prediction nor the end of a long path may be only there. The
-    pane says the prediction, once, under the heading; the seam says the path
-    under that, broken at the pane's edge; and the view is handed no copy of
-    the prediction to cut.
+    pane says the prediction, once, under the heading; the seam says a path the
+    header row cannot hold under that, broken at the pane's edge, and leaves a
+    path it holds whole to it; and the view is handed no copy of the
+    prediction to cut.
     """
     obligation = parked("Edit", {**_NOWHERE, "file_path": path})
     snap = snapshot(record(), needs_you=(obligation,))
@@ -2983,8 +2986,12 @@ def test_where_columns_hold_the_prediction_is_said_first_and_the_path_above_the_
     ]
     heading = next(n for n, line in enumerate(rig.said) if line.startswith("section:diff"))
     assert rig.said[heading + 1] == "may not apply: file not found"
-    assert everything.index("may not apply: file not found") < everything.index(path)
     view = _diff_view(rig, obligation)
+    assert view.headers()[0].text_fits is (path == "nowhere/absent.py")
+    if view.headers()[0].text_fits:
+        assert path not in everything, "the header row's"
+    else:
+        assert everything.index("may not apply: file not found") < everything.index(path)
     assert view is not None and [file.will_not_apply for file in view.diff.files] == [""]
     assert view.diff.files[0].label == path
 
@@ -3105,8 +3112,8 @@ def test_every_line_of_a_diff_past_this_panes_bound_can_be_brought_on_screen_her
     assert total > 2 * LONG_WRITE > detail._MAX_DIFF_LINES
     assert not [line for line in everything if "more lines not shown" in line]
     assert (
-        f"{total:,} lines is more than this pane wraps ({detail._MAX_DIFF_LINES:,}): "
-        "every line is in the box below, which scrolls"
+        f"{total:,} lines is more than this pane draws in place "
+        f"({detail._MAX_DIFF_LINES:,}): every line is in the box below, which scrolls"
     ) in rig.said
     last_removed = f"-old_{LONG_WRITE - 1} = {LONG_WRITE - 1}" + (" # a\u20dd" if held else "")
     last_added = f"+line_{LONG_WRITE - 1} = {LONG_WRITE - 1}"
@@ -3190,22 +3197,84 @@ def test_where_columns_hold_the_whole_of_a_long_diff_is_in_the_view_and_no_bound
     assert review.unset_lines(rig.state, "p1") == 0
 
 
-def test_where_columns_hold_a_long_row_is_one_row_and_the_view_scrolls_to_its_end(
-    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
+_WIDE_ROW = "x = '" + "a" * 293 + "Z'"
+
+
+@pytest.mark.parametrize("renderer", ["columns_hold", "imgui"], ids=["typeset", "native"])
+def test_a_line_wider_than_the_pane_wraps_its_gutter_first_and_its_rest_marked(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, renderer: str
 ) -> None:
-    row = "x = '" + "a" * 293 + "Z'"
-    obligation = parked("Write", {"file_path": "nowhere/wide.py", "content": f"short\n{row}\n"})
+    """
+    The library's view never breaks a row, so where its columns hold a diff
+    with a line wider than the pane is this pane's own lines
+    (``typeset.diffs.too_wide``), as it is with typeset text off. The long
+    line is on several rows: its ``+`` opens the first, and each row after it
+    is marked as continuing it and drawn past the gutter, so no continuation
+    reads as a line of its own. Joined, the rows are the line, and none runs
+    past the pane.
+    """
+    im = request.getfixturevalue(renderer)
+    if renderer == "imgui":
+        typeset.configure(typeset=False)
+    obligation = parked(
+        "Write", {"file_path": "nowhere/wide.py", "content": f"short\n{_WIDE_ROW}\n"}
+    )
     snap = snapshot(record(), needs_you=(obligation,))
-    rig = Pane(columns_hold, monkeypatch)
+    rig = Pane(im, monkeypatch)
     rig.focus.move(snap, 0)
     rig.frame(snap)
-    view = _diff_view(rig, obligation)
-    assert _added(view) == ["short", row]
-    assert view.content_width >= len(row) * 8.0 > 420.0
-    view.scroll_x = 10**6
+    rows: list[tuple[str, float, float]] = []
+    real = im.text_colored
+
+    def recording(colour, text: str) -> None:
+        window = im.internal.get_current_window()
+        rows.append((text, float(im.get_cursor_screen_pos().x), window.inner_clip_rect.max.x))
+        real(colour, text)
+
+    monkeypatch.setattr(im, "text_colored", recording)
     rig.frame(snap)
-    assert view.scroll_x > 1500, "the view's own bar reaches the end of the row"
-    assert view.content_width - view.scroll_x <= 420.0
+
+    assert _diff_view(rig, obligation) is None
+    if renderer == "imgui":
+        # With typeset text on, the ``content`` argument below is a literal of
+        # several lines, set unbroken, and the pane scrolls sideways to it.
+        assert rig.sideways["##detail"] == 0.0
+    line = "+" + _WIDE_ROW
+    assert "+short" in rig.said and line not in rig.said
+    first = next(n for n, (text, _, _) in enumerate(rows) if text.startswith("+x = 'a"))
+    pieces, n = [rows[first][0]], first + 1
+    while n < len(rows) and rows[n][0] == inbox.CONTINUES:
+        assert rows[n][1] == rows[first][1], "the mark is in the gutter"
+        assert rows[n + 1][1] > rows[first][1], "the rest hangs past the gutter"
+        pieces.append(rows[n + 1][0])
+        n += 2
+    assert len(pieces) > 3 and "".join(pieces) == line
+    assert all(x + im.calc_text_size(text).x <= edge + 0.5 for text, x, edge in rows[first:n])
+    assert review.unset_lines(rig.state, "p1") == 0
+
+
+def test_where_columns_hold_two_columns_a_line_is_too_wide_for_are_one_wrapped_column(
+    columns_hold, monkeypatch
+) -> None:
+    """
+    A line that fits the pane in one column may not fit half of it. Asked for two
+    columns, such a diff is this pane's own lines, one column, wrapped, under a
+    line saying why; the checkbox stays, and unticked it is the library's view.
+    """
+    row = "y = '" + "b" * 100 + "'"
+    obligation = parked("Write", {"file_path": "nowhere/half.py", "content": f"{row}\n"})
+    snap = snapshot(record(), needs_you=(obligation,))
+    rig = Pane(columns_hold, monkeypatch, width=1300.0)
+    rig.focus.move(snap, 0)
+    rig.frame(snap)
+    assert _diff_view(rig, obligation) is not None
+    assert detail._NOT_SIDE_BY_SIDE not in rig.said
+
+    rig.pane.side_by_side = True
+    rig.frame(snap)
+    assert "side by side" in rig.widgets
+    assert detail._NOT_SIDE_BY_SIDE in rig.said and "+" + row in rig.said
+    assert rig.said.index(detail._NOT_SIDE_BY_SIDE) < rig.said.index("+" + row)
 
 
 def test_where_columns_hold_two_columns_are_offered_only_where_there_is_room(
@@ -3244,6 +3313,7 @@ _HIDDEN_ROUTES = {
     "a call with no texts": ("columns_hold", "the pane"),
     "past the bound on one frame's matching": ("columns_hold", "the pane"),
     "a diff the view is not given": ("columns_hold", "the pane, handed back"),
+    "a line wider than the pane": ("columns_hold", "the pane"),
     "the library's view": ("columns_hold", "the view"),
 }
 _HIDDEN_SAYS_WHY = {"past the bound on one frame's matching", "a diff the view is not given"}
@@ -3260,6 +3330,8 @@ def _hidden_call(route: str, monkeypatch: pytest.MonkeyPatch) -> ApprovalNeeded:
         typeset.configure(typeset=False)
     if route == "a diff the view is not given":
         content += "area = a\u20dd * r\n"
+    if route == "a line wider than the pane":
+        content += _WIDE_ROW + "\n"
     if route == "typeset off, past the lines this pane wraps":
         content += "".join(f"line_{n} = {n}\n" for n in range(detail._MAX_DIFF_LINES))
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": content})
@@ -3328,7 +3400,9 @@ def test_a_diff_holding_what_cannot_be_seen_says_so_once_whoever_draws_its_rows(
             if drawn_by == "the inbox's rows":
                 # Rows in a box that scrolls, and which of them are in sight is
                 # the box's to say: the line that heads the box is what follows.
-                (boxed,) = [line for line in rig.said if "is more than this pane wraps" in line]
+                (boxed,) = [
+                    line for line in rig.said if "is more than this pane draws in place" in line
+                ]
                 assert rig.said.index(HIDDEN_SAID) < rig.said.index(boxed)
                 assert "+b = '\u202e'" not in rig.said
                 assert "+b = '\u202e'" in rows
@@ -3389,11 +3463,16 @@ def test_where_columns_hold_a_is_not_sent_over_a_diff_the_library_stopped_under(
 ) -> None:
     """
     The hazard an approval cannot have, on the branch that hands the diff to the
-    library. The library stops inside the diff view's draw, or, the cursor
-    having just reached the call, refuses to make the view at all: the pane
-    shows a sentence where the rows would be, the frame's reading is of every
-    changed line missing, and ``a`` is not sent on it. The next frame is this
-    pane's own lines, all of them, and ``a`` is sent.
+    library. The library stops inside the diff view's draw: the pane shows a
+    sentence where the rows would be, the frame's reading is of every changed
+    line missing, and ``a`` is not sent on it. The next frame is this pane's
+    own lines, all of them, and ``a`` is sent.
+
+    Where the cursor has just reached the call and the library refuses to make
+    a view at all, it is asked first whether the diff's lines fit
+    (``typeset.diffs.too_wide``), which stops it and answers that they do not:
+    this pane's own lines are drawn in that frame, all of them, and ``a`` is
+    sent on them.
     """
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\nb = 2\n"})
     snap = snapshot(record(), needs_you=(obligation,))
@@ -3407,19 +3486,28 @@ def test_where_columns_hold_a_is_not_sent_over_a_diff_the_library_stopped_under(
     with monkeypatch.context() as stop:
         _diff_view_stops(stop)
         rig.frame(snap)
-        assert rig.pane.views.unbuilt(key) == 2
-        assert review.unset_lines(rig.state, "p1") == 2
-        assert review.withheld(rig.state, obligation.approval) == review.NOT_WHOLE
-        assert "+a = 1" not in rig.said, "the rows are not on screen"
-        _press_a(rig, snap, bridge)
-        assert bridge.resolved == []
+        if first:
+            assert "+a = 1" in rig.said and "+b = 2" in rig.said
+            assert rig.pane.views.unbuilt(key) is None
+            assert review.unset_lines(rig.state, "p1") == 0
+            _press_a(rig, snap, bridge)
+            assert bridge.resolved == [("p1", True)]
+            rig.frame(snap)
+            assert not typeset.enabled(typeset.Pane.DETAIL)
+        else:
+            assert rig.pane.views.unbuilt(key) == 2
+            assert review.unset_lines(rig.state, "p1") == 2
+            assert review.withheld(rig.state, obligation.approval) == review.NOT_WHOLE
+            assert "+a = 1" not in rig.said, "the rows are not on screen"
+            _press_a(rig, snap, bridge)
+            assert bridge.resolved == []
 
-        rig.frame(snap)
-        assert not typeset.enabled(typeset.Pane.DETAIL)
-        assert "+a = 1" in rig.said and "+b = 2" in rig.said
-        assert review.unset_lines(rig.state, "p1") == 0
-        _press_a(rig, snap, bridge)
-        assert bridge.resolved == [("p1", True)]
+            rig.frame(snap)
+            assert not typeset.enabled(typeset.Pane.DETAIL)
+            assert "+a = 1" in rig.said and "+b = 2" in rig.said
+            assert review.unset_lines(rig.state, "p1") == 0
+            _press_a(rig, snap, bridge)
+            assert bridge.resolved == [("p1", True)]
     assert typeset.load_fonts(theme_mod._ASSETS / "fonts" / "Inconsolata-Bold.ttf")
 
 
@@ -3485,12 +3573,30 @@ def test_where_columns_hold_a_diff_the_library_raises_under_does_not_take_the_pa
     pane with it on every frame the approval was queued. The pane draws, the
     frame's reading is of rows missing and ``a`` is not sent on it; the next
     frame is this pane's own lines and ``a`` is sent.
+
+    A model that cannot be made is met first by the question whether the
+    diff's lines fit (``typeset.diffs.too_wide``), which stops the library and
+    answers that they do not: this pane's own lines are drawn in that frame,
+    all of them, and ``a`` is sent on them.
     """
     obligation = parked("Write", {"file_path": "nowhere/new.py", "content": "a = 1\nb = 2\n"})
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(columns_hold, monkeypatch)
     rig.focus.move(snap, 0)
     bridge = _Sent()
+    if fault is _diff_model_raises:
+        with monkeypatch.context() as patched:
+            fault(patched)
+            rig.frame(snap)
+            assert "+a = 1" in rig.said and "+b = 2" in rig.said
+            assert review.unset_lines(rig.state, "p1") == 0
+            _press_a(rig, snap, bridge)
+            assert bridge.resolved == [("p1", True)]
+            rig.frame(snap)
+            assert not typeset.enabled(typeset.Pane.DETAIL)
+            assert "AttributeError" in (typeset.unavailable_reason() or "")
+        assert typeset.load_fonts(theme_mod._ASSETS / "fonts" / "Inconsolata-Bold.ttf")
+        return
     with monkeypatch.context() as patched:
         fault(patched)
         rig.frame(snap)
