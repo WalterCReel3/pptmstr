@@ -77,6 +77,8 @@ class SegmentKind(enum.Enum):
     NOTICE = "notice"
 
 
+FOLD = "fold"
+
 PROMPT_KINDS = frozenset({SegmentKind.SYSTEM, SegmentKind.NOTICE})
 """
 The kinds whose append is a message sent to the session: the operator's prompt
@@ -201,7 +203,9 @@ class Segment:
     start: int
     end: int
     # Free-form: tool name, block index, message id -- whatever the writer needs to
-    # key styling or a jump target off.
+    # key styling or a jump target off. A NOTICE with meta is never extended
+    # (``Transcript._append_locked``): its ``FOLD`` entry is the line its bytes
+    # are shown as, folded.
     meta: tuple[tuple[str, str], ...] = ()
 
     @property
@@ -433,7 +437,8 @@ class Transcript:
     ) -> tuple[int, int]:
         """``append`` under a lock the caller holds; returns the bytes' span."""
         start = len(self._buf)
-        if self._open_kind is kind:
+        alone = kind is SegmentKind.NOTICE and bool(meta)
+        if self._open_kind is kind and not alone:
             self._buf.extend(data)
             last = self._segments[-1]
             self._segments[-1] = Segment(kind, last.start, len(self._buf), last.meta)
@@ -445,6 +450,10 @@ class Transcript:
             self._segments.append(
                 Segment(kind, self._open_start, len(self._buf), drawable.shown(meta))
             )
+        if alone:
+            # A notice that carries meta is one write and no more: a later notice
+            # is another segment, not an extension of what the meta describes.
+            self._close_open_locked()
         # Published last, after the bytes are in: a reader that sees this length
         # is guaranteed the bytes below it exist.
         self._published_len = len(self._buf)

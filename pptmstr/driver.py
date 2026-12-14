@@ -150,7 +150,7 @@ from .templates import (
     runs_unattended,
     worker_prompt,
 )
-from .transcript import Receipt, SegmentKind, Transcript
+from .transcript import FOLD, Receipt, SegmentKind, Transcript
 from .tree import lies_inside_checkout, placed, source_tree_of
 from .waketext import PPTMSTR_SAYS
 
@@ -676,6 +676,9 @@ def recorded_tools(recorded: SessionFile | None) -> ToolsRecorded:
     return ToolsUnrecorded() if recorded.tools is None else recorded.tools
 
 
+_TOOLS_LEAD = "pptmstr's tools changed since this conversation loaded them."
+
+
 def tools_change_notice(
     recorded: ToolsRecorded, offered: Sequence[Tool[Any]], defined: Mapping[str, str]
 ) -> str | None:
@@ -720,7 +723,7 @@ def tools_change_notice(
         return None
     lines = [
         PPTMSTR_SAYS,
-        "- pptmstr's tools changed since this conversation loaded them. The "
+        f"- {_TOOLS_LEAD} The "
         "definitions your conversation holds of the tools below are out of date, "
         "and loading them again with ToolSearch does not refresh them: what this "
         "message says of them is what holds.",
@@ -739,6 +742,27 @@ def tools_change_notice(
         f"- `{qualified(name)}` was removed: pptmstr no longer offers it." for name in removed
     )
     return "\n".join(lines)
+
+
+_TOOL_LINE = re.compile(r"- `(?:mcp__[^_]+__)?([^`]+)` (?:changed|is new|was removed)")
+_SUMMARY_CHARS = 100
+
+
+def notice_summary(text: str) -> str:
+    """
+    The one line a notice of pptmstr's is shown as when folded in the transcript:
+    the tools it names as changed, new or removed -- after ``permissions changed``
+    when it opens with a gate or sandbox change, as a resume's and a restart's
+    do -- else its first line under ``PPTMSTR_SAYS`` cut to ``_SUMMARY_CHARS``.
+    For the operator reading the transcript; the session is sent ``text`` whole.
+    """
+    lines = text.splitlines()
+    names = [found.group(1) for line in lines if (found := _TOOL_LINE.match(line))]
+    first = next((line.removeprefix("- ") for line in lines if line != PPTMSTR_SAYS), "")
+    if names:
+        moved = "" if first.startswith(_TOOLS_LEAD) else "permissions changed; "
+        return f"{moved}tools changed: " + ", ".join(names)
+    return first if len(first) <= _SUMMARY_CHARS else first[: _SUMMARY_CHARS - 1] + "\u2026"
 
 
 def _arrangement(policy: Policy, contained: bool, region: str | None = None) -> str:
@@ -4578,7 +4602,7 @@ class AgentSession:
                     await self._offer(
                         _Held(
                             Author.PPTMSTR,
-                            lambda: self._wake_now(opened, told),
+                            lambda: self._wake_now(opened, told, folded=True),
                             None,
                             self._say_started,
                             notice=opened,
@@ -5317,7 +5341,11 @@ class AgentSession:
         return notice
 
     async def _wake_now(
-        self, notice: _Notice, text: str | Callable[[], Awaitable[str | None]]
+        self,
+        notice: _Notice,
+        text: str | Callable[[], Awaitable[str | None]],
+        *,
+        folded: bool = False,
     ) -> bool:
         """
         ``wake``'s hand-over. A wake counted during a turn is among those that
@@ -5330,6 +5358,10 @@ class AgentSession:
         for the run, nothing but the limit retry's wake is handed
         (``_error_stands``): checked before the text is written, again right
         before the query with no await between, and once the client has taken it.
+
+        ``folded`` is for a text that is pptmstr's alone, the restart notice: the
+        transcript shows it as one line (``notify``). A wake's text carries what
+        agents and the operator wrote, and is never folded.
         """
         if self._error_stands(notice):
             self._withhold(notice)
@@ -5375,7 +5407,8 @@ class AgentSession:
                     self._keep(notice)
             else:
                 notice.settle_taken()
-        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{said}\n"))
+        meta = ((FOLD, notice_summary(said)),) if folded else ()
+        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{said}\n", meta))
         self.bridge.emit(
             StateChanged(
                 self.node_id,
@@ -5412,7 +5445,10 @@ class AgentSession:
             LOG.warn("agent", "no notice sent: session is not connected")
             return False
         await client.query(text)
-        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{text}\n"))
+        # Its own segment, with the line it is folded to in the transcript
+        # (``notice_summary``); what the session was sent is ``text``, whole.
+        folded = ((FOLD, notice_summary(text)),)
+        self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{text}\n", folded))
         return True
 
     def _noted_mid_turn(self, line: int) -> None:
