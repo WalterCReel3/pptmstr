@@ -198,7 +198,7 @@ def _owed_by_you(snap: Snapshot, p: Pending) -> list[str]:
             "read_links() counts each link's.",
         )
         + _listed(
-            "Messages withdrawn after you read them, not yet told",
+            "Withdrawn messages you were handed, not yet told",
             p.withdrawn,
             withdrawn,
             "read_peer_messages() tells you of each.",

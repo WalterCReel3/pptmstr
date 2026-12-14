@@ -23,7 +23,9 @@ from pptmstr.intents import (
     Intent,
     LinkPaused,
     LinkPauseLifted,
+    MailCarried,
     PeerInboxRead,
+    PeerMailHanded,
     PeerSent,
 )
 from pptmstr.model import (
@@ -218,9 +220,22 @@ def test_a_message_withdrawn_after_the_lead_read_it_is_listed_until_a_read_tells
     snap = _step(snap, ConcernWithdrawn(cid(1), "wrong lead", node_id=Z_LEAD), 8.0)
     p = pending(snap, S, 10.0)
     assert [a.concern.id for a in p.withdrawn] == [cid(1)]
-    assert "Messages withdrawn after you read them, not yet told (1):" in pending_text(
+    assert "Withdrawn messages you were handed, not yet told (1):" in pending_text(
         snap, p, now=10.0
     )
+
+
+def test_a_message_the_operator_withdrew_while_its_push_was_out_is_listed_without_saying_when() -> (
+    None
+):
+    snap = send(linked(), 1, subject="the plan")
+    snap = _step(snap, ConcernWithdrawn(cid(1), "", node_id=None), 4.0)
+    snap = _step(snap, PeerMailHanded(S, (MailCarried("k1", woke=True, messages=(cid(1),)),)), 6.0)
+    p = pending(snap, S, 10.0)
+    assert [a.concern.id for a in p.withdrawn] == [cid(1)]
+    text = pending_text(snap, p, now=10.0)
+    assert "Withdrawn messages you were handed, not yet told (1):" in text
+    assert "after you read them" not in text
 
 
 # -- owed to you ---------------------------------------------------------------------------------

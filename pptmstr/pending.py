@@ -366,7 +366,7 @@ def pending(snap: Snapshot, session_id: str, now: float) -> Pending:
                 )
             )
     withdrawn = tuple(
-        Aged(c, now - (c.delivered_at or now))
+        Aged(c, now - (c.handed_at or now))
         for c in snap.withdrawn_untold(session_id, [c.id for c in live])
     )
 

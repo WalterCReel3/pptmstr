@@ -1336,26 +1336,37 @@ def _apply(snap: Snapshot, intent: Intent, now: float) -> tuple[Snapshot, tuple[
             # What a push carried, now that the session took it (Decided 14):
             # each message still waiting is delivered, and one withdrawn since
             # it was written is given the delivery its withdrawal is told by
-            # (``Snapshot.withdrawn_untold``), unless the operator withdrew it:
-            # its words are not its sender's to be told, and nothing marks it.
+            # (``Snapshot.withdrawn_untold``). One the operator withdrew is
+            # not marked delivered, so no log holds it and its lead is not
+            # told its sender withdrew it; it is stamped as handed, in memory,
+            # and told as the operator's.
             # Only the session's own mail on the link named is marked, and
             # only if its body is the one the push rendered: one edited since
             # stays posted and is pushed again. ``_peer_waking`` marks the rest.
+            # One the operator withdrew is stamped whatever its body now is:
+            # it is never pushed again, and its lead was handed some version.
             for carried in intent.carried:
                 rendered = dict(zip(carried.messages, carried.digests, strict=False))
                 for cid in carried.messages:
                     handed_was = concerns.get(cid)
                     if (
                         _mail_to(handed_was, carried.link_id, intent.session_id)
-                        and rendered.get(cid, hash(handed_was.body)) == hash(handed_was.body)
+                        and (
+                            handed_was.withdrawn_by_operator
+                            or rendered.get(cid, hash(handed_was.body)) == hash(handed_was.body)
+                        )
                         and handed_was.delivered_at is None
-                        and not handed_was.withdrawn_by_operator
                         and handed_was.state
                         in (
                             ConcernState.POSTED,
                             ConcernState.WITHDRAWN,
                         )
                     ):
+                        if handed_was.withdrawn_by_operator:
+                            concerns[cid] = dataclasses.replace(
+                                handed_was, handed_after_withdrawal_at=now
+                            )
+                            continue
                         concerns[cid] = dataclasses.replace(
                             handed_was,
                             state=(

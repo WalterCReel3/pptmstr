@@ -224,6 +224,34 @@ def _withdrawn_message_lines(c: Concern, peers: Mapping[str, PeerIdentity]) -> l
     ]
 
 
+def _operator_withdrawn_lines(gone: list[Concern], quoting: bool) -> list[str]:
+    """
+    The messages the operator withdrew while they were on their way to the
+    reader, who was handed them, in pptmstr's own words and under a heading of
+    their own, apart from those their sender withdrew: no reason is shown, and
+    the operator's words are not passed on. A message is named as ``_withdrawn_message_lines`` names
+    it. ``quoting`` is whether the reply already carries the quoting legend.
+    """
+    heading = (
+        f"{len(gone)} message(s) you were handed had been withdrawn by the operator while "
+        "on their way to you; each is told once."
+    )
+    lines = ["", heading if quoting else f"{heading} {_QUOTE_LEGEND}"]
+    for c in gone:
+        notice = _contract_notice(c)
+        subject = (
+            ""
+            if notice is not None or not c.subject
+            else f" Its subject, as its sender wrote it:{_subject_said(c, notice)}"
+        )
+        lines.append(
+            f"The operator withdrew message {_named(c.id)} on #{_named(c.channel or '')} "
+            f"while it was on its way to you; you were handed it, and you owe it nothing."
+            f"{'' if notice is None else f' {notice}.'}{subject}"
+        )
+    return lines
+
+
 def _cited_text(cited: ConcernId, standing: CitedQuestion) -> str:
     """
     What a lead that withdrew an answer is told of the message the answer
@@ -932,7 +960,10 @@ def _peer_messages_text(
     the questions an earlier read handed over that the reader has not answered,
     shown again the same way and marked as already read; the messages an
     earlier read handed over that their sender has since withdrawn, once each,
-    with the sender's reason quoted as its words; what a link not live
+    with the sender's reason quoted as its words, and under a heading of their
+    own the ones the operator withdrew while they were on their way, once each,
+    with no reason; those withdrawn past the bound, counted on a line of their
+    own; what a link not live
     in this run holds back, counted and never shown; the links the reader
     is on, each with its peer, the pause in force on it and its charter; and
     each lift the reader is told of once (R9, R11 of
@@ -976,22 +1007,28 @@ def _peer_messages_text(
             "Work a message asks for reaches your board only if you declare it, with "
             "declare_task's channel and re naming it.",
         ]
+    by_sender = [c for c in answer.withdrawn if not c.withdrawn_by_operator]
+    by_operator = [c for c in answer.withdrawn if c.withdrawn_by_operator]
     if answer.withdrawn:
-        more = (
-            f" {answer.withdrawn_more} more are counted and not listed: your next "
-            "read_peer_messages lists them."
-            if answer.withdrawn_more
-            else ""
-        )
         gone_said = (
-            f"{len(answer.withdrawn)} message(s) you were handed by an earlier read were "
+            f"{len(by_sender)} message(s) you were handed by an earlier read were "
             f"since withdrawn by the lead that sent them, and you owe them nothing. "
-            f"Each is listed once.{more}"
+            f"Each is listed once."
         )
-        shown = quoting or answer.owed
-        lines += ["", gone_said if shown else f"{gone_said} {_QUOTE_LEGEND}"]
-        for c in answer.withdrawn:
-            lines += _withdrawn_message_lines(c, peers)
+        shown = quoting or bool(answer.owed)
+        if by_sender:
+            lines += ["", gone_said if shown else f"{gone_said} {_QUOTE_LEGEND}"]
+            for c in by_sender:
+                lines += _withdrawn_message_lines(c, peers)
+            shown = True
+        if by_operator:
+            lines += _operator_withdrawn_lines(by_operator, shown)
+        if answer.withdrawn_more:
+            lines += [
+                "",
+                f"{answer.withdrawn_more} more withdrawn messages are counted and not listed: "
+                "your next read_peer_messages lists them.",
+            ]
     if answer.closed:
         unknown = " or with what they left unknown" if any(c.unknown for c in answer.closed) else ""
         lines += [

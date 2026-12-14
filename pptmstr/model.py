@@ -3272,6 +3272,12 @@ class Concern:
     # that does not mark such a message delivered, so no lead is told its sender
     # withdrew it (``store`` 's ``PeerMailHanded`` arm).
     withdrawn_by_operator: bool = field(default=False, kw_only=True)
+    # When a push the session took carried a message the operator had withdrawn
+    # while that push was on its way, in this run only and not logged: its lead
+    # was handed it, so it is told the operator withdrew it (``handed_at``),
+    # while ``delivered_at`` stays None, so the link's log holds no delivery of
+    # it and a restore tells nothing.
+    handed_after_withdrawal_at: float | None = field(default=None, kw_only=True)
     # The sender's statements about a peer message
     # (planning/2026-11-20-a-message-says-what-it-supersedes.md), each None when
     # not stated, and none of them pptmstr's. ``supersedes`` is the id of one of
@@ -3354,6 +3360,16 @@ class Concern:
         never stored as a second flag.
         """
         return self.channel is not None
+
+    @property
+    def handed_at(self) -> float | None:
+        """
+        When its lead was handed it: ``delivered_at``, or for a message the
+        operator withdrew while its push was out, when that push was taken.
+        """
+        if self.delivered_at is not None:
+            return self.delivered_at
+        return self.handed_after_withdrawal_at
 
 
 class TaskState(enum.Enum):
@@ -5765,10 +5781,11 @@ class Snapshot:
     ) -> tuple[Concern, ...]:
         """
         The peer messages ``session_id``'s lead was handed and their sender
-        then withdrew, that no read has listed to it as withdrawn yet, over one
-        of ``links`` that is live: the links a read covers
-        (``store.peers._read_covers``), by id and not by name. Oldest handed over
-        first.
+        then withdrew, or the operator did while the message was on its way
+        (``Concern.withdrawn_by_operator``), that no read has listed to it as
+        withdrawn yet, over one of ``links`` that is live: the links a read
+        covers (``store.peers._read_covers``), by id and not by name. Oldest
+        handed over first.
 
         Only a live link's: a retraction is restored as untold in every run
         (``withdrawal_told`` is not logged), so one asked of every link a name
@@ -5785,14 +5802,14 @@ class Snapshot:
                     if c.is_peer
                     and c.recipient == lead
                     and c.state is ConcernState.WITHDRAWN
-                    and c.delivered_at is not None
+                    and c.handed_at is not None
                     and not c.withdrawal_told
                     and c.link is not None
                     and c.link in links
                     and (on := self.channels.get(c.link)) is not None
                     and on.live
                 ),
-                key=lambda c: (c.delivered_at or 0.0, c.id),
+                key=lambda c: (c.handed_at or 0.0, c.id),
             )
         )
 

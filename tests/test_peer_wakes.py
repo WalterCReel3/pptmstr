@@ -21,6 +21,7 @@ import pytest
 from pptmstr import app, boardlog, waketext
 from pptmstr.boardlog import Clock
 from pptmstr.bridge import Bridge
+from pptmstr.channels import facts as channel_facts
 from pptmstr.channels import text as channel_text
 from pptmstr.channels.records import EVERY_CHANNEL, PeerIdentity
 from pptmstr.driver import NotTaken, Taken
@@ -3174,13 +3175,138 @@ def test_a_message_its_sender_withdrew_while_its_push_was_out_is_told_as_withdra
     assert snap.withdrawn_untold(Z, {"k1"}) == (snap.concerns[cid],)
 
 
-def test_the_operators_withdrawal_while_its_push_was_out_is_never_told_as_its_senders() -> None:
+def _said_by_the_operator(cid: str) -> str:
+    return (
+        f"The operator withdrew message {cid} on #brand while it was on its way to you; "
+        "you were handed it, and you owe it nothing."
+    )
+
+
+def test_the_operators_withdrawal_while_its_push_was_out_is_told_once_in_pptmstrs_voice() -> None:
     snap, cid = _withdrawn_after_handed(linked(), None)
 
     held = snap.concerns[cid]
     assert held.state is ConcernState.WITHDRAWN and held.delivered_at is None
-    assert snap.withdrawn_untold(Z, {"k1"}) == ()
-    assert push(snap, wake(Z)) is None, "no tell, so no reason quoted as the peer's words"
+    assert held.handed_after_withdrawal_at == 5.0
+    assert snap.withdrawn_untold(Z, {"k1"}) == (held,)
+
+    text, carried = push(snap, wake(Z)) or ("", ())
+    assert _said_by_the_operator(cid) in text
+    assert "lead that sent them" not in text and "not mine to say" not in text
+    assert carried[0].withdrawn == (cid,)
+
+    snap, _ = step(snap, PeerMailHanded(Z, carried))
+    assert snap.withdrawn_untold(Z, {"k1"}) == () and push(snap, wake(Z)) is None
+
+
+def test_the_operators_withdrawal_is_told_by_a_read_once_and_never_as_the_senders() -> None:
+    snap, cid = _withdrawn_after_handed(linked(), None)
+
+    told, effects = _apply(snap, read(), 6.0)
+    (answer,) = [e for e in effects if isinstance(e, PeerInboxDelivered)]
+    text = channel_text._peer_messages_text(answer, None, Z)
+
+    assert _said_by_the_operator(cid) in text
+    assert "SENDER" not in text and "not mine to say" not in text
+    _, again = _apply(told, read(), 7.0)
+    assert [e for e in again if isinstance(e, PeerInboxDelivered)][0].withdrawn == ()
+
+
+def _read_text_with_withdrawals(by_sender: int, by_operator: int) -> str:
+    """What a read says when ``z``'s lead has that many withdrawals untold on one link."""
+    snap = linked()
+    mine = [sent() for _ in range(by_sender)]
+    for message in mine:
+        snap, _ = step(snap, message)
+    snap, _ = step(snap, read(), 4.0)
+    for message in mine:
+        snap, _ = step(snap, ConcernWithdrawn(message.concern_id, reason="", node_id=LEAD))
+    for _ in range(by_operator):
+        snap, _ = _withdrawn_after_handed(snap, None)
+    _, effects = _apply(snap, read(), 6.0)
+    (answer,) = [e for e in effects if isinstance(e, PeerInboxDelivered)]
+    return channel_text._peer_messages_text(answer, None, Z)
+
+
+def test_the_count_of_withdrawals_past_the_bound_names_nobody_who_withdrew() -> None:
+    text = _read_text_with_withdrawals(by_sender=3, by_operator=1)
+
+    count = "1 more withdrawn messages are counted and not listed"
+    (heading,) = [line for line in text.splitlines() if "were handed by an earlier read" in line]
+    (counted,) = [line for line in text.splitlines() if count in line]
+    assert "more" not in heading and counted.startswith(count)
+    assert not any(word in counted for word in ("sender", "operator", "lead that sent"))
+
+
+def test_a_count_with_only_the_operators_withdrawals_listed_follows_them() -> None:
+    text = _read_text_with_withdrawals(by_sender=0, by_operator=4)
+
+    assert text.index("had been withdrawn by the operator") < text.index("1 more withdrawn")
+    assert text.rindex("The operator withdrew message") < text.index("1 more withdrawn")
+
+
+def test_a_push_carrying_both_kinds_of_withdrawal_tells_them_apart() -> None:
+    by_sender = sent()
+    snap, _ = step(linked(), by_sender)
+    snap, _ = step(snap, read())
+    snap, _ = step(snap, ConcernWithdrawn(by_sender.concern_id, reason="mine", node_id=LEAD))
+    snap, by_operator = _withdrawn_after_handed(snap, None)
+
+    text = push_text(snap, wake(Z))
+
+    sender_part, operator_part = text.split("had been withdrawn by the operator while on their way")
+    assert "1 message(s) you were handed were since withdrawn by the lead that sent" in sender_part
+    assert by_sender.concern_id in sender_part and by_operator not in sender_part
+    assert _said_by_the_operator(by_operator) in operator_part
+    assert by_sender.concern_id not in operator_part and "| mine" not in operator_part
+
+
+def test_the_link_log_holds_no_delivery_of_a_message_the_operator_withdrew_in_flight() -> None:
+    """
+    The facts the link's log is written from, folded as a restore folds them,
+    give the message back withdrawn and never delivered, so nothing is told of
+    it after a restart: a restore that read it as delivered would tell its lead
+    its sender withdrew it.
+    """
+    message = sent()
+    snap = linked()
+    facts: list[channel_facts.Said] = []
+
+    def run(intent: Intent) -> None:
+        nonlocal snap
+        after, _ = step(snap, intent)
+        facts.extend(fact for _, fact in channel_facts.said(snap, intent, after, 5.0))
+        snap = after
+
+    run(message)
+    carried = (push(snap, wake(Z)) or ("", ()))[1]
+    run(ConcernWithdrawn(message.concern_id, reason="", node_id=None))
+    run(PeerMailHanded(Z, carried))
+    assert snap.concerns[message.concern_id].handed_after_withdrawal_at == 5.0
+
+    folded = channel_facts.conversation(
+        channel_facts.LinkKey("brand", "k1"), facts, Clock(wall=5_000.0, monotonic=100.0)
+    )
+
+    (back,) = folded.messages
+    assert folded.unplaced == 0
+    assert back.state is ConcernState.WITHDRAWN and back.delivered_at is None
+    assert back.handed_after_withdrawal_at is None
+    restored = dataclasses.replace(snap, concerns=MappingProxyType({back.id: back}))
+    assert restored.withdrawn_untold(Z, {"k1"}) == ()
+
+
+def test_a_push_that_carried_an_edited_body_still_counts_the_operators_withdrawal() -> None:
+    message = sent()
+    snap, _ = step(linked(), message)
+    _, carried = push(snap, wake(Z)) or ("", ())
+    snap, _ = step(snap, ConcernEdited(message.concern_id, body="rewritten"))
+    snap, _ = step(snap, ConcernWithdrawn(message.concern_id, reason="", node_id=None))
+    snap, _ = step(snap, PeerMailHanded(Z, carried))
+
+    held = snap.concerns[message.concern_id]
+    assert held.handed_after_withdrawal_at == 5.0 and held.delivered_at is None
+    assert snap.withdrawn_untold(Z, {"k1"}) == (held,)
 
 
 def test_pptmstrs_tells_stand_before_the_mail_heading_and_it_is_there_only_with_mail() -> None:

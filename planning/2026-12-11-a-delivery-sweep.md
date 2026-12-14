@@ -290,6 +290,8 @@ gate/tools.py:224-230, bus.py:1893-1895, model.py:3983-3984, and `PeerWakeSent`'
 
 ## As built (step 1)
 
+Step 1 was merged as PR #79.
+
 Code +1,646 / −870 and tests +2,325 / −698, against the +400–450 / −400–500 and +400 / −450 above;
 the operator accepted step 1 as one commit at that size.
 
@@ -301,6 +303,23 @@ coordinator: "I'll take the the three recommendations."
 - **(a) A withdrawal after delivery is told in pptmstr's voice.** When the operator withdraws a
   message after its push was delivered, pptmstr tells the receiving lead that the operator withdrew
   message <id> after it was delivered. It is built as its own small PR after step 1, not in step 1.
+  Built in the follow-up: a push the session took that carried a message the operator had since
+  withdrawn stamps `Concern.handed_after_withdrawal_at`, in memory only (no `MessagesDelivered`, no
+  log change), and the lead is told once, apart from sender withdrawals, by the next push and by
+  `read_peer_messages`. After a restart nothing is told, since the stamp is not logged. The
+  operator's reason is not shown to the lead. The operator can withdraw only a posted message, so
+  the lead is told it was withdrawn "while it was on its way to you", and not "after it was
+  delivered" as ruled; the wording is flagged to the operator in the PR description. Known limits:
+  `read_peer_history` does not show such a message; a read taken before the push that carried the
+  tell is taken tells it twice (the same race a sender's withdrawal has); `send_to_peer(re=<id>)`
+  on such a message answers "withdrawn before it was read", since the reply for a message that was
+  read says its sender withdrew it; a message the operator withdrew while its push was out is
+  stamped whether or not it was edited meanwhile, but a sender's withdrawal after an edit is not
+  told. Two more: if the operator edits a message, the push carrying the old body is taken, and
+  the operator then withdraws it before a re-push, the lead is never told (fixing that needs a
+  record that a version was handed while the message was posted); and a correction the operator
+  withdrew in flight does not supersede what it replaced (`superseded()` reads `delivered_at`), so
+  the lead saw the correction but the original stands.
 - **(b) "Withdrawn before it was delivered" is a known limit.** The operator's thread says it in
   that case although the session was handed the text. The log-format change that would fix it, with
   its rollback story, is a separate later item.
@@ -387,13 +406,13 @@ Where the build departs from this note:
   alone. One the operator withdrew in that window is not marked, so its lead is never told its
   sender withdrew it and the operator's reason is never quoted as the peer's
   (`Concern.withdrawn_by_operator`, held in this run and not logged: no log format changes). Its
-  lead, which was handed the text, is not told it was withdrawn: telling it in pptmstr's voice is
-  ruled (a above) and built as a follow-up PR. **The operator's thread then says "withdrawn before
-  it was delivered"** although the session was handed the text; that is an accepted known limit
-  (b above), and the log-format change that would fix it is planned as a later item. No change to
-  that is possible without a log that says who withdrew: marking it delivered would read
-  "delivered, then withdrawn by its sender", and a restart, restoring one withdrawal record whoever
-  made it, would tell its lead its sender withdrew it.
+  lead, which was handed the text, is told in pptmstr's voice (the entry under (a) above).
+  **The operator's thread then says "withdrawn before it was delivered"** although the session
+  was handed the text; that is an accepted known limit (b above), and the log-format change that
+  would fix it is planned as a later item. No change to that is possible without a log that says
+  who withdrew: marking it delivered would read "delivered, then withdrawn by its sender", and a
+  restart, restoring one withdrawal record whoever made it, would tell its lead its sender
+  withdrew it.
 - **pptmstr's own tells (withdrawals, lifts, stops) stand before the PEER MAIL heading**, which
   appears only when the push carries messages; a push's size is a hard cap, the least preferred
   message leaving, but only after the names of those left have been cut to a count; the count
