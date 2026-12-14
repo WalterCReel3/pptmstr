@@ -3,10 +3,11 @@ The row of a parked ``request_session`` says the rung its session runs under
 and whether it is sandboxed, and the launch takes exactly that (S19).
 
 The must-not-break: what the operator approves on the row is what launches.
-Each case parks a request through ``app._measure_request`` (git stood in for),
-reads the row's "runs:" line (``inbox.request_said``), releases it through
-``app._plan_requested`` and ``app._launch_from_request``, and compares the
-``LaunchSpec`` handed to ``app._go`` with the line.
+Each case measures a request through ``app._measure_request`` as the Approve
+press does, ``confirmed`` (git stood in for), reads the row's "runs:" line
+(``inbox.request_said``), releases it through ``app._plan_requested`` and
+``app._launch_from_request``, and compares the ``LaunchSpec`` handed to
+``app._go`` with the line.
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ def _requester(policy: Policy, contained: bool, cwd: str) -> Requester:
 def _park(state: Any, args: dict[str, Any], live: Requester) -> Any:
     from pptmstr.app import _measure_request
 
-    return asyncio.run(_measure_request(state, RID, live.cwd, args, ROOT, live=lambda node: live))
+    return asyncio.run(
+        _measure_request(state, RID, live.cwd, args, ROOT, confirmed=True, live=lambda node: live)
+    )
 
 
 def _pending(resolved: Any, args: dict[str, Any]) -> PendingApproval:
@@ -240,7 +243,7 @@ def test_a_park_without_the_requester_says_the_rung_was_not_measured(
 
     _Git(monkeypatch)
     state = _state()
-    resolved = asyncio.run(_measure_request(state, RID, str(tmp_path), ARGS))
+    resolved = asyncio.run(_measure_request(state, RID, str(tmp_path), ARGS, confirmed=True))
     assert resolved == PLAN and not isinstance(resolved, RequestedWorktree)
     said = inbox.request_said(_pending(resolved, ARGS))
     assert (inbox.WARN, said[1][1]) == said[1] and "were not measured" in said[1][1]

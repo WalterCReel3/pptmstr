@@ -1,13 +1,13 @@
 """
-The base a requested session's worktree is made from is the commit read when its
-request parked (S11 of planning/2026-11-24-a-lead-proposes-a-session.md), against a
-real repository. The row shows that commit and the worktree is made at it. A
-commit the requester makes while the request waits for the operator does not move
-it: ``make_worktree`` refuses a ``HEAD`` that is no longer the planned base, so the
+The base a requested session's worktree is made from is the commit read when the
+operator pressed approve (S11 of planning/2026-11-24-a-lead-proposes-a-session.md),
+against a real repository. The row shows that commit and the worktree is made at it.
+A commit the requester makes between that read and the launch does not move it:
+``make_worktree`` refuses a ``HEAD`` that is no longer the planned base, so the
 request is refused and nothing is made, from either commit.
 
-The park's measurement is ``app._measure_request`` itself, so whatever git the
-request path runs at park is the git this runs. The launch is
+The press's measurement is ``app._measure_request`` itself (``confirmed``), so
+whatever git the request path runs at the press is the git this runs. The launch is
 ``app._launch_from_request`` through the real ``_go``, ``launcher.make_worktree``
 and a pool at cap 0, which announces the session and starts no CLI.
 tests/test_launch_requests.py holds the same property by stub; this is the run.
@@ -80,9 +80,9 @@ def _args(branch: str) -> dict[str, str]:
 
 
 def _park(state: AppState, bridge: Bridge, request_id: str, checkout: Path) -> NewWorktree:
-    """The row's resolution, measured as the call parks (``_measure_request``)."""
+    """The row's resolution, measured as the Approve press reads it (``_measure_request``)."""
     shown = bridge.submit(
-        app._measure_request(state, request_id, str(checkout), _args("feat-x"))
+        app._measure_request(state, request_id, str(checkout), _args("feat-x"), confirmed=True)
     ).result(timeout=TIMEOUT)
     assert isinstance(shown, NewWorktree), shown
     return shown
@@ -94,7 +94,7 @@ def test_the_worktree_is_made_at_the_commit_the_row_showed(
 ) -> None:
     """
     ``feat-edited`` is the operator's edit of the branch on the row: the launch
-    re-plans it from the park's reading, so it too starts from the parked commit.
+    re-plans it from the press's reading, so it too starts from the parked commit.
     """
     state = _app(bridge)
     request_id = "sess-req-toolu_01"
@@ -122,7 +122,7 @@ def test_a_commit_made_while_parked_refuses_the_launch_and_makes_nothing(
     bridge: Bridge, checkout: Path, released_branch: str
 ) -> None:
     """
-    The requester commits between the park and the approve. No worktree is made
+    The requester commits between the read and the launch. No worktree is made
     from the new ``HEAD``, and none from the parked commit either:
     ``make_worktree`` makes one at ``plan.base`` only while the checkout's
     ``HEAD`` still names it, so the request is refused and nothing is on disk.
@@ -147,7 +147,7 @@ def test_a_commit_made_while_parked_refuses_the_launch_and_makes_nothing(
     assert state.pool is not None and not state.pool.sessions
 
 
-def test_the_park_reading_is_taken_once(bridge: Bridge, checkout: Path) -> None:
+def test_the_reading_is_taken_once(bridge: Bridge, checkout: Path) -> None:
     """A second launch of the same request has no reading to plan from: it refuses."""
     state = _app(bridge)
     request_id = "sess-req-toolu_02"

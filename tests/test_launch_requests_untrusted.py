@@ -1,9 +1,10 @@
 """
 A launch from a request is told apart by ``LaunchSpec.from_request``, which
 ``launchrequest.spec_for`` sets, and never by the origin ``_start_launch`` logs
-it under. The field picks the untrusted git for the worktree, and it keeps
-requests one deep: a session a request started has no callback to start
-another, and its own requests are held at park in their own words.
+it under. The field keeps requests one deep: a session a request started has no
+callback to start another, and its own requests are refused at the gate in their
+own words. It does not change how the worktree is made: that is New Task's, with
+no untrusted git.
 """
 
 from __future__ import annotations
@@ -97,11 +98,11 @@ def test_only_spec_for_sets_from_request() -> None:
 
 
 @pytest.mark.parametrize("origin", ORIGINS)
-def test_a_request_built_spec_takes_the_untrusted_path_under_any_origin(
+def test_a_request_built_spec_makes_its_worktree_as_new_task_does_under_any_origin(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, origin: str
 ) -> None:
     _, seen = _started(bridge, _requested_spec(), origin, monkeypatch)
-    assert seen == [True]
+    assert seen == [False]
     assert worktree._UNTRUSTED.get() is False
 
 

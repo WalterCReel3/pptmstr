@@ -1,12 +1,12 @@
 """
-The row of a parked ``request_session``: what pptmstr resolved it to when it
-parked, the holds that keep its approve from being sent, and the dwell before
-its single approve (S11 and S12 of planning/2026-11-24-a-lead-proposes-a-session.md).
+The row of a parked ``request_session``: what pptmstr resolved it to when the
+operator pressed approve, the holds that keep its approve from being sent, and the
+dwell before its single approve (S11 and S12 of planning/2026-11-24-a-lead-proposes-a-session.md).
 
-The must-not-break: no git runs for a request but ``rev-parse`` and ``worktree
-list`` before the approve, and a hold blocks the approve. Git is stood in for
-throughout, and counted: the park reads the checkout once and the launch reads
-it never.
+The must-not-break: no git runs for a request before the operator's press, which
+reads the checkout (``rev-parse`` and ``worktree list``), and a hold blocks the
+approve. Git is stood in for throughout, and counted: the press reads the
+checkout once and the launch reads it never.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from pptmstr.driver import AgentSession
 from pptmstr.gate.policy import Policy
 from pptmstr.intents import ApprovalRequested
 from pptmstr.launchrequest import Asked, Launched, Request, Requester
-from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
+from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld, RequestUnread
 from pptmstr.ui import command_view, inbox, review
 from tests.test_launch_requests import launch_as_released
 
@@ -192,7 +192,7 @@ def test_a_held_request_has_no_approve_button_and_a_plan_has_one(
     assert fake.begin_disabled.call_args.args == (False,)
 
 
-# --- measured once at park, on the shell (app._measure_request) ---------------
+# --- measured once at the press, on the shell (app._measure_request) ----------
 
 
 class _Git:
@@ -214,8 +214,8 @@ class _Git:
 
         monkeypatch.setattr(launcher, "read_checkout", read_checkout)
         monkeypatch.setattr(launcher, "plan_worktree", plan_worktree)
-        # The planned base holds no project settings (``app._project_hold``).
-        monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
+        # The planned base differs from the default branch under no ``.claude/`` path.
+        monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
 
 
 def _state(fake: bool = False) -> Any:
@@ -228,13 +228,16 @@ def _state(fake: bool = False) -> Any:
     return state
 
 
-def test_the_park_reads_the_checkout_once_and_keeps_it_by_the_parks_id(
+def test_the_press_reads_the_checkout_once_and_keeps_it_by_the_requests_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from pptmstr.app import _measure_request
 
     git, state = _Git(monkeypatch), _state()
-    resolved = asyncio.run(_measure_request(state, "ask", str(tmp_path), ARGS))
+    unread = asyncio.run(_measure_request(state, "ask", str(tmp_path), ARGS))
+    assert isinstance(unread, RequestUnread)
+    assert git.read == [] and not state.request_reads
+    resolved = asyncio.run(_measure_request(state, "ask", str(tmp_path), ARGS, confirmed=True))
     assert resolved == PLAN
     assert git.read == [str(tmp_path)]
     assert state.request_reads["ask"].directory == str(tmp_path)
@@ -247,7 +250,7 @@ def test_a_worktree_that_cannot_be_planned_is_a_hold_in_the_launchers_words(
     from pptmstr.ui import launcher
 
     _Git(monkeypatch, plan=launcher.WorktreeHeld("taken"))
-    resolved = asyncio.run(_measure_request(_state(), "ask", str(tmp_path), ARGS))
+    resolved = asyncio.run(_measure_request(_state(), "ask", str(tmp_path), ARGS, confirmed=True))
     assert resolved == RequestHeld("no worktree can be made from your checkout: taken")
 
 
@@ -271,11 +274,11 @@ def test_no_git_runs_for_a_request_that_cannot_launch(
     assert git.read == [] and not state.request_reads
 
 
-def test_the_launch_plans_from_the_parks_read_and_runs_no_git(
+def test_the_launch_plans_from_the_presss_read_and_runs_no_git(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    Park, then approve: one read in all, and the base the row showed is the one
+    Press, then launch: one read in all, and the base the row showed is the one
     launched. An operator's edited branch is planned from the same read.
     """
     from pptmstr import app
@@ -290,7 +293,7 @@ def test_the_launch_plans_from_the_parks_read_and_runs_no_git(
         return app.LaunchStarted("new-session")
 
     monkeypatch.setattr(app, "_go", go)
-    asyncio.run(_measure_request(state, "ask", str(tmp_path), ARGS))
+    asyncio.run(_measure_request(state, "ask", str(tmp_path), ARGS, confirmed=True))
     read = state.request_reads["ask"]
     request = Request(
         id="ask",
