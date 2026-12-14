@@ -1912,9 +1912,7 @@ def worktree_notices(plan: NewWorktree | WorktreeHeld, read: CheckoutRead | None
     return said
 
 
-def worktree_refusal(
-    outcome: worktree_mod.CreateOutcome, branch: str, path: str, clone: bool = False
-) -> str | None:
+def worktree_refusal(outcome: worktree_mod.CreateOutcome, branch: str, path: str) -> str | None:
     """
     Why a launch into a new worktree starts no session, in words, or None when the
     worktree is there to start in. Every variant ``worktree.create`` returns is
@@ -1966,11 +1964,6 @@ def worktree_refusal(
                 f"removed again and {left_nothing}"
             )
         case worktree_mod.AddFailedWorktreeLeft(returncode=code, detail=detail):
-            if clone:
-                return (
-                    f"git clone's checkout failed ({_exit(code)}): {detail} -- the clone was "
-                    f"left at {path}; nothing was removed"
-                )
             return (
                 f"git worktree add failed ({_exit(code)}): {detail} -- the worktree was "
                 f"left registered at {path} with {branch!r} checked out; nothing was removed"
@@ -1991,11 +1984,6 @@ def worktree_refusal(
                 f"{path}, and the branch {branch!r} was left: {kept}"
             )
         case worktree_mod.AddTimedOut(seconds=seconds):
-            if clone:
-                return (
-                    f"git clone was stopped after {seconds:g}s -- whatever is at {path} was "
-                    "left as it is, in a state not known"
-                )
             return (
                 f"git worktree add was stopped after {seconds:g}s -- the branch {branch!r} "
                 f"and whatever is at {path} were left as they are, in a state not known"
@@ -2111,7 +2099,7 @@ def make_worktree(
         if held is not None:
             return held
         created = True
-        outcome = worktree_mod.create(placement, plan.base, clone=plan.clone)
+        outcome = worktree_mod.create(placement, plan.base)
     finally:
         if outcome is not None:
             record.ended(plan.path, mark, outcome)
@@ -2169,7 +2157,7 @@ def _refused(outcome: worktree_mod.CreateOutcome, plan: NewWorktree) -> Worktree
     """
     ``worktree_refusal`` of ``outcome`` as a ``WorktreeRefused``, or None.
     """
-    reason = worktree_refusal(outcome, plan.branch, plan.path, plan.clone)
+    reason = worktree_refusal(outcome, plan.branch, plan.path)
     if reason is None:
         return None
     return WorktreeRefused(reason, in_use=isinstance(outcome, _IN_USE))

@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import pytest
 
-from pptmstr import app, launchrequest, worktree
+from pptmstr import app, launchrequest, templates, worktree
 from pptmstr.bridge import Bridge
 from pptmstr.bridge import Decision as GateDecision
 from pptmstr.gate.policy import Policy
@@ -220,14 +220,40 @@ def test_an_approved_worktree_request_launches_as_new_task(repo: Path, policy: P
     )
 
 
-def test_an_approved_request_in_place_launches_as_new_task_with_no_branch(repo: Path) -> None:
+@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE, Policy.AUTONOMOUS])
+def test_an_approved_request_in_place_launches_as_new_task_with_no_branch(
+    repo: Path, policy: Policy
+) -> None:
     state = _state()
-    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    args = {"directory": str(repo), "task": TASK, "reason": "r", "policy": policy.value}
     read = _measure(state, "/elsewhere", args, confirmed=True)
     assert isinstance(read, RequestedInPlace), read
     requested = _approved(state, "/elsewhere", args, None)
     assert requested.worktree is None
-    assert dataclasses.replace(requested, from_request=False) == _new_task(repo, "", Policy.STRICT)
+    assert dataclasses.replace(requested, from_request=False) == _new_task(repo, "", policy)
+
+
+def test_a_contained_request_in_place_inside_pptmstrs_checkout_is_refused_at_launch(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr import cli_version
+
+    floor = cli_version.SANDBOX_FLOOR
+    meets = cli_version.MeetsFloor(floor, tuple(int(p) for p in floor.split(".")), floor)
+    monkeypatch.setattr(cli_version, "check_installed_cli", lambda *a, **k: meets)
+    # ``repo`` stands for pptmstr's own checkout, which ``refusal_for`` otherwise reads
+    # from where this file is installed.
+    real = launcher.refusal_for
+    monkeypatch.setattr(launcher, "refusal_for", lambda cwd, **kw: real(cwd, checkout=str(repo)))
+    inside = repo / "inside"
+    inside.mkdir()
+    state = _state()
+    args = {"directory": str(inside), "task": TASK, "reason": "r", "policy": "autonomous"}
+    assert isinstance(_measure(state, "/elsewhere", args, confirmed=True), RequestedInPlace)
+    spec = _approved(state, "/elsewhere", args, None)
+    assert spec.containment is not None
+    outcome = asyncio.run(app._go(_state(), spec, templates.SOLO, "requested session"))
+    assert isinstance(outcome, app.LaunchRefused) and app._MOVED_INSIDE in outcome.reason
 
 
 def test_an_in_place_request_not_read_on_the_row_is_refused(repo: Path) -> None:
