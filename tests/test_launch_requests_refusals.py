@@ -11,7 +11,6 @@ wiring cases go through ``app._launch_from_request`` with ``make_worktree`` stoo
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,16 +27,7 @@ from tests.test_launch_requests import launch_as_released
 from tests.test_launch_requests_hooks import (  # noqa: F401 - autouse: hermetic git
     _hermetic_git,
     git,
-    program,
-    ran,
 )
-
-
-@pytest.fixture
-def marks(tmp_path: Path) -> Path:
-    directory = tmp_path / "marks"
-    directory.mkdir()
-    return directory
 
 
 @pytest.fixture
@@ -149,59 +139,14 @@ def test_a_branch_taken_since_the_park_names_only_the_requests_own(
     )
 
 
-def _smudge_needed(requester: tuple[Path, Path], marks: Path) -> Path:
-    """
-    tests/test_launch_requests_hooks.py's committed smudge filter.
-    """
-    main, linked = requester
-    git(main, "config", "filter.x.smudge", "./tools/smudge")
-    git(main, "config", "filter.x.clean", "cat")
-    program(linked / "tools" / "smudge", marks, "smudge")
-    (linked / ".gitattributes").write_text("zz.txt filter=x\n")
-    (linked / "zz.txt").write_text("z\n")
-    git(linked, "add", "-A")
-    git(linked, "commit", "-q", "-m", "session")
-    for tracked in ("a.txt", ".gitattributes", "zz.txt", "tools/smudge"):
-        os.utime(linked / tracked, (1, 1))
-    git(linked, "update-index", "--refresh")
-    return linked
-
-
-def test_a_checkout_that_needs_a_smudge_filter_is_refused_in_the_requests_words(
-    requester: tuple[Path, Path], marks: Path
-) -> None:
-    linked = _smudge_needed(requester, marks)
-
-    made = app._make_requested(_plan(linked))
-
-    assert made == launcher.WorktreeRefused(app.REQUEST_NEEDS_FILTER)
-    assert ran(marks) == []
-
-
-def test_a_status_that_needs_a_clean_filter_is_refused_not_held(
-    requester: tuple[Path, Path], marks: Path, tmp_path: Path
+def test_the_worktree_is_made_outside_untrusted_as_new_task_makes_it(
+    requester: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    New Task holds this one; a request has no press that accepts it.
+    One ``make_worktree``, run plain: the checkout is the operator's to have
+    approved, and no filter is emptied for a request that New Task would not.
     """
-    main, linked = requester
-    git(main, "config", "filter.y.clean", str(program(tmp_path / "cleaner", marks, "clean")))
-    (main / ".git" / "info" / "attributes").write_text("a.txt filter=y\n")
-    os.utime(linked / "a.txt", (1, 1))
-
-    made = app._make_requested(_plan(linked))
-
-    assert made == launcher.WorktreeRefused(app.REQUEST_NEEDS_FILTER)
-    assert ran(marks) == []
-
-
-def test_a_needed_filter_is_never_tried_again_without_the_emptying(
-    requester: tuple[Path, Path], marks: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    One ``make_worktree``, inside ``untrusted``, and the refusal is its answer.
-    """
-    linked = _smudge_needed(requester, marks)
+    _, linked = requester
     plan = _plan(linked)
     real = launcher.make_worktree
     calls: list[bool] = []
@@ -211,10 +156,8 @@ def test_a_needed_filter_is_never_tried_again_without_the_emptying(
         return real(p)
 
     monkeypatch.setattr(launcher, "make_worktree", counted)
-    made = app._make_requested(plan)
-    assert calls == [True]
-    assert made == launcher.WorktreeRefused(app.REQUEST_NEEDS_FILTER)
-    assert ran(marks) == []
+    assert app._make_requested(plan) is None
+    assert calls == [False]
 
 
 def test_a_filter_listed_but_not_needed_launches(requester: tuple[Path, Path]) -> None:
@@ -282,37 +225,6 @@ def test_a_status_git_cannot_read_carries_gits_words(
         "(fatal: index file corrupt), so nothing was launched; ask again once git can "
         "read it"
     )
-
-
-# -- the record a filter failure leaves -------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("stderr", "drivers", "failed"),
-    [
-        ("fatal: zz.txt: smudge filter x failed\n", ("x",), True),
-        ("fatal: a.txt: clean filter 'a=b' failed\n", ("a=b",), True),
-        ("fatal: zz.txt: smudge filter x failed\n", ("y",), False),
-        ("fatal: zz.txt: smudge filter x failed\n", (), False),
-        ("fatal: a branch named 'x' already exists\n", ("x",), False),
-    ],
-)
-def test_a_filter_failure_is_git_naming_a_driver_it_was_run_without(
-    stderr: str, drivers: tuple[str, ...], failed: bool
-) -> None:
-    assert worktree.failed_on_filter(stderr, drivers) is failed
-
-
-def test_the_record_is_the_blocks_own(requester: tuple[Path, Path], marks: Path) -> None:
-    linked = _smudge_needed(requester, marks)
-    plan = _plan(linked)
-    with worktree.untrusted() as met:
-        launcher.make_worktree(plan, launcher.UnfinishedWorktrees())
-    assert met.needed_filter
-    with worktree.untrusted() as clean:
-        launcher.read_checkout(str(linked))
-    assert not clean.needed_filter
-    assert worktree._RECORD.get() is None
 
 
 # -- through the request path, make_worktree stood in -----------------------------------
