@@ -4740,7 +4740,7 @@ async def _start_launch(
         session.request_refusal = launchrequest.FROM_A_REQUESTED_SESSION
     else:
         session.launch_requested = functools.partial(_launch_from_request, state)
-        session.plan_requested = functools.partial(_plan_requested, state)
+        session.plan_requested = functools.partial(_plan_requested, state, home=session.cwd)
         # What resolves such a request as it parks, for its row (S11).
         session.measure_request = functools.partial(
             _measure_request,
@@ -5031,14 +5031,15 @@ async def _measure_request(
     )
     plan = launcher.plan_worktree(read, asked.branch, launcher.UNFINISHED.snapshot())
     if isinstance(plan, launcher.WorktreeHeld):
+        repo = None if asked.repo == cwd else asked.repo
         if isinstance(read.checkout, worktree.NotARepository):
             return RequestHeld(_no_repository(read.directory, asked.repo is not None))
         if plan.taken:
             return RequestHeld(
-                _no_worktree(plan),
+                _no_worktree(plan, repo),
                 _remedy(f"use branch {asked.branch}-2", {**args, "branch": f"{asked.branch}-2"}),
             )
-        return RequestHeld(_no_worktree(plan))
+        return RequestHeld(_no_worktree(plan, repo))
     try:
         changes = await asyncio.to_thread(
             _untrusted, functools.partial(worktree.claude_changes, plan.run_in), plan.base
@@ -5095,12 +5096,16 @@ def _claude_warning(found: tuple[str, ...] | str, *, in_place: bool) -> str:
 # How ``launcher.plan_worktree`` opens a hold for a checkout it cannot classify.
 # A request's hold says what cannot be made once, in the requester's terms.
 _THIS_DIRECTORY = "no worktree can be made from this directory: "
-_YOUR_CHECKOUT = "no worktree can be made from your checkout: "
 
 
-def _no_worktree(held: launcher.WorktreeHeld) -> str:
-    """``held`` as a requester is told it: no worktree from its checkout, once."""
-    return _YOUR_CHECKOUT + held.reason.removeprefix(_THIS_DIRECTORY)
+def _no_worktree(held: launcher.WorktreeHeld, repo: str | None = None) -> str:
+    """
+    ``held`` as a requester is told it: no worktree from the checkout it asked
+    for, once. ``repo`` is the checkout the request named, said as
+    ``_no_repository`` says it; None for the requester's own, "your checkout".
+    """
+    source = "your checkout" if repo is None else f"repo {repo}"
+    return f"no worktree can be made from {source}: {held.reason.removeprefix(_THIS_DIRECTORY)}"
 
 
 def _no_repository(directory: str, named: bool) -> str:
@@ -5180,7 +5185,7 @@ async def _reread(
 
 
 def _plan_requested(
-    state: AppState, request_id: str, cwd: str | None, branch: str
+    state: AppState, request_id: str, cwd: str | None, branch: str, *, home: str | None = None
 ) -> launchrequest.Planned | str:
     """
     The worktree a released request's launch makes, or why there is none:
@@ -5203,6 +5208,11 @@ def _plan_requested(
     from the checkout the row showed and no git runs past the approve. A
     released checkout that is not the one read -- an approve that reached the
     handler without the row's reading of it -- is refused, not read here.
+
+    ``home`` is the requester's own directory: a hold names ``cwd`` when that
+    is another checkout (a ``repo`` the request named), and says "your
+    checkout" when it is ``home`` or ``home`` is not given, as ``_measure_request``
+    does for a ``repo`` equal to its ``cwd``.
     """
     read = state.request_reads.get(request_id)
     if isinstance(read, str):
@@ -5224,7 +5234,7 @@ def _plan_requested(
         )
     plan = launcher.plan_worktree(read, branch, launcher.UNFINISHED.snapshot())
     if isinstance(plan, launcher.WorktreeHeld):
-        return _no_worktree(plan)
+        return _no_worktree(plan, None if home is None or cwd == home else cwd)
     state.request_plans[request_id] = plan
     return launchrequest.Planned.of(plan)
 

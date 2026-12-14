@@ -136,7 +136,13 @@ def release(state: Any, cwd: Path | None, args: dict[str, Any], rid: str = "ask"
     asked = launchrequest.stated(args)
     assert isinstance(asked, launchrequest.Asked), asked
     requester = Requester(ROOT, Policy.STRICT, False, None if cwd is None else str(cwd))
-    return _plan_requested(state, rid, launchrequest.checkout_of(requester, asked), asked.branch)
+    return _plan_requested(
+        state,
+        rid,
+        launchrequest.checkout_of(requester, asked),
+        asked.branch,
+        home=requester.cwd,
+    )
 
 
 def approve(state: Any, rid: str = "ask") -> Any:
@@ -305,8 +311,37 @@ def test_a_bare_repository_is_held(steward: Path, project: Path, tmp_path: Path)
     bare = (tmp_path / "bare.git").resolve()
     git(tmp_path, "clone", "-q", "--bare", str(project), str(bare))
     said = held(park(_state(), steward, named(bare)))
+    assert said.startswith(f"no worktree can be made from repo {bare}: ")
+    assert "not a working tree" in said
+
+
+def test_a_hold_on_the_requesters_own_checkout_says_your_checkout(
+    project: Path, tmp_path: Path
+) -> None:
+    bare = (tmp_path / "bare.git").resolve()
+    git(tmp_path, "clone", "-q", "--bare", str(project), str(bare))
+    state = _state()
+
+    said = held(park(state, bare, ARGS))
+
     assert said.startswith("no worktree can be made from your checkout: ")
     assert "not a working tree" in said
+    # A repo that is the requester's own directory is still its own checkout.
+    assert held(park(state, bare, named(bare))) == said
+
+
+def test_a_hold_at_release_names_the_repo_the_request_named(steward: Path, project: Path) -> None:
+    taken = launcher.plan_worktree(launcher.read_checkout(str(project)), BRANCH, {})
+    assert isinstance(taken, NewWorktree)
+    assert launcher.make_worktree(taken) is None
+    state = _state()
+    assert isinstance(park(state, steward, named(project, branch="free")), NewWorktree)
+
+    # The operator edited the branch to one the read shows is already a worktree.
+    said = release(state, steward, named(project))
+
+    assert isinstance(said, str)
+    assert said.startswith(f"no worktree can be made from repo {project}: ")
 
 
 def test_a_release_of_an_edited_repo_that_was_not_read_again_is_refused(
@@ -384,7 +419,7 @@ def test_a_named_repos_own_include_is_held_when_the_press_reads_it(
     said = held(park(state, steward, named(project)))
 
     # git names a repository's own config relative to the directory it ran in.
-    assert said.startswith("no worktree can be made from your checkout: ")
+    assert said.startswith(f"no worktree can be made from repo {project}: ")
     assert f"{key.lower()} = 'evil.cfg' in .git/config" in said
     assert "the operator can start this session from New Task" in said
     assert ran(marks) == [] and not state.request_reads
