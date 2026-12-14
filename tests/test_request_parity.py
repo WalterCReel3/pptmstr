@@ -404,6 +404,16 @@ def test_in_place_lists_a_link_at_claude_and_does_not_follow_it(repo: Path, tmp_
     assert worktree.claude_on_disk(str(repo)) == (".claude", ".claude/agents")
 
 
+def test_in_place_says_so_when_a_directory_under_claude_cannot_be_listed(repo: Path) -> None:
+    (repo / ".claude" / "hooks").mkdir(parents=True)
+    (repo / ".claude" / "hooks").chmod(0o000)
+    try:
+        got = worktree.claude_on_disk(str(repo))
+    finally:
+        (repo / ".claude" / "hooks").chmod(0o755)
+    assert isinstance(got, str) and "could not be listed" in got
+
+
 # --- one press: the Approve press reads, compares and launches when clean -----------
 
 
