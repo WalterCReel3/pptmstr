@@ -1551,11 +1551,13 @@ carries nothing by itself: what bears on your other links is yours to carry.
 
 ## Asking for another session
 
-`request_session(branch, task, reason)` asks the operator to start a new
-session in a new git worktree on a new branch, made from your own
-checkout or from the checkout named as `repo`, the absolute path of a git
-checkout's top level; `template`, `model`, `effort`, `policy`, `links` and
-`repo` are optional.
+`request_session(task, reason)` asks the operator to start a new session.
+Give `branch` to start it in a new git worktree on that branch, made from
+your own checkout or from the checkout named as `repo`, the absolute path
+of a git checkout's top level; or give `directory`, the absolute path of
+an existing directory, to start it in place there with no worktree or
+branch, and then neither `branch` nor `repo`. `template`, `model`,
+`effort`, `policy` and `links` are optional.
 Ask for a session when the work is independent of this session's,
 belongs on a branch of its own or in another repository, and is the size
 of a lead's work rather than a worker's task. Work you can do yourself, or
@@ -1569,10 +1571,13 @@ sends a request. The new session may be asked for at any rung, `autonomous`
 included. Like every session, it is contained when its rung is
 `autonomous` and at no other, whatever your own is. A step its sandbox denies
 goes to a lead over its link, or to the operator as a command request. It has
-no grants and may run no more sub-agents than you may. Its worktree starts
-from the checkout's HEAD as it was when you asked, and a commit made while
-the request waits refuses the launch. A session started from a request
-cannot request another.
+no grants and may run no more sub-agents than you may. Nothing in the
+checkout or directory is read until the operator presses approve; that
+press reads it and starts the session as New Task would, unless the row
+warns of what is under `.claude/` there, which takes a second press. A
+worktree starts from the checkout's HEAD as that press read it, and a
+commit made after that refuses the launch. A session started from a
+request cannot request another.
 
 **Lead the brief with the work.** `task` is the new session's first
 message and its whole brief, read as New Task text is; nothing is put on
@@ -1641,8 +1646,9 @@ check in: say so in your result, with its id.
 a task counts on a commit, docker or the network, read the target repository's
 committed `.claude/settings.json`: a rule under `permissions.ask` or
 `permissions.deny` that matches is a refusal here, where the CLI asks nobody.
-The row of a `request_session` lists those rules to the operator before they
-approve it; you do not see that row, so read them yourself.
+The row of a `request_session` warns the operator of paths under `.claude/`
+the session would load, and does not list the rules in them; you do not see
+that row, so read the rules yourself.
 
 **Pass on a rule with a way to keep it.** A rule against commits in business
 hours is kept by waiting until after hours and committing with real
@@ -3093,7 +3099,10 @@ def test_the_request_section_names_only_tools_and_arguments_the_server_has(
             or word in sent["write_request"]["properties"]
             or word in {member.value for member in Policy}
         ), word
-    assert {"branch", "task", "reason"} <= set(tools["request_session"].schema["required"])
+    request = tools["request_session"].schema
+    assert {"task", "reason"} <= set(request["required"])
+    assert "branch" not in request["required"]
+    assert "Required unless directory is given" in request["properties"]["branch"]["description"]
 
 
 @pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
@@ -3107,9 +3116,12 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
     """
     told = _told(_request_section(lead_briefing(FEATURE, policy)))
     for said in (
-        "request_session(branch, task, reason) asks the operator to start a new session",
-        "template, model, effort, policy, links and repo are optional",
+        "request_session(task, reason) asks the operator to start a new session",
+        "Give branch to start it in a new git worktree on that branch",
         "made from your own checkout or from the checkout named as repo",
+        "or give directory, the absolute path of an existing directory, to start it in "
+        "place there with no worktree or branch, and then neither branch nor repo",
+        "template, model, effort, policy and links are optional",
         "independent of this session's",
         "in another repository",
         "the size of a lead's work rather than a worker's task",
@@ -3122,7 +3134,11 @@ def test_an_attended_lead_is_told_how_to_ask_and_that_only_the_operator_approves
         "to a lead over its link, or to the operator as a command request",
         "It has no grants",
         "no more sub-agents than you may",
-        "a commit made while the request waits refuses the launch",
+        "Nothing in the checkout or directory is read until the operator presses approve",
+        "that press reads it and starts the session as New Task would, unless the row warns "
+        "of what is under .claude/ there, which takes a second press",
+        "A worktree starts from the checkout's HEAD as that press read it, and a commit made "
+        "after that refuses the launch",
     ):
         assert said in told, said
     sentences = [
@@ -4087,8 +4103,9 @@ _PRACTICE_SAID = (
     "Before a brief or a task counts on a commit, docker or the network, read the target "
     "repository's committed .claude/settings.json: a rule under permissions.ask or "
     "permissions.deny that matches is a refusal here, where the CLI asks nobody. The row "
-    "of a request_session lists those rules to the operator before they approve it; you "
-    "do not see that row, so read them yourself.",
+    "of a request_session warns the operator of paths under .claude/ the session would "
+    "load, and does not list the rules in them; you do not see that row, so read the rules "
+    "yourself.",
     # D2, the brief's own example
     "A rule against commits in business hours is kept by waiting until after hours and "
     "committing with real timestamps; say that much whenever you hand a rule on.",

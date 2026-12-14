@@ -1633,8 +1633,9 @@ def _session_request_lines(
     ``@self`` only when asked (the dogfood brief's D7, relayed): a link nobody
     asked for is one more lead the new session reports to.
 
-    **Nothing here approves a request.** The operator's single approve on its
-    row is the only thing that starts a session (S4), and the steward route is
+    **Nothing here approves a request.** The operator's approve on its row (a
+    second press when the row warns about ``.claude/``) is the only thing that
+    starts a session (S4), and the steward route is
     framing that no code names or checks (S17). The check-in is briefing, not
     mechanism: nothing waits for it or checks it came.
     """
@@ -1671,11 +1672,13 @@ def _session_request_lines(
     match policy:
         case Policy.STRICT | Policy.PERMISSIVE:
             asking = [
-                "`request_session(branch, task, reason)` asks the operator to start a new",
-                "session in a new git worktree on a new branch, made from your own",
-                "checkout or from the checkout named as `repo`, the absolute path of a git",
-                "checkout's top level; `template`, `model`, `effort`, `policy`, `links` and",
-                "`repo` are optional.",
+                "`request_session(task, reason)` asks the operator to start a new session.",
+                "Give `branch` to start it in a new git worktree on that branch, made from",
+                "your own checkout or from the checkout named as `repo`, the absolute path",
+                "of a git checkout's top level; or give `directory`, the absolute path of",
+                "an existing directory, to start it in place there with no worktree or",
+                "branch, and then neither `branch` nor `repo`. `template`, `model`,",
+                "`effort`, `policy` and `links` are optional.",
                 "Ask for a session when the work is independent of this session's,",
                 "belongs on a branch of its own or in another repository, and is the size",
                 "of a lead's work rather than a worker's task. Work you can do yourself, or",
@@ -1689,10 +1692,13 @@ def _session_request_lines(
                 "included. Like every session, it is contained when its rung is",
                 "`autonomous` and at no other, whatever your own is. A step its sandbox denies",
                 "goes to a lead over its link, or to the operator as a command request. It has",
-                "no grants and may run no more sub-agents than you may. Its worktree starts",
-                "from the checkout's HEAD as it was when you asked, and a commit made while",
-                "the request waits refuses the launch. A session started from a request",
-                "cannot request another.",
+                "no grants and may run no more sub-agents than you may. Nothing in the",
+                "checkout or directory is read until the operator presses approve; that",
+                "press reads it and starts the session as New Task would, unless the row",
+                "warns of what is under `.claude/` there, which takes a second press. A",
+                "worktree starts from the checkout's HEAD as that press read it, and a",
+                "commit made after that refuses the launch. A session started from a",
+                "request cannot request another.",
                 "",
                 "**Lead the brief with the work.** `task` is the new session's first",
                 "message and its whole brief, read as New Task text is; nothing is put on",
@@ -1838,9 +1844,10 @@ def _practice_lines(contained: bool) -> list[str]:
     system" for a write and ``<sandbox_violations>`` for a host are the
     planning/2026-09-03 §Q2 measurements.
 
-    **The ``request_session`` row lists a project's ask and deny rules**
-    (``ui.inbox.project_rules_said``), to the operator; the lead never sees
-    it, so it is told to read them itself.
+    **The ``request_session`` row names the paths under ``.claude/`` a session
+    would load** (``app._claude_warning``, drawn by ``ui.inbox.request_said``),
+    to the operator, and lists none of the rules in them; the lead never sees
+    it, so it is told to read the rules itself.
 
     **The git identity is passed with ``-c``, not written.** A repository an agent
     makes has none (C4, run), and setting one writes a git config. The sandbox
@@ -1867,8 +1874,9 @@ def _practice_lines(contained: bool) -> list[str]:
         "a task counts on a commit, docker or the network, read the target repository's",
         "committed `.claude/settings.json`: a rule under `permissions.ask` or",
         "`permissions.deny` that matches is a refusal here, where the CLI asks nobody.",
-        "The row of a `request_session` lists those rules to the operator before they",
-        "approve it; you do not see that row, so read them yourself.",
+        "The row of a `request_session` warns the operator of paths under `.claude/`",
+        "the session would load, and does not list the rules in them; you do not see",
+        "that row, so read the rules yourself.",
         "",
         "**Pass on a rule with a way to keep it.** A rule against commits in business",
         "hours is kept by waiting until after hours and committing with real",
