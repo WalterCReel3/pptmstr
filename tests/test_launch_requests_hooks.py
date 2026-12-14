@@ -1,13 +1,14 @@
 """
-A requested session's worktree runs no program its requester could have written
-(rev-sreq #2; ``worktree.untrusted``).
+Git run for a checkout a request named runs no program its requester could have
+written, inside ``worktree.untrusted`` (rev-sreq #2).
 
 Each vector is a real repository under the test's temporary directory, built the way
-a contained requester could build it, and run through the request path's own calls:
-``launcher.read_checkout`` at park, then ``plan_worktree`` and ``make_worktree`` on
-approve, under ``worktree.untrusted`` as ``app`` runs them. A program that runs
-leaves a marker file. The wiring half asserts that ``app`` enters ``untrusted`` for a
-request at park and on approve, and not for New Task.
+a contained requester could build it, and run through the request's chain of calls:
+``launcher.read_checkout``, then ``plan_worktree`` and ``make_worktree``, every one
+inside ``worktree.untrusted`` (``request_path``). A program that runs leaves a marker
+file. The wiring half asserts what ``app`` puts inside ``untrusted``: the reads the
+Approve press makes (the checkout and the ``.claude/`` comparison), and not the
+worktree's creation, which is New Task's, nor New Task's own calls.
 """
 
 from __future__ import annotations
@@ -127,9 +128,10 @@ def ignored(main: Path, pattern: str) -> None:
 
 def request_path(directory: Path, *, guarded: bool = True) -> object:
     """
-    The request's git as ``app`` runs it: the park's read, then on approve the plan
-    from that read and the worktree made. Returns what ``make_worktree`` said, or
-    the hold.
+    The request's chain: the checkout read, then the plan from that read and the
+    worktree made, each inside ``untrusted`` when ``guarded``. ``app`` wraps the read
+    only; the creation is wrapped here to pin what the wrapper covers for any git
+    call. Returns what ``make_worktree`` said, or the hold.
     """
     with worktree.untrusted() if guarded else nullcontext():
         read = launcher.read_checkout(str(directory))
@@ -291,7 +293,9 @@ def test_a_driver_name_holding_an_equals_sign_is_still_neutralised(
     assert "clean filter 'a=b' failed" in made.reason
 
 
-def test_a_park_reads_a_sound_checkout_as_it_did(requester: tuple[Path, Path]) -> None:
+def test_a_read_of_a_sound_checkout_says_the_same_under_untrusted(
+    requester: tuple[Path, Path],
+) -> None:
     """``untrusted`` changes what runs, not what a reading of a sound checkout says."""
     main, linked = requester
     plain = launcher.read_checkout(str(linked))
@@ -357,7 +361,7 @@ def _app(bridge: Bridge) -> Any:
     return state
 
 
-def test_the_park_reads_the_requesters_checkout_under_untrusted(
+def test_the_press_reads_the_requesters_checkout_under_untrusted(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from pptmstr import app
@@ -371,7 +375,9 @@ def test_the_park_reads_the_requesters_checkout_under_untrusted(
     monkeypatch.setattr(launcher, "read_checkout", read)
     state = _app(bridge)
     asked = {"branch": "feat-x", "task": "t\nu", "reason": "r"}
-    bridge.submit(app._measure_request(state, "req-1", str(tmp_path), asked)).result(timeout=5.0)
+    bridge.submit(
+        app._measure_request(state, "req-1", str(tmp_path), asked, confirmed=True)
+    ).result(timeout=5.0)
     assert seen == [True]
 
 
@@ -384,10 +390,36 @@ PLAN = NewWorktree(
 )
 
 
-def test_the_approve_makes_the_worktree_under_untrusted(
+def test_the_press_compares_claude_under_untrusted(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from pptmstr import app
 
+    seen: list[bool] = []
+
+    def read(directory: str, base_ref: str = "HEAD") -> launcher.CheckoutRead:
+        return launcher.CheckoutRead(directory, worktree.MainCheckout(directory))
+
+    def compare(run_in: str, base: str) -> tuple[str, ...]:
+        seen.append(worktree._UNTRUSTED.get())
+        return ()
+
+    monkeypatch.setattr(launcher, "read_checkout", read)
+    monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
+    monkeypatch.setattr(worktree, "claude_changes", compare)
+    state = _app(bridge)
+    asked = {"branch": "feat-x", "task": "t\nu", "reason": "r"}
+    resolved = bridge.submit(
+        app._measure_request(state, "req-1", str(tmp_path), asked, confirmed=True)
+    ).result(timeout=5.0)
+    assert resolved == PLAN
+    assert seen == [True]
+    assert worktree._UNTRUSTED.get() is False
+
+
+def test_the_approve_makes_the_worktree_as_new_task_does(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     seen: list[bool] = []
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(
@@ -407,7 +439,7 @@ def test_the_approve_makes_the_worktree_under_untrusted(
     )
     outcome = bridge.submit(launch_as_released(state, request)).result(timeout=5.0)
     assert isinstance(outcome, launchrequest.Launched), outcome
-    assert seen == [True]
+    assert seen == [False]
     assert worktree._UNTRUSTED.get() is False
 
 
