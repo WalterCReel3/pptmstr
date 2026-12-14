@@ -366,7 +366,7 @@ def test_the_heading_previews_the_first_line_of_what_runs_and_only_for_an_open_r
 
     def screen() -> Screen:
         shown = Screen(monkeypatch)
-        monkeypatch.setattr(command_view.imgui, "is_item_hovered", lambda: False)
+        monkeypatch.setattr(command_view.imgui, "is_item_hovered", lambda: False)  # type: ignore[attr-defined]
         return shown
 
     closed = screen()
@@ -395,7 +395,7 @@ def test_the_previews_tooltip_numbers_the_lines_and_marks_what_continues(
     state = CommandViewState()
     state.open(cmd.id, at=0.0)
     hovered = Screen(monkeypatch)
-    monkeypatch.setattr(command_view.imgui, "is_item_hovered", lambda: True)
+    monkeypatch.setattr(command_view.imgui, "is_item_hovered", lambda: True)  # type: ignore[attr-defined]
     command_view.draw_preview(state, cmd)
     tip = [line.text.strip() for line in hovered.said][2:]
     gutters = tip[0::2]

@@ -16,7 +16,7 @@ Nothing here has been seen drawn.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from unittest.mock import MagicMock
 
 import pytest
@@ -858,7 +858,7 @@ class Screen:
         inside = [False]
         real_author, real_inline = board_pane.author, board_pane.author_inline
 
-        def behind(real):  # type: ignore[no-untyped-def]
+        def behind(real: Callable[..., object]) -> Callable[..., None]:
             def author(*args: object, **kwargs: object) -> None:
                 inside[0] = True
                 try:
@@ -2163,7 +2163,7 @@ def _with_picks(recommended: int | None = 1, **fields: object) -> tuple[Store, S
         options=tuple(DecisionOption(label, "") for label in PICKS),
         recommended=recommended,
     )
-    raised(store, **{**base, **fields})
+    raised(store, **{**base, **fields})  # type: ignore[arg-type]
     return store, store.snapshot()
 
 
