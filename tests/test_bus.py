@@ -8112,10 +8112,10 @@ _COMMAND_ASKED: dict[str, object] = {
 # Every tool each kind of server announces, whole: name, description and schema, as
 # ``tools/list`` hands them to the CLI, serialised with sorted keys. A digest and not
 # a literal because the listing is some 60 KB of descriptions; what it holds is
-# that a move of the helpers they are built with changed none of it.
+# that the listing changes only when a description or a schema is changed on purpose.
 _ANNOUNCED_DIGEST = {
-    False: "a0ba3d4fcc0dadb4d30ca538b242094c863f0bf6d69d87a50ef47c0d116a1281",
-    True: "2e641c30bbf748733d92fd3cc75b3e1f2f8ca6ebb043e779bfed11681818dcca",
+    False: "8ccb63a810f693b3fdcd25dc82f3dc6951ecb37700e77377a6d14cdfa827ae33",
+    True: "99832c0e3e1a9a6be34830f587f540179fd23a53b5d7abe7a795e4b7e8d57a9d",
 }
 
 

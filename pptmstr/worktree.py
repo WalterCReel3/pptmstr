@@ -60,9 +60,11 @@ operator, in the directory they are given, and git runs other programs.
 
 So running any of this in a directory an autonomous session has written is running
 the operator's git on that session's terms. A requested session's checkout is such a
-directory and nobody typed it, so its git runs inside ``untrusted``, which takes the
-hooks, the fsmonitor and the filters away. New Task's does not: the operator typed
-the directory, which is the record's ground (R1) for running what it configures.
+directory and nobody typed it, so the git that reads it, before the operator has
+pressed approve, runs inside ``untrusted``, which takes the hooks, the fsmonitor and
+the filters away. New Task's does not, and neither does the worktree an approved
+request makes: the operator typed the directory, or approved it on its row, which is
+the record's ground (R1) for running what it configures.
 
 **Blocking, and split the way ``tree.py`` and ``cli_version.py`` split.** The
 subprocess sits behind six names -- ``detect``, ``list_worktrees``, ``uncommitted``,
@@ -280,23 +282,6 @@ class _Ran:
 _UNTRUSTED: ContextVar[bool] = ContextVar("pptmstr_worktree_untrusted", default=False)
 
 
-@dataclass(slots=True)
-class Untrusted:
-    """
-    What the git run inside one ``untrusted`` block met, for the caller to word its
-    answer by. ``needed_filter`` is whether a child failed in git's own words for a
-    filter this module had emptied -- ``smudge filter <name> failed`` or ``clean
-    filter '<name>' failed``, measured on git 2.39.5 under ``LC_ALL=C`` -- so the
-    checkout needs a program ``untrusted`` will not run. It is a reading of what
-    failed, never a reason to run the call again without the emptying.
-    """
-
-    needed_filter: bool = False
-
-
-# The record of the ``untrusted`` block this thread is in, or None outside one.
-_RECORD: ContextVar[Untrusted | None] = ContextVar("pptmstr_worktree_record", default=None)
-
 # What every untrusted child is run with, whatever its repository configures: no hook
 # from any directory, and no fsmonitor program.
 _NO_PROGRAMS = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"))
@@ -315,12 +300,13 @@ _OPERATOR_SCOPES = frozenset({"global", "system"})
 
 
 @contextmanager
-def untrusted() -> Iterator[Untrusted]:
+def untrusted() -> Iterator[None]:
     """
     Within it, every git child this module starts on this thread runs no program the
     repository's configuration names. For a checkout an agent's request named rather
-    than one the operator typed: ``app`` enters it on the worker that reads or makes
-    a requested session's worktree, and New Task never does.
+    than one the operator typed: ``app`` enters it on the worker that reads a
+    requested session's checkout before the operator has pressed approve, and New
+    Task never does.
 
     **Why it is needed.** The git calls a request makes run in the requester's
     checkout, unsandboxed, as the operator (the module docstring), and a contained
@@ -337,10 +323,9 @@ def untrusted() -> Iterator[Untrusted]:
     git ranks with ``-c`` above every file: ``core.hooksPath`` at ``/dev/null`` and
     ``core.fsmonitor`` off, and for every filter driver the configuration git reads in
     that directory defines, empty ``smudge``, ``clean`` and ``process`` commands and
-    ``required`` on. So a hook, an fsmonitor or a filter never runs, and a checkout
-    or ``status`` that needed a filter fails rather than writing the unfiltered
-    bytes as if they were the file: a request into a git-lfs checkout is refused,
-    not launched. The drivers are listed by a ``git config`` child before each call,
+    ``required`` on. So a hook, an fsmonitor or a filter never runs, and a call that
+    needed a filter fails rather than writing the unfiltered bytes as if they were
+    the file. The drivers are listed by a ``git config`` child before each call,
     in the same directory; one that cannot be listed is the call's failure, in git's
     words, and the call is not run. Environment entries rather than ``-c`` because
     a driver's name may hold ``=``, which ``-c`` would split on.
@@ -370,16 +355,11 @@ def untrusted() -> Iterator[Untrusted]:
     per thread: ``asyncio.to_thread`` hands the worker a copy, so one entered on a
     worker ends with it and reaches nothing the caller starts later.
 
-    It yields an ``Untrusted`` that the block's git fills in, so that a refusal
-    which a filter caused can be worded as one (``app._make_requested``).
     """
-    record = Untrusted()
     token = _UNTRUSTED.set(True)
-    held = _RECORD.set(record)
     try:
-        yield record
+        yield
     finally:
-        _RECORD.reset(held)
         _UNTRUSTED.reset(token)
 
 
@@ -442,13 +422,11 @@ def _refused_includes(found: tuple[str, ...]) -> _Ran:
     )
 
 
-def _without_programs(
-    directory: str, env: dict[str, str]
-) -> tuple[dict[str, str], tuple[str, ...]] | _Ran:
+def _without_programs(directory: str, env: dict[str, str]) -> dict[str, str] | _Ran:
     """
-    ``env`` with ``untrusted``'s entries for a child in ``directory``, and the filter
-    drivers they empty, or the child to answer the call with: a listing that failed,
-    or ``_refused_includes`` for an include the operator's own files did not make.
+    ``env`` with ``untrusted``'s entries for a child in ``directory``, or the child to
+    answer the call with: a listing that failed, or ``_refused_includes`` for an
+    include the operator's own files did not make.
     **Blocking**: two ``git config``, which read configuration and run nothing.
     """
     base = dict(env, **_config_entries(list(_NO_PROGRAMS)))
@@ -484,48 +462,29 @@ def _without_programs(
     if listed.returncode not in (0, 1):
         return listed
     pairs = list(_NO_PROGRAMS)
-    drivers = _filter_drivers(listed.stdout if listed.returncode == 0 else "")
-    for name in drivers:
+    for name in _filter_drivers(listed.stdout if listed.returncode == 0 else ""):
         pairs += [
             (f"filter.{name}.smudge", ""),
             (f"filter.{name}.clean", ""),
             (f"filter.{name}.process", ""),
             (f"filter.{name}.required", "true"),
         ]
-    return dict(env, **_config_entries(pairs)), drivers
-
-
-def failed_on_filter(stderr: str, drivers: tuple[str, ...]) -> bool:
-    """
-    Whether ``stderr`` is git failing on one of ``drivers``: ``<path>: smudge filter
-    <name> failed`` or ``<path>: clean filter '<name>' failed``, git's ``convert.c``
-    wording under ``LC_ALL=C``. Pure.
-    """
-    return any(
-        f"smudge filter {name} failed" in stderr or f"clean filter '{name}' failed" in stderr
-        for name in drivers
-    )
+    return dict(env, **_config_entries(pairs))
 
 
 def _git(directory: str, *args: str, timeout: float = _QUERY_TIMEOUT, allow: str = "") -> _Ran:
     """
     Run ``git -C directory args``, under ``untrusted``'s overrides when this thread is
-    in it. **Blocking.** Never raises. A child that fails on a filter it was run
-    without is noted on the block's ``Untrusted`` and answered as it failed. ``allow``
-    is the one transport it may use: none, but for ``_clone``.
+    in it. **Blocking.** Never raises. ``allow`` is the one transport it may use:
+    none, but for ``_clone``.
     """
     env = {**_child_env(), "GIT_ALLOW_PROTOCOL": allow}
-    drivers: tuple[str, ...] = ()
     if _UNTRUSTED.get():
         guarded = _without_programs(directory, env)
         if isinstance(guarded, _Ran):
             return guarded
-        env, drivers = guarded
-    ran = _run(["git", "-C", directory, *args], env, timeout)
-    record = _RECORD.get()
-    if record is not None and ran.returncode != 0 and failed_on_filter(ran.stderr, drivers):
-        record.needed_filter = True
-    return ran
+        env = guarded
+    return _run(["git", "-C", directory, *args], env, timeout)
 
 
 def _run(argv: list[str], env: dict[str, str], timeout: float) -> _Ran:
@@ -1258,14 +1217,18 @@ def claude_on_disk(directory: str) -> tuple[str, ...] | str:
     """
     The paths under a ``.claude`` (any casing) directly in ``directory``, from
     directory listings alone (no file is opened, no link followed), at most
-    ``MAX_LISTED``, or why they could not be listed. **Blocking.**
+    ``MAX_LISTED``, or why they could not be listed. **Blocking.** A link at or under
+    ``.claude`` is listed as itself and never entered, so nothing outside
+    ``directory`` is listed.
     """
     found: list[str] = []
     try:
         with os.scandir(directory) as top:
-            roots = [e.name for e in top if e.name.lower() == ".claude"]
-        for root in roots:
+            roots = [(e.name, e.is_symlink()) for e in top if e.name.lower() == ".claude"]
+        for root, linked in roots:
             found.append(root)
+            if linked:
+                continue
             for here, dirs, files in os.walk(os.path.join(directory, root)):
                 for name in sorted(dirs) + sorted(files):
                     found.append(os.path.relpath(os.path.join(here, name), directory))
@@ -1274,20 +1237,6 @@ def claude_on_disk(directory: str) -> tuple[str, ...] | str:
     except OSError as exc:
         return f"{directory} could not be listed: {exc}"
     return tuple(found)
-
-
-def blob_bytes(run_in: str, oid: str, *, timeout: float = _QUERY_TIMEOUT) -> bytes | GitFailed:
-    """
-    The content of the blob ``oid``, exactly as stored. **Blocking**: one ``git
-    cat-file blob``, which applies no filter and no ``textconv`` (neither is
-    asked for).
-    """
-    if not _OBJECT_ID.fullmatch(oid):
-        return GitFailed("cat-file", None, f"{oid!r} is not an object id")
-    ran = _git(run_in, "cat-file", "blob", oid, timeout=timeout)
-    if ran.returncode != 0:
-        return GitFailed("cat-file", ran.returncode, _words(ran))
-    return os.fsencode(ran.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -1890,9 +1839,8 @@ def _clone(placement: Placement, commit: str, timeout: float) -> CreateOutcome:
     Make ``placement.path`` a clone of ``placement.main_root`` with ``branch``
     checked out at ``commit``. **Blocking.** The session gets its own ``.git``.
 
-    The source is ``main_root``, which a requested launch plans a clone of only
-    when it is pptmstr's own (``app._own_repository_plan``), never a path the
-    agent names. ``--no-hardlinks``: a local clone otherwise hardlinks the
+    The source is ``main_root``, git's answer for the checkout read, never a path
+    an agent names. ``--no-hardlinks``: a local clone otherwise hardlinks the
     source's object files, and a write through one is a write to the source's.
     A refused clone is ``GitFailed``; a failed checkout is
     ``AddFailedWorktreeLeft``, left and never removed here.
