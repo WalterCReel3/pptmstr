@@ -50,7 +50,6 @@ requester's node, rung and directory.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import unicodedata
@@ -98,6 +97,7 @@ ARGUMENTS = (
     "links",
     "repo",
     "base",
+    "directory",
 )
 
 # Every key ``driver.AgentSession._stamp_bus_call`` writes into a released call of
@@ -188,11 +188,10 @@ def _opens_with_slash(task: str) -> bool:
     return False
 
 
-# Said of a key that names where the session runs: nobody names that, though a
-# request may name the checkout its worktree is made from.
+# Said of a key that names where the session runs under another name.
 _NO_DIRECTORY = (
-    "the session runs in a new worktree pptmstr places, never in a named directory; "
-    "name the checkout to make it from with repo"
+    "name an existing directory to start in with directory, or the checkout a new "
+    "worktree is made from with repo"
 )
 
 # The keys an edit or an agent is most likely to add, each with why a request
@@ -205,7 +204,6 @@ _NOT_CARRIED = {
     "containment": "containment follows from the requester and the rung, never an argument",
     "cwd": _NO_DIRECTORY,
     "path": _NO_DIRECTORY,
-    "directory": _NO_DIRECTORY,
     "charter": "a charter is the operator's, typed into a link when the row is edited",
 }
 
@@ -254,7 +252,9 @@ class Asked:
     a source and never a destination: pptmstr still places the worktree
     (``worktree.place``), so a request still names no path the session runs in.
     ``base`` is the commit-ish in that checkout the branch is made at, or None
-    for its ``HEAD``.
+    for its ``HEAD``. ``directory`` is an existing directory the session starts
+    in, with no worktree or branch (New Task with its branch empty); it excludes
+    ``branch``, ``base`` and ``repo``, and ``branch`` is then empty.
     """
 
     branch: str
@@ -267,6 +267,7 @@ class Asked:
     links: tuple[Named, ...] | None = None
     repo: str | None = None
     base: str | None = None
+    directory: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,9 +310,24 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
             f"{k}: {_NOT_CARRIED.get(k, 'not an argument of this tool')}" for k in unknown
         )
         return f"This request carries what request_session does not take ({said})."
+    directory = _optional(args, "directory")
+    if isinstance(directory, _Bad):
+        return directory.said
     branch = (_text(args, "branch") or "").strip()
-    if not branch:
-        return "branch is required: the name of the new branch the session's worktree is on."
+    if directory is not None:
+        if branch or _optional(args, "base") is not None or _optional(args, "repo") is not None:
+            return (
+                "directory starts the session in place, with no new worktree or branch, so "
+                "it cannot be given with branch, base or repo; give directory alone, or "
+                "branch (with repo and base if wanted) for a new worktree."
+            )
+        if not _plain_path(directory):
+            return "directory must be an absolute path, on one line: an existing directory."
+    elif not branch:
+        return (
+            "branch is required: the name of the new branch the session's worktree is on, "
+            "unless directory names an existing directory to start in."
+        )
     if len(branch) > MAX_BRANCH_CHARS or any(c.isspace() for c in branch):
         return f"branch must be one name with no spaces, at most {MAX_BRANCH_CHARS} characters."
     task = (_text(args, "task") or "").strip()
@@ -363,11 +379,7 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
     if isinstance(repo, _Bad):
         return repo.said
     if repo is not None:
-        if (
-            not os.path.isabs(repo)
-            or len(repo) > MAX_REPO_CHARS
-            or any(ord(c) < 32 or c == "\x7f" for c in repo)
-        ):
+        if not _plain_path(repo):
             return (
                 "repo must be an absolute path, on one line: the top level of the git "
                 "checkout the new worktree is made from. Omit it to use your own directory."
@@ -390,16 +402,29 @@ def stated(args: Mapping[str, Any]) -> Asked | str:
         links=links,
         repo=repo,
         base=base,
+        directory=directory,
+    )
+
+
+def _plain_path(path: str) -> bool:
+    """Whether ``path`` is absolute, at most ``MAX_REPO_CHARS``, with no control character."""
+    return (
+        os.path.isabs(path)
+        and len(path) <= MAX_REPO_CHARS
+        and not any(ord(c) < 32 or c == "\x7f" for c in path)
     )
 
 
 def checkout_of(requester: Requester, asked: Asked) -> str | None:
     """
-    The checkout a request's worktree is made from: the ``repo`` it names, or
-    the requester's own directory when it names none. None when neither is
-    known. Every git call a request makes runs here (``app._measure_request``,
-    ``app._plan_requested``), so this is the one place the choice is made.
+    The directory a request reads and launches from: the ``directory`` it starts
+    in, else the ``repo`` its worktree is made from, else the requester's own
+    directory. None when none is known. Every read a request makes runs here
+    (``app._measure_request``, ``app._plan_requested``), so this is the one place
+    the choice is made.
     """
+    if asked.directory is not None:
+        return asked.directory
     return asked.repo if asked.repo is not None else requester.cwd
 
 
@@ -755,178 +780,10 @@ def contained(asked: Asked) -> bool:
     return requires_containment(asked.policy)
 
 
-# What of a base commit's tree is read for ``project_hold``, as ``git ls-tree``
-# paths from the root: the directory whose settings, hooks, agents, skills and
-# commands the new session's CLI loads, and the project's MCP file.
-PROJECT_PATHS = (".claude", ".mcp.json")
-# The settings files the CLI reads from the directory it starts in. The local
-# one is not committed by the CLI's own hand, and is read all the same if it is.
-SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
-# The one other path under ``.claude`` a request admits, as a plain file: project
-# instructions, which are a prompt and name no program. Everything else there --
-# hooks, agents and skills (whose frontmatter may carry ``hooks``), skills and
-# commands (whose ``!`` lines the CLI runs as shell), and whatever a later CLI
-# reads -- holds, until it is measured to run nothing outside the sandbox.
-_INSTRUCTIONS = ".claude/CLAUDE.md"
-# The top-level keys a requester's committed settings may carry: the permission
-# rules, which pptmstr's gate decides over (``permission_mode`` is ``dontAsk`` and
-# ``PreToolUse`` denies what it does not admit), narrowed to
-# ``PERMISSION_RULE_KEYS`` by ``settings_key_hold``. It names no program and sets
-# no variable. Any other key holds, known or not, but those in
-# ``STRING_SETTINGS_KEYS``, so a key a later CLI adds is held until someone reads
-# what it does.
-SAFE_SETTINGS_KEYS = frozenset({"permissions"})
-# The keys ``permissions`` may carry, each a list of rule strings. Any other --
-# ``defaultMode``, whose power over the SDK's ``--permission-mode`` is unmeasured,
-# ``additionalDirectories``, which widens what the session reaches, or one a later
-# CLI adds -- holds, for the same reason an unknown top-level key does.
-PERMISSION_RULE_KEYS = ("allow", "ask", "deny")
-# Keys admitted only when their value is a string. ``$schema`` is the JSON Schema
-# URL an editor reads for completion and validation; the CLI's settings docs show
-# it in their example file (https://code.claude.com/docs/en/settings, "Edit a
-# settings file"), and nothing there says the CLI fetches or runs it. ``model`` is
-# the model the session asks for, documented there as a string. Any other type
-# holds, since what a non-string would mean is unread.
-STRING_SETTINGS_KEYS = frozenset({"$schema", "model"})
-# Larger than any settings file a person writes, and small enough to read at park.
-MAX_SETTINGS_BYTES = 256 * 1024
-_PLAIN_FILE = ("100644", "100755")
-
-
-def _held_for(run_in: str, base: str, what: str) -> str:
-    """
-    A ``project_hold`` in the requester's words: the checkout the worktree is
-    made from and its commit, what was found, and the way out.
-    """
-    return (
-        f"{run_in}, the checkout the worktree is made from, is at {base[:12]}, and that "
-        f"commit has {what}; a session started from a request never loads project "
-        "settings that could run a program or change its environment outside the "
-        "sandbox, so it would start nothing; the operator can start this session from "
-        "New Task"
-    )
-
-
-def project_hold(
-    run_in: str,
-    base: str,
-    entries: Sequence[tuple[str, str, int | None]],
-    read: Callable[[str], bytes | None],
-) -> str | None:
-    """
-    Why the session a request would start from ``base`` must not be launched for
-    what the commit's tree holds under ``PROJECT_PATHS``, or None. ``run_in`` is
-    the checkout the worktree is made from (``NewWorktree.run_in``: a request's
-    ``repo`` when it named one), and each reason names it. ``entries`` are
-    ``(path, mode, size)`` as ``git ls-tree -l`` lists them; ``read`` gives a
-    settings file's bytes by path, or None when they could not be read.
-
-    The new worktree is checked out from ``base``, and its CLI loads the
-    project's settings from it (``setting_sources`` is unset). A requester can
-    commit any file there with git's plumbing without writing it on disk, so
-    what is committed is what is judged, never what the checkout shows. Held:
-
-    - ``.claude`` as anything but a directory: a link or a submodule there puts
-      files under it that this listing never sees;
-    - any path under ``.claude`` but the two ``SETTINGS_FILES`` and a plain
-      ``.claude/CLAUDE.md``, named in the words -- so a project that commits
-      agents, skills or commands cannot use requests;
-    - a settings file that is not a plain file, is larger than
-      ``MAX_SETTINGS_BYTES``, cannot be read, is not a JSON object, or has a
-      top-level key outside ``SAFE_SETTINGS_KEYS`` but a string-valued one in
-      ``STRING_SETTINGS_KEYS``, or a ``permissions`` that is not an object of
-      ``PERMISSION_RULE_KEYS`` lists of strings -- named in the words.
-
-    ``.mcp.json`` is listed and never held: every session is started with
-    ``strict_mcp_config`` (``driver.AgentSession._options``), so the CLI loads
-    no server but the ones pptmstr passes. Pure.
-    """
-    for path, mode, _ in entries:
-        if path == ".claude" and mode != "040000":
-            return _held_for(run_in, base, ".claude committed as a link or a submodule")
-        if not path.startswith(".claude/") or path in SETTINGS_FILES:
-            continue
-        if path == _INSTRUCTIONS and mode in _PLAIN_FILE:
-            continue
-        return _held_for(
-            run_in,
-            base,
-            f"{path} committed (under .claude a request admits only settings.json and "
-            "settings.local.json, holding permissions allow, ask and deny and a string "
-            "model and $schema, and CLAUDE.md: hooks, agents, skills and commands there "
-            "can run a program)",
-        )
-    for path, mode, size in entries:
-        if path not in SETTINGS_FILES:
-            continue
-        if mode not in _PLAIN_FILE:
-            return _held_for(run_in, base, f"{path} committed as something other than a plain file")
-        if size is None or size > MAX_SETTINGS_BYTES:
-            return _held_for(run_in, base, f"{path} larger than {MAX_SETTINGS_BYTES} bytes")
-        raw = read(path)
-        if raw is None:
-            return _held_for(run_in, base, f"{path}, which could not be read")
-        held = settings_key_hold(raw)
-        if held is not None:
-            return _held_for(run_in, base, f"{path} {held}")
-    return None
-
-
-def settings_key_hold(raw: bytes) -> str | None:
-    """
-    What in one settings file's bytes is not admitted, as the end of a sentence
-    naming the file, or None. Not JSON, or not an object, is a hold: the CLI may
-    read a file this cannot, and nothing unread is admitted. Pure.
-    """
-    try:
-        settings = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return "that is not JSON this can read"
-    if not isinstance(settings, dict):
-        return "that is not a JSON object"
-    unsafe = sorted(
-        key
-        for key, value in settings.items()
-        if key not in SAFE_SETTINGS_KEYS
-        and not (key in STRING_SETTINGS_KEYS and isinstance(value, str))
-    )
-    if unsafe:
-        named = ", ".join(repr(key) for key in unsafe)
-        admitted = ", ".join(sorted(SAFE_SETTINGS_KEYS))
-        as_string = ", ".join(sorted(STRING_SETTINGS_KEYS))
-        return f"setting {named} (a request admits only {admitted} and a string {as_string})"
-    return _permissions_hold(settings.get("permissions", {}))
-
-
-def _permissions_hold(permissions: object) -> str | None:
-    """
-    What in a settings file's ``permissions`` is not admitted, in
-    ``settings_key_hold``'s words, or None. Only ``PERMISSION_RULE_KEYS``, each
-    a list of strings, are admitted: any other key there holds, known or not.
-    Pure.
-    """
-    admitted = (
-        "inside permissions a request admits only allow, ask and deny, each a list of "
-        "strings: any other key there may change the session's permission mode or the "
-        "directories it reaches"
-    )
-    if not isinstance(permissions, dict):
-        return f"setting 'permissions' that is not a JSON object ({admitted})"
-    other = sorted(key for key in permissions if key not in PERMISSION_RULE_KEYS)
-    if other:
-        named = ", ".join(repr(f"permissions.{key}") for key in other)
-        return f"setting {named} ({admitted})"
-    for key in PERMISSION_RULE_KEYS:
-        rules = permissions.get(key, [])
-        if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
-            return f"setting {f'permissions.{key}'!r} that is not a list of strings ({admitted})"
-    return None
-
-
 def spec_for(
     asked: Asked,
     requester: Requester,
-    plan: NewWorktree,
+    plan: NewWorktree | str,
     *,
     model: str,
     session_base: str | None,
@@ -935,8 +792,10 @@ def spec_for(
     links: Sequence[Resolved] = (),
 ) -> LaunchSpec:
     """
-    The ``LaunchSpec`` a request starts. ``plan`` is the worktree placed from
-    the requester's checkout; ``model`` the one the shell settled on;
+    The ``LaunchSpec`` a request starts, with the fields New Task's
+    ``LauncherState.spec`` fills. ``plan`` is the worktree placed from the
+    checkout, or the directory a session in place starts in; ``model`` the one
+    the shell settled on;
     ``containment`` the settings blob (``gate.sandbox.containment_settings``),
     used when ``contained`` says the session is contained and dropped otherwise.
 
@@ -958,16 +817,18 @@ def spec_for(
     reads, never the origin it logs the launch under: the worktree's git runs
     inside ``worktree.untrusted``, and the session may not request another.
     """
+    worktree, cwd = (None, plan) if isinstance(plan, str) else (plan, plan.path)
     return LaunchSpec(
         task=asked.task,
         model=model,
-        cwd=plan.path,
+        cwd=cwd,
         session_base=session_base,
-        template=asked.template,
+        # Named as New Task names it: solo when the request named none.
+        template=asked.template or templates.SOLO.name,
         brief=None,
         containment=containment if contained(asked) else None,
         policy=asked.policy,
-        worktree=plan,
+        worktree=worktree,
         effort=asked.effort,
         subagent_cap=(
             requester.subagent_cap
@@ -1000,7 +861,10 @@ Approval = ByOperator
 
 @dataclass(frozen=True, slots=True)
 class Launched:
-    """The pool took the session: its id, its worktree, branch and base commit."""
+    """
+    The pool took the session: its id, its directory, and for a new worktree its
+    branch and base commit (both empty for a session in place).
+    """
 
     session_id: str
     path: str
@@ -1162,10 +1026,14 @@ def reply(outcome: Outcome) -> str:
     """What the requester is told: the outcome, in words it can act on."""
     match outcome:
         case Launched(session_id=session_id, path=path, branch=branch, base=base):
+            where = (
+                f"in place in {path}"
+                if not branch
+                else f"in a new worktree at {path} on branch {branch} from commit {base[:12]}"
+            )
             return (
                 f"The operator approved your request and the session was started: "
-                f"session {session_id}, in a new worktree at {path} on branch {branch} "
-                f"from commit {base[:12]}. It was handed to the pool and may wait there "
+                f"session {session_id}, {where}. It was handed to the pool and may wait there "
                 f"for a free slot before it runs. Its brief is the task you wrote; "
                 f"nothing was put on its board."
             )

@@ -5259,13 +5259,18 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
     if isinstance(links, launchrequest.LinksRefused):
         LOG.warn("bus", f"request {request_id} of {me[0]} started nothing: {links.detail}")
         return f"{_NOT_LAUNCHED} {links.reply}"
-    plan = session.plan_requested
-    if plan is None:
-        return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
-    # Pure and on this thread, as ``launch`` is: the shell's own state.
-    planned = plan(str(request_id), launchrequest.checkout_of(requester, asked), asked.branch)
-    if isinstance(planned, str):
-        return launchrequest.reply(launchrequest.Refused(planned))
+    # A request in place makes no worktree, so it plans none and records none
+    # (``request.json``'s ``planned`` is null, and it counts until its outcome).
+    planned: launchrequest.Planned | None = None
+    if asked.directory is None:
+        plan = session.plan_requested
+        if plan is None:
+            return f"{_NOT_LAUNCHED} This window plans no worktree for a request."
+        # Pure and on this thread, as ``launch`` is: the shell's own state.
+        made = plan(str(request_id), launchrequest.checkout_of(requester, asked), asked.branch)
+        if isinstance(made, str):
+            return launchrequest.reply(launchrequest.Refused(made))
+        planned = made
     request = launchrequest.Request(
         id=str(request_id),
         requester=requester,
@@ -5334,14 +5339,16 @@ async def _launch_recorded(
 REQUEST_SESSION = Tool(
     launchrequest.TOOL_NAME,
     "Ask the operator to start a new session, in a new git worktree on a new branch, "
-    "made from your own checkout or from the one you name as repo. Only the root of a "
+    "made from your own checkout or from the one you name as repo, or in place in an "
+    "existing directory you name as directory. Only the root of a "
     "session may ask, and a session started from a request may not: it asks the "
     "session that requested it, over its link. Ask when the work is independent of "
     "yours, belongs on its own branch or in another repository, and is the size of a "
     "lead's work; work you can do yourself stays with you. The call waits until the "
     "operator approves or refuses it on its own row, and may be edited there first; a "
-    "batch approve never sends it, and where nobody attends it is refused at once. On "
-    "approval pptmstr makes the worktree and starts the session, and the reply says "
+    "batch approve never sends it, and where nobody attends it is refused at once. "
+    "Nothing in the directory is read until the operator presses to read it on the row. On "
+    "approval pptmstr starts the session as New Task would, and the reply says "
     "what came of it: the session's id, or why none was started. The new session may run "
     "under any rung, autonomous included, and like every session it is contained exactly "
     "when its rung is autonomous, whatever yours is. It has no grants, and a "
@@ -5355,7 +5362,7 @@ REQUEST_SESSION = Tool(
                 "type": "string",
                 "description": (
                     "The new branch the session's worktree is on. pptmstr places "
-                    "the worktree; you name no directory."
+                    "the worktree. Required unless directory is given."
                 ),
             },
             "task": {
@@ -5431,8 +5438,15 @@ REQUEST_SESSION = Tool(
                     "Omit it for HEAD."
                 ),
             },
+            "directory": {
+                "type": "string",
+                "description": (
+                    "The absolute path of an existing directory to start the session in, "
+                    "with no new worktree or branch. Not with branch, base or repo."
+                ),
+            },
         },
-        required=("branch", "task", "reason"),
+        required=("task", "reason"),
     ),
     request_session,
 )

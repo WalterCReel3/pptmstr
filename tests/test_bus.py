@@ -1634,7 +1634,8 @@ def test_an_argument_a_tool_cannot_work_without_is_still_required() -> None:
         ("send_to_peer", "subject"),
         ("send_to_peer", "body"),
         ("withdraw_peer_message", "message_id"),
-        ("request_session", "branch"),
+        # Not branch: it is required unless directory is given, which the
+        # handler checks (``launchrequest.stated``).
         ("request_session", "task"),
         ("request_session", "reason"),
     ):

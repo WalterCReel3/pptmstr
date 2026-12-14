@@ -92,9 +92,10 @@ from ..model import (
     PeerMailHeld,
     PeerQuestionUnanswered,
     PendingApproval,
-    ProjectRules,
     QuestionPending,
+    RequestedInPlace,
     RequestedWorktree,
+    RequestUnread,
     RequestHeld,
     RequestRung,
     SessionFailed,
@@ -1762,8 +1763,8 @@ def request_said(
 
     The rung it runs under and whether it is sandboxed (``runs_said``), second,
     for the operator's kept edit ``draft`` when there is one, since that is
-    what approve sends. Then what its committed project settings will deny
-    (``project_rules_said``), so the approve is not where it is learned.
+    what approve sends. Then the ``.claude/`` warning, which never holds the
+    approve. A request in place says its directory, its rung and its warning.
 
     The placed path and the base commit, pinned at park, so a commit the
     requester makes while it waits does not change what is approved; the main
@@ -1815,8 +1816,9 @@ def request_said(
             ]
         # The rung the draft asks for is pure to say, so it is said while the rest
         # is read: from the park's reading of the requester, as before any re-read.
-        if isinstance(pending.resolved, RequestedWorktree):
-            said.append(runs_said(pending.resolved.rung, draft))
+        if isinstance(pending.resolved, RequestedWorktree | RequestedInPlace | RequestUnread):
+            if pending.resolved.rung is not None:
+                said.append(runs_said(pending.resolved.rung, draft))
         return said
     if isinstance(resolved, RequestHeld):
         return [
@@ -1824,6 +1826,37 @@ def request_said(
                 WARN,
                 f"starts nothing as it stands, and approve is held: {visible(resolved.reason)}",
             )
+        ]
+    if isinstance(resolved, RequestUnread):
+        where = (
+            f"a new worktree on branch {visible(resolved.branch)}, made from"
+            if resolved.branch
+            else "in place, in"
+        )
+        return [
+            (
+                WARN,
+                f"starts {where} the directory the requester chose, yours to judge: "
+                f"{visible(resolved.directory)}",
+            ),
+            *([runs_said(resolved.rung, draft)] if resolved.rung is not None else []),
+            (
+                PANE,
+                "nothing there has been read yet: approve reads it (no git runs there "
+                "before) and starts the session in the same press, unless what is under "
+                ".claude/ needs a warning, which this row then shows before approve "
+                "is asked again",
+            ),
+        ]
+    if isinstance(resolved, RequestedInPlace):
+        return [
+            (
+                WARN,
+                f"starts in place, in the directory the requester chose, yours to judge: "
+                f"{visible(resolved.directory)}",
+            ),
+            *([runs_said(resolved.rung, draft)] if resolved.rung is not None else []),
+            *([(WARN, visible(resolved.warning))] if resolved.warning else []),
         ]
     if not isinstance(resolved, NewWorktree):
         return [
@@ -1842,15 +1875,10 @@ def request_said(
             "when it parked",
         )
     )
-    rules = (
-        project_rules_said(resolved.project_rules)
-        if isinstance(resolved, RequestedWorktree)
-        else [
-            (
-                WARN,
-                "what its committed project settings will deny was not read when it parked",
-            )
-        ]
+    warned = (
+        [(WARN, visible(resolved.warning))]
+        if isinstance(resolved, RequestedWorktree) and resolved.warning
+        else []
     )
     named = "" if resolved.base_ref == "HEAD" else f" (base {visible(resolved.base_ref)})"
     return [
@@ -1860,13 +1888,13 @@ def request_said(
             f"{visible(resolved.run_in)}",
         ),
         runs,
-        *rules,
+        *warned,
         (PANE, f"worktree: {visible(resolved.path)}"),
         *([(PANE, _clone_said(resolved))] if resolved.clone else []),
         (
             PANE,
-            f"branch {visible(resolved.branch)} from {resolved.base[:12]}{named}, read when "
-            "it parked; a commit made since refuses the launch rather than moving the base",
+            f"branch {visible(resolved.branch)} from {resolved.base[:12]}{named}, as read on "
+            "this row; a commit made since refuses the launch rather than moving the base",
         ),
         (
             WARN,
@@ -1887,50 +1915,6 @@ def _clone_said(plan: NewWorktree) -> str:
         f"a separate clone of {visible(plan.main_root)}, not a worktree: a session "
         "there cannot write pptmstr's own git directory"
     )
-
-
-# Why an ask rule is a denial here, and what does and does not let a call through.
-# The user's own settings load too and are not read by the row, so it says so.
-_DENY_RULES_WHY = (
-    "Every pptmstr session runs in the CLI's don't-ask mode, so an ask rule refuses "
-    "and nobody is asked, and neither the gate nor an approval overrides either kind; "
-    "only a commit that removes the rule lets those calls through. Rules in your own "
-    "user settings apply too and are not listed here"
-)
-
-
-def project_rules_said(rules: ProjectRules) -> list[tuple[str, str]]:
-    """
-    What a requested session's committed project settings will deny, as (who,
-    text) in ``write_request_said``'s terms: each ask and deny rule with the file
-    it is in, why an ask rule is a denial under ``dontAsk`` and what lets a call
-    through. One line that the settings carry none when they carry none, so a
-    row that lists nothing has still said it looked. Rules and paths are the
-    requester's text, drawn through ``visible``.
-    """
-    listed = [
-        f"{visible(rule)} ({kind}, {visible(path)})"
-        for kind, entries in (("ask", rules.ask), ("deny", rules.deny))
-        for path, rule in entries
-    ]
-    said: list[tuple[str, str]] = []
-    if listed:
-        said.append(
-            (
-                WARN,
-                f"this session's project settings will deny: {'; '.join(listed)}. "
-                f"{_DENY_RULES_WHY}",
-            )
-        )
-    else:
-        said.append(
-            (
-                PANE,
-                "its committed project settings carry no ask or deny rules; rules in "
-                "your own user settings apply too and are not listed here",
-            )
-        )
-    return said
 
 
 def git_reach_said(main_root: str) -> tuple[str, str]:
@@ -2109,6 +2093,7 @@ def approval_controls(
     path is everywhere.
     """
     imgui.spacing()
+    review.launch_when_read(bridge, state, pending)
     if state.edit_error:
         imgui.text_colored(P.danger.vec4, state.edit_error)
     not_sent = review.refusal_for(state, pending.id)

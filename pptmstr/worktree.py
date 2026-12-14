@@ -1194,6 +1194,88 @@ def tree_entries(
     return entries
 
 
+# Where a repository's default branch is looked for, in order: local refs only, no fetch.
+DEFAULT_BRANCH_REFS = (
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+)
+
+
+def _claude_entries(run_in: str, commit: str) -> tuple[tuple[str, str], ...] | GitFailed:
+    """
+    Every non-tree entry at or under a top-level ``.claude`` of ``commit``, any
+    casing (macOS reads ``.Claude/`` as the same directory), as ``(path, "mode
+    oid")``. **Blocking**: plumbing ``ls-tree`` only.
+    """
+    top = _git(run_in, "ls-tree", "-l", "-z", "--full-tree", commit)
+    listed = parse_tree_listing(top.stdout) if top.returncode == 0 else None
+    if listed is None:
+        return GitFailed("ls-tree", top.returncode, _words(top))
+    names = tuple(e.path for e in listed if e.path.lower() == ".claude")
+    if not names:
+        return ()
+    entries = tree_entries(run_in, commit, names)
+    if isinstance(entries, GitFailed):
+        return entries
+    return tuple((e.path, f"{e.mode} {e.oid}") for e in entries if e.kind != "tree")
+
+
+def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
+    """
+    The paths under ``.claude/`` (any casing) in ``base`` that differ from, or are
+    absent on, the default branch (``DEFAULT_BRANCH_REFS``), or why that could not
+    be read. **Blocking**; plumbing only (``rev-parse``, ``ls-tree``), for a worker
+    inside ``untrusted``. The default branch is read from local refs, which a
+    session that can write the repository's git directory can rewrite.
+    """
+    default = None
+    for ref in DEFAULT_BRANCH_REFS:
+        resolved = resolve_commit(run_in, ref)
+        if isinstance(resolved, str):
+            default = resolved
+            break
+    if default is None:
+        return "no default branch was found (origin/HEAD, origin/main or origin/master)"
+    ours, theirs = _claude_entries(run_in, base), _claude_entries(run_in, default)
+    for read in (ours, theirs):
+        if isinstance(read, GitFailed):
+            return f"git {read.step} failed: {read.detail}"
+    assert not isinstance(ours, GitFailed) and not isinstance(theirs, GitFailed)
+    # Compared by lowercased path: two casings of one path are one file on macOS,
+    # so a base entry matches any default-branch entry spelled either way.
+    known: dict[str, set[str]] = {}
+    for path, ident in theirs:
+        known.setdefault(path.lower(), set()).add(ident)
+    return tuple(sorted(p for p, ident in ours if ident not in known.get(p.lower(), set())))
+
+
+# How many entries an in-place ``.claude`` listing names before it stops.
+MAX_LISTED = 200
+
+
+def claude_on_disk(directory: str) -> tuple[str, ...] | str:
+    """
+    The paths under a ``.claude`` (any casing) directly in ``directory``, from
+    directory listings alone (no file is opened, no link followed), at most
+    ``MAX_LISTED``, or why they could not be listed. **Blocking.**
+    """
+    found: list[str] = []
+    try:
+        with os.scandir(directory) as top:
+            roots = [e.name for e in top if e.name.lower() == ".claude"]
+        for root in roots:
+            found.append(root)
+            for here, dirs, files in os.walk(os.path.join(directory, root)):
+                for name in sorted(dirs) + sorted(files):
+                    found.append(os.path.relpath(os.path.join(here, name), directory))
+                if len(found) >= MAX_LISTED:
+                    return tuple(found[:MAX_LISTED])
+    except OSError as exc:
+        return f"{directory} could not be listed: {exc}"
+    return tuple(found)
+
+
 def blob_bytes(run_in: str, oid: str, *, timeout: float = _QUERY_TIMEOUT) -> bytes | GitFailed:
     """
     The content of the blob ``oid``, exactly as stored. **Blocking**: one ``git
