@@ -182,6 +182,26 @@ def test_a_created_worktree_imports_its_own_tree_and_the_sources_packages(
     assert found.split() == [str(path / "proj" / "__init__.py"), "7"]
 
 
+def test_a_relative_root_gives_a_path_file_of_absolute_lines(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Python reads a relative line against the site directory, so `.` must not be written.
+    """
+    new_root = tmp_path / "elsewhere"
+    new_root.mkdir()
+    monkeypatch.chdir(new_root)
+
+    venv = worktree.build_composite(worktree.read_source_env(source), Path("."))
+
+    (pth,) = (new_root / ".venv").glob("lib/python*/site-packages/_composite.pth")
+    lines = pth.read_text().splitlines()
+    assert lines[0] == str(new_root)
+    assert all(Path(line).is_absolute() for line in lines)
+    assert venv == new_root / ".venv"
+    assert (venv / worktree.SOURCE_MARKER).read_text() == f"{source}\n"
+
+
 def test_a_console_script_runs_under_the_new_interpreter_and_a_binary_is_linked(
     source: Path,
 ) -> None:

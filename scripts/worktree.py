@@ -46,6 +46,7 @@ not installing into it.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -201,7 +202,13 @@ def _is_text(path: Path) -> bool:
 def build_composite(source: SourceEnv, new_root: Path) -> Path:
     """
     Make `new_root/.venv` as a composite over `source`, and return it.
+
+    `new_root` is made absolute here, once, because every path written below comes from
+    it and Python reads a relative `.pth` line against the site directory, not against
+    where this ran. `composite_paths` stays a function of its arguments. Symlinks are
+    left alone: an absolute root is used exactly as given.
     """
+    new_root = Path(os.path.abspath(new_root))
     venv = new_root / ".venv"
     subprocess.run([str(source.base_python), "-m", "venv", "--without-pip", str(venv)], check=True)
     site = Path(
