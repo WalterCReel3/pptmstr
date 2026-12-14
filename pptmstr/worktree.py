@@ -1213,6 +1213,11 @@ def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
 MAX_LISTED = 200
 
 
+def _raise(error: OSError) -> None:
+    """``os.walk``'s ``onerror``: a directory that cannot be listed fails the listing."""
+    raise error
+
+
 def claude_on_disk(directory: str) -> tuple[str, ...] | str:
     """
     The paths under a ``.claude`` (any casing) directly in ``directory``, from
@@ -1229,7 +1234,7 @@ def claude_on_disk(directory: str) -> tuple[str, ...] | str:
             found.append(root)
             if linked:
                 continue
-            for here, dirs, files in os.walk(os.path.join(directory, root)):
+            for here, dirs, files in os.walk(os.path.join(directory, root), onerror=_raise):
                 for name in sorted(dirs) + sorted(files):
                     found.append(os.path.relpath(os.path.join(here, name), directory))
                 if len(found) >= MAX_LISTED:
