@@ -17,6 +17,7 @@ from .channels.records import ChannelId, PeerIdentity
 from .channels.text import (
     PAUSE_TEXT_CLIPPED,
     _lifted_lines,
+    _operator_withdrawn_lines,
     _peer_message_lines,
     _stopped_lines,
     _withdrawn_message_lines,
@@ -168,15 +169,18 @@ def push_message(
     )
     told: list[str] = []
     for view in woke.values():
-        if view.withdrawn:
+        by_sender = [c for c in view.withdrawn if not c.withdrawn_by_operator]
+        if by_sender:
             told += [
                 "",
-                f"{len(view.withdrawn)} message(s) you were handed were since withdrawn by the "
+                f"{len(by_sender)} message(s) you were handed were since withdrawn by the "
                 "lead that sent them, and you owe them nothing; each is told once. "
                 + _QUOTE_LEGEND,
             ]
-            for c in view.withdrawn:
+            for c in by_sender:
                 told += _withdrawn_message_lines(c, peers)
+        if by_operator := [c for c in view.withdrawn if c.withdrawn_by_operator]:
+            told += _operator_withdrawn_lines(by_operator, bool(by_sender))
         told += _lifted_lines(view, session_id)
         told += _stopped_lines(view, peers)
 

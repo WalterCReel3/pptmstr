@@ -310,7 +310,8 @@ class PeerInboxDelivered:
     and marked as nothing: their delivery is as it was.
 
     ``withdrawn`` are the messages the reader was handed by an earlier read on
-    a channel the read covers and their sender has since withdrawn
+    a channel the read covers that their sender has since withdrawn, or the
+    operator withdrew while they were on their way
     (``model.Snapshot.withdrawn_untold``), oldest handed over first, at most
     ``model.MAX_WITHDRAWALS_LISTED``. Each is listed by the one read in a run
     that carries it: the read marks it told. ``withdrawn_more`` counts those

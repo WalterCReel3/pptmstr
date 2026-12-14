@@ -736,4 +736,5 @@ def _timeless_concern(concern: Concern) -> Concern:
         withdrawn_reason=None,
         withdrawal_told=False,
         withdrawn_by_operator=False,
+        handed_after_withdrawal_at=None,
     )

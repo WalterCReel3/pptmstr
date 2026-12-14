@@ -1601,7 +1601,7 @@ def test_a_read_lists_a_few_withdrawals_and_counts_the_rest_for_the_next_read() 
     assert [c.id for c in effects[0].withdrawn] == ids[:MAX_WITHDRAWALS_LISTED]
     assert effects[0].withdrawn_more == 2
     text = channel_text._peer_messages_text(effects[0], None, Z)
-    assert "2 more are counted and not listed" in text
+    assert "2 more withdrawn messages are counted and not listed" in text
 
     _, effects, _ = apply(snap, PeerInboxRead(Z_LEAD, "r", 9.0, EVERY_CHANNEL), 9.0)
     assert [c.id for c in effects[0].withdrawn] == ids[MAX_WITHDRAWALS_LISTED:]

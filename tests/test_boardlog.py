@@ -2382,6 +2382,11 @@ _NOT_PERSISTED: dict[type, dict[str, str]] = {
             "who withdrew a message whose push was out, kept in the run only: a link's "
             "log holds one record of a withdrawal, and a restore holds no push in flight"
         ),
+        "handed_after_withdrawal_at": (
+            "when a push the session took carried a message the operator had withdrawn, "
+            "kept in the run only: logging it would be a delivery record, and a restore "
+            "would tell its lead the sender withdrew it"
+        ),
         **{
             name: (
                 "a peer message's statement, kept in its link's log "
