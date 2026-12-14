@@ -1890,7 +1890,6 @@ def request_said(
         runs,
         *warned,
         (PANE, f"worktree: {visible(resolved.path)}"),
-        *([(PANE, _clone_said(resolved))] if resolved.clone else []),
         (
             PANE,
             f"branch {visible(resolved.branch)} from {resolved.base[:12]}{named}, as read on "
@@ -1908,13 +1907,6 @@ def request_said(
             "hold the launch then",
         ),
     ]
-
-
-def _clone_said(plan: NewWorktree) -> str:
-    return (
-        f"a separate clone of {visible(plan.main_root)}, not a worktree: a session "
-        "there cannot write pptmstr's own git directory"
-    )
 
 
 def git_reach_said(main_root: str) -> tuple[str, str]:
