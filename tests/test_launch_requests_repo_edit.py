@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import dataclasses
 import functools
 import json
 from collections.abc import Mapping
@@ -34,7 +33,7 @@ from pptmstr.bridge import Bridge
 from pptmstr.bridge import Decision as GateDecision
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
-from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
+from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld, RequestUnread
 from pptmstr.ui import inbox, review
 from tests.conftest import draw_through
 from tests.test_launch_requests_repo import (  # noqa: F401 - the fixtures are used by name
@@ -128,7 +127,7 @@ def _session(state: Any, cwd: Path) -> None:
 
 
 def _parked(state: Any, cwd: Path, args: dict[str, Any], rid: str = "ask") -> PendingApproval:
-    """A request parked as the gate parks one: measured, then put on its row."""
+    """A request measured as the Approve press's read measures it, then put on its row."""
     from pptmstr.app import _measure_request
 
     resolved = asyncio.run(_measure_request(state, rid, str(cwd), args, NODE, confirmed=True))
@@ -340,15 +339,11 @@ def test_a_single_press_never_launches_a_repo_the_row_did_not_show(
 
 
 def test_a_hold_on_the_edited_repo_blocks_the_approve(
-    steward: Path, project: Path, other: Path
+    steward: Path, project: Path, tmp_path: Path
 ) -> None:
-    """The edited checkout commits project settings with hooks: held, as at park."""
-    (other / ".claude").mkdir()
-    (other / ".claude" / "settings.json").write_text(
-        json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "x"}]}]}})
-    )
-    git(other, "add", ".claude/settings.json")
-    git(other, "commit", "-q", "-m", "settings")
+    """The edited directory is in no repository: held, as New Task holds it."""
+    other = (tmp_path / "plain").resolve()
+    other.mkdir()
     state = _state()
     _session(state, steward)
     rs = review.ReviewState()
@@ -372,30 +367,6 @@ def test_a_hold_on_the_edited_repo_blocks_the_approve(
     # Nothing is kept for the release to plan from.
     assert "ask" not in state.request_reads
     assert isinstance(_release(state, steward, named(other)), str)
-
-
-def test_an_edit_into_pptmstrs_worktrees_is_held_before_any_git(
-    steward: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from pptmstr.ui import launcher
-
-    state = _state()
-    _session(state, steward)
-    rs = review.ReviewState()
-    rereads = _Rereads(state)
-    rs.reread = rereads
-    pending = _parked(state, steward, named(project))
-    inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
-    inside.mkdir(parents=True)
-
-    def no_git(directory: str) -> Any:
-        raise AssertionError(f"git ran in {directory}")
-
-    monkeypatch.setattr(launcher, "read_checkout", no_git)
-    _edit(rs, pending, named(inside))
-    review.ask_reread(rs, pending)
-    answer = rereads.finish()
-    assert isinstance(answer, RequestHeld) and "where pptmstr keeps the worktrees" in answer.reason
 
 
 # -- an edit that removes repo reads the requester's own directory ----------------------
@@ -628,7 +599,7 @@ def test_the_shell_hook_reads_on_the_loop(steward: Path, project: Path, other: P
     assert state.request_reads["ask"].directory == str(other)
 
 
-def test_a_repo_an_agent_named_is_held_before_any_git_runs_in_it(
+def test_a_repo_an_agent_named_is_not_read_before_the_press_and_runs_no_program_when_read(
     steward: Path, project: Path, marks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     decoy = project.parent / "decoy"
@@ -643,25 +614,16 @@ def test_a_repo_an_agent_named_is_held_before_any_git_runs_in_it(
 
     monkeypatch.setattr(worktree, "_run", recording)
     state = _state()
-    held = park(state, steward, named(decoy), confirmed=False)
-    assert isinstance(held, RequestHeld) and "named by an agent" in held.reason
+    unread = park(state, steward, named(decoy), confirmed=False)
+    assert isinstance(unread, RequestUnread) and unread.directory == str(decoy)
     assert not argvs and not ran(marks) and "ask" not in state.request_reads
-    assert isinstance(park(state, steward, ARGS), RequestHeld)  # own directory: not a repository
-    assert argvs
 
-
-def test_another_spelling_of_the_requesters_own_directory_is_held(project: Path) -> None:
-    link = project.parent / "link"
-    link.symlink_to(project)
-    for spelling in (link, f"{project}/."):
-        assert "named by an agent" in held(
-            park(_state(), project, named(spelling), confirmed=False)
-        )
-    assert isinstance(park(_state(), project, named(project), confirmed=False), NewWorktree)
+    assert isinstance(park(state, steward, named(decoy), confirmed=True), NewWorktree)
+    assert argvs and not ran(marks)
 
 
 def test_an_edit_of_repo_confirms_it_and_an_edit_of_another_field_does_not(
-    steward: Path, project: Path
+    steward: Path, project: Path, other: Path
 ) -> None:
     from pptmstr.app import _reread, _reread_request
 
@@ -673,22 +635,28 @@ def test_an_edit_of_repo_confirms_it_and_an_edit_of_another_field_does_not(
     state.bridge.start()
     try:
         task = _reread_request(state, pending, {**named(project), "task": "Another.\nTask."})
-        assert task is not None and "named by an agent" in str(task.result(timeout=30))
+        assert task is not None and isinstance(task.result(timeout=30), RequestUnread)
+        stamped = _reread_request(state, pending, {**named(project), "_edited": True})
+        assert stamped is not None and isinstance(stamped.result(timeout=30), RequestUnread)
+        repo = _reread_request(state, pending, named(other))
+        assert repo is not None
+        answer = repo.result(timeout=30)
     finally:
         state.bridge.stop()
+    assert isinstance(answer, NewWorktree) and answer.run_in == str(other)
+    assert state.review.confirmed == set()
 
 
 # -- a hold's remedy ---------------------------------------------------------------------
 
 
 def _row(state: Any, cwd: Path, args: dict[str, Any]) -> PendingApproval:
-    """A request parked with its ``repo`` unconfirmed, read again on the loop as the shell does."""
+    """A request read as the press reads it, read again on the loop as the shell does."""
     from pptmstr.app import _reread_request
 
     _session(state, cwd)
     state.review.reread = functools.partial(_reread_request, state)
-    resolved = park(state, cwd, args, confirmed=False)
-    return dataclasses.replace(_parked(state, cwd, args), resolved=resolved)
+    return _parked(state, cwd, args)
 
 
 def _draw(monkeypatch: pytest.MonkeyPatch, state: Any, row: PendingApproval) -> list[str]:
@@ -725,24 +693,3 @@ def test_a_remedy_approves_nothing_and_the_row_then_shows_the_edited_reading(
     resolve.assert_not_called()
     assert buttons == ["apply###remedy", "reject", "edit", "use branch taken-2"]  # no approve
     assert isinstance(plan, NewWorktree) and plan.branch == "taken-2"
-
-
-def test_the_remedy_of_an_unconfirmed_repo_confirms_that_path_and_an_agent_cannot(
-    monkeypatch: pytest.MonkeyPatch, project: Path, steward: Path
-) -> None:
-    from pptmstr.app import _reread_request
-
-    state = _state()
-    row = _row(state, steward, named(project))
-    state.bridge.start()
-    try:
-        stamped = _reread_request(state, row, {**named(project), "_edited": True})
-        assert stamped is not None and "named by an agent" in str(stamped.result(timeout=30))
-        assert "ask" not in state.review.confirmed
-        _draw(monkeypatch, state, row)
-        state.review.rereads[row.id].future.result(timeout=30)
-    finally:
-        state.bridge.stop()
-    plan = review.request_reading(state.review, row)
-    assert isinstance(plan, NewWorktree) and plan.run_in == str(project)
-    assert state.review.confirmed == {"ask"}

@@ -2,19 +2,19 @@
 A request may name the checkout its worktree is made from (``repo``, K3 of
 planning/2026-11-24-a-lead-proposes-a-session.md), so a requester whose own
 directory is no repository -- a steward run from a parent directory -- can still
-have a session started on one. pptmstr still places the worktree; the named
-checkout is read at park and shown on the row, and every git call against it runs
-inside ``worktree.untrusted`` with every hold a requester's own checkout meets.
+have a session started on one. pptmstr still places the worktree. The named
+checkout is read when the operator presses approve, every git call of that read
+runs inside ``worktree.untrusted``, and the worktree is then made as New Task
+makes it, with the holds New Task has.
 
 Real git in scratch repositories under ``tmp_path``, through the request path's
-own functions: ``app._measure_request`` at park, ``app._plan_requested`` at
-release and ``app._make_requested`` on approve.
+own functions: ``app._measure_request`` for the press's read, ``app._plan_requested``
+at release and ``app._make_requested`` on approve.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -119,7 +119,10 @@ def _state() -> Any:
 def park(
     state: Any, cwd: Path | None, args: dict[str, Any], rid: str = "ask", confirmed: bool = True
 ) -> Any:
-    """``app._measure_request`` for a call from a requester in ``cwd``, a named repo confirmed."""
+    """
+    ``app._measure_request`` for a call from a requester in ``cwd``: with
+    ``confirmed``, the read the Approve press makes; without, the park.
+    """
     from pptmstr.app import _measure_request
 
     cwd_ = None if cwd is None else str(cwd)
@@ -174,11 +177,13 @@ def test_a_repo_that_is_not_text_is_refused() -> None:
     assert said == "repo must be text, or omitted."
 
 
-@pytest.mark.parametrize("key", ["cwd", "path", "directory"])
-def test_naming_where_the_session_runs_is_still_refused_and_points_at_repo(key: str) -> None:
+@pytest.mark.parametrize("key", ["cwd", "path"])
+def test_naming_where_the_session_runs_is_still_refused_and_points_at_directory_and_repo(
+    key: str,
+) -> None:
     said = launchrequest.stated({**ARGS, key: "/x"})
     assert isinstance(said, str)
-    assert f"{key}: the session runs in a new worktree pptmstr places" in said
+    assert f"{key}: name an existing directory to start in with directory" in said
     assert "with repo" in said
 
 
@@ -277,65 +282,31 @@ def _no_git(directory: str, base_ref: str = "HEAD") -> Any:
     raise AssertionError(f"git was run in {directory}")
 
 
-def test_a_repo_that_is_a_subdirectory_of_a_checkout_is_held(steward: Path, project: Path) -> None:
+def test_a_repo_that_is_a_subdirectory_of_a_checkout_is_planned_as_new_task_plans_it(
+    steward: Path, project: Path
+) -> None:
     (project / "sub").mkdir()
-    said = held(park(_state(), steward, named(project / "sub")))
-    assert said == (
-        f"repo {project / 'sub'} is not a git checkout's top level: it lies inside the "
-        f"checkout at {project}; name that instead"
-    )
+    sub = project / "sub"
+
+    plan = park(_state(), steward, named(sub))
+
+    assert isinstance(plan, NewWorktree), plan
+    assert plan == launcher.plan_worktree(launcher.read_checkout(str(sub)), BRANCH, {})
 
 
 def test_a_repo_in_no_repository_is_held(steward: Path, tmp_path: Path) -> None:
     plain = (tmp_path / "plain").resolve()
     plain.mkdir()
     said = held(park(_state(), steward, named(plain)))
-    assert said == f"repo {plain} is not a git checkout's top level: git finds no repository there"
+    assert said == f"repo {plain} is not in a git repository: git finds none there"
 
 
 def test_a_bare_repository_is_held(steward: Path, project: Path, tmp_path: Path) -> None:
     bare = (tmp_path / "bare.git").resolve()
     git(tmp_path, "clone", "-q", "--bare", str(project), str(bare))
     said = held(park(_state(), steward, named(bare)))
-    assert said.startswith(f"no worktree can be made from repo {bare}: ")
+    assert said.startswith("no worktree can be made from your checkout: ")
     assert "not a working tree" in said
-
-
-def test_a_repo_inside_pptmstrs_worktrees_is_held_before_any_git(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
-    inside.mkdir(parents=True)
-    monkeypatch.setattr(launcher, "read_checkout", _no_git)
-    said = held(park(_state(), steward, named(inside)))
-    assert said.startswith(f"repo {inside} is inside ")
-    assert "where pptmstr keeps the worktrees it makes for sessions" in said
-
-
-def test_a_link_into_pptmstrs_worktrees_is_held_as_where_it_leads(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inside = tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made"
-    inside.mkdir(parents=True)
-    link = tmp_path / "innocent"
-    link.symlink_to(inside)
-    monkeypatch.setattr(launcher, "read_checkout", _no_git)
-    assert "where pptmstr keeps the worktrees" in held(park(_state(), steward, named(link)))
-
-
-def test_a_checkout_git_answers_for_inside_pptmstrs_worktrees_is_held(
-    tmp_path: Path,
-) -> None:
-    """
-    The path is judged again as git resolved it, so a link swapped between the first
-    look and the read still cannot make a request from one of pptmstr's worktrees.
-    """
-    from pptmstr.app import _unusable_repo
-
-    inside = str(tmp_path.resolve() / "home" / ".pptmstr" / "worktrees" / "p" / "made")
-    read = launcher.CheckoutRead("/elsewhere", worktree.MainCheckout(inside))
-    said = _unusable_repo(read)
-    assert said is not None and "where pptmstr keeps the worktrees" in said
 
 
 def test_a_release_of_an_edited_repo_that_was_not_read_again_is_refused(
@@ -368,15 +339,16 @@ def test_a_release_dropping_repo_that_was_not_read_again_is_refused_too(
     assert isinstance(said, str) and f"the reading of your checkout is of {project}" in said
 
 
-# -- every hold meets a named repository as it meets the requester's own ---------------
+# -- a named repository is read untrusted, then made from as New Task makes it ------------
 
 
-def test_a_named_repos_hooks_do_not_run_on_approve(
+def test_a_named_repos_hooks_do_not_run_at_the_read_and_run_at_the_approve_as_in_new_task(
     steward: Path, project: Path, marks: Path
 ) -> None:
     """
     The operator's ``core.hooksPath=.githooks`` in the named checkout, and hooks
-    there, ignored so the checkout reads clean: the vector sreq-hooks measured.
+    there, ignored so the checkout reads clean. The press's read runs none of them;
+    the worktree the approve makes runs the ones New Task's runs.
     """
     git(project, "config", "core.hooksPath", ".githooks")
     for hook in ("post-checkout", "reference-transaction"):
@@ -385,44 +357,22 @@ def test_a_named_repos_hooks_do_not_run_on_approve(
         f.write(".githooks/\n")
     state = _state()
     assert isinstance(park(state, steward, named(project)), NewWorktree)
+    assert ran(marks) == []
     assert isinstance(release(state, steward, named(project)), launchrequest.Planned)
 
     assert approve(state) is None
-    assert ran(marks) == []
+    made_by_request = ran(marks)
+    assert made_by_request == ["post-checkout", "reference-transaction"]
 
-    # The same checkout, made from without ``untrusted``, runs them: the vector is live.
+    for mark in marks.iterdir():
+        mark.unlink()
     plan = launcher.plan_worktree(launcher.read_checkout(str(project)), "control", {})
     assert isinstance(plan, NewWorktree)
     assert launcher.make_worktree(plan) is None
-    assert ran(marks) == ["post-checkout", "reference-transaction"]
+    assert ran(marks) == made_by_request
 
 
-def test_a_named_repos_committed_smudge_filter_does_not_run_and_refuses(
-    steward: Path, project: Path, marks: Path
-) -> None:
-    git(project, "config", "filter.x.smudge", "./tools/smudge")
-    git(project, "config", "filter.x.clean", "cat")
-    program(project / "tools" / "smudge", marks, "smudge")
-    (project / ".gitattributes").write_text("zz.txt filter=x\n")
-    (project / "zz.txt").write_text("z\n")
-    git(project, "add", "-A")
-    git(project, "commit", "-q", "-m", "filter")
-    for tracked in ("a.txt", ".gitattributes", "zz.txt", "tools/smudge"):
-        os.utime(project / tracked, (1, 1))
-    git(project, "update-index", "--refresh")
-    state = _state()
-    plan = park(state, steward, named(project))
-    assert isinstance(plan, NewWorktree), plan
-    assert isinstance(release(state, steward, named(project)), launchrequest.Planned)
-
-    made = approve(state)
-
-    assert ran(marks) == []
-    assert isinstance(made, launcher.WorktreeRefused), made
-    assert not Path(plan.path).exists()
-
-
-def test_a_named_repos_own_include_is_held_at_park(
+def test_a_named_repos_own_include_is_held_when_the_press_reads_it(
     steward: Path, project: Path, marks: Path
 ) -> None:
     smudge = program(marks.parent / "smudge", marks, "z-smudge")
@@ -434,25 +384,10 @@ def test_a_named_repos_own_include_is_held_at_park(
     said = held(park(state, steward, named(project)))
 
     # git names a repository's own config relative to the directory it ran in.
-    assert said.startswith(f"no worktree can be made from repo {project}: ")
+    assert said.startswith("no worktree can be made from your checkout: ")
     assert f"{key.lower()} = 'evil.cfg' in .git/config" in said
     assert "the operator can start this session from New Task" in said
     assert ran(marks) == [] and not state.request_reads
-
-
-def test_a_named_repos_committed_project_settings_hold_at_park(
-    steward: Path, project: Path
-) -> None:
-    hooked = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "x"}]}]}}
-    oid = git(project, "hash-object", "-w", "--stdin", stdin=json.dumps(hooked)).strip()
-    git(project, "update-index", "--add", "--cacheinfo", f"100644,{oid},.claude/settings.json")
-    git(project, "commit", "-q", "-m", "settings")
-    state = _state()
-
-    said = held(park(state, steward, named(project)))
-
-    assert ".claude/settings.json" in said and "'hooks'" in said
-    assert not state.request_reads
 
 
 def test_the_named_repos_git_runs_inside_untrusted(

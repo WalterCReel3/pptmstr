@@ -1,16 +1,8 @@
 """
-Two checkouts a request does not make a plain worktree from (cf-repo-fixes, after
-rev-cf):
-
-- **pptmstr's own repository at a rung that writes unattended**, which is planned
-  as a separate clone: a contained ``Bash`` in a linked worktree writes its main
-  repository's git directory (D2 of
-  planning/2026-10-07-a-session-can-run-in-its-own-worktree.md). Asked at park
-  and again at release, of ``repo`` and of the requester's own directory alike;
-  held only when pptmstr's own trees cannot be read.
-- **A named repository below the requester's own directory**, whose config the
-  requester can rewrite between ``worktree.untrusted``'s listings and the git
-  call they were made for. The requester's own directory stays allowed.
+A request naming pptmstr's own repository is planned as New Task plans it, at every
+rung: a plain linked worktree, never a clone, and not held. A contained session
+started inside pptmstr's own checkout is refused where the launch is made
+(``app._start_launch``), as New Task refuses it, and not at the request.
 
 Real git in scratch repositories under ``tmp_path``; ``launcher.OWN_CHECKOUT`` is
 pointed at one of them to stand in for pptmstr's own.
@@ -19,7 +11,6 @@ pointed at one of them to stand in for pptmstr's own.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import os
 import subprocess
 from pathlib import Path
@@ -30,7 +21,7 @@ import pytest
 from pptmstr import app, launchrequest, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Request, Requester
-from pptmstr.model import LaunchSpec, NewWorktree, NodeId, RequestHeld
+from pptmstr.model import LaunchSpec, NewWorktree, NodeId
 from pptmstr.ui import launcher
 
 _HERE = Path(__file__).resolve().parent.parent
@@ -49,7 +40,6 @@ def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         if name.startswith("GIT_") and name not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path.resolve() / "home"))
-    monkeypatch.setattr(app, "_OWN_REPOSITORY", {})
     assert worktree.detect(str(tmp_path)) == worktree.NotARepository()
 
 
@@ -107,6 +97,7 @@ def named(repo: Path, policy: Policy = Policy.STRICT) -> dict[str, Any]:
 
 
 def park(cwd: Path, args: dict[str, Any], state: Any = None) -> Any:
+    """The read the Approve press makes (``confirmed``)."""
     state = state if state is not None else _state()
     return asyncio.run(app._measure_request(state, RID, str(cwd), args, confirmed=True))
 
@@ -119,82 +110,36 @@ def _state() -> Any:
     return app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
 
 
-def held(answer: object) -> str:
-    assert isinstance(answer, RequestHeld), answer
-    return answer.reason
+# -- pptmstr's own repository ------------------------------------------------------------
 
 
-# -- pptmstr's own repository -----------------------------------------------------------
-
-
+@pytest.mark.parametrize("policy", list(Policy))
 @pytest.mark.parametrize("named_as", ["main", "linked", "requester"])
-def test_autonomous_from_pptmstrs_own_repository_is_planned_as_a_clone(
-    own: Path, steward: Path, named_as: str
+def test_pptmstrs_own_repository_is_planned_as_new_task_plans_it_at_every_rung(
+    own: Path, steward: Path, named_as: str, policy: Policy
 ) -> None:
     """
     Whichever checkout of the repository is named, or none (the requester's own
-    directory), the plan is a clone of the main one.
+    directory), and at whatever rung, the plan is the one New Task makes.
     """
     linked = Path(launcher.OWN_CHECKOUT)
-    asked = {"main": named(own, Policy.AUTONOMOUS), "linked": named(linked, Policy.AUTONOMOUS)}
+    asked = {"main": named(own, policy), "linked": named(linked, policy)}
     cwd = linked if named_as == "requester" else steward
-    plan = park(cwd, asked.get(named_as, {**ARGS, "policy": Policy.AUTONOMOUS.value}))
-    assert isinstance(plan, NewWorktree), plan
-    assert plan.clone and plan.main_root == str(own)
+    args = asked.get(named_as, {**ARGS, "policy": policy.value})
+    checkout = {"main": own, "linked": linked, "requester": linked}[named_as]
 
+    plan = park(cwd, args)
 
-@pytest.mark.parametrize("policy", [Policy.STRICT, Policy.PERMISSIVE])
-def test_a_reviewed_rung_from_pptmstrs_own_is_planned(
-    own: Path, steward: Path, policy: Policy
-) -> None:
-    plan = park(steward, named(own, policy))
     assert isinstance(plan, NewWorktree), plan
-    assert plan.main_root == str(own) and not plan.clone
+    assert plan == launcher.plan_worktree(launcher.read_checkout(str(checkout)), "req-branch", {})
+    assert plan.main_root == str(own)
 
 
 def test_autonomous_from_another_repository_is_planned(
     own: Path, steward: Path, tmp_path: Path
 ) -> None:
     other = repository(tmp_path / "example-project")
-    plan = park(steward, named(other, Policy.AUTONOMOUS))
-    assert isinstance(plan, NewWorktree) and not plan.clone, plan
-
-
-def test_pptmstr_installed_outside_any_repository_holds_only_its_own_tree(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    installed = (tmp_path / "site-packages" / "pptmstr").resolve()
-    installed.mkdir(parents=True)
-    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(installed))
-    other = repository(tmp_path / "example-project")
     assert isinstance(park(steward, named(other, Policy.AUTONOMOUS)), NewWorktree)
-    assert app._OWN_REPOSITORY[str(installed)] == (str(installed),)
-
-
-def test_pptmstrs_own_repository_unreadable_holds_autonomous_and_is_asked_again(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    unreadable = (tmp_path / "pptmstr").resolve()
-    unreadable.mkdir()
-    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(unreadable))
-    asked: list[str] = []
-
-    def detect(directory: str, **_: Any) -> worktree.Checkout:
-        asked.append(directory)
-        return worktree.Unclassified("git could not be run")
-
-    other = repository(tmp_path / "example-project")
-    with monkeypatch.context() as unknown:
-        unknown.setattr(app, "_own_repository", lambda: None)
-        said = held(park(steward, named(other, Policy.AUTONOMOUS)))
-    assert "could not be read" in said
-    monkeypatch.setattr(worktree, "detect", detect)
-    plan = NewWorktree(str(other), str(other), "b", str(tmp_path / "p"), "0" * 40)
-    assert isinstance(app._own_repository_plan(plan, Policy.AUTONOMOUS), str)
-    assert isinstance(app._own_repository_plan(plan, Policy.AUTONOMOUS), str)
-    # Not kept: a read that failed once is made again.
-    assert asked == [str(unreadable)] * 2
-    assert app._own_repository_plan(plan, Policy.PERMISSIVE) is plan
 
 
 def _release(
@@ -227,17 +172,18 @@ def _release(
     return asyncio.run(app._launch_from_request(state, request)), launched
 
 
-def test_an_edit_to_autonomous_on_pptmstrs_own_launches_a_clone_at_release(
+def test_an_edit_to_autonomous_on_pptmstrs_own_launches_the_parked_worktree_at_release(
     own: Path, steward: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Parked at permissive as a worktree, approved with the rung edited up."""
     state = _state()
     parked = park(steward, named(own, Policy.PERMISSIVE), state)
-    assert isinstance(parked, NewWorktree) and not parked.clone
+    assert isinstance(parked, NewWorktree)
     requester = Requester(ROOT, Policy.STRICT, False, str(steward))
     outcome, (spec,) = _release(state, monkeypatch, named(own, Policy.AUTONOMOUS), requester)
     assert isinstance(outcome, launchrequest.Launched), outcome
-    assert spec.worktree is not None and spec.worktree.clone
+    assert spec.policy is Policy.AUTONOMOUS
+    assert spec.worktree == parked
 
 
 def test_the_release_launches_the_same_request_at_permissive(
@@ -251,56 +197,7 @@ def test_the_release_launches_the_same_request_at_permissive(
     assert spec.policy is Policy.PERMISSIVE
 
 
-# -- a repository below the requester's directory --------------------------------------
-
-
-def _no_git(directory: str) -> Any:
-    raise AssertionError(f"git was run in {directory}")
-
-
-def test_a_repo_built_inside_the_requesters_directory_is_held_before_any_git(
-    steward: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    nested = repository(steward / "decoy")
-    monkeypatch.setattr(launcher, "read_checkout", _no_git)
-    said = held(park(steward, named(nested)))
-    assert said == (
-        f"repo {nested} lies inside your session's directory ({steward}), whose files you "
-        "can rewrite while the worktree is being made, so no worktree is made from it; "
-        "omit repo to use your own directory's checkout, or name one outside it"
-    )
-
-
-def test_a_link_out_of_the_requesters_directory_to_one_inside_it_is_held(
-    steward: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    nested = repository(steward / "decoy")
-    link = tmp_path / "elsewhere"
-    link.symlink_to(nested)
-    monkeypatch.setattr(launcher, "read_checkout", _no_git)
-    assert "lies inside your session's directory" in held(park(steward, named(link)))
-
-
-def test_a_worktree_outside_whose_repository_is_inside_the_requesters_directory_is_held(
-    steward: Path, tmp_path: Path
-) -> None:
-    """Its config is the nested repository's, which the requester can rewrite."""
-    nested = repository(steward / "decoy")
-    outside = (tmp_path / "outside").resolve()
-    git(nested, "worktree", "add", "-q", "-b", "side", str(outside))
-    said = held(park(steward, named(outside)))
-    assert said.startswith(f"repo {outside} lies inside your session's directory ({steward})")
-
-
-def test_a_repo_swapped_inside_after_the_first_look_is_held_by_gits_answer(
-    steward: Path, tmp_path: Path
-) -> None:
-    """The check after the read is of git's root, not of the path as named."""
-    nested = repository(steward / "decoy")
-    read = launcher.read_checkout(str(nested))
-    named_as = dataclasses.replace(read, directory=str(tmp_path / "x"))
-    said = app._unusable_repo(named_as, str(steward))
-    assert said is not None and "lies inside your session's directory" in said
+# -- a repository near the requester's directory ----------------------------------------
 
 
 def test_the_requesters_own_checkout_is_still_a_requests_checkout(
@@ -321,3 +218,14 @@ def test_a_requester_in_a_subdirectory_may_name_its_checkouts_root(tmp_path: Pat
     (mine / "sub").mkdir()
     plan = park(mine / "sub", named(mine))
     assert isinstance(plan, NewWorktree), plan
+
+
+def test_a_repository_below_the_requesters_directory_is_planned_as_new_task_plans_it(
+    steward: Path,
+) -> None:
+    nested = repository(steward / "decoy")
+
+    plan = park(steward, named(nested))
+
+    assert isinstance(plan, NewWorktree), plan
+    assert plan == launcher.plan_worktree(launcher.read_checkout(str(nested)), "req-branch", {})
