@@ -1,8 +1,9 @@
 """
 An approved ``request_session`` launches as New Task would for the same inputs,
-nothing is read in the directory it names before the operator presses to read
-it, and what differs under ``.claude/`` is a warning on the row that never holds
-the approve.
+nothing is read in the directory it names before the operator presses approve,
+that press reads it and launches in the same press when nothing under ``.claude/``
+needs a warning, and what does is a warning on the row that never holds the
+approve: the second press launches.
 """
 
 from __future__ import annotations
@@ -10,14 +11,18 @@ from __future__ import annotations
 import asyncio
 import builtins
 import dataclasses
+import functools
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from pptmstr import app, launchrequest, worktree
 from pptmstr.bridge import Bridge
+from pptmstr.bridge import Decision as GateDecision
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import (
@@ -26,13 +31,15 @@ from pptmstr.model import (
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
+    RequestUnread,
 )
-from pptmstr.ui import launcher, review
+from pptmstr.ui import inbox, launcher, review
 from tests.test_launch_requests_projsettings import commit_unseen, git
 
 TASK = "Build the widget.\nAll it needs is here."
 ARGS: dict[str, Any] = {"branch": "feat-widget", "task": TASK, "reason": "r"}
 CAP = 2
+NODE = ("lead", None)
 
 
 @pytest.fixture(autouse=True)
@@ -112,9 +119,19 @@ def test_the_park_runs_no_git_and_reads_nothing_in_the_directory(
     monkeypatch.setattr(builtins, "open", spy_open)
     monkeypatch.setattr(os, "scandir", spy_scandir)
     state = _state()
-    held = _measure(state, cwd, args, confirmed=False)
-    assert isinstance(held, RequestHeld), held
-    assert held.remedy is not None and held.remedy[0] == f"read {repo}"
+    unread = _measure(state, cwd, args, confirmed=False)
+    assert isinstance(unread, RequestUnread), unread
+    assert unread.directory == str(repo)
+    assert unread.branch == ("" if named == "directory" else ARGS["branch"])
+    # Every frame the row is drawn before the press asks these, and none reads.
+    pending = _pending(unread, args)
+    drawn = review.ReviewState()
+    for _ in range(3):
+        review.request_reading(drawn, pending)
+        review.approve_held(drawn, pending)
+        review.withheld(drawn, pending)
+        assert not review.launch_when_read(cast(Bridge, _Deciding()), drawn, pending)
+        assert inbox.request_said(pending)
     assert ran == []
     assert not [p for p in opened + listed if p.startswith(str(repo))]
     assert not state.request_reads
@@ -279,13 +296,13 @@ def test_in_place_lists_what_is_under_claude_on_disk_in_any_casing(repo: Path) -
     assert ".Claude/hooks/start.sh" in read.warning
 
 
-def _pending(resolved: Any) -> PendingApproval:
+def _pending(resolved: Any, args: dict[str, Any] | None = None) -> PendingApproval:
     return PendingApproval(
         id="rq",
-        node=("lead", None),
+        node=NODE,
         tool_name=launchrequest.QUALIFIED,
         tool_use_id="tu-1",
-        raw_args=dict(ARGS),
+        raw_args=dict(ARGS if args is None else args),
         summary="",
         requested_at=1.0,
         resolved=resolved,
@@ -306,3 +323,263 @@ def test_a_warning_that_fails_is_said_and_does_not_hold_the_approve(
     assert "rq" in state.request_reads
     assert not review.approve_held(review.ReviewState(), _pending(read))
     assert review.approve_held(review.ReviewState(), _pending(RequestHeld("held")))
+
+
+# --- a link or a submodule at or under .claude is listed, never skipped -------------
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        {".claude/settings.local.json": ("100644", "{}")},
+        {".CLAUDE/a/b/c/deep.md": ("100644", "x\n")},
+        {".Claude/skills/x/SKILL.md": ("100755", "x\n")},
+        {".claude": ("120000", "/somewhere/else")},
+        {".claude": ("160000", "0" * 40)},
+        {".claude/agents": ("120000", "/somewhere/else")},
+        {".claude/vendor": ("160000", "1" * 40)},
+    ],
+)
+def test_every_kind_of_changed_claude_path_is_listed(repo: Path, base: dict[str, Any]) -> None:
+    commit_unseen(repo, base)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert worktree.claude_changes(str(repo), head) == tuple(sorted(base))
+
+
+def test_a_path_the_default_branch_has_unchanged_is_not_listed_in_any_casing(repo: Path) -> None:
+    commit_unseen(repo, {".claude/a/b.md": ("100644", "same\n")})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit_unseen(repo, {".CLAUDE/A/B.md": ("100644", "same\n"), ".claude/new.md": ("100644", "n")})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert worktree.claude_changes(str(repo), head) == (".claude/new.md",)
+
+
+def test_the_default_branch_is_origin_head_then_main_then_master(repo: Path) -> None:
+    base = git(repo, "rev-parse", "HEAD").strip()
+    commit_unseen(repo, {".claude/x.md": ("100644", "x")})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert isinstance(worktree.claude_changes(str(repo), head), str)  # none found: said, not raised
+    git(repo, "update-ref", "refs/remotes/origin/master", base)
+    assert worktree.claude_changes(str(repo), head) == (".claude/x.md",)
+    git(repo, "update-ref", "refs/remotes/origin/HEAD", head)
+    assert worktree.claude_changes(str(repo), head) == ()
+
+
+def test_in_place_lists_a_link_at_claude_and_does_not_follow_it(repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "hooks").mkdir(parents=True)
+    (outside / "hooks" / "secret.sh").write_text("x")
+    (repo / ".claude").symlink_to(outside)
+    assert worktree.claude_on_disk(str(repo)) == (".claude",)
+    (repo / ".claude").unlink()
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "agents").symlink_to(outside)
+    assert worktree.claude_on_disk(str(repo)) == (".claude", ".claude/agents")
+
+
+# --- one press: the Approve press reads, compares and launches when clean -----------
+
+
+class _Deciding:
+    """A bridge that keeps each decision it is sent."""
+
+    def __init__(self) -> None:
+        self.decided: dict[str, GateDecision] = {}
+
+    def resolve(self, pending_id: str, decision: GateDecision) -> None:
+        self.decided[pending_id] = decision
+
+
+class _Clock:
+    now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _Desk:
+    """The shell's state and the review pane's, wired as the window wires them."""
+
+    def __init__(self, state: Any, clock: _Clock) -> None:
+        self.state, self.clock, self.sink = state, clock, _Deciding()
+
+    @property
+    def review(self) -> review.ReviewState:
+        return cast(review.ReviewState, self.state.review)
+
+    def row(self, cwd: str, args: dict[str, Any]) -> PendingApproval:
+        """The request parked (nothing read) and its body whole on screen."""
+        self.state.ran[NODE[0]] = SimpleNamespace(
+            cwd=cwd,
+            measure_request=functools.partial(app._measure_request, self.state, live=_live(cwd)),
+        )
+        self.review.reread = functools.partial(app._reread_request, self.state)
+        parked = _measure(self.state, cwd, args, confirmed=False)
+        assert isinstance(parked, RequestUnread), parked
+        pending = _pending(parked, args)
+        self.review.body_shown(review.INBOX, pending.id, 0, frame=1, now=0.0)
+        self.clock.now = 1.0  # the operator looked at it for longer than the dwell
+        return pending
+
+    def press(self, pending: PendingApproval) -> bool:
+        """One press of Approve, as the key or the button sends it."""
+        return review.resolve(
+            cast(Bridge, self.sink),
+            self.review,
+            pending,
+            approved=True,
+            clock=lambda: self.clock.now,
+        )
+
+    def frame(self, pending: PendingApproval) -> bool:
+        """The row drawn once the read it started has landed."""
+        kept = self.review.rereads[pending.id]
+        assert kept.future is not None
+        kept.future.result(timeout=30)
+        review.request_reading(self.review, pending)  # the draw notes when the row changed
+        return review.launch_when_read(cast(Bridge, self.sink), self.review, pending)
+
+
+@pytest.fixture
+def desk(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Desk]:
+    clock = _Clock()
+    monkeypatch.setattr(review, "time", clock)
+    state = _state()
+    state.bridge.start()
+    try:
+        yield _Desk(state, clock)
+    finally:
+        state.bridge.stop()
+
+
+def _read_git(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    argvs: list[list[str]] = []
+    real = worktree._run
+
+    def recording(argv: list[str], env: dict[str, str], timeout: float) -> Any:
+        argvs.append(argv)
+        return real(argv, env, timeout)
+
+    monkeypatch.setattr(worktree, "_run", recording)
+    return argvs
+
+
+def test_a_clean_request_launches_on_the_one_press_that_reads_it(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = desk.row(str(repo), ARGS)
+    argvs = _read_git(monkeypatch)
+    assert not desk.press(pending)  # the press starts the read, and sends nothing itself
+    assert pending.id not in desk.sink.decided
+    assert desk.frame(pending)  # the read landed with nothing to warn of: sent, no second press
+    decision = desk.sink.decided[pending.id]
+    assert decision.approved and decision.seen_at is not None
+    assert argvs and all(argv[:3] == ["git", "-C", str(repo)] for argv in argvs)
+    assert not desk.review.launch_on_read
+    # and what was read is what the release plans and launches, as New Task would
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    requested = _approved(desk.state, str(repo), ARGS, planned)
+    assert dataclasses.replace(requested, from_request=False) == _new_task(
+        repo, ARGS["branch"], Policy.STRICT
+    )
+
+
+def test_an_in_place_request_with_nothing_under_claude_launches_on_the_one_press(
+    desk: _Desk, repo: Path
+) -> None:
+    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    assert not desk.press(pending)
+    assert desk.frame(pending)
+    assert desk.sink.decided[pending.id].approved
+
+
+def test_a_warning_that_lists_paths_asks_a_second_press_that_launches(
+    desk: _Desk, repo: Path
+) -> None:
+    commit_unseen(repo, {".claude/agents/helper.md": ("100644", "an agent\n")})
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)  # the row comes back with what was found
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    assert ".claude/agents/helper.md" in reading.warning
+    assert pending.id not in desk.sink.decided and not desk.review.launch_on_read
+    assert not review.approve_held(desk.review, pending)
+    said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
+    assert ".claude/agents/helper.md" in said
+    desk.clock.now += 1.0  # the row changed; the second press waits the dwell from then
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+
+
+def test_an_in_place_warning_asks_a_second_press(desk: _Desk, repo: Path) -> None:
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text("{}")
+    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedInPlace)
+    assert ".claude/settings.json" in reading.warning
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+
+
+@pytest.mark.parametrize("failure", ["raises", "returns a reason", "no default branch"])
+def test_a_read_that_fails_is_said_and_a_second_press_still_launches(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    if failure == "raises":
+
+        def broken(run_in: str, base: str) -> Any:
+            raise OSError("disk went away")
+
+        monkeypatch.setattr(worktree, "claude_changes", broken)
+    elif failure == "returns a reason":
+        monkeypatch.setattr(worktree, "claude_changes", lambda run_in, base: "git ls-tree failed")
+    else:
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    assert "could not be read" in reading.warning
+    assert pending.id not in desk.sink.decided
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+
+
+def test_an_edit_of_the_task_before_the_press_reads_nothing(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = desk.row(str(repo), ARGS)
+    argvs = _read_git(monkeypatch)
+    desk.review.edits[pending.id] = review.pretty_args(
+        dataclasses.replace(pending, raw_args={**ARGS, "task": "Another.\nTask."})
+    )
+    review.ask_reread(desk.review, pending)
+    answer = desk.review.rereads[pending.id].future
+    assert answer is not None and isinstance(answer.result(timeout=30), RequestUnread)
+    assert argvs == [] and not desk.state.request_reads
+
+
+def test_an_edit_of_the_directory_is_the_operators_own_and_is_read(
+    desk: _Desk, repo: Path, tmp_path: Path
+) -> None:
+    other = (tmp_path / "other").resolve()
+    other.mkdir()
+    args = {"directory": str(other), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    desk.review.edits[pending.id] = review.pretty_args(
+        dataclasses.replace(pending, raw_args={**args, "directory": str(repo)})
+    )
+    review.ask_reread(desk.review, pending)
+    answer = desk.review.rereads[pending.id].future
+    assert answer is not None
+    assert isinstance(answer.result(timeout=30), RequestedInPlace)

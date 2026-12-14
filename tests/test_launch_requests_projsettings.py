@@ -138,7 +138,7 @@ def test_the_tree_listing_parses_and_refuses_what_is_not_its_shape() -> None:
 
 
 def test_settings_committed_without_touching_the_disk_are_warned_not_held(repo: Path) -> None:
-    """Was a hold (``project_hold``); now the row names the file and approve stays open."""
+    """The row names the file, and approve stays open."""
     _with_default(repo)
     commit_unseen(repo, {".claude/settings.json": ("100644", json.dumps(HOOKED))})
     state = _state()
@@ -198,7 +198,7 @@ def test_what_the_default_branch_already_has_is_not_warned(repo: Path) -> None:
     _with_default(repo)
     read = _warned(_state(), str(repo))
     assert isinstance(read, RequestedWorktree), read
-    assert read.warning.startswith("nothing under .claude/ in the base differs")
+    assert read.warning == ""
 
 
 def test_the_base_judged_is_the_base_planned_not_the_disk(repo: Path) -> None:
