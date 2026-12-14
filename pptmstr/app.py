@@ -1138,9 +1138,6 @@ class AppState:
     # ago" is measured against: its times are a file's, and the monotonic clock
     # above means nothing to the process that wrote them.
     frame_wall: float = 0.0
-    # When this frame began (``perf_counter``), and the last frame's ms to its overlays' end.
-    frame_began: float = 0.0
-    frame_ms: float = 0.0
     # The health card's reconnect presses, each drawn until a reading answers it.
     reconnect_asks: health.ReconnectAsks = field(default_factory=health.ReconnectAsks)
     # When the parked-future count first exceeded what the queue is showing.
@@ -3328,7 +3325,6 @@ def begin_frame(state: AppState) -> None:
     and the frame then renders torn state.
     """
     state.frame += 1
-    state.frame_began = time.perf_counter()
 
     _apply_theme_if_dirty(state)
     # Between frames: the only place the atlas is added to, and the only moment
@@ -7241,7 +7237,6 @@ def _status_bar(state: AppState) -> None:
         return
     waiting = len(snap.needs_you)
     counted = fleet_counts(snap)
-    active = snap.any_active
 
     imgui.text_disabled(counted.text)
     imgui.same_line()
@@ -7268,11 +7263,6 @@ def _status_bar(state: AppState) -> None:
             # still reading the thing they just answered.
             imgui.same_line()
             imgui.text_disabled("- Enter to focus a session")
-    imgui.same_line()
-    imgui.text_disabled("|")
-    imgui.same_line()
-    pace = "running" if active else f"idle @ {state.settings.fps_idle:g}fps"
-    imgui.text_disabled(f"{pace} · {state.frame_ms:.1f} ms a frame")
     if state.lost_reported:
         # Loud on purpose: this means an agent is stuck somewhere the operator
         # cannot reach it, and the whole point is that it has no other symptom.
@@ -9007,12 +8997,7 @@ def main(argv: list[str] | None = None) -> int:
     runner.callbacks.show_menus = guarded("menu", lambda: _menus(state))
     runner.callbacks.show_status = guarded("status bar", lambda: _status_bar(state))
     overlays = guarded("overlays", lambda: _draw_overlays(state))
-
-    def post_render() -> None:
-        overlays()
-        state.frame_ms = (time.perf_counter() - state.frame_began) * 1e3
-
-    runner.callbacks.post_render_dockable_windows = post_render
+    runner.callbacks.post_render_dockable_windows = overlays
 
     runner.callbacks.before_exit = _before_exit
 
