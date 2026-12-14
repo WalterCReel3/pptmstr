@@ -172,7 +172,12 @@ def test_a_bash_command_is_set_on_the_terminals_ground_and_the_rest_listed_after
     fake = _recorder(monkeypatch)
     order: list[str] = []
     fake.push_style_color.side_effect = lambda what, ink: order.append(f"ground:{ink}")
-    fake.begin_child.side_effect = lambda label, *rest: order.append(label) or True
+
+    def begin_child(label: str, *rest: object) -> bool:
+        order.append(label)
+        return True
+
+    fake.begin_child.side_effect = begin_child
     parked = approval({"command": "ls -la", "description": "list it"})
 
     detail._approval(review.ReviewState(), detail.DetailState(), parked)
@@ -1876,6 +1881,7 @@ def test_a_command_of_several_lines_is_numbered_in_its_well_and_a_long_line_cont
     assert "    import  orbital\\n" in rows
     assert gutters[-1] == command_view.CONTINUES
     shown = gate_rows.command_shown("Bash", "command", command)
+    assert shown is not None
     assert "".join(rows) == shown.replace("\n", "")
 
 
@@ -3226,7 +3232,7 @@ def test_a_line_wider_than_the_pane_wraps_its_gutter_first_and_its_rest_marked(
     rows: list[tuple[str, float, float]] = []
     real = im.text_colored
 
-    def recording(colour, text: str) -> None:
+    def recording(colour: object, text: str) -> None:
         window = im.internal.get_current_window()
         rows.append((text, float(im.get_cursor_screen_pos().x), window.inner_clip_rect.max.x))
         real(colour, text)
@@ -3254,7 +3260,7 @@ def test_a_line_wider_than_the_pane_wraps_its_gutter_first_and_its_rest_marked(
 
 
 def test_where_columns_hold_two_columns_a_line_is_too_wide_for_are_one_wrapped_column(
-    columns_hold, monkeypatch
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     A line that fits the pane in one column may not fit half of it. Asked for two
@@ -5493,7 +5499,7 @@ def test_a_pin_chip_shows_a_title_starting_with_hashes(monkeypatch: pytest.Monke
 # -- DETAIL's own words in the proportional face (arm B, item 8) -----------------------
 
 
-def _faces(im, monkeypatch) -> list[tuple[str, str, float]]:
+def _faces(im: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, float]]:
     """
     Every native line and button drawn from here on, with the face and the size
     it was drawn in: ``(text, face, px)``.
@@ -5504,10 +5510,10 @@ def _faces(im, monkeypatch) -> list[tuple[str, str, float]]:
         drawn.append((text, str(im.get_font().get_debug_name()), float(im.get_font_size())))
 
     class Faces:
-        def __getattr__(self, name: str):
+        def __getattr__(self, name: str) -> Any:
             return getattr(im, name)
 
-        def text_colored(self, colour, text: str) -> None:
+        def text_colored(self, colour: object, text: str) -> None:
             keep(text)
             im.text_colored(colour, text)
 
@@ -5515,7 +5521,7 @@ def _faces(im, monkeypatch) -> list[tuple[str, str, float]]:
             keep(text)
             im.text_disabled(text)
 
-        def button(self, label: str, *rest) -> bool:
+        def button(self, label: str, *rest: object) -> bool:
             keep(label)
             return bool(im.button(label, *rest))
 
@@ -5528,7 +5534,7 @@ def _face_of(drawn: list[tuple[str, str, float]], text: str) -> tuple[str, float
 
 
 def test_detail_sets_its_heading_labels_and_controls_in_the_proportional_face(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     The kind, the age, the title and the qualifier, a section's label, and the
@@ -5556,7 +5562,9 @@ def test_detail_sets_its_heading_labels_and_controls_in_the_proportional_face(
     assert _face_of(drawn, "wants approval")[1] == _face_of(drawn, glyph)[1]
 
 
-def test_with_typesetting_off_detail_is_all_chrome(seam, monkeypatch) -> None:
+def test_with_typesetting_off_detail_is_all_chrome(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     obligation = parked("Bash", {"command": "ls -la /tmp"})
     snap = snapshot(record(task="rotate the key"), needs_you=(obligation,))
     rig = Pane(seam, monkeypatch)
@@ -5569,7 +5577,7 @@ def test_with_typesetting_off_detail_is_all_chrome(seam, monkeypatch) -> None:
 
 
 def test_a_commands_identity_line_is_proportional_in_detail_and_chrome_in_needs_you(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests import test_command_rows as cr
 
@@ -5608,7 +5616,7 @@ def _all_in_the_face(drawn: list[tuple[str, str, float]], prose: str) -> None:
 
 
 def test_a_command_requests_own_sentences_are_proportional_and_the_askers_literals_are_not(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     In DETAIL, pptmstr's sentences in a command request's body -- a warning of
@@ -5680,7 +5688,7 @@ def test_a_command_requests_own_sentences_are_proportional_and_the_askers_litera
 
 
 def test_what_a_session_request_starts_is_proportional_but_a_link_keeps_its_arrow(
-    seam, monkeypatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     In DETAIL, every line ``request_said`` gives and the template line are the

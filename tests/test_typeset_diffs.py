@@ -28,7 +28,7 @@ from pptmstr.gate import park as gate_park
 from pptmstr.gate.diff import DiffText
 from pptmstr.model import NodeId, PendingApproval
 from pptmstr.ui import typeset
-from pptmstr.ui.typeset import Role, diffs, gate, roles
+from pptmstr.ui.typeset import Role, diffs, gate, roles, themes
 from tests.conftest import NO_COLUMN
 from tests.test_typeset_views import (
     _FRAGMENT,
@@ -2392,7 +2392,7 @@ def test_a_diff_is_too_wide_exactly_where_its_view_would_scroll_sideways(
     cache = typeset.ViewCache()
     short = diffs.Parked((DiffText("a\n", "b\n", "x.py"),))
     long = diffs.Parked((DiffText("a\n", f"{_LONG_ROW}\n", "x.py"),))
-    measure = gate.diff_view(long.model(), diffs.themes.diff_theme())
+    measure = gate.diff_view(long.model(), themes.diff_theme())
     exact = measure.content_width
     measure.close()
     assert exact > 126 * 7
@@ -2422,7 +2422,7 @@ def test_under_a_height_cap_the_childs_scrollbar_is_taken_from_the_width(
     cache = typeset.ViewCache()
     body = "".join(f"line {n}\n" for n in range(30))
     tall = diffs.Parked((DiffText(body, body + f"{_LONG_ROW}\n", "x.py"),))
-    measure = gate.diff_view(tall.model(), diffs.themes.diff_theme())
+    measure = gate.diff_view(tall.model(), themes.diff_theme())
     exact = measure.content_width
     measure.close()
     row = typeset.diff_row_height()
