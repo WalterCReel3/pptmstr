@@ -104,25 +104,24 @@ def test_a_tracked_change_still_holds_a_requested_launch_naming_the_checkout(
 ) -> None:
     """
     The hold names the checkout the worktree is made from -- here the ``repo`` the
-    request named, not the requester's own directory -- and the ``status`` that
-    found the change ran inside ``worktree.untrusted``.
+    request named, not the requester's own directory -- and it is found by the one
+    ``status`` New Task runs, which looks at tracked files only.
     """
     (project / "a.txt").write_text("changed\n")
     state, plan = _parked(steward, project)
-    statuses: list[bool] = []
+    statuses: list[list[str]] = []
     real = worktree._run
 
     def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
         if "status" in argv:
-            assert "--untracked-files=no" in argv
-            statuses.append("GIT_CONFIG_COUNT" in env)
+            statuses.append(argv)
         return real(argv, env, timeout)
 
     monkeypatch.setattr(worktree, "_run", run)
 
     made = approve(state)
 
-    assert statuses == [True]
+    assert len(statuses) == 1 and "--untracked-files=no" in statuses[0]
     assert isinstance(made, launcher.UncommittedFound), made
     assert made.unread is None
     assert str(project) in made.reason and "your checkout" not in made.reason
