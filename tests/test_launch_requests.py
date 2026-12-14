@@ -127,7 +127,7 @@ def test_a_whole_request_reads_with_its_defaults() -> None:
         ({"model": 5}, "model must be text"),
         ({"grants": ["gh pr view"]}, "grants are typed by the operator in New Task"),
         ({"containment": None}, "containment follows from the requester"),
-        ({"cwd": "/etc"}, "never in a named directory"),
+        ({"cwd": "/etc"}, "name an existing directory to start in with directory"),
         ({"whatever": 1}, "whatever: not an argument of this tool"),
     ],
 )

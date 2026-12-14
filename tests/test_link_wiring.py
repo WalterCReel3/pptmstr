@@ -584,13 +584,14 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     """
     ``request_session``'s default link (S13), through the window: the author's
     own ``measure_request`` -- wired by ``_start_launch`` with the author's id
-    -- checks it at park against the window's store, the release resolves it
-    again, and the session the request starts is announced linked to its author
-    under the name pptmstr gave, as New Task's links are.
+    -- checks it at park against the window's store (the checkout is read at
+    the operator's press), the release resolves it again, and the session the
+    request starts is announced linked to its author under the name pptmstr
+    gave, as New Task's links are.
     """
     from pptmstr import launchrequest, worktree
     from pptmstr.gate.policy import Policy
-    from pptmstr.model import RequestHeld
+    from pptmstr.model import RequestHeld, RequestUnread
     from pptmstr.ui import launcher
     from tests.test_app import _nothing, _Process
     from tests.test_launch_requests import ASKED_ARGS, PLAN
@@ -604,6 +605,7 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     )
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
+    monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
     monkeypatch.setattr(launcher, "make_worktree", lambda plan: None)
     peers: set[str] = set()
     with _Process(tmp_path, _says_once_started()) as process:
@@ -614,8 +616,12 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
         request_id = f"{author[:8]}-toolu_01"
         node = (author, None)
         # ``measure`` is an ``async def``; the attribute is typed as returning an Awaitable.
-        parked = process.bridge.submit(
+        unread = process.bridge.submit(
             cast(Coroutine[Any, Any, Any], measure(request_id, "/repo", ASKED_ARGS, node, False))
+        ).result(timeout=5.0)
+        # The operator's press reads the checkout and keeps the read for the plan.
+        parked = process.bridge.submit(
+            cast(Coroutine[Any, Any, Any], measure(request_id, "/repo", ASKED_ARGS, node, True))
         ).result(timeout=5.0)
         unknown = process.bridge.submit(
             cast(
@@ -655,8 +661,10 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
         process.frame()
         snap = state.store.snapshot()
 
-    # The worktree placed, carrying the rung measured against the live author.
-    assert isinstance(parked, RequestedWorktree)
+    # Nothing is read before the press; the rung is already measured against the live author.
+    assert isinstance(unread, RequestUnread) and unread.rung == parked.rung
+    # The worktree placed, carrying that rung.
+    assert isinstance(parked, RequestedWorktree) and parked.warning == ""
     assert (
         NewWorktree(**{f.name: getattr(parked, f.name) for f in dataclasses.fields(PLAN)}) == PLAN
     )

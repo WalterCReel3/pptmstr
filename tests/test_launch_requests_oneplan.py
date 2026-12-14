@@ -328,8 +328,8 @@ def test_a_checkout_git_cannot_classify_is_held_with_one_prefix(
 ) -> None:
     """
     ``plan_worktree`` opens an ``Unclassified`` hold with "no worktree can be
-    made from this directory"; the request's hold says "from your checkout"
-    instead, and once.
+    made from this directory"; the request's hold, found when the operator's
+    press reads the checkout, says "from your checkout" instead, and once.
     """
     import asyncio
 
@@ -348,7 +348,9 @@ def test_a_checkout_git_cannot_classify_is_held_with_one_prefix(
     )
     state = AppState(store=Store(), bridge=None, settings=Settings())  # type: ignore[arg-type]
 
-    held = asyncio.run(app._measure_request(state, "ask", str(tmp_path), ASKED_ARGS))
+    held = asyncio.run(
+        app._measure_request(state, "ask", str(tmp_path), ASKED_ARGS, confirmed=True)
+    )
 
     assert held == RequestHeld(f"no worktree can be made from your checkout: {reason}")
     assert isinstance(held, RequestHeld)

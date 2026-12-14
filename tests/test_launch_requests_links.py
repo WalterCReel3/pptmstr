@@ -466,17 +466,22 @@ def test_a_session_the_agent_names_holds_the_row(monkeypatch: pytest.MonkeyPatch
     assert isinstance(resolved, RequestHeld) and read == []
 
 
-def test_the_default_link_is_checked_at_park_and_the_checkout_read(
+def test_the_default_link_is_checked_at_park_and_the_checkout_read_at_the_press(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from pptmstr import worktree
     from pptmstr.app import _measure_request
-    from pptmstr.model import RequestHeld
+    from pptmstr.model import RequestHeld, RequestUnread
 
     read, state = _no_git(monkeypatch), _app_state()
+    monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
     state.store = _World(ME).store
-    assert (
-        asyncio.run(_measure_request(state, REQUEST_ID, "/repo", ASKED_ARGS, requester=ME)) == PLAN
+    parked = asyncio.run(_measure_request(state, REQUEST_ID, "/repo", ASKED_ARGS, requester=ME))
+    assert isinstance(parked, RequestUnread) and read == []
+    pressed = asyncio.run(
+        _measure_request(state, REQUEST_ID, "/repo", ASKED_ARGS, confirmed=True, requester=ME)
     )
+    assert pressed == PLAN
     assert read == ["/repo"]
 
     state.channels_unlisted = "permission denied"
