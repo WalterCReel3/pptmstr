@@ -50,6 +50,13 @@ as no markup, and every mode breaks it at the pane's width (``_written``: the
 monospace face it was always in, and in TYPESET never the library's to scroll),
 in its own ink and with no ``>``, so it never reads as the operator's: not the
 operator's dim ink, not the prose face, no mark.
+**A notice pptmstr wrote with ``FOLD`` meta is folded** in TYPESET and WRAP: one
+``[+] pptmstr: <summary>`` line (``driver.notice_summary``; ``[-]`` once open, and
+never a ``>``, which is the operator's mark), its text under it once a press has
+opened it (``_Blocks._fold``, in ``TranscriptState.expanded``), and find opens it
+as it opens a tool block and scrolls to the matching line. Only a notice written with ``FOLD`` meta
+is: it is pptmstr's text alone, where a wake carries what agents and the operator
+wrote. RAW and the clipboard have all of it.
 
 **Receipts.** Under a prompt's run, every mode draws the receipt of each prompt
 in it (``Transcript.receipts``, ``receipt_mark``): what pptmstr saw become of it,
@@ -152,7 +159,7 @@ from imgui_bundle import imgui
 
 from ..model import AgentState, NodeId, Snapshot
 from ..theme import P, hint_colour
-from ..transcript import SegmentKind, ToolEntry, Transcript, receipt_line
+from ..transcript import FOLD, SegmentKind, ToolEntry, Transcript, receipt_line
 from . import fleet_find, tool_block, typeset, widgets
 from .typeset.views import Hosted, HostOnly
 
@@ -308,6 +315,12 @@ _TOOL_KINDS = frozenset({SegmentKind.TOOL_CALL, SegmentKind.TOOL_RESULT, Segment
 """
 The kinds a tool's call and result are written as: a run of them that holds an
 entry's line is drawn as blocks (``_Blocks``).
+"""
+
+_HOSTED_KINDS = _TOOL_KINDS | {SegmentKind.NOTICE}
+"""
+The kinds a host draws a run of (``_Blocks``): tool lines as blocks, and a run
+that holds a folded notice (``NodeTranscript.folds``) as its summary line.
 """
 
 _IN_TURN = frozenset(
@@ -565,7 +578,7 @@ def _closed(run: OpenRun, hosted: bool = False) -> ClosedRun:
     if kind is SegmentKind.SYSTEM:
         text = run.literal
         return ClosedRun(run.run, kind, text, run.prompt, run.lines)
-    if hosted and kind in _TOOL_KINDS:
+    if hosted and kind in _HOSTED_KINDS:
         return ClosedRun(run.run, kind, run.literal, run.hosted, run.lines)
     if kind is SegmentKind.OUTPUT:
         # No colour: markdown keeps the palette's role inks for headings, code and links.
@@ -883,6 +896,9 @@ class NodeTranscript:
     run_spans: list[list[int]] = field(default_factory=list)
     # The runs of tool kinds whose bytes hold an entry's line: drawn as blocks.
     hosted: set[int] = field(default_factory=set)
+    # The notices written folded (``transcript.FOLD``), by the byte they start at:
+    # where they end and the line they are shown as. Their runs are hosted too.
+    folds: dict[int, tuple[int, str]] = field(default_factory=dict)
     # Whether the last line can still be extended -- true when the bytes so far did
     # not end on a newline. Tracking this explicitly, rather than inferring it from
     # the next chunk, is what keeps a streamed token appending to the line it
@@ -928,6 +944,9 @@ class NodeTranscript:
             # the kind, which only a segment can change.
             self.run_spans[-1][1] = segment.end
             if segment.kind in _TOOL_KINDS and transcript.tool_entries(start, segment.end):
+                self.hosted.add(len(self.run_starts) - 1)
+            if segment.kind is SegmentKind.NOTICE and (summary := dict(segment.meta).get(FOLD)):
+                self.folds[segment.start] = (segment.end, summary)
                 self.hosted.add(len(self.run_starts) - 1)
 
             self.open_line = not ends_with_newline
@@ -1324,10 +1343,14 @@ class _Blocks:
         faces = self.faces()
         for anchor, entry, text in pieces:
             if entry is None:
-                self._bring(anchor)
+                if anchor not in self.cache.folds:
+                    self._bring(anchor)
                 # Broken at the pane's edge, as a block's own lines are.
                 imgui.push_text_wrap_pos(0.0)
-                imgui.text_colored(ink, text)
+                if anchor in self.cache.folds:
+                    self._fold(run, anchor, text, ink)
+                else:
+                    imgui.text_colored(ink, text)
                 imgui.pop_text_wrap_pos()
                 if anchor in self.marked:
                     _mark_line(self.current is not None and self.current.anchor == anchor)
@@ -1335,6 +1358,34 @@ class _Blocks:
                 self._block(run, anchor, entry, faces)
         imgui.end_group()
         return True
+
+    def _fold(self, run: int, anchor: int, text: str, ink: Any) -> None:
+        """
+        A folded notice: its summary line, and under it ``text`` while the
+        operator has it open. A press on the line opens or closes it, in the
+        ``expanded`` set a tool block's viewer is kept in.
+        """
+        opened = (self.node, anchor) in self.state.expanded
+        summary = self.cache.folds[anchor][1]
+        if not opened:
+            self._bring(anchor)
+        imgui.text_colored(ink, f"{'[-]' if opened else '[+]'} pptmstr: {summary}")
+        pressed = imgui.is_item_clicked()
+        over = imgui.is_item_hovered()
+        if over:
+            imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
+        if opened:
+            # A line at a time, so a find's match scrolls into view at its own row.
+            imgui.begin_group()
+            for row, line in enumerate(text.split("\n")):
+                if self.current is not None and self.current.row == row:
+                    self._bring(anchor)
+                imgui.text_colored(ink, line)
+            imgui.end_group()
+        if over and widgets.log_hovered():
+            self.pointed = (run, text)
+        if pressed:
+            self.state.expanded ^= {(self.node, anchor)}
 
     def _pieces(self, start: int, end: int) -> list[tuple[int, ToolEntry | None, str]]:
         """
@@ -1356,6 +1407,12 @@ class _Blocks:
                 # The call is drawn at its own line when it is on screen.
                 if call is None or call[0] < self.floor:
                     drawn.append((result.start, entry, ""))
+        for low, (high, _) in self.cache.folds.items():
+            if start <= low < end:
+                covered.append((low, high))
+                drawn.append(
+                    (low, None, self.transcript.read(low, min(high, self.pinned)).strip("\n"))
+                )
         at = start
         for low, high in sorted(covered):
             if low > at:
@@ -1432,7 +1489,16 @@ class _Blocks:
         found: list[BlockHit] = []
         for anchor, entry, text in self._pieces(*self.cache.run_spans[run]):
             if entry is None:
-                found += [BlockHit(run, anchor, None, True)] * text.casefold().count(wanted)
+                if anchor in self.cache.folds:
+                    # A hit's row is its line of the text: a reveal opens the
+                    # notice (``_reveal_block``) and ``_fold`` scrolls to the row.
+                    opened = (self.node, anchor) in self.state.expanded
+                    for row, line in enumerate(text.split("\n")):
+                        found += [BlockHit(run, anchor, row, opened)] * line.casefold().count(
+                            wanted
+                        )
+                else:
+                    found += [BlockHit(run, anchor, None, True)] * text.casefold().count(wanted)
                 continue
             key, live = self._key(anchor, entry)
             kept = self.state.block_hits.get(key)
@@ -1636,7 +1702,7 @@ def draw(
 
 def _in_block(cache: NodeTranscript, line: Line) -> bool:
     """Whether ``line`` is drawn as part of a tool block rather than as itself."""
-    return line.kind in _TOOL_KINDS and line.run in cache.hosted
+    return line.kind in _HOSTED_KINDS and line.run in cache.hosted
 
 
 def _wrap_found(
@@ -2089,7 +2155,7 @@ def _draw_run(
         marks = () if blocks is None else _run_marks(blocks.transcript, blocks.cache, run.run)
         typeset.document(views, key, run.marked(marks), apart=True, literal=True)
         return
-    if blocks is not None and run.kind in _TOOL_KINDS and run.run in blocks.cache.hosted:
+    if blocks is not None and run.kind in _HOSTED_KINDS and run.run in blocks.cache.hosted:
         number = run.run
         typeset.document(
             views,
@@ -2365,10 +2431,10 @@ def _typeset_found(
             run.run
             for generation in feed.generations
             for run in generation.shown(show_reasoning)
-            if run.kind in _TOOL_KINDS and run.run in cache.hosted
+            if run.kind in _HOSTED_KINDS and run.run in cache.hosted
         ]
         shown = feed.shown_open(show_reasoning)
-        if shown is not None and shown.kind in _TOOL_KINDS and shown.run in cache.hosted:
+        if shown is not None and shown.kind in _HOSTED_KINDS and shown.run in cache.hosted:
             hosted.append(shown.run)
         for run in hosted:
             ordered += [(run, len(ordered), hit) for hit in blocks.hits(run, needle)]
