@@ -36,6 +36,7 @@ from ..model import (
     PendingApproval,
     RequestHeld,
     RequestResolution,
+    RequestUnread,
     Snapshot,
 )
 from . import fleet_view, health
@@ -108,6 +109,12 @@ NEXT_EDITED = "not sent - an edited call is approved with its own approve, not a
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
 REQUEST_HELD = "not sent - this request starts nothing as it stands: "
+# Said of the approve that started the read of a request's directory (``resolve``).
+READING = (
+    "not sent yet - reading the request's directory: the session starts when the read "
+    "finds nothing to warn of; otherwise this row shows what it found and asks for "
+    "approve again"
+)
 # Said of an approve of a request the operator edited, while the edited call has
 # not been read (``request_reading``).
 REREADING = (
@@ -342,6 +349,10 @@ class ReviewState:
     # (``take_remedy``). Written only there, and read by ``app._reread_request``:
     # a call's arguments cannot put an id in it.
     confirmed: set[str] = field(default_factory=set)
+    # The requests whose approve started the read of their directory
+    # (``resolve``), to be sent once it lands with nothing to warn of
+    # (``launch_when_read``).
+    launch_on_read: set[str] = field(default_factory=set)
     # How tall NEEDS YOU's foot -- the open row's controls and the batch's --
     # was in the last frame that drew it; 0.0 after one that drew none. The
     # rows' child leaves it that much (``inbox._foot_room``).
@@ -391,6 +402,7 @@ class ReviewState:
             del self.diffs[stale]
         self.diff_whole &= live_ids
         self.confirmed &= live_ids
+        self.launch_on_read &= live_ids
         for stale in [k for k in self.bodies if k not in live_ids]:
             del self.bodies[stale]
         for stale in [k for k in self.whole_since if k not in live_ids]:
@@ -623,13 +635,45 @@ def take_remedy(state: ReviewState, pending: PendingApproval) -> None:
     if args is None:
         return
     state.edits[pending.id] = held.remedy[1]
-    state.confirmed.add(pending.id)
     state.editing = None
+    _read_confirmed(state, pending, args)
+
+
+def _read_confirmed(state: ReviewState, pending: PendingApproval, args: dict[str, object]) -> None:
+    """Read ``args`` for ``pending`` with its directory confirmed by the operator's press."""
+    state.confirmed.add(pending.id)
     repo = _repo_of(args)
     future = state.reread(pending, args) if state.reread is not None else None
     state.rereads[pending.id] = Reread(
         None if isinstance(repo, _Unread) else repo, future, args=dict(args), repo_edited=False
     )
+
+
+def launch_when_read(bridge: Bridge, state: ReviewState, pending: PendingApproval) -> bool:
+    """
+    Send the approve whose press started the read of ``pending``'s directory
+    (``resolve``), once the read has landed with nothing to warn of; answers
+    whether it was sent. Asked every frame the call's controls are drawn.
+
+    A read that warns, holds, or is overtaken by an edit sends nothing and ends
+    the wait: the row shows what was found and approve is pressed again, with
+    its dwell. A clean read is sent without a second dwell, since the press
+    already dwelt on the row and the read added nothing to weigh.
+    """
+    if pending.id not in state.launch_on_read:
+        return False
+    reading = request_reading(state, pending, note=False)
+    if isinstance(reading, Rereading) and reading.asked:
+        return False
+    state.launch_on_read.discard(pending.id)
+    if isinstance(reading, Rereading | RequestHeld | RequestUnread) or reading is None:
+        return False
+    if getattr(reading, "warning", ""):
+        return False
+    kept = state.rereads.get(pending.id)
+    if kept is not None:
+        kept.seen_at = 0.0
+    return resolve(bridge, state, pending, approved=True)
 
 
 def withheld(
@@ -951,6 +995,17 @@ def resolve(
         reason = withheld(state, pending, unread=unread, now=clock())
         if reason is not None:
             state.refusal = Refusal(frozenset({pending.id}), reason)
+            return False
+        # A request nothing has been read for: the press is what reads it, and
+        # it is sent once the read lands clean (``launch_when_read``).
+        if is_session_request(pending) and isinstance(
+            request_reading(state, pending, note=False), RequestUnread
+        ):
+            args = _released_args(state, pending)
+            if args is not None:
+                _read_confirmed(state, pending, args)
+                state.launch_on_read.add(pending.id)
+            state.refusal = Refusal(frozenset({pending.id}), READING)
             return False
     edited = None
     if approved and pending.id in state.edits:
