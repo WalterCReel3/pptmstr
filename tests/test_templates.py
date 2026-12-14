@@ -1730,7 +1730,8 @@ nobody: workers that meet them correctly report and move on, and the tree
 stays red for the rest of the session. A task claimed after the writes have
 stopped has no ownership conflict with anything, and its result is
 trustworthy in a way an earlier run cannot be — a suite read while agents are
-writing reads files mid-save.
+writing reads files mid-save. The full gate runs once, on the final tip after
+every write has stopped, and never per commit or on an intermediate state.
 
 **The final check is always done by a sub-agent that wrote nothing in what it
 checks**, and never by you. With worktrees, there is one check per worktree,
@@ -3996,6 +3997,27 @@ _PER_WORKTREE = (
     "no other, and is claimed after that worktree's writes stop. A check's result says "
     "what was run and what was not."
 )
+
+
+_GATE_ONCE = (
+    "The full gate runs once, on the final tip after every write has stopped, and never "
+    "per commit or on an intermediate state."
+)
+
+
+@pytest.mark.parametrize("cap", [None, 0, 1, 8])
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_the_full_gate_runs_once_on_the_final_tip_in_the_lead_and_worker_prompts(
+    template: WorkTemplate, cap: int | None
+) -> None:
+    """
+    The full gate is the terminal task's, run once after every write has stopped:
+    a run per commit reads an intermediate state and holds the host for nothing.
+    The lead is told it where it declares that task, and a worker where it is told
+    how the tree-wide gate behaves while others write.
+    """
+    assert _GATE_ONCE in _told(lead_briefing(template, subagent_cap=cap))
+    assert _GATE_ONCE in _told(worker_prompt(Role(name="w", description="d", prompt="p")))
 
 
 @pytest.mark.parametrize("cap", [None, 1, 8])
