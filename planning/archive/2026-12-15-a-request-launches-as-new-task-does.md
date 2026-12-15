@@ -18,9 +18,9 @@ really don't understand _why_ a request session would still differ so sigificant
 Task.  So many holds and blocks." and "So the trust is punted to the user in the same way which
 I'm sure most click through."
 
-**D2. Two things the request row does not warn about are accepted, because New Task does not
-warn of them either.** The operator, 2026-12-15, answering the lead's question of whether the
-row should also warn about them: "Accept both".
+**D2. Two things the request row does not warn about are accepted.** The operator, 2026-12-15,
+answering the lead's question of whether the row should also warn about them or accept both
+as New Task parity, the question's premise being that New Task warns of neither: "Accept both".
 
 - **(a) Project configuration the CLI loads from outside the compared `.claude` goes
   unwarned.** For a worktree: the main checkout's untracked `settings.local.json`, and its
@@ -89,11 +89,13 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   read that failed on the press, with the message saying the press could not read it.
 - **A press that read `status` clean, followed by a launch whose plain `status` cannot be
   read, ends the request** ("ask again once git can read it"). New Task would offer another
-  press. Asking again reads the checkout fresh at a new press, so this is a retry.
+  press. Asking again reads the checkout fresh at a new press, so this is a retry. (Read from
+  the code, not run.)
 - **Accepting uncommitted changes covers changes made after the press.** The second press
   accepts the checkout's uncommitted changes and not the list the row showed, so the launch
   does not run `status` and goes past a change made after that press, as New Task's acceptance
-  does. The worktree is made from the commit, so those changes are absent from it.
+  does. The worktree is made from the commit, so those changes are absent from it. (Read from
+  the code, not run.)
 - **A requester can race an include into the checkout** between the include check
   (`worktree.own_includes`) and the guarded read. The read then refuses to detect, and the
   request comes back as a hold with no approve instead of the row that offers the unguarded
@@ -107,6 +109,7 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   it spawns. (Read from the code.)
 - **The in-place listing is read once, at the press.** A write to `<directory>/.claude` after
   the press is not re-read, so the session can start with configuration the row never listed.
+  (Read from the code, not run.)
 - **Not established, and left for follow-up:** whether the CLI snapshots project hooks at
   session start under the SDK (unknown; leaning towards re-reading them mid-session), and
   pinning the approved project settings into the launch.
