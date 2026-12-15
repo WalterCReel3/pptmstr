@@ -774,13 +774,46 @@ def _second_press_plan(desk: _Desk, repo: Path) -> NewWorktree:
     return cast(NewWorktree, desk.state.request_plans[pending.id])
 
 
+class _SessionReached(Exception):
+    """Raised where ``_start_launch`` would build the session, after its worktree is made."""
+
+
+_REACHED = launchrequest.Refused("_SessionReached: the worktree was made")
+
+
+async def _stop_at_the_session(state: Any, spec: LaunchSpec) -> Any:
+    raise _SessionReached("the worktree was made")
+
+
+def _past_the_worktree(outcome: Any) -> bool:
+    """The launch got through ``_start_launch``'s worktree make and reached the session."""
+    return bool(outcome == _REACHED)
+
+
 def _launch_as_released(desk: _Desk, repo: Path) -> tuple[Any, NewWorktree]:
-    """
-    ``_launch_from_request`` for the request ``_second_press_plan`` released, with
-    ``_go`` replaced by the worktree make ``_start_launch`` runs: the outcome the
-    requester is answered with, and the plan.
-    """
+    """``_launch`` of the plan ``_second_press_plan`` released: the outcome, and the plan."""
     plan = _second_press_plan(desk, repo)
+    return _launch(desk, repo, plan), plan
+
+
+def _clean_press_plan(desk: _Desk, repo: Path) -> NewWorktree:
+    """The plan the release makes when one press read the checkout clean and sent the approve."""
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert desk.frame(pending)
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    return cast(NewWorktree, desk.state.request_plans[pending.id])
+
+
+def _launch(desk: _Desk, repo: Path, plan: NewWorktree) -> Any:
+    """
+    ``_launch_from_request`` for the request that released ``plan``, through the real
+    ``_go`` and ``_start_launch`` and so the line that chooses the worktree maker. Only
+    git is real below it and only the session's construction is replaced, by a stop
+    (``_past_the_worktree`` tells that the launch got there): the outcome the requester
+    is answered with.
+    """
     asked = launchrequest.stated(ARGS)
     assert isinstance(asked, launchrequest.Asked)
     request = launchrequest.Request(
@@ -793,18 +826,9 @@ def _launch_as_released(desk: _Desk, repo: Path) -> tuple[Any, NewWorktree]:
         planned=launchrequest.Planned.of(plan),
     )
 
-    async def go(state: Any, spec: LaunchSpec, shape: Any, origin: str, press: Any = None) -> Any:
-        assert spec.worktree is not None
-        made = app._worktree_maker(state, spec)(spec.worktree)
-        if isinstance(made, launcher.UncommittedFound):
-            return app.LaunchHeldOnChanges(made.reason)
-        if made is not None:
-            return app.LaunchRefused(made.reason)
-        return app.LaunchStarted("new-session")
-
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(app, "_go", go)
-        return asyncio.run(app._launch_from_request(desk.state, request)), plan
+        patch.setattr(app, "_recorded", _stop_at_the_session)
+        return asyncio.run(app._launch_from_request(desk.state, request))
 
 
 def test_a_status_that_cannot_be_read_brings_the_row_back_and_is_not_accepted(
@@ -860,28 +884,38 @@ def test_a_launch_whose_status_cannot_be_read_either_makes_the_worktree_as_new_t
 
     outcome, plan = _launch_as_released(desk, repo)
 
-    assert isinstance(outcome, launchrequest.Launched), outcome
+    assert _past_the_worktree(outcome), outcome
     assert (Path(plan.path) / "README").read_text() == "r\n"
-    assert not desk.state.request_unread and not desk.state.unread_launches
+    assert not desk.state.request_unread and not app._PAST_UNREAD.get()
 
 
 def test_a_status_that_failed_only_at_the_launch_after_a_clean_press_still_refuses(
     desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pending = desk.row(str(repo), ARGS)
-    assert not desk.press(pending)
-    assert desk.frame(pending)  # clean: the one press sent the approve
-    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
-    assert isinstance(planned, launchrequest.Planned), planned
-    plan = desk.state.request_plans[pending.id]
+    plan = _clean_press_plan(desk, repo)  # clean: the one press sent the approve
     monkeypatch.setattr(
         worktree, "uncommitted_paths", lambda d, **k: worktree.GitFailed("status", 128, "no index")
     )
 
-    made = app._make_requested(plan)
+    outcome = _launch(desk, repo, plan)
 
-    assert isinstance(made, launcher.WorktreeRefused), made
-    assert "ask again once git can read it" in made.reason
+    assert isinstance(outcome, launchrequest.Refused), outcome
+    assert "ask again once git can read it" in outcome.reason
+    assert not Path(plan.path).exists()
+
+
+def test_a_branch_that_exists_with_no_worktree_passes_the_press_and_the_launch_says_so(
+    desk: _Desk, repo: Path
+) -> None:
+    """New Task's press does not look for the branch either; its launch's preflight does."""
+    git(repo, "branch", ARGS["branch"])
+    plan = _clean_press_plan(desk, repo)
+
+    outcome = _launch(desk, repo, plan)
+
+    assert isinstance(outcome, launchrequest.Refused), outcome
+    assert f"the branch {ARGS['branch']!r} already exists" in outcome.reason
+    assert "after the press" not in outcome.reason
     assert not Path(plan.path).exists()
 
 
@@ -893,7 +927,7 @@ def test_a_launch_after_a_failed_status_read_that_finds_nothing_makes_the_worktr
 
     outcome, plan = _launch_as_released(desk, repo)
 
-    assert isinstance(outcome, launchrequest.Launched), outcome
+    assert _past_the_worktree(outcome), outcome
     assert any("status" in argv for argv in argvs)
     assert (Path(plan.path) / "README").read_text() == "r\n"
 
