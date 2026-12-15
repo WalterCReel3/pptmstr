@@ -138,8 +138,8 @@ def test_a_branch_taken_since_the_press_names_only_the_requests_own(
     made = app._make_requested(plan)
 
     assert made == launcher.WorktreeRefused(
-        f"the branch 'req-branch' already exists or the path {plan.path} is already "
-        "in use, so nothing was launched; ask again with another branch"
+        f"the branch 'req-branch' already exists, or its path {plan.path} or its worktree "
+        "name is already in use, so nothing was launched; ask again with another branch"
     )
 
 

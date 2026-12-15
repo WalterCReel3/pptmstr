@@ -4951,8 +4951,8 @@ def _make_requested(
                 )
             if in_use:
                 return launcher.WorktreeRefused(
-                    f"the branch {plan.branch!r} already exists or the path {plan.path} is "
-                    f"already in use, {nothing}; ask again with another branch"
+                    f"the branch {plan.branch!r} already exists, or its path {plan.path} or its "
+                    f"worktree name is already in use, {nothing}; ask again with another branch"
                 )
             return made
         case launcher.UncommittedFound(unread=unread):
