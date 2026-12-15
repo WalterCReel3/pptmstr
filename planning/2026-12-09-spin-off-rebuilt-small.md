@@ -284,7 +284,7 @@ every requested worktree on CI's git 2.56.1 to guard a case that rule 1 never re
   A wider in-place request needs the trust store above. Below the requester, at another
   directory, or AUTONOMOUS, it would open hooks through `.claude/settings.json` (A6(b)) or
   reopen A29 and A5. New Task covers all of these.
-  Request parity (2026-12-14) widened in place to any directory and rung. 2026-12-15 accepts A29 and A5 with no warning, and records A6(b) as warned only at the press: [a request launches as New Task does](archive/2026-12-15-a-request-launches-as-new-task-does.md).
+  Request parity (2026-12-14) widened in place to any directory and rung. 2026-12-15 accepts A29 with no warning, and records A5 as following from that widening and A6(b) as warned only at the press: [a request launches as New Task does](archive/2026-12-15-a-request-launches-as-new-task-does.md).
 - **A `stop_agent` bus tool, a stop ledger, persistence across resume (A4), and a tool-change
   notice.** The CLI's `TaskStop` is the convention (principle 3). A lead that later messages
   its stopped agent has chosen to resume it.

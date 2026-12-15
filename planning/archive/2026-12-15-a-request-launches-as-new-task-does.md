@@ -30,11 +30,18 @@ as New Task parity, the question's premise being that New Task warns of neither:
   these load. **What the CLI loads from where is taken from the Claude Code documentation as
   the reviewer read it, not from the installed CLI**, and no run checked it.
 - **(b) The second hole of #31 is open again, with no warning.** The hole is recorded in
-  [`../2026-12-09-spin-off-rebuilt-small.md`](../2026-12-09-spin-off-rebuilt-small.md) as A29
-  and A5. An in-place AUTONOMOUS session can create a repository inside its directory and
-  write its hooks. A later request naming that repository as `repo` runs those hooks, outside
-  the sandbox, when its worktree is created. (Read from the code; the sandbox's write rules
-  that let the session do it are relayed from that record and were not measured.)
+  [`../2026-12-09-spin-off-rebuilt-small.md`](../2026-12-09-spin-off-rebuilt-small.md) as A29.
+  An in-place AUTONOMOUS session can create a repository inside its directory and write its
+  hooks. A later request naming that repository as `repo` runs those hooks, outside the
+  sandbox, when its worktree is created. (Read from the code; the sandbox's write rules that
+  let the session do it are relayed from that record and were not measured.)
+
+**A5 follows from D1, not from D2.** The 12-09 record pairs A29 with A5, "no AUTONOMOUS session
+over nested repositories or `~/.ssh`", so A5 reads as the `~/.ssh` reach. The 2026-12-14
+brief allows an in-place request at AUTONOMOUS for any existing directory, as New Task allows
+it, so an in-place AUTONOMOUS session at a directory above `~/.ssh` reaches it as a New Task
+session there would. The operator's 2026-12-15 question did not name A5. This is the lead's
+reading of what the ruling already allows, not a separate answer from the operator.
 
 **A6(b), recorded under the same reasoning.** The same record's A6(b) is a requester writing
 `.claude/settings.json` in a directory it can write, which the CLI re-reads for the session's
