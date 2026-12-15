@@ -1848,9 +1848,9 @@ def request_said(
             (
                 PANE,
                 (
-                    "the press ran one git config there, which lists its includes and "
-                    "runs no program; nothing else there has been read yet: approve "
-                    "reads it and starts the session in the same press, unless the "
+                    "the press found includes in its git config, which pptmstr's "
+                    "guarded read refuses: approve reads it unguarded, as New Task "
+                    "does, and starts the session in the same press, unless the "
                     "read finds something to warn of (what is under .claude/, "
                     "uncommitted changes), which this row then shows before approve "
                     "is asked again"

@@ -1053,11 +1053,12 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     ``.gitattributes`` choose, an untracked one included, where ``create`` runs the
     ``smudge`` filters the base commit's choose.
 
-    **So this is asked only after a press.** New Task's launch asks it with the trust
-    ``create`` already needs of ``directory`` (``ui/launcher``'s ``make_worktree``). A
-    request's approve press asks it inside ``untrusted`` to list what the row names
-    (``app._measure_request``), and the request's launch asks it again as New Task's
-    does.
+    **So a request asks it only once the operator has acted.** New Task's launch asks
+    it with the trust ``create`` already needs of ``directory`` (``ui/launcher``'s
+    ``make_worktree``). A request asks it at the approve press, or when the operator
+    edits ``repo``, to list what the row names (``app._measure_request``): inside
+    ``untrusted``, or unguarded once a press has gone past an include in the
+    checkout's git config. The request's launch asks it again as New Task's does.
     """
     changed = uncommitted_paths(directory, timeout=timeout)
     return changed if isinstance(changed, GitFailed) else bool(changed)
