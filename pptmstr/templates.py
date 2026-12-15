@@ -1634,7 +1634,7 @@ def _session_request_lines(
     asked for is one more lead the new session reports to.
 
     **Nothing here approves a request.** The operator's approve on its row (a
-    second press when the row warns about ``.claude/``) is the only thing that
+    second press when the read warns, found an include, or failed) is the only thing that
     starts a session (S4), and the steward route is
     framing that no code names or checks (S17). The check-in is briefing, not
     mechanism: nothing waits for it or checks it came.
@@ -1675,9 +1675,10 @@ def _session_request_lines(
                 "`request_session(task, reason)` asks the operator to start a new session.",
                 "Give `branch` to start it in a new git worktree on that branch, made from",
                 "your own checkout or from the checkout named as `repo`, the absolute path",
-                "of a git checkout's top level; or give `directory`, the absolute path of",
-                "an existing directory, to start it in place there with no worktree or",
-                "branch, and then neither `branch` nor `repo`. `template`, `model`,",
+                "of a directory in a git checkout (the worktree is made from that",
+                "checkout's top level, not from the subdirectory); or give `directory`, the",
+                "absolute path of an existing directory, to start it in place there with no",
+                "worktree or branch, and then neither `branch` nor `repo`. `template`, `model`,",
                 "`effort`, `policy` and `links` are optional.",
                 "Ask for a session when the work is independent of this session's,",
                 "belongs on a branch of its own or in another repository, and is the size",
@@ -1692,13 +1693,21 @@ def _session_request_lines(
                 "included. Like every session, it is contained when its rung is",
                 "`autonomous` and at no other, whatever your own is. A step its sandbox denies",
                 "goes to a lead over its link, or to the operator as a command request. It has",
-                "no grants and may run no more sub-agents than you may. Nothing in the",
-                "checkout or directory is read until the operator presses approve; that",
-                "press reads it and starts the session as New Task would, unless the row",
-                "warns of what is under `.claude/` there, which takes a second press. A",
-                "worktree starts from the checkout's HEAD as that press read it, and a",
-                "commit made after that refuses the launch. A session started from a",
-                "request cannot request another.",
+                "no grants and may run no more sub-agents than you may. The checkout or",
+                "directory is read when the operator presses approve: before that the park",
+                "checks just that a named path is a directory, and the operator's own edit",
+                "of `repo` or `directory` on the row reads it too. When that read is clean",
+                "the session starts in the same press, as New Task would start it. Some",
+                "reads bring the row back for a second press, which then starts it: paths",
+                "under `.claude/` to warn of; a checkout whose own git config includes other",
+                "files, which pptmstr will not read guarded (the second press reads it as New",
+                "Task does); uncommitted changes to tracked files in the checkout (the second",
+                "press starts past them, and the new worktree does not have them); and a",
+                "read that failed. Expect a second press, and do not take it for a refusal.",
+                "A worktree starts from the checkout's HEAD as that press read it. A commit,",
+                "or an uncommitted change that was not on the row, made after that press",
+                "refuses the launch and ends the request: ask again. A session started from",
+                "a request cannot request another.",
                 "",
                 "**Lead the brief with the work.** `task` is the new session's first",
                 "message and its whole brief, read as New Task text is; nothing is put on",
@@ -1844,10 +1853,12 @@ def _practice_lines(contained: bool) -> list[str]:
     system" for a write and ``<sandbox_violations>`` for a host are the
     planning/2026-09-03 §Q2 measurements.
 
-    **The ``request_session`` row names the paths under ``.claude/`` a session
-    would load** (``app._claude_warning``, drawn by ``ui.inbox.request_said``),
-    to the operator, and lists none of the rules in them; the lead never sees
-    it, so it is told to read the rules itself.
+    **The ``request_session`` row names the paths ``worktree.claude_changes``
+    (a worktree) or ``worktree.claude_on_disk`` (in place) found under
+    ``.claude/``** (``app._claude_warning``, drawn by ``ui.inbox.request_said``),
+    to the operator, and lists none of the rules in them. Neither compares
+    untracked files, parent directories or nested ``.claude/`` directories. The
+    lead never sees the row, so it is told to read the rules itself.
 
     **The git identity is passed with ``-c``, not written.** A repository an agent
     makes has none (C4, run), and setting one writes a git config. The sandbox
@@ -1874,9 +1885,12 @@ def _practice_lines(contained: bool) -> list[str]:
         "a task counts on a commit, docker or the network, read the target repository's",
         "committed `.claude/settings.json`: a rule under `permissions.ask` or",
         "`permissions.deny` that matches is a refusal here, where the CLI asks nobody.",
-        "The row of a `request_session` warns the operator of paths under `.claude/`",
-        "the session would load, and does not list the rules in them; you do not see",
-        "that row, so read the rules yourself.",
+        "The row of a `request_session` lists for the operator the paths under `.claude/`",
+        "its comparison found (in a worktree, those in the base that differ from the",
+        "default branch plus every symlink and gitlink there; in place, everything under",
+        "the directory's `.claude/`), and does not list the rules in them. It compares",
+        "just that top-level `.claude/`, so an empty row does not clear the rest. You do not",
+        "see that row, so read the rules yourself.",
         "",
         "**Pass on a rule with a way to keep it.** A rule against commits in business",
         "hours is kept by waiting until after hours and committing with real",
