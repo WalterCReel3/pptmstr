@@ -1208,10 +1208,18 @@ class AppState:
     # the links, the count), or cancelled after the read.
     # A request in place keeps the resolved directory its row read instead.
     request_reads: dict[str, CheckoutRead | str] = field(default_factory=dict)
-    # The requests whose row named uncommitted changes in the checkout (or that
-    # ``status`` could not be read), by id: the press that sent the approve accepted
-    # them, so the plan ``_plan_requested`` makes is launched past them.
+    # The requests whose row listed uncommitted changes in the checkout, by id: the
+    # press that sent the approve accepted exactly those, so the plan
+    # ``_plan_requested`` makes is launched past them.
     request_accepts: set[str] = field(default_factory=set)
+    # The requests whose press could not read ``status``, by id. The press that sent
+    # the approve accepted "could not read", as New Task's second press does, so the
+    # launch makes the worktree when its own ``status`` cannot be read either
+    # (``_make_requested``). ``_launch_from_request`` moves each into
+    # ``unread_launches`` for the length of its launch.
+    request_unread: set[str] = field(default_factory=set)
+    # The worktree paths of launches in progress whose press could not read ``status``.
+    unread_launches: set[str] = field(default_factory=set)
     # The worktree each released request's launch makes, by its id: planned once
     # from ``request_reads`` before the handler records it (``_plan_requested``)
     # and taken by its launch (``_launch_from_request``), on the asyncio thread
@@ -4582,8 +4590,7 @@ async def _start_launch(
     if spec.worktree is not None:
         if state.fake:
             return LaunchRefused("--fake makes no worktrees; clear the branch to launch")
-        make = _make_requested if spec.from_request else launcher.make_worktree
-        made = await asyncio.to_thread(make, spec.worktree)
+        made = await asyncio.to_thread(_worktree_maker(state, spec), spec.worktree)
         match made:
             case None:
                 LOG.info("app", f"worktree at {spec.cwd} on {spec.worktree.branch} is ready")
@@ -4874,8 +4881,23 @@ def _unguarded(work: Callable[[_A], _T], argument: _A) -> _T:
     return work(argument)
 
 
+def _worktree_maker(
+    state: AppState, spec: LaunchSpec
+) -> Callable[[NewWorktree], launcher.WorktreeRefused | launcher.UncommittedFound | None]:
+    """
+    What makes ``spec``'s worktree: ``launcher.make_worktree`` for New Task, and
+    ``_make_requested`` for a request, which is told whether its press could not read
+    ``status`` (``AppState.unread_launches``). Chosen by ``spec.from_request`` and never
+    by the origin, which is a log label.
+    """
+    if not spec.from_request:
+        return launcher.make_worktree
+    unread = spec.worktree is not None and spec.worktree.path in state.unread_launches
+    return functools.partial(_make_requested, past_unread=unread)
+
+
 def _make_requested(
-    plan: NewWorktree,
+    plan: NewWorktree, *, past_unread: bool = False
 ) -> launcher.WorktreeRefused | launcher.UncommittedFound | None:
     """
     ``launcher.make_worktree`` for a request, as New Task makes it, with every
@@ -4888,18 +4910,23 @@ def _make_requested(
     by its sentences, so this is the one place the request path's words live:
 
     - ``HEAD`` moved since the press read it: refused, and the requester may ask again;
-    - uncommitted changes to tracked files that the press did not find (one that did
-      launches past them: ``plan.uncommitted_accepted``): held, and the requester is
-      told to commit or stash and ask again. Every reason names ``plan.run_in``, the
-      checkout the worktree is made from, which is the ``repo`` a request named and
-      not its own directory;
-    - ``status`` unreadable for any other reason: refused, with git's words;
+    - uncommitted changes to tracked files that the press did not list (a press that
+      listed some launches past them: ``plan.uncommitted_accepted``): held, and the
+      requester is told to commit or stash and ask again. Every reason names
+      ``plan.run_in``, the checkout the worktree is made from, which is the ``repo`` a
+      request named and not its own directory;
+    - ``status`` unreadable here after the press could not read it either
+      (``past_unread``): made anyway, as New Task makes it on the second press of
+      "could not be read". Unreadable here after a press that read it: refused, with
+      git's words;
     - the path or the branch taken since the press read it: refused, naming only the
       request's own branch and path;
     - any other refusal: git's failure as ``make_worktree`` words it, which
       offers nothing to press.
     """
     made = launcher.make_worktree(plan)
+    if past_unread and isinstance(made, launcher.UncommittedFound) and made.unread is not None:
+        made = launcher.make_worktree(dataclasses.replace(plan, uncommitted_accepted=True))
     if made is None:
         return None
     nothing = "so nothing was launched"
@@ -4923,9 +4950,15 @@ def _make_requested(
                     f"whether {plan.run_in} has uncommitted changes could not be read "
                     f"({unread}), {nothing}; ask again once git can read it"
                 )
+            found = (
+                "has changes to tracked files that are not committed, which the press could "
+                "not read for the operator to see,"
+                if past_unread
+                else "gained changes to tracked files that are not committed after the press "
+                "read it clean,"
+            )
             return launcher.UncommittedFound(
-                f"{plan.run_in}, the checkout the worktree is made from, gained changes to "
-                f"tracked files that are not committed after the press read it clean, "
+                f"{plan.run_in}, the checkout the worktree is made from, {found} "
                 f"{nothing}; commit or stash them and ask again"
             )
         case _:
@@ -5098,13 +5131,16 @@ async def _measure_request(
         changed = worktree.GitFailed("status", None, f"{type(exc).__name__}: {exc}")
     uncommitted = _uncommitted_warning(plan.run_in, changed)
     state.request_reads[request_id] = read
-    if not isinstance(changed, worktree.GitFailed) and changed:
-        # Accepted only for changes the row listed; after a failed read the launch's own
-        # ``status`` runs, as New Task's does.
+    state.request_accepts.discard(request_id)
+    state.request_unread.discard(request_id)
+    if isinstance(changed, worktree.GitFailed):
+        # Accepted as "could not be read" only: the launch's own ``status`` still runs and
+        # holds on any change it finds (``_make_requested``).
+        state.request_unread.add(request_id)
+    elif changed:
+        # Accepted only for the changes the row listed.
         plan = dataclasses.replace(plan, uncommitted_accepted=True)
         state.request_accepts.add(request_id)
-    else:
-        state.request_accepts.discard(request_id)
     if rung is None:
         return plan
     warning = "; ".join(w for w in (uncommitted, _claude_warning(changes, in_place=False)) if w)
@@ -5118,14 +5154,17 @@ def _uncommitted_warning(run_in: str, changed: tuple[str, ...] | worktree.GitFai
     The row's note on the checkout's uncommitted changes to tracked files, or why
     ``status`` could not say: empty when there are none. A press that sends the
     approve on a row listing changes launches past them, as New Task's second
-    press does (``NewWorktree.uncommitted_accepted``); a row that could not read
-    them accepts nothing, and the launch's own ``status`` decides. Pure.
+    press does (``NewWorktree.uncommitted_accepted``). A press on a row that could
+    not read them accepts only that: the launch's own ``status`` runs, holds on any
+    change it finds, and launches when it cannot read them either, as New Task's
+    second press does (``_make_requested``). Pure.
     """
     if isinstance(changed, worktree.GitFailed):
         return (
             f"whether {run_in} has uncommitted changes could not be read ({changed.detail}); "
-            "approve still starts the session unless its own check, run as the worktree is "
-            "made, finds changes, which it names and does not launch past"
+            "approve starts the session without knowing: the launch reads them once more, "
+            "and starts nothing if that finds changes (it names them), but starts the "
+            "session if that cannot read them either"
         )
     if not changed:
         return ""
@@ -5253,6 +5292,7 @@ async def _reread(
     """
     state.request_reads.pop(request_id, None)
     state.request_accepts.discard(request_id)
+    state.request_unread.discard(request_id)
     session = state.ran.get(node[0])
     measure = None if session is None else session.measure_request
     if session is None or measure is None:
@@ -5356,6 +5396,8 @@ async def _launch_from_request(
     read = state.request_reads.pop(request.id, None)
     plan = state.request_plans.pop(request.id, None)
     state.request_accepts.discard(request.id)
+    unread = request.id in state.request_unread
+    state.request_unread.discard(request.id)
     if launchrequest.checkout_of(requester, asked) is None:
         return launchrequest.Refused("the requesting session has no recorded directory")
     if state.pool is None:
@@ -5425,7 +5467,13 @@ async def _launch_from_request(
         f"{requester.node[0]} asked for a session in {spec.cwd} and the operator "
         f"approved it (request {request.id})",
     )
-    outcome = await _go(state, spec, shape, REQUEST_ORIGIN)
+    if unread and spec.worktree is not None:
+        state.unread_launches.add(spec.worktree.path)
+    try:
+        outcome = await _go(state, spec, shape, REQUEST_ORIGIN)
+    finally:
+        if spec.worktree is not None:
+            state.unread_launches.discard(spec.worktree.path)
     match outcome:
         case LaunchStarted(session_id=session_id):
             if isinstance(where, str):
