@@ -5098,7 +5098,9 @@ async def _measure_request(
         changed = worktree.GitFailed("status", None, f"{type(exc).__name__}: {exc}")
     uncommitted = _uncommitted_warning(plan.run_in, changed)
     state.request_reads[request_id] = read
-    if uncommitted:
+    if not isinstance(changed, worktree.GitFailed) and changed:
+        # Accepted only for changes the row listed; after a failed read the launch's own
+        # ``status`` runs, as New Task's does.
         plan = dataclasses.replace(plan, uncommitted_accepted=True)
         state.request_accepts.add(request_id)
     else:
@@ -5115,13 +5117,15 @@ def _uncommitted_warning(run_in: str, changed: tuple[str, ...] | worktree.GitFai
     """
     The row's note on the checkout's uncommitted changes to tracked files, or why
     ``status`` could not say: empty when there are none. A press that sends the
-    approve on a row with this note launches past them, as New Task's second
-    press does (``NewWorktree.uncommitted_accepted``). Pure.
+    approve on a row listing changes launches past them, as New Task's second
+    press does (``NewWorktree.uncommitted_accepted``); a row that could not read
+    them accepts nothing, and the launch's own ``status`` decides. Pure.
     """
     if isinstance(changed, worktree.GitFailed):
         return (
             f"whether {run_in} has uncommitted changes could not be read ({changed.detail}); "
-            "approve still starts the session, whose worktree will not have any"
+            "approve still starts the session unless its own check, run as the worktree is "
+            "made, finds changes, which it names and does not launch past"
         )
     if not changed:
         return ""
