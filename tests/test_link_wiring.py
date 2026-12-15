@@ -606,6 +606,7 @@ def test_a_requested_session_is_linked_to_its_author_at_its_announce(
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "tree_entries", lambda *a, **k: ())
     monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
+    monkeypatch.setattr(worktree, "uncommitted_paths", lambda *a, **k: ())
     monkeypatch.setattr(launcher, "make_worktree", lambda plan: None)
     peers: set[str] = set()
     with _Process(tmp_path, _says_once_started()) as process:
