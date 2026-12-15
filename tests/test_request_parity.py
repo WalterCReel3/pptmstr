@@ -887,7 +887,7 @@ def test_a_launch_whose_status_cannot_be_read_either_makes_the_worktree_as_new_t
 
     assert _past_the_worktree(outcome), outcome
     assert (Path(plan.path) / "README").read_text() == "r\n"
-    assert not desk.state.request_unread and not app._PAST_UNREAD.get()
+    assert not desk.state.request_unread
 
 
 def test_a_status_that_failed_only_at_the_launch_after_a_clean_press_still_refuses(

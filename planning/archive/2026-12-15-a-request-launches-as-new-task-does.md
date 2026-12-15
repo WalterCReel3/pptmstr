@@ -44,8 +44,9 @@ session there would. The operator's 2026-12-15 question did not name A5. This is
 reading of what the ruling already allows, not a separate answer from the operator.
 
 **A6(b), recorded under the same reasoning.** The same record's A6(b) is a requester writing
-`.claude/settings.json` in a directory it can write, which the CLI re-reads for the session's
-life, and whose hooks run outside the sandbox. An in-place request now reaches any directory.
+`.claude/settings.json` in a directory it can write, which that record says the CLI re-reads
+for the session's life (not established here; see the follow-up below), and whose hooks run
+outside the sandbox. An in-place request now reaches any directory.
 The row lists what is under `<directory>/.claude` at the press, so a hook present then is
 warned of. A write after the press is not re-read (see the limits below). The operator's
 question did not name A6(b), so it is accepted here as the lead's reading of the parity
@@ -66,9 +67,10 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   starts the session when nothing was found and nothing failed.
 - **The row comes back for a second press, which launches,** when the read found a `.claude`
   warning or uncommitted tracked changes, or could not compare `.claude` or read `status`.
-- **An include in the checkout's git config stops the first press.** The second press reads the
-  checkout unguarded, as New Task does, and launches if that read is clean. A warning on that
-  read takes a third press.
+- **An include in the checkout's git config stops the read that finds it** (the first press, or
+  an operator's edit of `repo`). The next press reads the checkout unguarded, as New Task does,
+  and launches if that read is clean. A warning on that read takes another press. (Read from
+  the code; no test covers the warning case.)
 - **A checkout that cannot be read at all is held**, with nothing to approve. (Read from the
   code.)
 - **A press that could not read `status`, followed by the operator's press past that row,

@@ -1848,7 +1848,7 @@ def request_said(
             (
                 PANE,
                 (
-                    "the press found includes in its git config, which pptmstr's "
+                    "the read found includes in its git config, which pptmstr's "
                     "guarded read refuses: approve reads it unguarded, as New Task "
                     "does, and starts the session in the same press, unless the "
                     "read finds something to warn of (what is under .claude/, "
