@@ -1678,8 +1678,8 @@ def _session_request_lines(
                 "of a directory in a git checkout (the worktree is made from that",
                 "checkout's top level, not from the subdirectory); or give `directory`, the",
                 "absolute path of an existing directory, to start it in place there with no",
-                "worktree or branch, and then neither `branch` nor `repo`. `template`, `model`,",
-                "`effort`, `policy` and `links` are optional.",
+                "worktree or branch, and then none of `branch`, `base` or `repo`. `template`,",
+                "`model`, `effort`, `policy` and `links` are optional.",
                 "Ask for a session when the work is independent of this session's,",
                 "belongs on a branch of its own or in another repository, and is the size",
                 "of a lead's work rather than a worker's task. Work you can do yourself, or",
@@ -1698,16 +1698,26 @@ def _session_request_lines(
                 "checks just that a named path is a directory, and the operator's own edit",
                 "of `repo` or `directory` on the row reads it too. When that read is clean",
                 "the session starts in the same press, as New Task would start it. Some",
-                "reads bring the row back for a second press, which then starts it: paths",
-                "under `.claude/` to warn of; a checkout whose own git config includes other",
-                "files, which pptmstr will not read guarded (the second press reads it as New",
-                "Task does); uncommitted changes to tracked files in the checkout (the second",
-                "press starts past them, and the new worktree does not have them); and a",
-                "read that failed. Expect a second press, and do not take it for a refusal.",
-                "A worktree starts from the checkout's HEAD as that press read it. A commit,",
-                "or an uncommitted change that was not on the row, made after that press",
-                "refuses the launch and ends the request: ask again. A session started from",
-                "a request cannot request another.",
+                "reads bring the row back for a second press instead: paths under `.claude/` to",
+                "warn of; for a worktree, uncommitted changes to tracked files in the checkout;",
+                "and a read that failed (what is under `.claude/`, or whether there are",
+                "uncommitted changes). A checkout whose own git config includes other files is",
+                "not read guarded: the first press finds the include and stops, the second",
+                "reads the checkout as New Task does and starts the session if that read is",
+                "clean, and a warning on it brings the row back for a third press. Expect a",
+                "second press, and do not take it for a refusal. A checkout that cannot be read",
+                "at all (not a git checkout, `base` not a commit, the branch or its path taken)",
+                "is held on the row with nothing to approve: ask again.",
+                "A worktree starts from the checkout's HEAD, or from `base` (a branch, tag or",
+                "commit in that checkout, to stack on another session's branch), as that press",
+                "read it. If that ref has moved since, the launch is refused and the request",
+                "ends: ask again. Uncommitted changes to tracked files are not in the new",
+                "worktree. Where the row listed any, approve launches past them, and past any",
+                "made after that press too. Where the press read none, a change made after it",
+                "ends the request: commit or stash, and ask again. Where the press could not",
+                "read them, the launch reads them once more: changes found end the request the",
+                "same way, and if it cannot read them either the session starts. A session",
+                "started from a request cannot request another.",
                 "",
                 "**Lead the brief with the work.** `task` is the new session's first",
                 "message and its whole brief, read as New Task text is; nothing is put on",
@@ -1856,9 +1866,11 @@ def _practice_lines(contained: bool) -> list[str]:
     **The ``request_session`` row names the paths ``worktree.claude_changes``
     (a worktree) or ``worktree.claude_on_disk`` (in place) found under
     ``.claude/``** (``app._claude_warning``, drawn by ``ui.inbox.request_said``),
-    to the operator, and lists none of the rules in them. Neither compares
-    untracked files, parent directories or nested ``.claude/`` directories. The
-    lead never sees the row, so it is told to read the rules itself.
+    to the operator, and lists none of the rules in them. ``claude_changes``
+    reads committed files only, so it misses untracked ones; ``claude_on_disk``
+    lists the disk, untracked files included. Neither looks in parent
+    directories or in a ``.claude/`` below the top level. The lead never sees
+    the row, so it is told to read the rules itself.
 
     **The git identity is passed with ``-c``, not written.** A repository an agent
     makes has none (C4, run), and setting one writes a git config. The sandbox
