@@ -677,7 +677,8 @@ def test_a_checkout_whose_config_includes_files_says_so_and_a_second_press_launc
     said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
     assert "could not read it guarded" in said
     # the press already ran git config there, and the row says so rather than "no git runs"
-    assert "ran one git config there" in said and "no git runs there" not in said
+    assert "found includes in its git config" in said and "reads it unguarded" in said
+    assert "no git runs there" not in said
     assert not review.approve_held(desk.review, pending)
 
     desk.clock.now += 1.0  # the row changed; the second press waits the dwell from then
