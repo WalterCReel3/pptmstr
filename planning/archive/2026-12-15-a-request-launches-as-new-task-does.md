@@ -29,11 +29,19 @@ row should also warn about them: "Accept both".
   these load. **What the CLI loads from where is taken from the Claude Code documentation as
   the reviewer read it, not from the installed CLI**, and no run checked it.
 - **(b) The second hole of #31 is open again, with no warning.** The hole is recorded in
-  [`../2026-12-09-spin-off-rebuilt-small.md`](../2026-12-09-spin-off-rebuilt-small.md) as A29,
-  A5 and A6(b). An in-place AUTONOMOUS session can create a repository inside its directory and
+  [`../2026-12-09-spin-off-rebuilt-small.md`](../2026-12-09-spin-off-rebuilt-small.md) as A29
+  and A5. An in-place AUTONOMOUS session can create a repository inside its directory and
   write its hooks. A later request naming that repository as `repo` runs those hooks, outside
   the sandbox, when its worktree is created. (Read from the code; the sandbox's write rules
   that let the session do it are relayed from that record and were not measured.)
+
+**A6(b), recorded under the same reasoning.** The same record's A6(b) is a requester writing
+`.claude/settings.json` in a directory it can write, which the CLI re-reads for the session's
+life, and whose hooks run outside the sandbox. An in-place request now reaches any directory.
+The row lists what is under `<directory>/.claude` at the press, so a hook present then is
+warned of. A write after the press is not re-read (see the limits below). The operator's
+question did not name A6(b), so it is accepted here as the lead's reading of the parity
+reasoning behind "Accept both", not as a separate answer from the operator.
 
 **Also unwarned, recorded under the same reasoning: a hook that runs a script outside
 `.claude`.** A hook in an unchanged `.claude/settings.json` can run a script, or a
