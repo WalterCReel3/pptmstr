@@ -62,6 +62,8 @@ row should also warn about them: "Accept both".
 - **A symlink repointed after the in-place check is not caught.** The launch resolves the
   directory as written once more and refuses if it differs from the row's path, but a
   repoint between that check and the launch is not detected. (Read from the code.)
+- **The in-place listing is read once, at the press.** A write to `<directory>/.claude` after
+  the press is not re-read, so the session can start with configuration the row never listed.
 - **Not established, and left for follow-up:** whether the CLI snapshots project hooks at
   session start under the SDK (unknown; leaning towards re-reading them mid-session), and
   pinning the approved project settings into the launch.
