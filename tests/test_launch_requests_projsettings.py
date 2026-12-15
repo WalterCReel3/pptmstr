@@ -198,7 +198,9 @@ def test_what_the_default_branch_already_has_is_not_warned(repo: Path) -> None:
     _with_default(repo)
     read = _warned(_state(), str(repo))
     assert isinstance(read, RequestedWorktree), read
-    assert read.warning == ""
+    # ``commit_unseen`` leaves the committed files off the disk, so the checkout also
+    # reads as having uncommitted changes; what is said of .claude/ is empty.
+    assert "under .claude/" not in read.warning
 
 
 def test_the_base_judged_is_the_base_planned_not_the_disk(repo: Path) -> None:

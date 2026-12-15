@@ -780,6 +780,14 @@ def contained(asked: Asked) -> bool:
     return requires_containment(asked.policy)
 
 
+# What the row says of how the ``.claude/`` comparison reads the default branch: from
+# local refs, which a session that can write the repository's git directory can move.
+LOCAL_REFS_CAVEAT = (
+    "the default branch is read from local refs (origin/HEAD, else origin/main or "
+    "origin/master), which a contained session can rewrite"
+)
+
+
 def spec_for(
     asked: Asked,
     requester: Requester,
@@ -814,8 +822,8 @@ def spec_for(
     each is made at the session's announce, as New Task's are.
 
     **``from_request`` is always set**, and it is what ``app._start_launch``
-    reads, never the origin it logs the launch under: the worktree's git runs
-    inside ``worktree.untrusted``, and the session may not request another.
+    reads, never the origin it logs the launch under: it words the worktree's
+    refusals for a requester, and the session may not request another.
     """
     worktree, cwd = (None, plan) if isinstance(plan, str) else (plan, plan.path)
     return LaunchSpec(
@@ -882,8 +890,10 @@ class Refused:
 @dataclass(frozen=True, slots=True)
 class Held:
     """
-    Nothing was started because the requester's checkout has uncommitted
-    changes, or ``status`` could not say (``app.LaunchHeldOnChanges``).
+    Nothing was started because the requester's checkout gained uncommitted
+    changes, or ``status`` could not say, after the operator's press read it
+    without them (``app.LaunchHeldOnChanges``). Changes the press found are on
+    the row and launched past.
     """
 
     reason: str

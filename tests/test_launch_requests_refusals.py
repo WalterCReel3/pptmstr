@@ -52,7 +52,7 @@ NEW_TASK_WORDS = ("modal", "press launch", "set the directory", "leave the branc
 
 def _plan(linked: Path, branch: str = "req-branch") -> NewWorktree:
     """
-    The park's read and the approve's plan, as the request path makes them.
+    The press's read and the approve's plan, as the request path makes them.
     """
     with worktree.untrusted():
         read = launcher.read_checkout(str(linked))
@@ -72,7 +72,9 @@ def _head(directory: Path) -> str:
 # -- against a real repository ----------------------------------------------------------
 
 
-def test_a_moved_head_says_it_moved_after_the_park(requester: tuple[Path, Path]) -> None:
+def test_a_moved_head_says_it_is_no_longer_the_commit_the_press_read(
+    requester: tuple[Path, Path],
+) -> None:
     _, linked = requester
     plan = _plan(linked)
     (linked / "later.txt").write_text("later\n")
@@ -82,14 +84,16 @@ def test_a_moved_head_says_it_moved_after_the_park(requester: tuple[Path, Path])
     made = app._make_requested(plan)
 
     assert made == launcher.WorktreeRefused(
-        f"the HEAD of {plan.run_in} moved after the request parked: it is no longer "
-        f"{plan.base[:12]}, the commit the operator approved (now: {_head(linked)[:12]}), "
+        f"the HEAD of {plan.run_in} is no longer {plan.base[:12]}, the commit the press "
+        f"read and the operator approved (now: {_head(linked)[:12]}), "
         "so nothing was launched; ask again if the session is still wanted"
     )
     assert git(linked, "branch", "--list", "req-branch") == ""
 
 
-def test_uncommitted_changes_hold_and_say_commit_or_stash(requester: tuple[Path, Path]) -> None:
+def test_changes_the_press_did_not_see_hold_and_say_commit_or_stash(
+    requester: tuple[Path, Path],
+) -> None:
     _, linked = requester
     plan = _plan(linked)
     (linked / "a.txt").write_text("changed\n")
@@ -97,8 +101,8 @@ def test_uncommitted_changes_hold_and_say_commit_or_stash(requester: tuple[Path,
     made = app._make_requested(plan)
 
     assert made == launcher.UncommittedFound(
-        f"{plan.run_in}, the checkout the worktree is made from, has changes to tracked "
-        "files that are not committed, and a request is never launched past them, so "
+        f"{plan.run_in}, the checkout the worktree is made from, gained changes to tracked "
+        "files that are not committed after the press read it clean, so "
         "nothing was launched; commit or stash them and ask again"
     )
 
@@ -124,7 +128,7 @@ def test_a_held_reply_says_its_reason_once_and_names_the_base(
     assert "own checkout" not in said
 
 
-def test_a_branch_taken_since_the_park_names_only_the_requests_own(
+def test_a_branch_taken_since_the_press_names_only_the_requests_own(
     requester: tuple[Path, Path],
 ) -> None:
     _, linked = requester
@@ -134,8 +138,8 @@ def test_a_branch_taken_since_the_park_names_only_the_requests_own(
     made = app._make_requested(plan)
 
     assert made == launcher.WorktreeRefused(
-        f"the branch 'req-branch' or the path {plan.path} was taken after the request "
-        "parked, so nothing was launched; ask again with another branch"
+        f"the branch 'req-branch' or the path {plan.path} was taken after the press "
+        "read the checkout, so nothing was launched; ask again with another branch"
     )
 
 
@@ -293,7 +297,7 @@ def test_the_request_path_answers_in_its_own_words(
         launcher.WorktreeRefused("the commit the modal showed", moved_to="fedcba987654"),
     )
     assert isinstance(moved, launchrequest.Refused), moved
-    assert "HEAD of /repo moved after the request parked" in moved.reason
+    assert "HEAD of /repo is no longer" in moved.reason
     assert "now: fedcba987654" in moved.reason
     _new_task_free(moved.reason)
 

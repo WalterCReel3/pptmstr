@@ -1954,9 +1954,9 @@ class RequestHeld:
     """
     Why no worktree can be planned for a parked ``request_session``, in the
     launcher's words (``launcher.WorktreeHeld``) or the request's own refusal:
-    the approve is held on it (``ui.review.withheld``). Not the uncommitted-
-    changes hold, which is asked only after the press (``launcher.read_checkout``
-    says why).
+    the approve is held on it (``ui.review.withheld``). Uncommitted changes
+    are no hold: the row names them and a second press launches past them
+    (``RequestedWorktree.warning``).
 
     ``remedy`` is a way through the hold, offered on the row in place of the
     approve: the button's label and the arguments, as the JSON text of the edit
@@ -1994,10 +1994,12 @@ class RequestedWorktree(NewWorktree):
     """
     The worktree a ``request_session`` would make, read once the operator
     pressed to read its checkout, with the rung and containment it would run
-    under (``RequestRung``) and ``warning``: what of ``.claude/`` its base
-    differs from the default branch in, or that this could not be read
-    (``app._claude_warning``). A warning never holds the approve. A
-    ``NewWorktree`` in every other respect, and planned and made as one.
+    under (``RequestRung``) and ``warning``: the checkout's uncommitted changes
+    to tracked files (``uncommitted_accepted`` is then set, so the launch goes
+    past them), and what of ``.claude/`` its base differs from the default
+    branch in, or that either could not be read (``app._claude_warning``). A
+    warning never holds the approve. A ``NewWorktree`` in every other respect,
+    and planned and made as one.
     """
 
     rung: RequestRung
@@ -2010,11 +2012,15 @@ class RequestedInPlace:
     A ``request_session`` that starts in the existing ``directory``, with no
     worktree, read once the operator pressed to read it: its rung and the
     ``warning`` listing what is under ``.claude/`` there (``app._claude_warning``).
+
+    ``directory`` is the path the press resolved and the session starts in;
+    ``asked`` is the path as the requester wrote it, when that is another.
     """
 
     directory: str
     rung: RequestRung | None = None
     warning: str = ""
+    asked: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2024,11 +2030,16 @@ class RequestUnread:
     ``directory`` it would read, its ``branch`` (empty in place) and its rung.
     Approve is pressable: the press reads the directory (``ui.review.resolve``)
     and starts the session in that same press unless the read warns.
+
+    ``unguarded`` is set by a press whose guarded read was refused because the
+    checkout's own git configuration includes other files: it says so, and the
+    next press reads the checkout without the guard, as New Task does.
     """
 
     directory: str
     branch: str
     rung: RequestRung | None = None
+    unguarded: str = ""
 
 
 # What a ``request_session`` resolves to: unread at park (``RequestUnread``),

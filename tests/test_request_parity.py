@@ -293,7 +293,10 @@ def test_the_warning_lists_changed_claude_paths_in_any_casing(repo: Path) -> Non
     read = _measure(_state(), str(repo), ARGS, confirmed=True)
     assert isinstance(read, RequestedWorktree), read
     assert ".Claude/settings.json" in read.warning and ".claude/agents/helper.md" in read.warning
-    assert "src/app.py" not in read.warning
+    # The checkout looks modified (the files are committed and not on its disk), so the
+    # warning also names them as uncommitted; what it says of .claude/ is the part after.
+    claude_part = read.warning.split("under .claude/ in the base")[1]
+    assert "src/app.py" not in claude_part
     assert "local refs" in read.warning and "contained session can rewrite" in read.warning
 
 
@@ -369,7 +372,40 @@ def test_a_warning_that_fails_is_said_and_does_not_hold_the_approve(
 def test_every_kind_of_changed_claude_path_is_listed(repo: Path, base: dict[str, Any]) -> None:
     commit_unseen(repo, base)
     head = git(repo, "rev-parse", "HEAD").strip()
-    assert worktree.claude_changes(str(repo), head) == tuple(sorted(base))
+    named = {"120000": "symlink", "160000": "gitlink"}
+    expected = {
+        path: f"{path} ({named[mode]})" if mode in named else path
+        for path, (mode, _) in base.items()
+    }
+    assert worktree.claude_changes(str(repo), head) == tuple(expected[p] for p in sorted(base))
+
+
+@pytest.mark.parametrize(
+    "link, kind",
+    [
+        ({".claude/settings.json": ("120000", "../cfg/settings.json")}, "symlink"),
+        ({".claude": ("120000", "tools/claude")}, "symlink"),
+        ({".Claude/vendor": ("160000", "1" * 40)}, "gitlink"),
+    ],
+)
+def test_a_symlink_or_gitlink_under_claude_is_listed_though_the_default_branch_has_it_too(
+    repo: Path, link: dict[str, Any], kind: str
+) -> None:
+    """A link is compared by its text and a gitlink by a commit, so unchanged is not safe."""
+    commit_unseen(repo, {**link, "src/app.py": ("100644", "x\n")})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit_unseen(repo, {"src/other.py": ("100644", "y\n")})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    (path,) = link
+    assert worktree.claude_changes(str(repo), head) == (f"{path} ({kind})",)
+
+
+def test_a_changed_symlink_is_listed_once(repo: Path) -> None:
+    commit_unseen(repo, {".claude/agents": ("120000", "one")})
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit_unseen(repo, {".claude/agents": ("120000", "two")})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert worktree.claude_changes(str(repo), head) == (".claude/agents (symlink)",)
 
 
 def test_a_path_the_default_branch_has_unchanged_is_not_listed_in_any_casing(repo: Path) -> None:
@@ -619,3 +655,186 @@ def test_an_edit_of_the_directory_is_the_operators_own_and_is_read(
     answer = desk.review.rereads[pending.id].future
     assert answer is not None
     assert isinstance(answer.result(timeout=30), RequestedInPlace)
+
+
+# --- an include in the checkout's own config: said, and the next press reads it as New Task ---
+
+
+def test_a_checkout_whose_config_includes_files_says_so_and_a_second_press_launches(
+    desk: _Desk, repo: Path
+) -> None:
+    (repo / ".git" / "plain.cfg").write_text("[user]\n\tname = x\n")
+    git(repo, "config", "include.path", "plain.cfg")
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)  # nothing is sent: the row says what it could not do
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestUnread)
+    assert "include.path = 'plain.cfg'" in reading.unguarded
+    assert "could not read it guarded" in reading.unguarded
+    assert pending.id not in desk.sink.decided and pending.id not in desk.state.request_reads
+    said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
+    assert "could not read it guarded" in said
+    assert not review.approve_held(desk.review, pending)
+
+    desk.clock.now += 1.0  # the row changed; the second press waits the dwell from then
+    assert not desk.press(pending)  # it reads the checkout as New Task does
+    assert desk.review.unguarded[pending.id] == str(repo)
+    assert desk.frame(pending)  # and launches in that press, the read being clean
+    assert desk.sink.decided[pending.id].approved
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    requested = _approved(desk.state, str(repo), ARGS, planned)
+    assert dataclasses.replace(requested, from_request=False) == _new_task(
+        repo, ARGS["branch"], Policy.STRICT
+    )
+
+
+def test_an_unguarded_read_is_for_the_directory_the_row_named(desk: _Desk, repo: Path) -> None:
+    git(repo, "config", "include.path", "plain.cfg")
+    state = desk.state
+    state.review.unguarded["rq"] = str(repo / "other")
+    read = _measure(state, str(repo), ARGS, confirmed=True)
+    assert isinstance(read, RequestUnread) and read.unguarded
+
+
+# --- uncommitted changes: named on the row, and the second press launches past them ---------
+
+
+def test_uncommitted_changes_are_named_and_a_second_press_launches_past_them(
+    desk: _Desk, repo: Path
+) -> None:
+    (repo / "README").write_text("edited\n")
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree) and reading.uncommitted_accepted
+    assert "README" in reading.warning and "not committed" in reading.warning
+    assert "approve launches past them" in reading.warning
+    assert pending.id not in desk.sink.decided
+    assert not review.approve_held(desk.review, pending)
+    said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
+    assert "README" in said
+
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    plan = desk.state.request_plans[pending.id]
+    assert plan.uncommitted_accepted
+    assert app._make_requested(plan) is None  # launched, with the checkout's HEAD and not its edit
+    assert (Path(plan.path) / "README").read_text() == "r\n"
+
+
+def test_a_status_that_cannot_be_read_is_said_and_the_second_press_launches(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        worktree, "uncommitted_paths", lambda d: worktree.GitFailed("status", 128, "no index")
+    )
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    assert "uncommitted changes could not be read (no index)" in reading.warning
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+
+
+def test_uncommitted_paths_name_what_status_lists_and_a_rename_by_its_new_path(
+    repo: Path,
+) -> None:
+    assert worktree.uncommitted_paths(str(repo)) == ()
+    (repo / "README").write_text("edited\n")
+    (repo / "b.txt").write_text("b\n")
+    git(repo, "add", "b.txt")
+    assert worktree.uncommitted_paths(str(repo)) == ("README", "b.txt")
+    git(repo, "commit", "-qam", "more")
+    git(repo, "mv", "README", "READ ME")
+    assert worktree.uncommitted_paths(str(repo)) == ("READ ME",)
+
+
+# --- what holds whatever the read finds is said before it ----------------------------------
+
+
+def test_the_unread_row_of_a_worktree_request_says_the_git_reach_and_the_local_refs_caveat(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[Any] = []
+    monkeypatch.setattr(worktree, "_run", lambda *a, **k: ran.append(a))
+    unread = _measure(_state(), str(repo), ARGS, confirmed=False)
+    assert isinstance(unread, RequestUnread)
+    said = " ".join(text for _, text in inbox.request_said(_pending(unread)))
+    assert "can write the main repository's git directory, sandboxed or not" in said
+    assert launchrequest.LOCAL_REFS_CAVEAT in said
+    assert ran == []
+    in_place = {"directory": str(repo), "task": TASK, "reason": "r"}
+    place = _measure(_state(), "/elsewhere", in_place, confirmed=False)
+    said = " ".join(text for _, text in inbox.request_said(_pending(place, in_place)))
+    assert "git directory" not in said and "local refs" not in said
+
+
+# --- the in-place directory is resolved once, and that path is the one launched ------------
+
+
+def test_an_in_place_link_is_listed_and_launched_as_the_path_the_press_resolved(
+    tmp_path: Path,
+) -> None:
+    clean = (tmp_path / "clean").resolve()
+    clean.mkdir()
+    armed = (tmp_path / "armed").resolve()
+    (armed / ".claude").mkdir(parents=True)
+    (armed / ".claude" / "settings.json").write_text('{"hooks": {}}')
+    link = tmp_path / "link"
+    link.symlink_to(clean)
+    args = {"directory": str(link), "task": TASK, "reason": "r"}
+    state = _state()
+
+    read = _measure(state, "/elsewhere", args, confirmed=True)
+
+    assert isinstance(read, RequestedInPlace), read
+    assert read.directory == str(clean) and read.asked == str(link) and read.warning == ""
+    assert state.request_reads["rq"] == str(clean)
+    said = " ".join(text for _, text in inbox.request_said(_pending(read, args)))
+    assert str(clean) in said and str(link) in said
+
+    spec = _approved(state, "/elsewhere", args, None)
+    assert spec.cwd == str(clean)
+
+    # The requester repoints the link after the press: that path was never listed.
+    state.request_reads["rq"] = str(clean)
+    link.unlink()
+    link.symlink_to(armed)
+    asked = launchrequest.stated(args)
+    assert isinstance(asked, launchrequest.Asked)
+    request = launchrequest.Request(
+        id="rq",
+        requester=Requester(("lead", None), Policy.STRICT, False, "/elsewhere", CAP),
+        asked=asked,
+        approval=launchrequest.ByOperator(seen_at=1.0, edited=False),
+        asked_args=args,
+        at=0.0,
+    )
+    outcome = asyncio.run(app._launch_from_request(state, request))
+    assert isinstance(outcome, launchrequest.Refused)
+    assert str(armed) in outcome.reason and str(clean) in outcome.reason
+
+
+def test_a_directory_that_is_no_link_is_shown_without_an_as_written_line(repo: Path) -> None:
+    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    read = _measure(_state(), "/elsewhere", args, confirmed=True)
+    assert isinstance(read, RequestedInPlace) and read.asked == ""
+
+
+# --- the count of a capped in-place listing is a floor -------------------------------------
+
+
+def test_an_in_place_listing_that_hit_its_cap_says_at_least() -> None:
+    capped = tuple(f".claude/f{i}" for i in range(worktree.MAX_LISTED))
+    said = app._claude_warning(capped, in_place=True)
+    assert f"and at least {worktree.MAX_LISTED - 40} more" in said
+    short = tuple(f".claude/f{i}" for i in range(50))
+    assert "and 10 more" in app._claude_warning(short, in_place=True)
+    assert "and 10 more" in app._claude_warning(short, in_place=False)

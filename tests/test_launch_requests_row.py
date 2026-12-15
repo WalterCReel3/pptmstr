@@ -159,7 +159,7 @@ def test_the_row_shows_the_path_the_pinned_base_and_main_root_as_a_claim() -> No
     assert any(PLAN.base[:12] in t and "a commit made since refuses the launch" in t for t in texts)
     (claim,) = [(who, t) for who, t in said if PLAN.main_root in t and "claims" in t]
     assert claim[0] == inbox.WARN
-    assert any("uncommitted changes" in t and "after approve" in t for t in texts)
+    assert not any("after approve" in t and "uncommitted" in t for t in texts)
 
 
 def test_the_row_says_a_hold_in_its_words_and_nothing_for_another_tool() -> None:
@@ -216,6 +216,7 @@ class _Git:
         monkeypatch.setattr(launcher, "plan_worktree", plan_worktree)
         # The planned base differs from the default branch under no ``.claude/`` path.
         monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
+        monkeypatch.setattr(worktree, "uncommitted_paths", lambda *a, **k: ())
 
 
 def _state(fake: bool = False) -> Any:

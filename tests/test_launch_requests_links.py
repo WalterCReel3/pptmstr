@@ -475,6 +475,7 @@ def test_the_default_link_is_checked_at_park_and_the_checkout_read_at_the_press(
 
     read, state = _no_git(monkeypatch), _app_state()
     monkeypatch.setattr(worktree, "claude_changes", lambda *a, **k: ())
+    monkeypatch.setattr(worktree, "uncommitted_paths", lambda *a, **k: ())
     state.store = _World(ME).store
     parked = asyncio.run(_measure_request(state, REQUEST_ID, "/repo", ASKED_ARGS, requester=ME))
     assert isinstance(parked, RequestUnread) and read == []

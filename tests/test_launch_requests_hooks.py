@@ -390,7 +390,7 @@ PLAN = NewWorktree(
 )
 
 
-def test_the_press_compares_claude_under_untrusted(
+def test_the_press_compares_claude_and_asks_for_changes_under_untrusted(
     bridge: Bridge, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from pptmstr import app
@@ -404,16 +404,21 @@ def test_the_press_compares_claude_under_untrusted(
         seen.append(worktree._UNTRUSTED.get())
         return ()
 
+    def status(run_in: str) -> tuple[str, ...]:
+        seen.append(worktree._UNTRUSTED.get())
+        return ()
+
     monkeypatch.setattr(launcher, "read_checkout", read)
     monkeypatch.setattr(launcher, "plan_worktree", lambda read, branch, unfinished: PLAN)
     monkeypatch.setattr(worktree, "claude_changes", compare)
+    monkeypatch.setattr(worktree, "uncommitted_paths", status)
     state = _app(bridge)
     asked = {"branch": "feat-x", "task": "t\nu", "reason": "r"}
     resolved = bridge.submit(
         app._measure_request(state, "req-1", str(tmp_path), asked, confirmed=True)
     ).result(timeout=5.0)
     assert resolved == PLAN
-    assert seen == [True]
+    assert seen == [True, True]
     assert worktree._UNTRUSTED.get() is False
 
 

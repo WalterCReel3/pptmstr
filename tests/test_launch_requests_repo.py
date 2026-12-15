@@ -25,7 +25,7 @@ import pytest
 from pptmstr import launchrequest, worktree
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
-from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld
+from pptmstr.model import NewWorktree, NodeId, PendingApproval, RequestHeld, RequestUnread
 from pptmstr.ui import inbox, launcher
 
 _HERE = Path(__file__).resolve().parent.parent
@@ -407,22 +407,44 @@ def test_a_named_repos_hooks_do_not_run_at_the_read_and_run_at_the_approve_as_in
     assert ran(marks) == made_by_request
 
 
-def test_a_named_repos_own_include_is_held_when_the_press_reads_it(
+def test_a_named_repos_own_include_is_said_and_the_next_press_reads_and_launches_as_new_task(
     steward: Path, project: Path, marks: Path
 ) -> None:
+    """
+    The guard cannot read a checkout whose own config includes other files, so the
+    press says so on the row and approves nothing; the press after it reads the
+    checkout as New Task does, and the worktree is made as New Task makes it.
+    """
     smudge = program(marks.parent / "smudge", marks, "z-smudge")
     (project / ".git" / "evil.cfg").write_text(f'[filter "z"]\n\tsmudge = {smudge}\n')
+    (project / ".gitattributes").write_text("* filter=z\n")
+    git(project, "add", ".gitattributes")
+    git(project, "commit", "-q", "-m", "attributes")
     key = f"includeIf.gitdir:**/worktrees/{BRANCH}.path"
     git(project, "config", key, "evil.cfg")
     state = _state()
 
-    said = held(park(state, steward, named(project)))
+    first = park(state, steward, named(project))
 
+    assert isinstance(first, RequestUnread), first
+    assert first.directory == str(project) and first.branch == BRANCH
     # git names a repository's own config relative to the directory it ran in.
-    assert said.startswith(f"no worktree can be made from repo {project}: ")
-    assert f"{key.lower()} = 'evil.cfg' in .git/config" in said
-    assert "the operator can start this session from New Task" in said
+    assert f"{key.lower()} = 'evil.cfg' in .git/config" in first.unguarded
+    assert "could not read it guarded" in first.unguarded
+    assert "approve again to read it without the guard" in first.unguarded
     assert ran(marks) == [] and not state.request_reads
+
+    # Another directory is not the one the operator was told of: still guarded.
+    state.review.unguarded["ask"] = str(project / "elsewhere")
+    assert isinstance(park(state, steward, named(project)), RequestUnread)
+
+    state.review.unguarded["ask"] = str(project)
+    plan = park(state, steward, named(project))
+    assert isinstance(plan, NewWorktree), plan
+    assert isinstance(release(state, steward, named(project)), launchrequest.Planned)
+    assert approve(state) is None
+    assert ran(marks) == ["z-smudge"]
+    assert (Path(plan.path) / "a.txt").exists()
 
 
 def test_the_named_repos_git_runs_inside_untrusted(
@@ -492,7 +514,7 @@ def test_a_base_that_moves_between_park_and_press_refuses_naming_the_ref(
     refused = approve(state)
 
     assert isinstance(refused, launcher.WorktreeRefused)
-    assert f"the side of {project} moved after the request parked" in refused.reason
+    assert f"the side of {project} is no longer" in refused.reason
     assert BRANCH not in git(project, "branch", "--list", BRANCH)
 
 
@@ -511,7 +533,16 @@ def test_a_park_with_a_base_runs_only_read_only_git(
 
     monkeypatch.setattr(worktree, "_run", run)
     assert isinstance(park(_state(), steward, named(project, base="side")), NewWorktree)
-    assert subcommands <= {"config", "rev-parse", "worktree list", "ls-tree", "cat-file blob"}
+    # ``status`` is the press's question about uncommitted changes, run inside ``untrusted``,
+    # which empties every filter the checkout names and turns off hooks and fsmonitor.
+    assert subcommands <= {
+        "config",
+        "rev-parse",
+        "worktree list",
+        "ls-tree",
+        "cat-file blob",
+        "status",
+    }
 
 
 # -- the handler: the checkout it plans from is the one released --------------------------

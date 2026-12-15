@@ -1774,7 +1774,8 @@ def request_said(
     made from, **shown as the operator's to judge**, since the requester chose
     it whether it named it as ``repo`` or left it to its own directory -- and the
     pane reads no argument to tell which (tests/test_drawable.py); and that
-    uncommitted changes are asked only after the approve. A hold is said in its own words,
+    uncommitted changes in it are asked when the press reads it, and named on the
+    row, which a second press launches past. A hold is said in its own words,
     and ``review.withheld`` holds the approve on it. Paths are drawn through
     ``visible``: they are the disk's and the requester's, not this program's.
 
@@ -1840,12 +1841,16 @@ def request_said(
                 f"{visible(resolved.directory)}",
             ),
             *([runs_said(resolved.rung, draft)] if resolved.rung is not None else []),
+            *([(WARN, visible(resolved.unguarded))] if resolved.unguarded else []),
+            # Said before any read, so a press that launches on one approve has
+            # shown them: they hold whatever the read finds.
+            *([git_reach_said(None), (WARN, unread_refs_said())] if resolved.branch else []),
             (
                 PANE,
                 "nothing there has been read yet: approve reads it (no git runs there "
-                "before) and starts the session in the same press, unless what is under "
-                ".claude/ needs a warning, which this row then shows before approve "
-                "is asked again",
+                "before) and starts the session in the same press, unless the read "
+                "finds something to warn of (what is under .claude/, uncommitted "
+                "changes), which this row then shows before approve is asked again",
             ),
         ]
     if isinstance(resolved, RequestedInPlace):
@@ -1854,6 +1859,11 @@ def request_said(
                 WARN,
                 f"starts in place, in the directory the requester chose, yours to judge: "
                 f"{visible(resolved.directory)}",
+            ),
+            *(
+                [(WARN, f"as written, {visible(resolved.asked)} resolves to that directory")]
+                if resolved.asked
+                else []
             ),
             *([runs_said(resolved.rung, draft)] if resolved.rung is not None else []),
             *([(WARN, visible(resolved.warning))] if resolved.warning else []),
@@ -1901,18 +1911,22 @@ def request_said(
             f"{visible(resolved.main_root)}",
         ),
         git_reach_said(resolved.main_root),
-        (
-            PANE,
-            "uncommitted changes in the checkout are asked only after approve, and "
-            "hold the launch then",
-        ),
     ]
 
 
-def git_reach_said(main_root: str) -> tuple[str, str]:
+def unread_refs_said() -> str:
+    """
+    How a worktree request's ``.claude/`` comparison reads the default branch, said
+    on the row before the read, since an empty warning launches in one press.
+    """
+    return f"the .claude/ comparison: {launchrequest.LOCAL_REFS_CAVEAT}"
+
+
+def git_reach_said(main_root: str | None) -> tuple[str, str]:
     """
     What a requested session can write outside its own worktree, as (who, text):
-    the git directory it shares with ``main_root``, sandboxed or not.
+    the git directory it shares with ``main_root``, sandboxed or not; with no
+    ``main_root``, as the row says it before the checkout is read.
 
     A linked worktree shares its main repository's git directory, and the
     sandbox admits it (``launcher.session_writable``); a contained session in
@@ -1923,12 +1937,11 @@ def git_reach_said(main_root: str) -> tuple[str, str]:
     write, and nothing else on the row says it. A warning, unconditionally: an
     unsandboxed session reaches it too.
     """
-    shared = os.path.join(main_root, ".git")
+    where = "" if main_root is None else f": {visible(os.path.join(main_root, '.git'))}"
     return (
         WARN,
-        f"the session can write the main repository's git directory, sandboxed or not: "
-        f"{visible(shared)} (refs and HEAD, the index, objects, other worktrees' "
-        "admin directories)",
+        f"the session can write the main repository's git directory, sandboxed or not"
+        f"{where} (refs and HEAD, the index, objects, other worktrees' admin directories)",
     )
 
 
