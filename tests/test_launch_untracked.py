@@ -21,7 +21,7 @@ import pytest
 from pptmstr import launchrequest, worktree
 from pptmstr.model import NewWorktree
 from pptmstr.ui import launcher
-from tests.test_launch_requests_repo import _state, approve, git, named, park, release
+from tests.test_launch_requests_repo import BRANCH, _state, approve, git, named, park, release
 
 _HERE = Path(__file__).resolve().parent.parent
 
@@ -99,32 +99,61 @@ def test_an_untracked_file_does_not_hold_a_requested_launch(
     assert not (made / "stray.txt").exists()
 
 
-def test_a_tracked_change_still_holds_a_requested_launch_naming_the_checkout(
-    steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    The hold names the checkout the worktree is made from -- here the ``repo`` the
-    request named, not the requester's own directory -- and it is found by the one
-    ``status`` New Task runs, which looks at tracked files only.
-    """
-    (project / "a.txt").write_text("changed\n")
-    state, plan = _parked(steward, project)
-    statuses: list[list[str]] = []
+def _statuses(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    seen: list[list[str]] = []
     real = worktree._run
 
     def run(argv: list[str], env: dict[str, str], timeout: float) -> Any:
         if "status" in argv:
-            statuses.append(argv)
+            seen.append(argv)
         return real(argv, env, timeout)
 
     monkeypatch.setattr(worktree, "_run", run)
+    return seen
+
+
+def test_a_tracked_change_the_press_found_is_launched_past_by_the_approve(
+    steward: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The press that reads the checkout runs the one ``status`` New Task runs, and a
+    change it finds is on the row (``test_request_parity``); the approve that follows
+    has accepted it, as New Task's second press does, and asks nothing again.
+    """
+    (project / "a.txt").write_text("changed\n")
+    statuses = _statuses(monkeypatch)
+    state = _state()
+    plan = park(state, steward, named(project))
+    assert isinstance(plan, NewWorktree) and plan.uncommitted_accepted
+    assert len(statuses) == 1 and "--untracked-files=no" in statuses[0]
+    planned = release(state, steward, named(project))
+    assert planned == launchrequest.Planned.of(plan)
+
+    assert approve(state) is None
+
+    assert len(statuses) == 1
+    made = Path(plan.path)
+    assert (made / "a.txt").read_text() == "a\n"
+
+
+def test_a_tracked_change_after_a_clean_press_still_holds_the_launch_naming_the_checkout(
+    steward: Path, project: Path
+) -> None:
+    """
+    A change the press did not see is not one the operator accepted: the launch's own
+    ``status`` holds it, naming the checkout the worktree is made from -- here the
+    ``repo`` the request named, not the requester's own directory.
+    """
+    state, plan = _parked(steward, project)
+    assert not plan.uncommitted_accepted
+    (project / "a.txt").write_text("changed\n")
 
     made = approve(state)
 
-    assert len(statuses) == 1 and "--untracked-files=no" in statuses[0]
     assert isinstance(made, launcher.UncommittedFound), made
     assert made.unread is None
     assert str(project) in made.reason and "your checkout" not in made.reason
+    assert "gained changes" in made.reason
     assert not Path(plan.path).exists()
     assert str(project) in launchrequest.reply(launchrequest.Held(made.reason))
 
@@ -140,7 +169,8 @@ def test_an_untracked_file_does_not_hold_new_task(steward: Path, project: Path) 
 
 def test_new_task_still_holds_on_a_tracked_change(steward: Path, project: Path) -> None:
     (project / "a.txt").write_text("changed\n")
-    _, plan = _parked(steward, project)
+    plan = launcher.plan_worktree(launcher.read_checkout(str(project)), BRANCH, {})
+    assert isinstance(plan, NewWorktree)
 
     made = launcher.make_worktree(plan)
 

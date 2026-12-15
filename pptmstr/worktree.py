@@ -305,10 +305,10 @@ def untrusted() -> Iterator[None]:
     Within it, every git child this module starts on this thread runs no program the
     repository's configuration names. For a checkout an agent's request named rather
     than one the operator typed: ``app`` enters it on the worker that reads a
-    requested session's checkout before the operator has pressed approve, and New
-    Task never does.
+    requested session's checkout once the operator has pressed approve, and New Task
+    never does. The worktree itself is made outside it, as New Task makes it.
 
-    **Why it is needed.** The git calls a request makes run in the requester's
+    **Why it is needed.** The git calls a request's read makes run in the requester's
     checkout, unsandboxed, as the operator (the module docstring), and a contained
     session can write that checkout. Measured on git 2.39.5 against the request path
     (``tests/test_launch_requests_hooks.py`` pins each): with ``core.hooksPath`` set to
@@ -316,7 +316,7 @@ def untrusted() -> Iterator[None]:
     from files the session wrote and never committed; a filter whose command is a
     relative path runs a program the session committed, with the new worktree as its
     directory; and through a rewritten ``.git`` file, a decoy repository's hooks and
-    ``core.fsmonitor`` run. ``rev-parse`` and ``worktree list``, which are all a park
+    ``core.fsmonitor`` run. ``rev-parse`` and ``worktree list``, which are all a read
     runs, were not seen to run anything; they are covered all the same.
 
     **What it does.** Each child is given, as ``GIT_CONFIG_COUNT`` entries, which
@@ -332,17 +332,18 @@ def untrusted() -> Iterator[None]:
 
     **An include from the repository's own configuration refuses the call.** The
     drivers are listed in the requester's checkout, and an ``includeIf`` can bring
-    one in only for the new worktree -- ``onbranch:`` its branch, ``gitdir:`` its
-    path -- so it is not in the listing and is not emptied. Measured on git 2.39.5
-    through the request path (``tests/test_launch_requests_includeif.py`` pins
-    each): a decoy repository's ``config`` with ``onbranch:<requested branch>``, and
-    the main repository's with ``gitdir:**/worktrees/<branch>``, each ran a smudge
-    on approve. So before anything else, every ``include.*`` and ``includeIf.*``
-    entry is listed with its scope, and one whose scope is not ``global`` or
-    ``system`` -- the operator's own files and what they include -- fails the call
-    unrun, naming it. Only then is every file in play one the listing read. An
-    include the operator keeps in a repository's ``config`` costs that checkout its
-    requests; New Task is unaffected.
+    one in only for a worktree that does not exist yet -- ``onbranch:`` its branch,
+    ``gitdir:`` its path -- so it is not in the listing and is not emptied. Measured
+    on git 2.39.5 (``tests/test_launch_requests_includeif.py`` pins each): a decoy
+    repository's ``config`` with ``onbranch:<requested branch>``, and the main
+    repository's with ``gitdir:**/worktrees/<branch>``, each ran a smudge when a
+    worktree was added. So before anything else, every ``include.*`` and
+    ``includeIf.*`` entry is listed with its scope, and one whose scope is not
+    ``global`` or ``system`` -- the operator's own files and what they include --
+    fails the call unrun, naming it. Only then is every file in play one the listing
+    read. The refusal is this guard's: a checkout it refuses is one pptmstr could not
+    read guarded, which ``app`` tells the operator before reading it unguarded, as
+    New Task does.
 
     **What it does not cover.** A driver an include in the operator's own
     configuration brings in conditionally is theirs, and is not emptied when its
@@ -350,11 +351,10 @@ def untrusted() -> Iterator[None]:
     a program these calls run: they do not fetch, sign, diff or open an editor or a
     pager, and every child has no transport and no terminal (``_child_env``).
 
-    A context variable and not a parameter, so that ``ui/launcher``'s reads and
-    ``make_worktree``, which New Task shares, run the same code under it. It is set
-    per thread: ``asyncio.to_thread`` hands the worker a copy, so one entered on a
-    worker ends with it and reaches nothing the caller starts later.
-
+    A context variable and not a parameter, so that ``ui/launcher``'s reads, which
+    New Task shares, run the same code under it. It is set per thread:
+    ``asyncio.to_thread`` hands the worker a copy, so one entered on a worker ends
+    with it and reaches nothing the caller starts later.
     """
     token = _UNTRUSTED.set(True)
     try:
@@ -415,21 +415,19 @@ def _refused_includes(found: tuple[str, ...]) -> _Ran:
     return _Ran(
         None,
         "",
-        "your checkout's git configuration includes a file from the repository's own "
+        "the checkout's git configuration includes a file from the repository's own "
         f"configuration ({'; '.join(found)}); an include there can bring in a filter "
-        "for the new worktree alone, which a request cannot list and empty beforehand, "
-        "so nothing was launched; the operator can start this session from New Task",
+        "that only a new worktree meets, which cannot be listed and emptied beforehand, "
+        "so pptmstr could not read the checkout guarded",
     )
 
 
-def _without_programs(directory: str, env: dict[str, str]) -> dict[str, str] | _Ran:
+def _listed_includes(directory: str, env: dict[str, str]) -> tuple[str, ...] | _Ran:
     """
-    ``env`` with ``untrusted``'s entries for a child in ``directory``, or the child to
-    answer the call with: a listing that failed, or ``_refused_includes`` for an
-    include the operator's own files did not make.
-    **Blocking**: two ``git config``, which read configuration and run nothing.
+    Each include in ``directory``'s configuration that the operator's own files did
+    not make (``foreign_includes``), or the child that failed to list them.
+    **Blocking**: one ``git config``, which reads configuration and runs nothing.
     """
-    base = dict(env, **_config_entries(list(_NO_PROGRAMS)))
     includes = _run(
         [
             "git",
@@ -442,7 +440,7 @@ def _without_programs(directory: str, env: dict[str, str]) -> dict[str, str] | _
             "--get-regexp",
             _INCLUDE_KEYS,
         ],
-        base,
+        dict(env, **_config_entries(list(_NO_PROGRAMS))),
         _QUERY_TIMEOUT,
     )
     # 1 is "no such key", which is no include.
@@ -451,6 +449,33 @@ def _without_programs(directory: str, env: dict[str, str]) -> dict[str, str] | _
     found = foreign_includes(includes.stdout if includes.returncode == 0 else "")
     if found is None:
         return _Ran(None, "", "git's listing of its configuration's includes could not be read")
+    return found
+
+
+def own_includes(directory: str) -> tuple[str, ...] | str:
+    """
+    The includes in ``directory``'s git configuration that a scope outside the
+    operator's own made (``foreign_includes``), or why they could not be listed.
+    **Blocking**; one ``git config``, run as ``untrusted`` runs its children.
+
+    What ``untrusted`` refuses a call for, asked ahead of the call, so a surface can
+    say it in its own words.
+    """
+    listed = _listed_includes(directory, {**_child_env(), "GIT_ALLOW_PROTOCOL": ""})
+    return _words(listed) if isinstance(listed, _Ran) else listed
+
+
+def _without_programs(directory: str, env: dict[str, str]) -> dict[str, str] | _Ran:
+    """
+    ``env`` with ``untrusted``'s entries for a child in ``directory``, or the child to
+    answer the call with: a listing that failed, or ``_refused_includes`` for an
+    include the operator's own files did not make.
+    **Blocking**: two ``git config``, which read configuration and run nothing.
+    """
+    base = dict(env, **_config_entries(list(_NO_PROGRAMS)))
+    found = _listed_includes(directory, env)
+    if isinstance(found, _Ran):
+        return found
     if found:
         return _refused_includes(found)
     listed = _run(
@@ -1032,6 +1057,18 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     ``create`` already needs of ``directory`` (``ui/launcher``'s ``make_worktree``),
     and never to describe a checkout before then.
     """
+    changed = uncommitted_paths(directory, timeout=timeout)
+    return changed if isinstance(changed, GitFailed) else bool(changed)
+
+
+def uncommitted_paths(
+    directory: str, *, timeout: float = _QUERY_TIMEOUT
+) -> tuple[str, ...] | GitFailed:
+    """
+    The paths ``uncommitted`` found changed, in ``status``'s order; a rename or copy
+    is its new path. **Blocking**; asked as ``uncommitted`` is, and under the same
+    conditions (its docstring).
+    """
     ran = _git(
         directory,
         "-c",
@@ -1046,7 +1083,16 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     )
     if ran.returncode != 0:
         return GitFailed("status", ran.returncode, _words(ran))
-    return bool(ran.stdout)
+    paths: list[str] = []
+    records = iter(ran.stdout.split("\0"))
+    for record in records:
+        if len(record) < 4:
+            continue
+        paths.append(record[3:])
+        # A rename or copy is followed by a record that is only its source path.
+        if record[0] in "RC" or record[1] in "RC":
+            next(records, None)
+    return tuple(paths)
 
 
 def resolve_commit(
@@ -1180,6 +1226,9 @@ def _claude_entries(run_in: str, commit: str) -> tuple[tuple[str, str], ...] | G
     return tuple((e.path, f"{e.mode} {e.oid}") for e in entries if e.kind != "tree")
 
 
+_LINK_MODES = {"120000": "symlink", "160000": "gitlink"}
+
+
 def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
     """
     The paths under ``.claude/`` (any casing) in ``base`` that differ from, or are
@@ -1187,6 +1236,11 @@ def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
     be read. **Blocking**; plumbing only (``rev-parse``, ``ls-tree``), for a worker
     inside ``untrusted``. The default branch is read from local refs, which a
     session that can write the repository's git directory can rewrite.
+
+    **Every symlink and gitlink at or under ``.claude`` in ``base`` is listed**
+    whether or not it differs, as ``<path> (symlink)`` or ``<path> (gitlink)``: a
+    symlink's object is its link text, so an unchanged one can lead to a target that
+    changed, and a gitlink's content is another repository's. Each is listed once.
     """
     default = None
     for ref in DEFAULT_BRANCH_REFS:
@@ -1206,7 +1260,14 @@ def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
     known: dict[str, set[str]] = {}
     for path, ident in theirs:
         known.setdefault(path.lower(), set()).add(ident)
-    return tuple(sorted(p for p, ident in ours if ident not in known.get(p.lower(), set())))
+    listed: list[tuple[str, str]] = []
+    for path, ident in ours:
+        link = _LINK_MODES.get(ident.split(" ", 1)[0])
+        if link is not None:
+            listed.append((path, f"{path} ({link})"))
+        elif ident not in known.get(path.lower(), set()):
+            listed.append((path, path))
+    return tuple(text for _, text in sorted(listed))
 
 
 # How many entries an in-place ``.claude`` listing names before it stops.

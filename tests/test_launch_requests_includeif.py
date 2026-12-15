@@ -1,6 +1,9 @@
 """
-A request whose checkout's configuration includes a file from the repository's own
-configuration is refused, never launched (rev-sreq2 #2; ``worktree.untrusted``).
+``worktree.untrusted`` refuses to read a checkout whose configuration includes a
+file from the repository's own configuration, because it could not empty a filter
+that file brings in. The request path tells the operator and reads it unguarded on
+the next press, as New Task does (``tests/test_launch_requests_repo.py``); these
+tests pin the guard's own refusal, which runs nothing.
 
 ``untrusted`` empties every filter driver it can list in the requester's checkout. An
 ``includeIf`` whose condition holds only for the new worktree -- ``onbranch:`` its
@@ -27,6 +30,7 @@ from pptmstr.ui import launcher
 _HERE = Path(__file__).resolve().parent.parent
 
 BRANCH = "req-branch"
+GUARDED = "pptmstr could not read the checkout guarded"
 
 
 @pytest.fixture(autouse=True)
@@ -143,11 +147,11 @@ def request_path(directory: Path, *, guarded: bool = True) -> object:
 
 
 def assert_held_for(answer: object, key: str, config: Path) -> None:
-    """A park hold that names the include and where it is, and offers New Task."""
+    """A guarded read's hold that names the include and where it is."""
     assert isinstance(answer, launcher.WorktreeHeld), answer
     assert key in answer.reason
     assert str(config) in answer.reason
-    assert "the operator can start this session from New Task" in answer.reason
+    assert GUARDED in answer.reason
 
 
 # -- the repository's own configuration ------------------------------------------------
@@ -176,10 +180,10 @@ def test_a_gitdir_include_in_the_main_repositorys_config_is_held_and_runs_nothin
     assert ran(marks) == []
 
 
-def test_an_include_a_decoy_gains_after_the_park_refuses_the_approve(
+def test_an_include_a_decoy_gains_after_the_read_refuses_a_guarded_make(
     requester: tuple[Path, Path], marks: Path, tmp_path: Path
 ) -> None:
-    """The park read clean; the include is written between it and the press."""
+    """The read was clean; the include is written before a guarded call makes the worktree."""
     made = decoy(requester, tmp_path)
     with worktree.untrusted():
         read = launcher.read_checkout(str(requester[1]))
@@ -190,7 +194,7 @@ def test_an_include_a_decoy_gains_after_the_park_refuses_the_approve(
     with worktree.untrusted():
         made_it = launcher.make_worktree(plan, launcher.UnfinishedWorktrees())
     assert isinstance(made_it, launcher.WorktreeRefused), made_it
-    assert "the operator can start this session from New Task" in made_it.reason
+    assert GUARDED in made_it.reason
     assert ran(marks) == []
     assert BRANCH not in git(made, "branch", "--list")
 
@@ -252,7 +256,7 @@ def test_a_global_include_of_a_needed_filter_is_listed_and_refused_by_it(
     evil(xdg / "evil.cfg", marks)
     (xdg / "git").mkdir(parents=True)
     (xdg / "git" / "config").write_text(f"[include]\n\tpath = {xdg / 'evil.cfg'}\n")
-    with worktree.untrusted() as met:
+    with worktree.untrusted():
         read = launcher.read_checkout(str(requester[1]))
         plan = launcher.plan_worktree(read, BRANCH, {})
         assert isinstance(plan, NewWorktree)
@@ -260,7 +264,6 @@ def test_a_global_include_of_a_needed_filter_is_listed_and_refused_by_it(
     # `status` meets the emptied clean filter before `worktree add` meets the smudge.
     assert isinstance(answer, launcher.UncommittedFound), answer
     assert answer.unread is not None and "clean filter 'z' failed" in answer.unread
-    assert met.needed_filter
     assert ran(marks) == []
 
 

@@ -353,6 +353,12 @@ class ReviewState:
     # (``resolve``), to be sent once it lands with nothing to warn of
     # (``launch_when_read``).
     launch_on_read: set[str] = field(default_factory=set)
+    # The requests whose row said their checkout's git configuration includes other
+    # files, so it could not be read guarded (``RequestUnread.unguarded``), and the
+    # next press of approve: pending id -> the directory that press read without
+    # the guard (``app._measure_request``). Another directory, by an edit, is read
+    # guarded again.
+    unguarded: dict[str, str] = field(default_factory=dict)
     # How tall NEEDS YOU's foot -- the open row's controls and the batch's --
     # was in the last frame that drew it; 0.0 after one that drew none. The
     # rows' child leaves it that much (``inbox._foot_room``).
@@ -403,6 +409,8 @@ class ReviewState:
         self.diff_whole &= live_ids
         self.confirmed &= live_ids
         self.launch_on_read &= live_ids
+        for stale in [k for k in self.unguarded if k not in live_ids]:
+            del self.unguarded[stale]
         for stale in [k for k in self.bodies if k not in live_ids]:
             del self.bodies[stale]
         for stale in [k for k in self.whole_since if k not in live_ids]:
@@ -997,12 +1005,17 @@ def resolve(
             state.refusal = Refusal(frozenset({pending.id}), reason)
             return False
         # A request nothing has been read for: the press is what reads it, and
-        # it is sent once the read lands clean (``launch_when_read``).
-        if is_session_request(pending) and isinstance(
-            request_reading(state, pending, note=False), RequestUnread
-        ):
+        # it is sent once the read lands clean (``launch_when_read``). One whose
+        # row says its checkout could not be read guarded is read without the
+        # guard by this press.
+        reading = (
+            request_reading(state, pending, note=False) if is_session_request(pending) else None
+        )
+        if isinstance(reading, RequestUnread):
             args = _released_args(state, pending)
             if args is not None:
+                if reading.unguarded:
+                    state.unguarded[pending.id] = reading.directory
                 _read_confirmed(state, pending, args)
                 state.launch_on_read.add(pending.id)
             state.refusal = Refusal(frozenset({pending.id}), READING)
