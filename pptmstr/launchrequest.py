@@ -890,10 +890,11 @@ class Refused:
 @dataclass(frozen=True, slots=True)
 class Held:
     """
-    Nothing was started because the requester's checkout gained uncommitted
-    changes, or ``status`` could not say, after the operator's press read it
-    without them (``app.LaunchHeldOnChanges``). Changes the press found are on
-    the row and launched past.
+    Nothing was started because the launch's own ``status`` found uncommitted
+    changes to tracked files that no row listed: after a press that read the
+    checkout clean, or after a press that could not read it
+    (``app.LaunchHeldOnChanges``). Changes a press listed are launched past, and a
+    ``status`` unreadable at launch is ``Refused`` or launched past, never this.
     """
 
     reason: str
