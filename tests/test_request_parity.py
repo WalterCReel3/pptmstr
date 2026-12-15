@@ -27,6 +27,7 @@ from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import (
     LaunchSpec,
+    NewWorktree,
     PendingApproval,
     RequestedInPlace,
     RequestedWorktree,
@@ -741,6 +742,101 @@ def test_a_status_that_cannot_be_read_is_said_and_the_second_press_launches(
     assert "uncommitted changes could not be read (no index)" in reading.warning
     desk.clock.now += 1.0
     assert desk.press(pending)
+
+
+def _status_unreadable_at_the_press(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The press's ``status`` fails; the launch's own, asked later, is the real one."""
+    real = worktree.uncommitted_paths
+    asked: list[str] = []
+
+    def uncommitted_paths(directory: str, **kwargs: Any) -> Any:
+        asked.append(directory)
+        if len(asked) == 1:
+            return worktree.GitFailed("status", 128, "no index")
+        return real(directory, **kwargs)
+
+    monkeypatch.setattr(worktree, "uncommitted_paths", uncommitted_paths)
+
+
+def _second_press_plan(desk: _Desk, repo: Path) -> NewWorktree:
+    """The plan the release makes after the row came back and a second press approved."""
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    return cast(NewWorktree, desk.state.request_plans[pending.id])
+
+
+def test_a_status_that_cannot_be_read_brings_the_row_back_and_is_not_accepted(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status_unreadable_at_the_press(monkeypatch)
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    assert "could not be read (no index)" in reading.warning
+    assert not reading.uncommitted_accepted
+    assert pending.id not in desk.state.request_accepts
+
+    desk.clock.now += 1.0
+    assert desk.press(pending)  # the second press is still allowed
+    assert desk.sink.decided[pending.id].approved
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    assert not desk.state.request_plans[pending.id].uncommitted_accepted
+
+
+def test_a_launch_after_a_failed_status_read_runs_its_own_status_and_shows_what_it_finds(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status_unreadable_at_the_press(monkeypatch)
+    (repo / "README").write_text("edited\n")
+    plan = _second_press_plan(desk, repo)
+    argvs = _read_git(monkeypatch)
+
+    made = app._make_requested(plan)
+
+    assert any("status" in argv for argv in argvs)
+    assert isinstance(made, launcher.UncommittedFound), made
+    assert made.unread is None and str(repo) in made.reason and "gained changes" in made.reason
+    assert not Path(plan.path).exists()
+    # the requester is told, and the same ask can be made again: the next press reads the change
+    assert "No session was started" in launchrequest.reply(launchrequest.Held(made.reason))
+    again = _measure(desk.state, str(repo), ARGS, confirmed=True)
+    assert isinstance(again, RequestedWorktree) and again.uncommitted_accepted
+
+
+def test_a_launch_after_a_failed_status_read_that_finds_nothing_makes_the_worktree(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status_unreadable_at_the_press(monkeypatch)
+    plan = _second_press_plan(desk, repo)
+    argvs = _read_git(monkeypatch)
+
+    assert app._make_requested(plan) is None
+
+    assert any("status" in argv for argv in argvs)
+    assert (Path(plan.path) / "README").read_text() == "r\n"
+
+
+def test_a_status_that_listed_changes_is_accepted_and_the_launch_runs_no_status(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "README").write_text("edited\n")
+    plan = _second_press_plan(desk, repo)
+    assert plan.uncommitted_accepted
+    argvs = _read_git(monkeypatch)
+
+    assert app._make_requested(plan) is None
+
+    assert not any("status" in argv for argv in argvs)
 
 
 def test_uncommitted_paths_name_what_status_lists_and_a_rename_by_its_new_path(
