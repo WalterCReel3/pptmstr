@@ -35,6 +35,15 @@ row should also warn about them: "Accept both".
   the sandbox, when its worktree is created. (Read from the code; the sandbox's write rules
   that let the session do it are relayed from that record and were not measured.)
 
+**Also unwarned, recorded under the same reasoning: a hook that runs a script outside
+`.claude`.** A hook in an unchanged `.claude/settings.json` can run a script, or a
+`package.json` script, that the base changed, for example `npm run lint` or
+`scripts/guard.sh`. The warning compares only the top-level `.claude`, so it is empty and one
+press launches. The warning's own text says hooks run outside the sandbox. This is the lead's
+reading of how far "Accept both" reaches, on the parity reasoning the operator gave (New Task
+does not compare it either). It is not a separate answer from the operator. (Read from
+`worktree.claude_changes`; what the CLI runs from a hook was not checked.)
+
 ## What the approve does now
 
 - **A clean read launches in one press.** The press runs the reads, compares `.claude`, and
@@ -42,6 +51,12 @@ row should also warn about them: "Accept both".
 - **The row comes back for a second press, which launches,** when the read found a `.claude`
   warning, an include in the checkout's git config, uncommitted tracked changes, or when a
   read failed. A failed read is said on the row and does not hold the request.
+- **A press that could not read `status`, followed by the operator's press past that row,
+  launches as New Task's second press does.** The launch runs its own plain `status`. If it
+  finds changes, the request is held and ends: the requester is told the changes could not be
+  read at the press, and is not told the press read the checkout clean. If it cannot read
+  `status` either, the worktree is made from the commit. Only "could not read" is accepted
+  this way; changes the row listed are accepted as before.
 - **What the warning compares.** For a worktree: the paths under `.claude` (any casing) in the
   base commit that differ from, or are absent on, the default branch (`origin/HEAD`, else
   `origin/main`, else `origin/master`; local refs only, no fetch), plus every symlink and
@@ -58,10 +73,25 @@ row should also warn about them: "Accept both".
 
 - **An uncommitted change found only at launch ends the request.** The requester is told to
   commit or stash and ask again. New Task offers another press. This also holds after a status
-  read that failed on the press.
+  read that failed on the press, with the message saying the press could not read it.
+- **A press that read `status` clean, followed by a launch whose plain `status` cannot be
+  read, ends the request** ("ask again once git can read it"). New Task would offer another
+  press. Asking again reads the checkout fresh at a new press, so this is a retry.
+- **Accepting uncommitted changes covers changes made after the press.** The second press
+  accepts the checkout's uncommitted changes and not the list the row showed, so the launch
+  does not run `status` and goes past a change made after that press, as New Task's acceptance
+  does. The worktree is made from the commit, so those changes are absent from it.
+- **A requester can race an include into the checkout** between the include check
+  (`worktree.own_includes`) and the guarded read. The read then refuses to detect, and the
+  request comes back as a hold with no approve instead of the row that offers the unguarded
+  read. Only the requester can cause it, and only against its own request. (Read from the
+  code, not run.)
 - **A symlink repointed after the in-place check is not caught.** The launch resolves the
   directory as written once more and refuses if it differs from the row's path, but a
-  repoint between that check and the launch is not detected. (Read from the code.)
+  repoint between that check and the launch is not detected. The window is not an instant when
+  the session pool is at its cap: the session can wait in the queue, and the requester can
+  repoint the path while it waits, because the pool re-checks only the own-checkout rule before
+  it spawns. (Read from the code.)
 - **The in-place listing is read once, at the press.** A write to `<directory>/.claude` after
   the press is not re-read, so the session can start with configuration the row never listed.
 - **Not established, and left for follow-up:** whether the CLI snapshots project hooks at
