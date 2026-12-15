@@ -5347,8 +5347,11 @@ REQUEST_SESSION = Tool(
     "lead's work; work you can do yourself stays with you. The call waits until the "
     "operator approves or refuses it on its own row, and may be edited there first; a "
     "batch approve never sends it, and where nobody attends it is refused at once. "
-    "Nothing in the directory is read until the operator presses approve, and a warning "
-    "about what is under .claude/ there may ask for a second press. "
+    "Nothing in the directory is read until the operator presses approve. That press may "
+    "ask for a second one: for a warning about what is under .claude/ there, an include "
+    "in the checkout's git config (read without the guard on the second press), "
+    "uncommitted changes to tracked files (the worktree will not have them), or a read "
+    "that failed. "
     "On approval pptmstr starts the session as New Task would, and the reply says "
     "what came of it: the session's id, or why none was started. The new session may run "
     "under any rung, autonomous included, and like every session it is contained exactly "
@@ -5423,7 +5426,7 @@ REQUEST_SESSION = Tool(
             "repo": {
                 "type": "string",
                 "description": (
-                    "The absolute path of the top level of the git checkout to make "
+                    "The absolute path of the git checkout to make "
                     "the worktree from, when it is not your own directory: the "
                     "repository the work belongs to. Its HEAD is the base unless you "
                     "give base. pptmstr still places the worktree, and the operator "

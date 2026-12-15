@@ -1053,9 +1053,11 @@ def uncommitted(directory: str, *, timeout: float = _QUERY_TIMEOUT) -> bool | Gi
     ``.gitattributes`` choose, an untracked one included, where ``create`` runs the
     ``smudge`` filters the base commit's choose.
 
-    **So this is asked only once the operator has pressed launch**, with the trust
-    ``create`` already needs of ``directory`` (``ui/launcher``'s ``make_worktree``),
-    and never to describe a checkout before then.
+    **So this is asked only after a press.** New Task's launch asks it with the trust
+    ``create`` already needs of ``directory`` (``ui/launcher``'s ``make_worktree``). A
+    request's approve press asks it inside ``untrusted`` to list what the row names
+    (``app._measure_request``), and the request's launch asks it again as New Task's
+    does.
     """
     changed = uncommitted_paths(directory, timeout=timeout)
     return changed if isinstance(changed, GitFailed) else bool(changed)
@@ -1234,8 +1236,10 @@ def claude_changes(run_in: str, base: str) -> tuple[str, ...] | str:
     The paths under ``.claude/`` (any casing) in ``base`` that differ from, or are
     absent on, the default branch (``DEFAULT_BRANCH_REFS``), or why that could not
     be read. **Blocking**; plumbing only (``rev-parse``, ``ls-tree``), for a worker
-    inside ``untrusted``. The default branch is read from local refs, which a
-    session that can write the repository's git directory can rewrite.
+    inside ``untrusted``, or outside it once the operator has pressed again past an
+    include in the checkout's configuration (``app._measure_request``). The default
+    branch is read from local refs, which a session that can write the repository's
+    git directory can rewrite.
 
     **Every symlink and gitlink at or under ``.claude`` in ``base`` is listed**
     whether or not it differs, as ``<path> (symlink)`` or ``<path> (gitlink)``: a

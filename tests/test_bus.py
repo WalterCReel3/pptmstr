@@ -8114,8 +8114,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that the listing changes only when a description or a schema is changed on purpose.
 _ANNOUNCED_DIGEST = {
-    False: "8ccb63a810f693b3fdcd25dc82f3dc6951ecb37700e77377a6d14cdfa827ae33",
-    True: "99832c0e3e1a9a6be34830f587f540179fd23a53b5d7abe7a795e4b7e8d57a9d",
+    False: "6e2b6650769fab38ed64e9c18b7ce939fbe15730bd033a36ce771e5c045ac53a",
+    True: "d33be22eb0ba0299fe5c68a59c5deb106e823eba23f0e772cb893063c3442119",
 }
 
 

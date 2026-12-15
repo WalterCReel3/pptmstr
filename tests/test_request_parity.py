@@ -676,6 +676,8 @@ def test_a_checkout_whose_config_includes_files_says_so_and_a_second_press_launc
     assert pending.id not in desk.sink.decided and pending.id not in desk.state.request_reads
     said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
     assert "could not read it guarded" in said
+    # the press already ran git config there, and the row says so rather than "no git runs"
+    assert "ran one git config there" in said and "no git runs there" not in said
     assert not review.approve_held(desk.review, pending)
 
     desk.clock.now += 1.0  # the row changed; the second press waits the dwell from then
@@ -772,6 +774,39 @@ def _second_press_plan(desk: _Desk, repo: Path) -> NewWorktree:
     return cast(NewWorktree, desk.state.request_plans[pending.id])
 
 
+def _launch_as_released(desk: _Desk, repo: Path) -> tuple[Any, NewWorktree]:
+    """
+    ``_launch_from_request`` for the request ``_second_press_plan`` released, with
+    ``_go`` replaced by the worktree make ``_start_launch`` runs: the outcome the
+    requester is answered with, and the plan.
+    """
+    plan = _second_press_plan(desk, repo)
+    asked = launchrequest.stated(ARGS)
+    assert isinstance(asked, launchrequest.Asked)
+    request = launchrequest.Request(
+        id="rq",
+        requester=Requester(NODE, Policy.STRICT, False, str(repo), CAP),
+        asked=asked,
+        approval=launchrequest.ByOperator(seen_at=1.0, edited=False),
+        asked_args=dict(ARGS),
+        at=0.0,
+        planned=launchrequest.Planned.of(plan),
+    )
+
+    async def go(state: Any, spec: LaunchSpec, shape: Any, origin: str, press: Any = None) -> Any:
+        assert spec.worktree is not None
+        made = app._worktree_maker(state, spec)(spec.worktree)
+        if isinstance(made, launcher.UncommittedFound):
+            return app.LaunchHeldOnChanges(made.reason)
+        if made is not None:
+            return app.LaunchRefused(made.reason)
+        return app.LaunchStarted("new-session")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app, "_go", go)
+        return asyncio.run(app._launch_from_request(desk.state, request)), plan
+
+
 def test_a_status_that_cannot_be_read_brings_the_row_back_and_is_not_accepted(
     desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -784,6 +819,7 @@ def test_a_status_that_cannot_be_read_brings_the_row_back_and_is_not_accepted(
     assert "could not be read (no index)" in reading.warning
     assert not reading.uncommitted_accepted
     assert pending.id not in desk.state.request_accepts
+    assert pending.id in desk.state.request_unread
 
     desk.clock.now += 1.0
     assert desk.press(pending)  # the second press is still allowed
@@ -798,30 +834,66 @@ def test_a_launch_after_a_failed_status_read_runs_its_own_status_and_shows_what_
 ) -> None:
     _status_unreadable_at_the_press(monkeypatch)
     (repo / "README").write_text("edited\n")
-    plan = _second_press_plan(desk, repo)
     argvs = _read_git(monkeypatch)
+
+    outcome, plan = _launch_as_released(desk, repo)
+
+    assert any("status" in argv for argv in argvs)
+    assert isinstance(outcome, launchrequest.Held), outcome
+    # The press did not read the checkout clean, and the requester is not told it did.
+    assert str(repo) in outcome.reason and "could not read" in outcome.reason
+    assert "gained changes" not in outcome.reason and "read it clean" not in outcome.reason
+    assert not Path(plan.path).exists()
+    # the requester is told, and the same ask can be made again: the next press reads the change
+    assert "No session was started" in launchrequest.reply(outcome)
+    again = _measure(desk.state, str(repo), ARGS, confirmed=True)
+    assert isinstance(again, RequestedWorktree) and again.uncommitted_accepted
+
+
+def test_a_launch_whose_status_cannot_be_read_either_makes_the_worktree_as_new_task_does(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        worktree, "uncommitted_paths", lambda d, **k: worktree.GitFailed("status", 128, "no index")
+    )
+    (repo / "README").write_text("edited\n")
+
+    outcome, plan = _launch_as_released(desk, repo)
+
+    assert isinstance(outcome, launchrequest.Launched), outcome
+    assert (Path(plan.path) / "README").read_text() == "r\n"
+    assert not desk.state.request_unread and not desk.state.unread_launches
+
+
+def test_a_status_that_failed_only_at_the_launch_after_a_clean_press_still_refuses(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = desk.row(str(repo), ARGS)
+    assert not desk.press(pending)
+    assert desk.frame(pending)  # clean: the one press sent the approve
+    planned = app._plan_requested(desk.state, pending.id, str(repo), ARGS["branch"])
+    assert isinstance(planned, launchrequest.Planned), planned
+    plan = desk.state.request_plans[pending.id]
+    monkeypatch.setattr(
+        worktree, "uncommitted_paths", lambda d, **k: worktree.GitFailed("status", 128, "no index")
+    )
 
     made = app._make_requested(plan)
 
-    assert any("status" in argv for argv in argvs)
-    assert isinstance(made, launcher.UncommittedFound), made
-    assert made.unread is None and str(repo) in made.reason and "gained changes" in made.reason
+    assert isinstance(made, launcher.WorktreeRefused), made
+    assert "ask again once git can read it" in made.reason
     assert not Path(plan.path).exists()
-    # the requester is told, and the same ask can be made again: the next press reads the change
-    assert "No session was started" in launchrequest.reply(launchrequest.Held(made.reason))
-    again = _measure(desk.state, str(repo), ARGS, confirmed=True)
-    assert isinstance(again, RequestedWorktree) and again.uncommitted_accepted
 
 
 def test_a_launch_after_a_failed_status_read_that_finds_nothing_makes_the_worktree(
     desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _status_unreadable_at_the_press(monkeypatch)
-    plan = _second_press_plan(desk, repo)
     argvs = _read_git(monkeypatch)
 
-    assert app._make_requested(plan) is None
+    outcome, plan = _launch_as_released(desk, repo)
 
+    assert isinstance(outcome, launchrequest.Launched), outcome
     assert any("status" in argv for argv in argvs)
     assert (Path(plan.path) / "README").read_text() == "r\n"
 
