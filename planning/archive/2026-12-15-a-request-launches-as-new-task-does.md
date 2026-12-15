@@ -3,9 +3,10 @@
 **Dated:** 2026-12-15 · **Status:** built on branch `wip/request-session-parity` · **Decided by:**
 the operator, 2026-12-14 (the ruling) and 2026-12-15 (what it accepts) · **Changes:**
 [`../2026-12-09-spin-off-rebuilt-small.md`](../2026-12-09-spin-off-rebuilt-small.md) (the
-scoping-out of in place at another directory or AUTONOMOUS) · **Evidence:** the results of the
-build and fix tasks on this branch, which ran the tests named below, and a reading of the code
-by a reviewer who ran nothing. Where a line rests on the reading alone, it says so.
+scoping-out of in place at another directory or AUTONOMOUS) · **Evidence:** the build and fix
+tasks on this branch, whose tests are in `tests/test_request_parity.py` and the
+`tests/test_launch_requests*.py` files, and three readings of the code by reviewers who ran
+nothing. Where a line rests on the reading alone, it says so.
 
 ## Decided (D)
 
@@ -57,8 +58,12 @@ does not compare it either). It is not a separate answer from the operator. (Rea
 - **A clean read launches in one press.** The press runs the reads, compares `.claude`, and
   starts the session when nothing was found and nothing failed.
 - **The row comes back for a second press, which launches,** when the read found a `.claude`
-  warning, an include in the checkout's git config, uncommitted tracked changes, or when a
-  read failed. A failed read is said on the row and does not hold the request.
+  warning or uncommitted tracked changes, or could not compare `.claude` or read `status`.
+- **An include in the checkout's git config stops the first press.** The second press reads the
+  checkout unguarded, as New Task does, and launches if that read is clean. A warning on that
+  read takes a third press.
+- **A checkout that cannot be read at all is held**, with nothing to approve. (Read from the
+  code.)
 - **A press that could not read `status`, followed by the operator's press past that row,
   launches as New Task's second press does.** The launch runs its own plain `status`. If it
   finds changes, the request is held and ends: the requester is told the changes could not be
