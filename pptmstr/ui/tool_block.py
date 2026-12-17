@@ -569,20 +569,27 @@ class _Builder:
     aligned: set[str] = field(default_factory=set)
 
     def cut(self, line: str) -> str:
-        """``line`` drawable, cut at ``LINE_CUT``."""
-        if len(line) > LINE_CUT:
-            self.short = True
-            self.cuts += 1
-            line = line[: LINE_CUT - 1] + "…"
-        return _d(line)
+        """
+        ``line`` drawable, then cut at ``LINE_CUT``: the cut is of the drawable
+        text, which ``drawable.text`` is not asked of twice.
+        """
+        return self.fit(_d(line), LINE_CUT)
+
+    def fit(self, drawn: str, width: int) -> str:
+        """``drawn``, which is drawable, as it is or cut to ``width`` characters."""
+        if len(drawn) <= width:
+            return drawn
+        self.short = True
+        self.cuts += 1
+        return drawn[: width - 1] + "…"
 
     def one_line(self, value: object, width: int) -> str:
         """``value`` on one drawn line of at most ``width`` characters, drawable."""
         text = " ".join(_as_text(value).split())
-        if text != _as_text(value) or len(text) > width:
+        if text != _as_text(value):
             self.short = True
             self.cuts += 1
-        return _d(text if len(text) <= width else text[: width - 1] + "…")
+        return self.fit(_d(text), width)
 
     def drawing(self, where: Where, build: Callable[[], Row]) -> Row:
         """
@@ -684,7 +691,7 @@ class _Builder:
         parts = urlsplit(url)
         if not parts.scheme or not parts.netloc:
             return (("mono", "link", self.cut(url)), ("tip", "link", self.cut(url)))
-        rest = url[len(parts.scheme) + 3 + len(parts.netloc) :]
+        rest = _d(url[len(parts.scheme) + 3 + len(parts.netloc) :])
         if len(rest) > URL_REST:
             self.short = True
             self.cuts += 1
@@ -693,7 +700,7 @@ class _Builder:
         return (
             ("mono", "dim", _d(f"{parts.scheme}://")),
             ("mono", "link", _d(parts.netloc)),
-            ("mono", "dim", self.cut(rest)),
+            ("mono", "dim", rest),
             ("tip", "link", self.cut(url)),
         )
 
@@ -1095,7 +1102,9 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
         head = [
             b.value(
                 "description",
-                lambda: (("prose", "text", _d(_as_text(args.get("description", "")))),),
+                lambda: (
+                    ("prose", "text", _d(_as_text(args.get("description", "")).expandtabs(8))),
+                ),
             ),
             b.value(
                 "prompt",
@@ -1125,7 +1134,7 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
             body, more = _cut_rows(
                 kept,
                 SHOWN["Agent"],
-                lambda n: b.out_line(n, lambda: (("prose", ink, _d(report[n])),)),
+                lambda n: b.out_line(n, lambda: (("prose", ink, _d(report[n].expandtabs(8))),)),
                 after=" of its report",
             )
     elif name == "TodoWrite":
@@ -1281,18 +1290,20 @@ def _apart(entry: ToolEntry, b: _Builder, lines: Sequence[str]) -> tuple[str, ..
 
 def _chunks(text: str) -> Iterator[tuple[int, str]]:
     """
-    ``text``'s lines, each in pieces of at most ``LINE_CUT`` characters, every
-    piece drawable and with the number of the line it is of: what the viewer
-    draws, so every character of ``text`` is in exactly one piece and no piece is
-    a line too long to draw.
+    ``text``'s lines, each tab-expanded, made drawable whole and then cut into
+    pieces of at most ``LINE_CUT`` characters, each with the number of the line it
+    is of: what the viewer draws, so every character of ``text`` is in exactly one
+    piece, no piece is a line too long to draw, and the pieces of a line joined are
+    that line as a card that draws it whole draws it (``drawable.text`` reads what
+    follows a backslash, so it is not asked of a piece).
     """
     for n, line in enumerate(text.split("\n")):
-        line = line.expandtabs(8)
+        line = _d(line.expandtabs(8))
         if not line:
             yield n, ""
             continue
         for start in range(0, len(line), LINE_CUT):
-            yield n, _d(line[start : start + LINE_CUT])
+            yield n, line[start : start + LINE_CUT]
 
 
 def viewer_rows(entry: ToolEntry, raw: bool = False) -> tuple[Row, ...]:

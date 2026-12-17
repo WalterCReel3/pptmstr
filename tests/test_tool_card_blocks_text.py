@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from pptmstr import drawable
 from pptmstr.transcript import SegmentKind, ToolEntry, Transcript
 from pptmstr.ui import tool_block, typeset, widgets
 from pptmstr.ui.tool_block import SHOW_ALL
@@ -1075,3 +1076,111 @@ def test_an_unwrapped_error_still_counts_no_line_as_shown() -> None:
     call = tb.entry("mcp__srv__t", {}, "<tool_use_error>nope</tool_use_error>", error=True)
     block = tool_block.layout(call, live=False)
     assert not any(where[0] is None for where in block.shown)
+
+
+# -- a line is made drawable once and then cut, never the pieces on their own -------
+
+
+def drawn_count(block: tool_block.Layout, needle: str) -> int:
+    """
+    How many times the collapsed card draws ``needle``, ignoring case.
+    """
+    return "".join(tb.texts(block.body)).casefold().count(needle.casefold())
+
+
+def test_a_backslash_that_ends_a_piece_is_drawn_as_the_whole_line_draws_it() -> None:
+    line = "y" * 399 + "\\u005cu0000"
+    call = held("Agent", [text_block(line)], {"description": "d", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert tb.texts(block.body) == [drawable.text(line)]
+    rows = tb.texts(tool_block.viewer_rows(call))
+    assert rows[first] + rows[second] == drawable.text(line)
+    for needle in ("\\u005cu005c", "\\u005cu005cu0000"):
+        assert drawn_count(block, needle) == 1
+        assert tool_block.find(call, block, needle) == [tool_block.Hit(first, True)]
+    assert tool_block.find(call, block, "u0000") == [tool_block.Hit(second, True)]
+
+
+def test_a_written_out_escape_is_found_once_where_the_card_draws_it_once() -> None:
+    line = "\x00" + "y" * 398 + "\\u0000"
+    call = held("Agent", [text_block(line)], {"description": "d", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == ["\\u0000" + "y" * 398 + "\\u005cu0000"]
+    for needle in ("\\u0000", "\\u005cu0000", "u0000"):
+        assert len(tool_block.find(call, block, needle)) == drawn_count(block, needle)
+    assert drawn_count(block, "\\u0000") == 1
+
+
+def test_a_numbered_read_line_whose_backslash_ends_a_piece_is_found_as_drawn() -> None:
+    line = "     1\t" + "z" * 391 + "\\u005cu0000"
+    call = held("Read", [text_block(line), IMAGE], {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    rows = tb.texts(tool_block.viewer_rows(call))
+    assert rows[first] + rows[second] == drawable.text(line.expandtabs(8))
+    assert tool_block.find(call, block, "\\u005cu005c") == [tool_block.Hit(first, False)]
+    assert tool_block.find(call, block, "u0000") == [tool_block.Hit(second, False)]
+
+
+def test_a_cut_line_is_made_drawable_before_it_is_cut() -> None:
+    line = "x" * 394 + "\\u0000" + "x" * 100
+    call = held("Bash", line, {"command": "c"})
+    block = tool_block.layout(call, live=False)
+    drawn = "".join(tb.texts(block.body))
+    assert drawn.endswith("x" * 394 + "\\u005…"), "the escape is written out whole, then cut"
+    first, _ = piece_rows(call)
+    assert tool_block.find(call, block, "\\u005") == [tool_block.Hit(first, False)]
+
+
+def test_a_line_cut_where_an_escape_would_have_been_made_still_finds_what_it_draws() -> None:
+    line = "x" * 394 + "\\u0000" + "x" * 100
+    call = held("Bash", line, {"command": "c"})
+    block = tool_block.layout(call, live=False)
+    for needle in ("\\u000", "\\u005"):
+        assert (drawn_count(block, needle) == 1) == bool(tool_block.find(call, block, needle))
+
+
+# -- an Agent's text is drawn tab-expanded, as the viewer shows it ------------------
+
+
+def test_an_agent_paragraph_and_description_are_drawn_tab_expanded() -> None:
+    call = held("Agent", [text_block("a\tb")], {"description": "c\td", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == ["a       b"]
+    assert "c       d" in tb.texts(block.head)
+    for needle in ("a       b", "c       d"):
+        (hit,) = tool_block.find(call, block, needle)
+        assert hit.shown and hit.row is not None
+        assert needle in tb.texts(tool_block.viewer_rows(call))[hit.row]
+
+
+# -- a match is placed by the case-folded lengths ------------------------------------
+
+
+def test_a_match_after_a_character_that_folds_longer_is_on_the_piece_it_starts_in() -> None:
+    call = held("mcp__srv__t", [text_block("ß" + "y" * 397 + "ab" + "c" * 10)])
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert tb.texts(tool_block.viewer_rows(call))[first].endswith("ab")
+    assert tool_block.find(call, block, "b") == [tool_block.Hit(first, False)]
+    assert tool_block.find(call, block, "bc") == [tool_block.Hit(first, False)]
+    assert tool_block.find(call, block, "c") == [tool_block.Hit(second, False)] * 10
+
+
+def test_an_argument_and_a_url_are_made_drawable_before_the_card_cuts_them() -> None:
+    call = held("mcp__srv__t", [text_block("out")], {"q": "t" * 66 + "\\u0000"})
+    block = tool_block.layout(call, live=False)
+    assert f"q: {'t' * 66}\\u005…" in tb.texts(block.head)
+    url = "https://h.example/" + "a" * 12 + "\\u0000" + "b" * 100
+    call = held("WebFetch", "page", {"url": url, "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert "/" + "a" * 12 + "\\u005…" in "".join(tb.texts(block.head))
+
+
+def test_a_needle_is_found_in_text_of_any_case_in_a_line_of_pieces() -> None:
+    call = held("mcp__srv__t", [text_block("A" * 398 + "NeedLE" + "STRASSE ß")])
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, False)]
+    assert tool_block.find(call, block, "E SS") == [tool_block.Hit(second, False)]
