@@ -48,13 +48,13 @@ def bridge() -> Iterator[Bridge]:
         b.stop()
 
 
-def _app(bridge: Bridge) -> Any:
+def _app(bridge: Bridge, settings: Any = None) -> Any:
     from pptmstr.app import AppState
     from pptmstr.pool import SessionPool
     from pptmstr.settings import Settings
     from pptmstr.store import Store
 
-    state = AppState(store=Store(), bridge=bridge, settings=Settings())
+    state = AppState(store=Store(), bridge=bridge, settings=settings or Settings())
     state.pool = SessionPool(bridge, cap=0)
     return state
 
@@ -73,7 +73,11 @@ def _new_task_spec() -> LaunchSpec:
 
 
 def _started(
-    bridge: Bridge, spec: LaunchSpec, origin: str, monkeypatch: pytest.MonkeyPatch
+    bridge: Bridge,
+    spec: LaunchSpec,
+    origin: str,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any = None,
 ) -> tuple[Any, list[bool]]:
     """
     ``_go`` with ``make_worktree`` stood in for, returning the session it
@@ -85,7 +89,7 @@ def _started(
     monkeypatch.setattr(
         launcher, "make_worktree", lambda plan: seen.append(worktree._UNTRUSTED.get())
     )
-    state = _app(bridge)
+    state = _app(bridge, settings)
     outcome = bridge.submit(app._go(state, spec, templates.SOLO, origin)).result(timeout=5.0)
     assert isinstance(outcome, app.LaunchStarted), outcome
     return state.ran[outcome.session_id], seen
@@ -198,6 +202,17 @@ def test_the_words_say_what_the_requested_session_can_do_instead() -> None:
     assert "Ask the session that requested you" in words
     # Not every requested session is linked to its requester.
     assert "if you have one" in words
+
+
+def test_a_session_is_given_the_request_cap_the_setting_holds_when_it_launches(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr.settings import Settings
+
+    session, _ = _started(bridge, _new_task_spec(), "launch", monkeypatch)
+    assert session.request_cap == 0
+    session, _ = _started(bridge, _new_task_spec(), "launch", monkeypatch, Settings(request_cap=5))
+    assert session.request_cap == 5
 
 
 @pytest.mark.parametrize("origin", ORIGINS)

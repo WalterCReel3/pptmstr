@@ -128,6 +128,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "hide_ended_subagents",
         "concurrency_cap",
         "subagent_cap",
+        "request_cap",
         "fps_idle",
         "peer_answer_age_s",
         "peer_wait_wake_s",
@@ -456,6 +457,12 @@ _CAPS: tuple[tuple[str, str, tuple[float, ...], str], ...] = (
         "sub-agents a session",
         (0, 2, 4, 6, 8, 12, 16),
         "read when a session launches; the launcher can override it for one launch",
+    ),
+    (
+        "request_cap",
+        "open requests a session",
+        (0, 3, 6, 12, 24),
+        "0 is no cap: every request stops at your row; read when a session launches",
     ),
     (
         "fps_idle",

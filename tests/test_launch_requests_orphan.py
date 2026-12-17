@@ -108,6 +108,8 @@ def _real_plan(request_id: str, cwd: str | None, branch: str) -> Planned | str:
 class _Planning(_Requesting):
     """A requester whose shell plans from its real checkout."""
 
+    request_cap: int = 3
+
     @property
     def plan_requested(self) -> Any:
         return _real_plan if self.wired else None
@@ -208,7 +210,7 @@ def test_only_a_planned_request_found_empty_is_left_out() -> None:
 
 def test_the_refusal_names_the_worktree_of_a_request_that_may_have_launched() -> None:
     said = launchrequest.count_refusal(
-        Open(unsure=("r-a", "r-b"), parked=1, worktrees=(("r-a", "/w/a"),))
+        Open(unsure=("r-a", "r-b"), parked=1, worktrees=(("r-a", "/w/a"),)), 3
     )
     assert said is not None
     assert "request r-a (worktree /w/a), r-b" in said
@@ -290,7 +292,7 @@ def test_a_checkout_git_cannot_read_keeps_counting(tmp_path: Path) -> None:
     gone = str(tmp_path / "gone")
     for i in range(3):
         _orphan(f"r-orphan-{i}", Planned(gone, gone, f"orphan-{i}", f"{gone}-wt/{i}"))
-    session = _Requesting(cwd=str(tmp_path))
+    session = _Requesting(cwd=str(tmp_path), request_cap=3)
     said = _ask(session, **{launchrequest.REQUEST_KEY: "sess-req-new"})
     assert session.asked == [] and "the limit is 3" in said
 
@@ -345,7 +347,7 @@ def test_the_disk_is_asked_inside_worktree_untrusted(
     seen.clear()
     # A shell that plans without git, so every read seen is the handler's own:
     # the disk look, and no detect, since the plan is the shell's.
-    _ask(_Requesting(cwd=str(repo)), **{launchrequest.REQUEST_KEY: "sess-req-new"})
+    _ask(_Requesting(cwd=str(repo), request_cap=3), **{launchrequest.REQUEST_KEY: "sess-req-new"})
     assert ("preflight", True) in seen
     assert "detect" not in {what for what, _ in seen}
     assert all(untrusted for _, untrusted in seen)

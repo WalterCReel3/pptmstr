@@ -19,7 +19,6 @@ from pptmstr import launchrequest, launchrequestfile
 from pptmstr.gate.policy import Policy
 from pptmstr.intents import AgentFinished, AgentSpawned, ApprovalRequested, StateChanged
 from pptmstr.launchrequest import (
-    MAX_OPEN,
     Asked,
     ByOperator,
     Held,
@@ -117,9 +116,8 @@ def test_what_is_open_is_read_from_the_outcome_and_the_stores_word() -> None:
 
 
 def test_the_limit_is_reached_at_three_and_the_refusal_names_what_is_open() -> None:
-    assert launchrequest.count_refusal(Open(live=("a", "b"))) is None
-    said = launchrequest.count_refusal(Open(live=("s-a",), unsure=("r-b",), parked=1))
-    assert MAX_OPEN == 3
+    assert launchrequest.count_refusal(Open(live=("a", "b")), 3) is None
+    said = launchrequest.count_refusal(Open(live=("s-a",), unsure=("r-b",), parked=1), 3)
     assert said is not None
     assert "running: s-a" in said
     assert "may have launched, with no outcome recorded" in said and "request r-b" in said
@@ -194,8 +192,8 @@ def test_a_refusal_is_written_once_and_never_beside_a_release() -> None:
 # -- the handler ------------------------------------------------------------------------
 
 
-def _asking(store: Store, **over: Any) -> tuple[_Requesting, str]:
-    session = _Requesting()
+def _asking(store: Store, cap: int = 3, **over: Any) -> tuple[_Requesting, str]:
+    session = _Requesting(request_cap=cap)
     said = _call(session, _released(**over), bridge=AnsweringBridge(store.snapshot()))
     return session, said
 
@@ -248,7 +246,8 @@ def test_other_parked_requests_count_and_the_one_released_does_not() -> None:
     store = _store(running=("s-a", "s-b"))
     _park(store, "sess-req-toolu_02")
     _park(store, "sess-req-other")
-    session, said = _asking(store, **{launchrequest.REQUEST_KEY: "sess-req-toolu_02"})
+    released: dict[str, Any] = {launchrequest.REQUEST_KEY: "sess-req-toolu_02"}
+    session, said = _asking(store, **released)
     assert session.asked == []
     assert "1 more of your requests still waiting on the operator" in said
 
@@ -320,7 +319,7 @@ def test_two_requests_released_at_once_cannot_both_take_the_last_place() -> None
 
             return launch
 
-    session = _Launching()
+    session = _Launching(request_cap=3)
 
     async def both() -> list[str]:
         return list(
@@ -460,7 +459,7 @@ def test_a_session_launched_a_moment_ago_is_counted_by_the_next_request(
             return launch
 
     try:
-        session = _Launching()
+        session = _Launching(request_cap=3)
         first = bridge.submit(bus.request_session(session, bridge, ROOT, _released())).result(  # type: ignore[arg-type]
             timeout=5.0
         )
@@ -482,3 +481,51 @@ def test_a_session_launched_a_moment_ago_is_counted_by_the_next_request(
     assert "the limit is 3" in second
     (launched,) = [s for s in state.pool.sessions]
     assert launched[0] in second
+
+
+# -- the cap is a setting, and its default is none ---------------------------------------
+
+
+def test_with_no_cap_set_four_open_requests_from_one_requester_are_all_placed() -> None:
+    from pptmstr.settings import Settings
+
+    assert Settings().request_cap == 0
+    assert launchrequest.count_refusal(Open(live=("a", "b", "c", "d", "e")), 0) is None
+    for n in range(4):
+        _on_disk(f"r-{n}", _launched(f"s-{n}"))
+    store = _store(running=("s-0", "s-1", "s-2", "s-3"))
+    session = _Requesting()
+    said = _call(session, _released(), bridge=AnsweringBridge(store.snapshot()))
+    assert len(session.asked) == 1, said
+
+
+def test_with_no_cap_set_an_unreadable_listing_of_earlier_requests_does_not_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With no cap there is nothing to count, so the listing is not asked for; with a cap the
+    # same failure refuses, because a count that could not be made is not a count of zero.
+    monkeypatch.setattr(
+        launchrequestfile, "recorded", lambda *a, **k: launchrequestfile.Unread("EIO")
+    )
+    store = _store()
+    placed = _Requesting()
+    said = _call(placed, _released(), bridge=AnsweringBridge(store.snapshot()))
+    assert len(placed.asked) == 1, said
+    capped = _Requesting(request_cap=3)
+    said = _call(capped, _released(), bridge=AnsweringBridge(store.snapshot()))
+    assert capped.asked == []
+    assert "your earlier requests could not be read, so they could not be counted" in said
+
+
+def test_with_a_cap_set_the_refusal_is_as_it_was_and_names_that_number() -> None:
+    for n in range(4):
+        _on_disk(f"r-{n}", _launched(f"s-{n}"))
+    store = _store(running=("s-0", "s-1", "s-2", "s-3"))
+    for cap in (3, 4):
+        session = _Requesting(request_cap=cap)
+        said = _call(session, _released(), bridge=AnsweringBridge(store.snapshot()))
+        assert session.asked == []
+        assert said.startswith("No session was started.") and f"the limit is {cap}" in said
+    session = _Requesting(request_cap=5)
+    _call(session, _released(), bridge=AnsweringBridge(store.snapshot()))
+    assert len(session.asked) == 1

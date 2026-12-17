@@ -59,6 +59,7 @@ class _Shell:
     contained: bool = False
     subagent_cap: int = 4
     request_refusal: str | None = None
+    request_cap: int = 0
     plan_requested: Any = None
     launch_requested: Any = None
 
