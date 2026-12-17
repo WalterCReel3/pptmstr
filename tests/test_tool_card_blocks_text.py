@@ -1,13 +1,16 @@
 """
 A tool block shows a result that is a list of content blocks as its text, not as
 the ``repr`` that holds it: in the viewer, and on the collapsed card of every tool
-but a Read, whose card draws the ``repr`` cut as it always has. Find searches the
-text in the viewer's rows, so a match in a Read's blocks opens the viewer. The
+but a Read, whose card draws the ``repr`` as it always has: whole where it fits one
+line, and cut at ``LINE_CUT`` where it does not. Find searches the text in the
+viewer's rows, so a match in a Read's blocks opens the viewer. The
 card's one ``raw`` link is where the text leaves something of the ``repr`` out. A
 list of content blocks that holds no text is drawn as its ``repr`` on the card,
 and its lines are found there.
 
-A tool's text is never what raises a card: a url, a ``Links:`` line, a count.
+A tool's text is never what raises a card: a url, a ``Links:`` line, a count. Nor is
+a tool's input: a domain list that is not a list, a line number of any size, a list
+nested as deep as JSON reads one.
 
 Every entry is written as the driver writes one, through
 ``Transcript.append_tool_call`` and ``append_tool_result``.
@@ -25,7 +28,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from pptmstr import drawable
-from pptmstr.transcript import SegmentKind, ToolEntry, Transcript
+from pptmstr.transcript import SegmentKind, ToolEntry, ToolResult, Transcript
 from pptmstr.ui import tool_block, typeset, widgets
 from pptmstr.ui.tool_block import SHOW_ALL
 from pptmstr.ui.transcript_pane import TranscriptState
@@ -1391,3 +1394,93 @@ def test_a_count_that_can_be_read_is_drawn() -> None:
     assert (
         tb.texts(block.body) == ["a", "b"] and block.more == ""
     ), "the count line is the caption's"
+
+
+# -- no input value makes a card raise ----------------------------------------------
+
+
+@pytest.mark.parametrize("key, word", [("allowed_domains", "only"), ("blocked_domains", "not")])
+@pytest.mark.parametrize(
+    "value, said",
+    [
+        (["a.com", "b.org"], "a.com, b.org"),
+        ("a.com", "a.com"),
+        (True, "true"),
+        (5, "5"),
+        ([1, 2], "[1, 2]"),
+        ({"a": 1}, '{"a": 1}'),
+    ],
+    ids=["strings", "a string", "true", "a number", "numbers", "an object"],
+)
+def test_a_domains_value_is_joined_only_as_a_list_of_strings(
+    key: str, word: str, value: Any, said: str
+) -> None:
+    call = held("WebSearch", "Links: []", {"query": "q", key: value})
+    block = tool_block.layout(call, live=False)
+    assert f"{word} {said}" in tb.caption(block)
+    tool_block.find(call, block, "a")
+
+
+def read_caption(**args: Any) -> list[str]:
+    call = held("Read", tb.numbered(2), {"file_path": "x", **args})
+    block = tool_block.layout(call, live=False)
+    tool_block.find(call, block, "9")
+    tool_block.viewer_rows(call)
+    return tb.caption(block)
+
+
+def test_a_read_offset_and_limit_are_numbers_where_they_have_at_most_15_digits() -> None:
+    assert "lines 2–10" in read_caption(offset=2, limit=9)
+    assert "from line 7" in read_caption(offset=7)
+    assert "first 3 lines" in read_caption(limit=3)
+    wide = 10**14
+    assert f"lines {wide}–{2 * wide - 1}" in read_caption(offset=wide, limit=wide)
+    assert "whole file" in read_caption(offset="5", limit=None), "a string is not a line number"
+
+
+@pytest.mark.parametrize(
+    "offset, limit, said",
+    [
+        (2, int("9" * 4300), ["from line 2", "limit " + "9" * 4300]),
+        (10**15, 3, ["first 3 lines", f"offset {10**15}"]),
+        (True, False, ["offset true", "limit false"]),
+        (-(10**15), None, [f"offset -{10**15}"]),
+    ],
+    ids=["a sum past the digit limit", "16 digits", "bools", "16 digits negative"],
+)
+def test_a_read_offset_or_limit_that_is_not_a_line_number_is_drawn_as_text(
+    offset: Any, limit: Any, said: list[str]
+) -> None:
+    caption = read_caption(offset=offset, limit=limit)
+    assert all(text in caption for text in said), caption
+    assert not any(text.startswith("lines ") for text in caption), caption
+    assert "whole file" not in caption
+
+
+def test_a_read_offset_that_is_drawn_as_text_is_not_said_whole_by_the_caption() -> None:
+    said = held("Read", tb.numbered(2), {"file_path": "x", "offset": 5})
+    assert tool_block.layout(said, live=False).more == ""
+    text = held("Read", tb.numbered(2), {"file_path": "x", "offset": 10**15})
+    assert tool_block.layout(text, live=False).more == SHOW_ALL
+
+
+def lay_deep(call: ToolEntry) -> tool_block.Layout:
+    """``call`` laid out and searched with as many frames below it as a draw has."""
+
+    def run() -> tool_block.Layout:
+        block = tool_block.layout(call, live=False)
+        tool_block.find(call, block, "x")
+        tool_block.viewer_rows(call)
+        return block
+
+    block: tool_block.Layout = tb.at_depth(tb.DRAW_DEPTH, run)
+    return block
+
+
+def test_a_list_nested_as_deep_as_json_reads_makes_no_card_raise() -> None:
+    deep = tb.deepest("[", "", "]")
+    for name in tb.TOOLS:
+        args = {"pattern": "p", "-A": deep, "pages": deep, "q": deep}
+        lay_deep(ToolEntry("t1", name, args, (0, 1), ToolResult("x\nLinks: []", 0, False, 1, 2)))
+    grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": deep}, (0, 1), None)
+    assert "-A <list>" in tb.caption(lay_deep(grep)), "a value with no repr is said by its type"

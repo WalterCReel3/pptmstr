@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, cast
 
@@ -407,9 +408,44 @@ class EveryFieldOdd(Mapping[str, Any]):
         return len(self.asked)
 
 
+DRAW_DEPTH = 60
+"""The frames a draw has on the stack when it lays a block out, at the least."""
+
+
+def at_depth(frames: int, call: Callable[[], Any]) -> Any:
+    """``call``'s result, called with ``frames`` more frames on the stack."""
+    return call() if frames == 0 else at_depth(frames - 1, call)
+
+
+def deepest(opening: str, middle: str, closing: str) -> Any:
+    """
+    The value ``json.loads`` makes of ``opening * n + middle + closing * n`` for the
+    largest ``n`` it accepts where it is called: the deepest nesting a tool input can
+    have, and one a layout called from here is a few frames short of the depth of.
+    """
+    n = sys.getrecursionlimit()
+    while True:
+        try:
+            return json.loads(opening * n + middle + closing * n)
+        except RecursionError:
+            n -= 1
+
+
 @pytest.mark.parametrize("name", TOOLS)
 @pytest.mark.parametrize("failed", [False, True], ids=["done", "error"])
-@pytest.mark.parametrize("value", [ODD, [ODD, ODD], {ODD: ODD}], ids=["str", "list", "dict"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        ODD,
+        [ODD, ODD],
+        {ODD: ODD},
+        True,
+        5,
+        functools.partial(deepest, "[", "", "]"),
+        functools.partial(deepest, '{"a":', "1", "}"),
+    ],
+    ids=["str", "list", "dict", "bool", "int", "deep list", "deep dict"],
+)
 def test_every_field_a_block_reads_is_drawn_drawable_named_or_not(
     name: str, failed: bool, value: Any
 ) -> None:
@@ -418,14 +454,14 @@ def test_every_field_a_block_reads_is_drawn_drawable_named_or_not(
     arguments answer every key with odd text, so a field a layout reads and draws
     raw is caught however new it is.
     """
-    args = EveryFieldOdd(value)
+    args = EveryFieldOdd(value() if callable(value) else value)
     output = f"{ODD}\n{ODD}"
     held = ToolEntry("t1", name, args, (0, 1), ToolResult(output, 0, failed, 1, 2))
     for live in (False, True):
-        block = tool_block.layout(held, live)
+        block = at_depth(DRAW_DEPTH, functools.partial(tool_block.layout, held, live))
         drawn = [
             *tool_block.strings(block),
-            *(s[2] for r in tool_block.viewer_rows(held) for s in r),
+            *(s[2] for r in at_depth(DRAW_DEPTH, lambda: tool_block.viewer_rows(held)) for s in r),
         ]
         assert [s for s in drawn if drawable.undrawable(s)] == [], args.asked
     assert len(args.asked) > 1 or name.startswith("mcp__") or name.startswith("Frob"), args.asked
