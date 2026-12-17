@@ -1,9 +1,13 @@
 """
 A tool block shows a result that is a list of content blocks as its text, not as
-the ``repr`` that holds it: in the viewer, and on a Read's collapsed card as well,
-so that find has one text to search. The card's one ``raw`` link is where the text
-leaves something of the ``repr`` out. A list of content blocks that holds no text
-is drawn as its ``repr`` on the card, and its lines are found there.
+the ``repr`` that holds it: in the viewer, and on the collapsed card of every tool
+but a Read, whose card draws the ``repr`` cut as it always has. Find searches the
+text in the viewer's rows, so a match in a Read's blocks opens the viewer. The
+card's one ``raw`` link is where the text leaves something of the ``repr`` out. A
+list of content blocks that holds no text is drawn as its ``repr`` on the card,
+and its lines are found there.
+
+A tool's text is never what raises a card: a url, a ``Links:`` line, a count.
 
 Every entry is written as the driver writes one, through
 ``Transcript.append_tool_call`` and ``append_tool_result``.
@@ -16,6 +20,7 @@ import json
 import pprint
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -653,26 +658,89 @@ def test_a_text_that_is_a_viewer_row_and_part_of_a_drawn_line_is_one_hit(
     ],
     ids=["text past a long line", "a backslash", "repeated text", "a tab", "both quote kinds"],
 )
-def test_a_read_card_draws_the_text_of_its_blocks_and_each_needle_is_found_once_where_drawn(
+def test_a_read_card_draws_the_repr_of_its_blocks_and_each_needle_is_found_in_the_viewer_once(
     text: str, needle: str
 ) -> None:
     call = held("Read", [text_block(text), IMAGE], {"file_path": "/x.png"})
     block = tool_block.layout(call, live=False)
-    drawn = "\n".join(tb.texts(block.body))
-    assert "base64" not in drawn and "'type'" not in drawn, "the card draws the text, not the repr"
-    assert block.apart == ()
+    assert "'type'" in "".join(tb.texts(block.body)), "the card draws the repr"
+    assert block.apart == (), "the repr is not searched: the viewer holds the text"
     hits = tool_block.find(call, block, needle)
-    assert len(hits) == drawn.count(needle) == text.count(needle) > 0
-    assert all(h.shown and h.row is not None for h in hits)
+    assert len(hits) == text.count(needle) > 0
+    assert all(not h.shown and h.row is not None for h in hits)
     rows = tb.texts(tool_block.viewer_rows(call))
     assert all(needle in rows[n] for n in rows_of(hits))
 
 
-def test_a_read_card_numbers_the_lines_of_a_text_block_as_it_does_a_files() -> None:
-    call = held("Read", [text_block("     1\tfirst\n     2\tsecond"), IMAGE], {"file_path": "/x"})
+def drew(block: tool_block.Layout) -> list[tuple[str, str, str]]:
+    """
+    The spans of the card's body, in order.
+    """
+    return [span for row in block.body for span in row]
+
+
+def test_a_read_card_of_blocks_draws_the_repr_cut_and_captioned_as_it_always_did() -> None:
+    mixed = held("Read", [text_block("a\nb\nc"), IMAGE], {"file_path": "/x.png"})
+    only = held("Read", [IMAGE], {"file_path": "/x.png"})
+    for call in (mixed, only):
+        assert call.result is not None
+        block = tool_block.layout(call, live=False)
+        output = call.result.output
+        assert len(output) > tool_block.LINE_CUT
+        assert drew(block) == [("mono", "dim", output[: tool_block.LINE_CUT - 1] + "…")]
+        assert tb.caption(block) == ["read", "whole file", "1 line", "done"]
+        assert block.more == SHOW_ALL
+    plain = held("Read", "     1\tfirst\n     2\tsecond\n     3\t", {"file_path": "/x"})
+    block = tool_block.layout(plain, live=False)
+    assert drew(block) == [
+        ("mono", "dim", "   1 "),
+        ("mono", "text", "first"),
+        ("mono", "dim", "   2 "),
+        ("mono", "text", "second"),
+        ("mono", "dim", "   3 "),
+        ("mono", "text", ""),
+    ]
+    assert tb.caption(block) == ["read", "whole file", "3 lines", "done"]
+    assert block.more == ""
+
+
+def test_a_read_card_of_blocks_that_fits_its_line_is_the_repr_whole() -> None:
+    tiny = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+    }
+    call = held("Read", [text_block("a\nb\nc"), tiny], {"file_path": "/x.png"})
+    assert call.result is not None and len(call.result.output) < tool_block.LINE_CUT
     block = tool_block.layout(call, live=False)
-    assert tb.texts(block.body) == ["   1 first", "   2 second"]
-    assert "2 lines" in tb.caption(block)
+    assert drew(block) == [("mono", "dim", call.result.output)]
+    assert tb.caption(block)[2] == "1 line"
+    (hit,) = tool_block.find(call, block, "b")
+    assert hit.row is not None and not hit.shown, "the viewer has it, and the card does not"
+    assert (None, 0) not in block.shown, "the repr is not the line the viewer shows"
+
+
+def test_the_cut_mark_of_a_card_is_not_text_the_entry_holds() -> None:
+    call = held("Read", [IMAGE], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    (card,) = tb.texts(block.body)
+    assert card.endswith("…") and block.apart == (card[:-1],)
+    assert tool_block.find(call, block, "…") == []
+    assert tool_block.find(call, block, card[-2:]) == []
+    tail = card[-20:-1]
+    assert tool_block.find(call, block, tail) == [tool_block.Hit(None, True)] * card.count(tail)
+
+
+def test_an_ellipsis_the_entry_holds_in_the_part_the_card_draws_is_found() -> None:
+    holds = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png…", "data": "A" * 500},
+    }
+    call = held("Read", [holds], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    (card,) = tb.texts(block.body)
+    assert card.endswith("…") and card.count("…") == 2
+    assert tool_block.find(call, block, "…") == [tool_block.Hit(None, True)]
+    assert tool_block.find(call, block, "png…") == [tool_block.Hit(None, True)]
 
 
 def test_a_read_card_with_text_past_its_cut_finds_it_in_its_viewer_row_and_opens_it() -> None:
@@ -737,17 +805,18 @@ def test_a_card_that_opens_by_the_find_keeps_the_match_the_operator_was_sent_to(
     call = held("Read", [text_block("\n".join(lines)), IMAGE], {"file_path": "/x.png"})
     pane = Pane(imgui, monkeypatch, call)
     pane.frame()
-    find_in(pane, "line")
     bar = pane.state.find
-    assert bar.count == 20 and not pane.draws[-1]["expanded"]
+    bar.show()
+    bar.needle, bar.focus = "line", False
+    bar.current = 12
     scrolled: list[float] = []
     monkeypatch.setattr(imgui, "set_scroll_y", scrolled.append)
-    bar.current, bar.reveal = 12, True
     marks = []
     for _ in range(3):
         pane.frame()
         marks.append(pane.draws[-1]["mark"])
-    assert pane.draws[-1]["expanded"], "line 12 is past the cut, so the card opens on it"
+    assert not pane.draws[-1]["block"].apart, "the card draws the repr, which no match is in"
+    assert pane.draws[-1]["expanded"], "no match is in a line the card draws, so it opens"
     assert (bar.current, bar.count) == (12, 20)
     revealed = [m for m in marks if m is not None and m.reveal]
     assert len(revealed) == 1 and revealed[0].row is not None
@@ -924,7 +993,7 @@ def test_a_needle_across_the_pieces_of_a_read_cards_tab_line_is_found_on_its_fir
 def test_a_needle_across_the_pieces_of_a_numbered_read_line_is_found_and_the_card_draws_it() -> (
     None
 ):
-    call = held("Read", [text_block("     1\t" + "z" * 390 + "needle"), IMAGE], {"file_path": "/x"})
+    call = held("Read", "     1\t" + "z" * 390 + "needle", {"file_path": "/x"})
     block = tool_block.layout(call, live=False)
     first, _ = piece_rows(call)
     assert "needle" in "".join(tb.texts(block.body)), "the card draws the text whole"
@@ -1003,7 +1072,7 @@ def test_a_needle_across_two_pieces_of_an_input_value_is_found_on_the_first() ->
 
 
 def test_a_needle_with_a_tab_expanded_as_the_viewer_draws_it_is_found() -> None:
-    call = held("Read", [text_block("a\tb"), IMAGE], {"file_path": "/x"})
+    call = held("Read", "a\tb", {"file_path": "/x"})
     block = tool_block.layout(call, live=False)
     assert tb.texts(block.body) == ["a       b"], "the card draws the line as the viewer does"
     (hit,) = tool_block.find(call, block, "a       b")
@@ -1013,7 +1082,7 @@ def test_a_needle_with_a_tab_expanded_as_the_viewer_draws_it_is_found() -> None:
 
 
 def test_a_read_cards_line_number_is_cut_like_its_text() -> None:
-    call = held("Read", [text_block("9" * 100_000 + "\tx"), IMAGE], {"file_path": "/f.png"})
+    call = held("Read", "9" * 100_000 + "\tx", {"file_path": "/f.dat"})
     block = tool_block.layout(call, live=False)
     (row,) = block.body
     assert len(row[0][2]) <= tool_block.LINE_CUT + 2 and row[0][2].strip().endswith("…")
@@ -1114,7 +1183,7 @@ def test_a_written_out_escape_is_found_once_where_the_card_draws_it_once() -> No
 
 def test_a_numbered_read_line_whose_backslash_ends_a_piece_is_found_as_drawn() -> None:
     line = "     1\t" + "z" * 391 + "\\u005cu0000"
-    call = held("Read", [text_block(line), IMAGE], {"file_path": "/x"})
+    call = held("Read", line, {"file_path": "/x"})
     block = tool_block.layout(call, live=False)
     first, second = piece_rows(call)
     rows = tb.texts(tool_block.viewer_rows(call))
@@ -1184,3 +1253,141 @@ def test_a_needle_is_found_in_text_of_any_case_in_a_line_of_pieces() -> None:
     first, second = piece_rows(call)
     assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, False)]
     assert tool_block.find(call, block, "E SS") == [tool_block.Hit(second, False)]
+
+
+# -- no tool's text raises the card ---------------------------------------------------
+
+UNBALANCED = "http://[::1"
+
+
+def test_a_url_urlsplit_cannot_read_is_one_link_row_of_the_whole_of_it() -> None:
+    with pytest.raises(ValueError):
+        urlsplit(UNBALANCED)
+    call = held("WebFetch", "page", {"url": UNBALANCED, "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.head)[0] == UNBALANCED
+    assert block.head[0][0][1] == "link" and block.head[0][1] == ("tip", "link", UNBALANCED)
+    assert ("url", 0) in block.shown
+    (hit,) = tool_block.find(call, block, "[::1")
+    assert hit.shown and hit.row is not None
+
+
+def test_a_search_result_holding_such_a_url_draws_it_and_counts_its_result() -> None:
+    links = json.dumps([{"title": "t", "url": UNBALANCED}])
+    call = held("WebSearch", f"Links: {links}", {"query": "q"})
+    block = tool_block.layout(call, live=False)
+    assert "1 result" in tb.caption(block)
+    assert tb.texts(block.body) == ["t", UNBALANCED]
+    assert tool_block.find(call, block, "[::1")
+
+
+def test_a_redirect_naming_such_a_url_draws_it_as_the_server_gave_it() -> None:
+    output = (
+        "REDIRECT DETECTED: The URL redirects to a different host.\n\n"
+        f"Redirect URL (from the server's Location header, unverified): {UNBALANCED}\n"
+        "Status: 301"
+    )
+    call = held("WebFetch", output, {"url": "http://a.example/", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body)[1] == UNBALANCED
+    assert tool_block.find(call, block, "[::1")
+
+
+def test_a_url_with_a_tab_in_its_host_is_drawn_as_written_and_found_there() -> None:
+    url = "https://a.exa\tmple/p"
+    call = held("WebFetch", "page", {"url": url, "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.head)[0] == url, "not the host with the tab dropped, then the path"
+    assert tool_block.find(call, block, "examplee") == []
+    (hit,) = tool_block.find(call, block, "mple/p")
+    assert hit.shown, "and the row draws it"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",
+        "http://[",
+        "https://a.exa\tmple/p",
+        "https://a.example\n/p",
+        "ftp://",
+        "://x",
+        "http://",
+        "x",
+        "",
+        "http://\u2100.com/p",
+        "http://a.example/" + "b" * 300,
+    ],
+)
+def test_no_url_makes_a_card_raise_and_the_row_holds_the_url_it_drew(url: str) -> None:
+    for call in (
+        held("WebFetch", "page", {"url": url, "prompt": "p"}),
+        held("WebSearch", "Links: " + json.dumps([{"title": "t", "url": url}]), {"query": "q"}),
+    ):
+        block = tool_block.layout(call, live=False)
+        tool_block.find(call, block, "a")
+        row = tb.texts(block.head)[0] if call.name == "WebFetch" else tb.texts(block.body)[1]
+        if len(url) <= 80:
+            assert row == drawable.text(url)
+
+
+def test_a_url_with_an_upper_case_scheme_is_still_split_into_its_parts() -> None:
+    call = held("WebFetch", "page", {"url": "HTTPS://Example.com/p?q=1", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert [span[1] for span in block.head[0]] == ["dim", "link", "dim", "link"]
+    assert tb.texts(block.head)[0].lower() == "https://example.com/p?q=1"
+
+
+def test_a_urls_middle_is_cut_where_it_splits() -> None:
+    url = "https://a.example/" + "b" * 200
+    call = held("WebFetch", "page", {"url": url, "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    assert [span[1] for span in block.head[0]] == ["dim", "link", "dim", "link"]
+    assert "…" in block.head[0][2][2] and ("url", 0) not in block.shown
+
+
+@pytest.mark.parametrize(
+    "links",
+    [
+        "[" * 100_000,
+        '[{"a":' * 50_000,
+        '{"a": 1}',
+        "[1, null, [], {}]",
+        '[{"title": null, "url": 5}, {"title": [1], "url": {"a": 1}}]',
+        "[" + "9" * 5000 + "]",
+    ],
+    ids=["deep list", "deep objects", "an object", "not dicts", "odd values", "a huge int"],
+)
+def test_no_links_line_makes_a_search_card_raise(links: str) -> None:
+    call = held("WebSearch", f"Links: {links}", {"query": "q"})
+    block = tool_block.layout(call, live=False)
+    tool_block.find(call, block, "a")
+    assert any("result" in text for text in tb.caption(block))
+
+
+def test_a_count_too_long_to_read_is_not_a_count() -> None:
+    digits = "9" * 5000
+    grep = held("Grep", f"Found {digits} files\na\nb", {"pattern": "p"})
+    block = tool_block.layout(grep, live=False)
+    assert "2 files" in tb.caption(block) and "a" in tb.texts(block.body)
+    for usage in (
+        f"1 tool_uses: {digits} duration_ms: 3",
+        f"1 tool_uses: 2 duration_ms: {digits}",
+        "1 tool_uses: 2 duration_ms: " + "9" * 400,
+    ):
+        report = f"report\n<usage>subagent_tokens: {usage}</usage>"
+        agent = held("Agent", report, {"description": "d", "prompt": "p"})
+        block = tool_block.layout(agent, live=False)
+        assert not any("tool uses" in text for text in tb.caption(block))
+        assert tool_block.find(agent, block, "report")
+
+
+def test_a_count_that_can_be_read_is_drawn() -> None:
+    report = "report\n<usage>subagent_tokens: 1 tool_uses: 12 duration_ms: 3400</usage>"
+    agent = held("Agent", report, {"description": "d", "prompt": "p"})
+    assert "12 tool uses · 3 s" in tb.caption(tool_block.layout(agent, live=False))
+    grep = held("Grep", "Found 2 files\na\nb", {"pattern": "p"})
+    block = tool_block.layout(grep, live=False)
+    assert (
+        tb.texts(block.body) == ["a", "b"] and block.more == ""
+    ), "the count line is the caption's"

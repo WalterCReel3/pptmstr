@@ -443,7 +443,7 @@ def test_the_viewer_holds_every_character_of_the_output_and_no_row_is_too_long()
     held = entry("Bash", {"command": "cat"}, output)
     rows = tool_block.viewer_rows(held)
     assert all(len(span[2]) <= LINE_CUT + 2 for row in rows for span in row)
-    # Every line's pieces in order are the line, made drawable piece by piece.
+    # Every line's pieces in order are the line, made drawable whole.
     assert output_back(rows) == "short" + "w" * (LINE_CUT * 3 + 7) + drawable.text(ODD)
     assert texts(rows)[:2] == ["command:", "  cat"]
 

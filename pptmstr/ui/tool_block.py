@@ -59,7 +59,9 @@ that is not text. Where the list holds more than one block, anything but plain
 text, or text the viewer changes or cannot show (a tab, a ``\\r``, a character
 with no glyph), the block has one ``raw`` link beside ``collapse``
 (``Layout.raw``) that switches the viewer's result to the ``repr`` as held, and
-``pretty`` back.
+``pretty`` back. The collapsed card of an MCP tool or an Agent draws that text; a
+Read's draws the ``repr``, cut, so a match in the text of a Read's blocks is in a
+line the card does not draw whole, and opens the viewer (``find``).
 
 Pure (``layout``, ``viewer_rows``) and a thin draw (``draw``).
 """
@@ -77,7 +79,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from imgui_bundle import imgui
 
@@ -148,10 +150,14 @@ SHOW_ALL = "show all"
 """The affordance's label where nothing was left out but something was cut short."""
 
 _EXIT = re.compile(r"Exit code (\d+)")
-_FOUND = re.compile(r"Found (\d+) ")
+# A count is at most 15 digits: ``int`` raises on a longer run (the interpreter's
+# digit limit) and a count of milliseconds divided as a float on a still longer one.
+_FOUND = re.compile(r"Found (\d{1,15}) ")
 _TOOL_USE_ERROR = re.compile(r"\A\s*<tool_use_error>([\s\S]*)</tool_use_error>\s*\Z")
 _REDIRECT = re.compile(r"^Redirect URL \(from the server's Location header[^)]*\): (\S+)", re.M)
-_USAGE = re.compile(r"<usage>subagent_tokens: (\d+) tool_uses: (\d+) duration_ms: (\d+)</usage>")
+_USAGE = re.compile(
+    r"<usage>subagent_tokens: (\d{1,15}) tool_uses: (\d{1,15}) duration_ms: (\d{1,15})</usage>"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +171,8 @@ class Layout:
     ``collapse`` that shows the result as the entry holds it. ``apart`` is the
     output lines the body draws, as drawn, where the result is a list of content
     blocks that holds no text: the body draws its ``repr`` and the viewer has no
-    output row, so no row of the viewer holds any of them. In the order drawn.
+    output row, so no row of the viewer holds any of them. In the order drawn, and
+    without the mark of a cut, which is the card's own.
     """
 
     tool: str
@@ -374,16 +381,21 @@ def _all_text(blocks: Sequence[Mapping[Any, Any]]) -> bool:
     )
 
 
+def _joined(blocks: Sequence[Mapping[Any, Any]]) -> str:
+    """The text of the text blocks of ``blocks`` in order, joined by a newline."""
+    texts = [t for b in blocks if b.get("type") == "text" and isinstance(t := b.get("text"), str)]
+    return "\n".join(texts)
+
+
 def _blocks_text(output: str) -> str:
     """
     The text of a list-of-content-blocks result, read back out of the ``repr`` the
-    entry holds; ``output`` itself where it is not one.
+    entry holds; ``output`` itself where it is not one or holds no text.
     """
     blocks = _blocks(output)
     if blocks is None:
         return output
-    texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
-    return "\n".join(t for t in texts if isinstance(t, str)) or output
+    return _joined(blocks) or output
 
 
 _LITERAL_OUTPUT = frozenset(
@@ -464,8 +476,7 @@ def _result_text(entry: ToolEntry, raw: bool = False) -> str:
     blocks = _read_blocks(entry)
     if blocks is None or (raw and _needs_raw(blocks)):
         return result.output
-    texts = [t for b in blocks if b.get("type") == "text" and isinstance(t := b.get("text"), str)]
-    text = "\n".join(texts)
+    text = _joined(blocks)
     if text or not _all_text(blocks):
         return text
     return result.output
@@ -561,8 +572,8 @@ class _Builder:
     # that hold nothing to draw.
     out: list[str] = field(default_factory=list)
     said: set[int] = field(default_factory=set)
-    # The text of each output line a row drew, as drawn (expanded and cut), in the
-    # order drawn.
+    # The text of each output line a row drew, as drawn (expanded and cut) but for
+    # the mark of a cut, which is the card's own and not the line's, in the order drawn.
     drawn: list[str] = field(default_factory=list)
     # Input keys whose value's lines are the lines the layout reads one row each
     # (``value_lines``): only then is line ``n`` of the rows line ``n`` of the viewer.
@@ -638,8 +649,10 @@ class _Builder:
         """
         ``build``'s row, drawing output line ``n``; the row's last span is the line.
         """
+        cuts = self.cuts
         row = self.drawing((None, n), build)
-        self.drawn.append(row[-1][2])
+        text = row[-1][2]
+        self.drawn.append(text.removesuffix("…") if self.cuts != cuts else text)
         return row
 
     def flags(self, args: Mapping[str, Any], *keys: str) -> None:
@@ -687,9 +700,17 @@ class _Builder:
         """
         A url as a link: the scheme and the rest dim, the host in the link ink, a
         long path or query losing its middle, and the whole url as the tooltip.
+
+        A url that does not split into a scheme and a host that it starts with, as
+        written, is one link row of the whole of it: ``urlsplit`` raises on an
+        unbalanced bracket, and it drops a tab or a newline wherever one stands, so
+        the lengths of its parts are not the lengths of the url's own.
         """
-        parts = urlsplit(url)
-        if not parts.scheme or not parts.netloc:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            parts = None
+        if parts is None or not _starts_with_host(url, parts):
             return (("mono", "link", self.cut(url)), ("tip", "link", self.cut(url)))
         rest = _d(url[len(parts.scheme) + 3 + len(parts.netloc) :])
         if len(rest) > URL_REST:
@@ -703,6 +724,18 @@ class _Builder:
             ("mono", "dim", rest),
             ("tip", "link", self.cut(url)),
         )
+
+
+def _starts_with_host(url: str, parts: SplitResult) -> bool:
+    """
+    Whether ``url`` starts with the scheme and host ``parts`` found in it, spelled
+    as ``parts`` has them but for the case of the scheme, which ``urlsplit``
+    lowers: only then are the lengths of the two the lengths of ``url``'s own.
+    """
+    scheme, netloc = parts.scheme, parts.netloc
+    return bool(scheme and netloc) and (
+        url[: len(scheme)].lower() == scheme and url[len(scheme) :].startswith(f"://{netloc}")
+    )
 
 
 def _count(n: int, what: str) -> str:
@@ -874,10 +907,6 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
             b.detail(f"pages {_d(args['pages'])}")
             b.took.add("pages")
         head = [b.value("file_path", lambda: b.mono(_as_text(args.get("file_path", ""))))]
-        if _read_blocks(entry) is not None and (shown_text := _result_text(entry)):
-            # The text of a list of content blocks, as the viewer shows it, and not
-            # the ``repr`` that holds it.
-            b.out = lines = shown_text.splitlines()
         if failed:
             body, more = _cut_rows(range(len(lines)), SHOWN["Read"], b.out_row("danger"))
         else:
@@ -1074,7 +1103,7 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
                 if ln.startswith("Links: "):
                     try:
                         found_links = json.loads(ln[len("Links: ") :])
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         found_links = []
                     if isinstance(found_links, list):
                         links += [x for x in found_links if isinstance(x, dict)]
@@ -1281,7 +1310,9 @@ def _apart(entry: ToolEntry, b: _Builder, lines: Sequence[str]) -> tuple[str, ..
     """
     What ``Layout.apart`` holds: the output lines the body drew, where those are
     the lines of the ``repr`` (``lines``) of a list of content blocks that holds no
-    text, so that the viewer has no output row to show them in.
+    text, so that the viewer has no output row to show them in. A list that holds
+    text has none: the body may draw its ``repr`` (a Read's), but the viewer holds
+    the text, and its rows are where a match is found.
     """
     if not b.drawn or b.out != lines or _read_blocks(entry) is None or _result_text(entry):
         return ()
@@ -1292,10 +1323,11 @@ def _chunks(text: str) -> Iterator[tuple[int, str]]:
     """
     ``text``'s lines, each tab-expanded, made drawable whole and then cut into
     pieces of at most ``LINE_CUT`` characters, each with the number of the line it
-    is of: what the viewer draws, so every character of ``text`` is in exactly one
-    piece, no piece is a line too long to draw, and the pieces of a line joined are
-    that line as a card that draws it whole draws it (``drawable.text`` reads what
-    follows a backslash, so it is not asked of a piece).
+    is of: what the viewer draws. The pieces of a line are slices of the drawable
+    line, the line as a card that draws it whole draws it, so they joined are that
+    line and none is more than ``LINE_CUT`` characters. An escape ``drawable.text``
+    wrote (``\\u0000`` for a NUL) is part of the line, and can span a boundary:
+    ``drawable.text`` reads what follows a backslash, so it is not asked of a piece.
     """
     for n, line in enumerate(text.split("\n")):
         line = _d(line.expandtabs(8))
@@ -1430,6 +1462,13 @@ def find(
     goes for a line said only in the caption, and for a line of the ``repr`` in
     the raw state, which the collapsed block does not draw. The rows are built
     only for an entry that holds the needle.
+
+    The text of a list of content blocks is found in the viewer's rows only,
+    whether or not the collapsed block draws it: a Read's card draws the ``repr``
+    (``Layout.apart`` is empty), which no row of the viewer holds and which is not
+    searched, so a match is counted once, where the viewer draws it, and is not
+    ``shown``. A line of the ``repr`` cut at ``LINE_CUT`` is the same rule: its
+    matches open the viewer.
 
     The lines the collapsed block draws that no row of the viewer holds
     (``Layout.apart``: the ``repr`` of a list with no text, an image) are
