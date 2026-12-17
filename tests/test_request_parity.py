@@ -629,6 +629,20 @@ def test_a_read_that_fails_is_said_and_a_second_press_still_launches(
     assert desk.sink.decided[pending.id].approved
 
 
+def test_an_unparseable_draft_on_an_unread_row_says_it_is_not_valid_json(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = desk.row(str(repo), ARGS)
+    argvs = _read_git(monkeypatch)
+    desk.review.edits[pending.id] = '{"branch": "feat-widget", '
+    assert not desk.press(pending)
+    assert desk.review.edit_error == review.NOT_JSON
+    assert desk.review.refusal is None  # not the "reading the request's directory" refusal
+    assert not desk.review.launch_on_read and pending.id not in desk.review.rereads
+    assert argvs == [] and not desk.state.request_reads
+    assert pending.id not in desk.sink.decided
+
+
 def test_an_edit_of_the_task_before_the_press_reads_nothing(
     desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
