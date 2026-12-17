@@ -422,9 +422,9 @@ def deepest(opening: str, middle: str, closing: str) -> Any:
     The value ``json.loads`` makes of ``opening * n + middle + closing * n`` for the
     largest ``n`` up to the recursion limit that it accepts where it is called. On
     3.11, whose ``json`` counts against that limit, it is the deepest nesting a tool
-    input can have, and one a layout called from here is a few frames short of the
-    depth of; 3.12 and later read deeper, and stop here at the limit. Either is far
-    past ``tool_block.NEST_LIMIT``.
+    input can have; a layout called from here has a few frames fewer to spare than
+    the ``json.loads`` that made it. 3.12 and later read deeper, and here stop at
+    the limit. Either is far past ``tool_block.NEST_LIMIT``.
     """
     n = sys.getrecursionlimit()
     while True:
