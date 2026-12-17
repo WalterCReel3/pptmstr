@@ -1844,7 +1844,14 @@ def request_said(
             *([(WARN, visible(resolved.unguarded))] if resolved.unguarded else []),
             # Said before any read, so a press that launches on one approve has
             # shown them: they hold whatever the read finds.
-            *([git_reach_said(None), (WARN, unread_refs_said())] if resolved.branch else []),
+            *(
+                [
+                    git_reach_said(None, named=resolved.directory),
+                    (WARN, unread_refs_said()),
+                ]
+                if resolved.branch
+                else []
+            ),
             *(
                 [in_place_git_reach_said()]
                 if not resolved.branch and contained_as_edited(resolved.rung, draft)
@@ -1938,11 +1945,13 @@ def unread_refs_said() -> str:
     return f"the .claude/ comparison: {launchrequest.LOCAL_REFS_CAVEAT}"
 
 
-def git_reach_said(main_root: str | None) -> tuple[str, str]:
+def git_reach_said(main_root: str | None, *, named: str | None = None) -> tuple[str, str]:
     """
     What a requested session can write outside its own worktree, as (who, text):
     the git directory it shares with ``main_root``, sandboxed or not; with no
-    ``main_root``, as the row says it before the checkout is read.
+    ``main_root``, as the row says it before the checkout is read, naming the
+    repository as the requester names it (``named``: its ``repo``, else its own
+    directory), which is all that is known then and is not read.
 
     A linked worktree shares its main repository's git directory, and the
     sandbox admits it (``launcher.session_writable``); a contained session in
@@ -1954,10 +1963,17 @@ def git_reach_said(main_root: str | None) -> tuple[str, str]:
     unsandboxed session reaches it too.
     """
     where = "" if main_root is None else f": {visible(os.path.join(main_root, '.git'))}"
+    reach = "(refs and HEAD, the index, objects, other worktrees' admin directories)"
+    if main_root is None and named is not None:
+        return (
+            WARN,
+            f"the session can write the main repository's git directory, sandboxed or "
+            f"not {reach}; the repository, as the requester names it: {visible(named)}",
+        )
     return (
         WARN,
         f"the session can write the main repository's git directory, sandboxed or not"
-        f"{where} (refs and HEAD, the index, objects, other worktrees' admin directories)",
+        f"{where} {reach}",
     )
 
 

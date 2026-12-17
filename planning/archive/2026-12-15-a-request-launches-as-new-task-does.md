@@ -71,6 +71,8 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   a link or goes through one, a worktree `repo` that is a link or is below its checkout's top
   level. The row says "as written, ... resolves to ..." and the second press launches the
   resolved path. A trailing slash, `//` or `/./` is the same directory and takes one press.
+  For an AUTONOMOUS request only: pptmstr's own repository is the one the session can write,
+  or whether it is could not be read (the bullet on pptmstr's own repository, below).
 - **An include in the checkout's git config stops the read that finds it** (the first press, or
   an operator's edit of `repo`). The next press reads the checkout unguarded, as New Task does,
   and launches if that read is clean. A warning on that read takes another press. (Read from
@@ -146,7 +148,48 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   `RequestedInPlace.asked`), because the row before the press shows only the path as written
   and the press would otherwise make the worktree from a checkout the operator never saw
   named. A second press launches. The clone main made of pptmstr's own repository at
-  AUTONOMOUS is a separate removal, not recorded here.
+  AUTONOMOUS is a separate removal, recorded in the next bullet.
+- **pptmstr's own repository is a warning at AUTONOMOUS, and only there.** On main an
+  AUTONOMOUS request whose main repository was pptmstr's own got a `--no-hardlinks` clone, so
+  the session could not write the refs, `HEAD`, index and objects pptmstr runs from; 0a8874e
+  removed it, as New Task never cloned. The operator's ruling, 2026-12-17, on the
+  coordinator's offer to "make the warning on the row name the repository and say it's
+  pptmstr's own": "Let's go with the cheaper option." The rungs are the coordinator's
+  ruling on that and not a separate answer from the operator: only a contained session
+  gets the main repository's git directory in its sandbox (`launcher.session_writable`), and
+  main's clone was AUTONOMOUS-only for the same reason, so a STRICT or PERMISSIVE request in
+  pptmstr's repository launches on one press, as New Task does. The rule has two parts and
+  one wording:
+  - Before the press, at every rung, the row says the reach and names the repository as the
+    requester names it (its `repo`, else its own directory). That is text from nothing read.
+  - At the press, for a contained request, the row warns when the session can write pptmstr's
+    own repository. For a worktree: the git directory of the plan's main repository is
+    pptmstr's (resolved, so a linked worktree of either counts). In place: the resolved
+    directory is, is inside, or contains the main checkout or any linked worktree of pptmstr's
+    repository, which the press lists with `git worktree list` in `launcher.OWN_CHECKOUT`
+    only. That covers a sibling worktree, the main checkout, and `~/Source` or
+    `~/.pptmstr/worktrees/pptmstr` above them, where the sandbox does not protect ordinary
+    project source and `pptmstr/gate/` is writable; `_start_launch` refuses only a directory
+    inside the checkout pptmstr runs from. New Task has the same gap for a directory the
+    operator types.
+  - A warning and not a hold: the row comes back naming the paths and a second press launches.
+  - pptmstr's identity (its git directory and main checkout) is read once per process, from
+    the first good read; the tree list is read at each press, because leads make linked
+    worktrees of this repository all the time, and the last good list is used if that read
+    fails. If the identity cannot be read, the row says whether this is pptmstr's own
+    could not be read, and a second press launches. Main's refusal on that is not kept.
+  - Git runs in pptmstr's own checkout at the press and never in a directory a requester
+    named.
+- **The installed-pptmstr false positive.** A non-editable install inside another repository's
+  tree (a project's `.venv`, a dotfiles repository at `~`) makes `launcher.OWN_CHECKOUT`
+  `site-packages/pptmstr`, and git answers with the enclosing repository, which is then read
+  as pptmstr's own. Main identified pptmstr the same way, for an AUTONOMOUS clone only; it is
+  AUTONOMOUS only here too. Its cost is a second press.
+- **Whether a contained session can rewrite another worktree's admin files is relayed from
+  D2, not measured here.** The fail-closed read of pptmstr's identity answers a session that
+  rewrites `.git/worktrees/<name>/gitdir` or `commondir` so that git no longer answers for
+  pptmstr's own checkout. D2 measured writes to another worktree's admin directory and
+  refused only `hooks/`, `config` and `config.worktree`; those two files were not tried.
 - **A requested session has no grants, and its `subagent_cap` is the smaller of the
   requester's and the setting.** `launchrequest.spec_for` gives `grants=()` and
   `subagent_cap=min(requester's, setting)`, where New Task's session has the setting's cap.
