@@ -1025,6 +1025,84 @@ def test_an_in_place_link_is_listed_and_launched_as_the_path_the_press_resolved(
     assert str(armed) in outcome.reason and str(clean) in outcome.reason
 
 
+def test_a_link_to_a_directory_takes_a_second_press_that_launches_the_resolved_path(
+    desk: _Desk, repo: Path, tmp_path: Path
+) -> None:
+    link = tmp_path / "notes"
+    link.symlink_to(repo)
+    args = {"directory": str(link), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)  # the row comes back; nothing is sent on this press
+    assert pending.id not in desk.sink.decided and not desk.review.launch_on_read
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedInPlace) and reading.warning == ""
+    said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
+    assert f"as written, {link} resolves to that directory" in said and str(repo) in said
+    assert not review.approve_held(desk.review, pending)
+
+    desk.clock.now += 1.0  # the row changed; the second press waits the dwell from then
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+    assert _approved(desk.state, "/elsewhere", args, None).cwd == str(repo)
+
+
+def test_a_directory_that_is_no_link_launches_on_the_one_press_that_reads_it(
+    desk: _Desk, repo: Path
+) -> None:
+    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    assert not desk.press(pending)
+    assert desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedInPlace) and reading.asked == ""
+
+
+@pytest.mark.parametrize("spelling", ["{}/", "{}/.", "{}/./", "{}//"])
+def test_a_directory_written_with_a_redundant_separator_launches_on_the_one_press(
+    desk: _Desk, repo: Path, spelling: str
+) -> None:
+    args = {"directory": spelling.format(repo), "task": TASK, "reason": "r"}
+    pending = desk.row("/elsewhere", args)
+    assert not desk.press(pending)
+    assert desk.frame(pending)  # the same directory as written: sent, no second press
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedInPlace) and reading.asked == ""
+    assert reading.directory == str(repo)
+
+
+def test_a_repo_that_is_a_link_takes_a_second_press_that_launches(
+    desk: _Desk, repo: Path, tmp_path: Path
+) -> None:
+    link = tmp_path / "elsewhere-link"
+    link.symlink_to(repo)
+    args = {**ARGS, "repo": str(link)}
+    pending = desk.row("/lead", args)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    assert pending.id not in desk.sink.decided
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree) and reading.run_in == str(repo)
+    assert f"as written, repo {link} resolves to the checkout {repo}" in reading.warning
+    said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
+    assert str(link) in said and str(repo) in said
+    assert not review.approve_held(desk.review, pending)
+
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+
+
+def test_a_repo_named_as_its_top_level_launches_on_the_one_press_that_reads_it(
+    desk: _Desk, repo: Path
+) -> None:
+    pending = desk.row("/lead", {**ARGS, "repo": f"{repo}/"})
+    assert not desk.press(pending)
+    assert desk.frame(pending)
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree) and reading.warning == ""
+
+
 def test_a_directory_that_is_no_link_is_shown_without_an_as_written_line(repo: Path) -> None:
     args = {"directory": str(repo), "task": TASK, "reason": "r"}
     read = _measure(_state(), "/elsewhere", args, confirmed=True)
