@@ -10,6 +10,8 @@ Every entry is written as the driver writes one, through
 from __future__ import annotations
 
 import ast
+import json
+import pprint
 import re
 from typing import Any
 
@@ -100,13 +102,58 @@ def test_a_tool_whose_output_is_the_cli_text_is_shown_as_it_printed_it() -> None
     assert not tool_block.has_raw(call) and not tool_block.layout(call, live=False).raw
 
 
-@pytest.mark.parametrize("printed", ["[{[1]: 2}]", "[{1: " + "[" * 1000 + "]" * 1000 + "}]"])
+DEEP = "[{'a': " + "+".join(["1"] * 20000) + "}]"
+MINUSES = "[{'a': " + "-" * 100000 + "1}]"
+HUGE = "0x" + "f" * 4000
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "[{[1]: 2}]",
+        "[{1: " + "[" * 1000 + "]" * 1000 + "}]",
+        DEEP,
+        MINUSES,
+        f"[{{'type': 'image'}}, {{'type': {HUGE}}}]",
+        f"[{{'type': 'image', 'source': {{'media_type': {HUGE}, 'data': 1}}}}]",
+    ],
+    ids=[
+        "unhashable key (TypeError)",
+        "nested 1000 (SyntaxError)",
+        "a long sum (RecursionError)",
+        "a long run of signs (MemoryError)",
+        "a type past the digit limit",
+        "a media type past the digit limit",
+    ],
+)
+def test_a_result_that_no_literal_reads_or_no_block_can_name_is_the_output_as_held(
+    printed: str,
+) -> None:
+    call = held("mcp__srv__t", printed)
+    block = tool_block.layout(call, live=False)
+    assert "".join(result_rows(tool_block.viewer_rows(call))) == printed
+    assert not tool_block.has_raw(call) and not block.raw
+    assert tool_block.find(call, block, "[{") != []
+
+
+def test_the_digit_limit_is_what_makes_an_int_past_it_unprintable_here() -> None:
+    value = ast.literal_eval(HUGE)
+    for show in (str, repr, json.dumps):
+        with pytest.raises(ValueError):
+            show(value)
+    assert tool_block._as_text(value) == "<int>", "a value drawn never raises"
+    with pytest.raises(ValueError):
+        tool_block.block_summary({"type": value})
+
+
+@pytest.mark.parametrize("printed", ["[{[1]: 2}]", DEEP, f"[{{'type': {HUGE}}}]"])
 def test_a_command_that_prints_what_no_literal_reads_is_shown_as_it_printed_it(
     printed: str,
 ) -> None:
     call = tb.entry("Bash", {"command": "python -c ..."}, printed)
-    tool_block.layout(call, live=False)
+    block = tool_block.layout(call, live=False)
     assert "".join(result_rows(tool_block.viewer_rows(call))) == printed
+    assert tool_block.find(call, block, "[{") != []
     assert not tool_block.has_raw(call)
 
 
@@ -204,15 +251,56 @@ def test_the_name_of_a_result_whose_call_was_never_seen_is_a_literal_tool() -> N
     assert not tool_block.has_raw(call)
 
 
-@pytest.mark.parametrize("name", ["Bash", "Grep", "tool"])
-def test_a_literal_tools_output_that_is_a_list_with_an_image_is_read_as_blocks(name: str) -> None:
-    call = tb.entry(name, {}, repr([text_block("hello"), IMAGE]))
+LITERAL = sorted(tool_block._LITERAL_OUTPUT)
+
+
+@pytest.mark.parametrize("name", LITERAL)
+@pytest.mark.parametrize(
+    "printed",
+    [
+        repr([text_block("hello"), IMAGE]),
+        repr([IMAGE]),
+        repr([{"id": 1, "name": "a"}]),
+        repr([text_block("a\tb")]),
+    ],
+    ids=["text and image", "image", "dicts", "text"],
+)
+def test_a_literal_tools_output_is_never_read_as_blocks_whatever_list_it_prints(
+    monkeypatch: pytest.MonkeyPatch, name: str, printed: str
+) -> None:
+    read: list[str] = []
+    monkeypatch.setattr(ast, "literal_eval", lambda text: read.append(text))
+    call = tb.entry(name, {}, printed)
+    block = tool_block.layout(call, live=False)
+    viewer = tool_block.viewer_rows(call)
+    tool_block.viewer_rows(call, raw=True)
+    assert tool_block.has_raw(call) is False and not block.raw
+    for needle in ("hello", "base64", "name"):
+        tool_block.find(call, block, needle)
+        tool_block.find(call, block, needle, opened=True)
+    assert read == [], "its output is not parsed at all"
+    assert "".join(result_rows(viewer)) == printed
+    assert not [row for row in tb.texts(viewer) if "content block" in row]
+
+
+def test_a_printed_list_of_dicts_is_found_where_the_viewer_shows_it() -> None:
+    printed = repr([{"id": n, "name": f"user{n}"} for n in range(100)])
+    call = tb.entry("Bash", {"command": "python -c ..."}, printed)
+    hits = tool_block.find(call, tool_block.layout(call, live=False), "user99")
+    assert len(hits) == 1
+    assert "user99" in tb.texts(tool_block.viewer_rows(call))[rows_of(hits)[0]]
+
+
+def test_the_card_of_a_result_whose_call_was_never_seen_draws_the_repr_and_finds_it_there() -> None:
+    call = tb.entry("tool", {}, repr([text_block('it\'s "done"')]))
     assert call.result is not None
-    rows = tb.texts(tool_block.viewer_rows(call))
-    assert rows[1] == "  2 content blocks:" and rows[-1] == "hello"
-    assert tool_block.layout(call, live=False).raw
-    raw = tool_block.viewer_rows(call, raw=True)
-    assert "".join(result_rows(raw)) == call.result.output
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == [call.result.output], "the card draws the repr as held"
+    assert "it\\'s" in call.result.output, "which holds the quote escaped"
+    assert tool_block.find(call, block, "it's") == []
+    hits = tool_block.find(call, block, "it\\'s")
+    assert len(hits) == 1 and hits[0].shown
+    assert tb.texts(tool_block.viewer_rows(call))[rows_of(hits)[0]] == call.result.output
 
 
 def test_a_read_of_a_tiny_image_offers_show_all_so_its_summary_and_raw_are_reachable() -> None:
@@ -368,20 +456,28 @@ def test_raw_does_not_survive_collapse_and_find_tests_what_the_collapsed_card_dr
 def test_an_open_card_marks_and_scrolls_to_a_match_on_a_line_the_collapsed_card_draws(
     imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lines = [f"line {n}" for n in range(10)]
+    lines = [f"line {n}" for n in range(100)]
     call = held("mcp__srv__t", [text_block("\n".join(lines))])
     pane = Pane(imgui, monkeypatch, call)
     pane.frame()
     find_in(pane, "line 1")
-    assert pane.state.find.count == 1
     mark = pane.draws[-1]["mark"]
     assert not pane.draws[-1]["expanded"] and mark is not None and mark.row is None
     pane.frame(f"{pane.draws[-1]['block'].more}##more")
     pane.frame()
     assert pane.draws[-1]["expanded"]
-    mark = pane.draws[-1]["mark"]
-    assert mark is not None and mark.row is not None
-    assert tb.texts(pane.draws[-1]["viewer"]())[mark.row] == "line 1"
+    scrolled: list[float] = []
+    monkeypatch.setattr(imgui, "set_scroll_y", scrolled.append)
+    pane.state.find.needle = "line 2"
+    pane.state.find.reveal = True
+    marks = []
+    for _ in range(2):
+        pane.frame()
+        marks.append(pane.draws[-1]["mark"])
+    revealed = [m for m in marks if m is not None and m.reveal]
+    assert len(revealed) == 1 and revealed[0].row is not None
+    assert tb.texts(pane.draws[-1]["viewer"]())[revealed[0].row] == "line 2"
+    assert len(scrolled) == 1, "the viewer was scrolled to the row, once"
 
 
 # -- find ----------------------------------------------------------------------------
@@ -431,9 +527,8 @@ def test_find_in_a_summary_row_finds_nothing() -> None:
         ("mcp__srv__shot", [text_block(""), IMAGE], "image/png"),
         ("ToolSearch", [{"type": "tool_reference", "tool_name": "mcp__a__b"}], "mcp__a__b"),
         ("Agent", [IMAGE], "'type'"),
-        ("Bash", [IMAGE], "base64"),
     ],
-    ids=["read png", "image only", "empty text and image", "tool reference", "agent", "bash image"],
+    ids=["read png", "image only", "empty text and image", "tool reference", "agent"],
 )
 def test_find_finds_what_the_collapsed_card_draws_where_the_blocks_hold_no_text(
     name: str, blocks: list[dict[str, Any]], needle: str
@@ -476,6 +571,7 @@ def test_a_result_is_read_back_once_however_often_it_is_laid_out_viewed_and_foun
         read.append(text)
         return real(text)
 
+    tool_block._PARSED.clear()
     monkeypatch.setattr(ast, "literal_eval", counting)
     call = held("mcp__srv__t", [text_block("once only\nsecond"), IMAGE], {"q": "x"})
     block = tool_block.layout(call, live=False)
@@ -485,6 +581,102 @@ def test_a_result_is_read_back_once_however_often_it_is_laid_out_viewed_and_foun
         tool_block.find(call, block, needle)
     tool_block.layout(call, live=False)
     assert len(read) == 1
+
+
+def test_find_counts_each_line_the_card_draws_once_where_a_repr_repeats_itself() -> None:
+    output = pprint.pformat([IMAGE, IMAGE, IMAGE, IMAGE], width=30)
+    assert output.count("'type': 'image'") == 4 and ast.literal_eval(output)
+    call = held("mcp__srv__shot", output)
+    block = tool_block.layout(call, live=False)
+    drawn = "\n".join(tb.texts(block.body))
+    assert 0 < drawn.count("'type': 'image'") < 4, "the card draws part of the repr"
+    hits = tool_block.find(call, block, "'type': 'image'")
+    assert hits == [tool_block.Hit(None, True)] * drawn.count("'type': 'image'")
+    assert len(tool_block.find(call, block, "'type'")) == drawn.count("'type'")
+
+
+@pytest.mark.parametrize(
+    "name, hits",
+    [("mcp__srv__shot", 1), ("Read", 1)],
+)
+def test_a_text_that_is_a_viewer_row_and_part_of_a_drawn_line_is_one_hit(
+    name: str, hits: int
+) -> None:
+    call = held(name, [text_block("hello"), IMAGE], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    assert "hello" in "".join(tb.texts(block.body))
+    assert len(tool_block.find(call, block, "hello")) == hits
+
+
+def test_a_read_text_the_repr_cut_leaves_off_is_found_in_the_viewer_row_only() -> None:
+    call = held("Read", [IMAGE, text_block("hello")], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    assert "hello" not in "".join(tb.texts(block.body)), "the card cuts the repr before it"
+    hits = tool_block.find(call, block, "hello")
+    assert len(hits) == 1 and not hits[0].shown and hits[0].row is not None
+
+
+def test_an_open_card_finds_only_what_its_viewer_draws() -> None:
+    png = held("Read", [IMAGE], {"file_path": "/x.png"})
+    block = tool_block.layout(png, live=False)
+    assert len(tool_block.find(png, block, "base64")) == 1
+    assert tool_block.find(png, block, "base64", opened=True) == []
+    text = held("Read", [text_block("hello"), IMAGE], {"file_path": "/x.png"})
+    block = tool_block.layout(text, live=False)
+    hits = tool_block.find(text, block, "hello", opened=True)
+    assert len(hits) == 1 and hits[0].row is not None
+    assert tb.texts(tool_block.viewer_rows(text))[hits[0].row] == "hello"
+
+
+def test_the_pane_counts_a_pngs_repr_while_the_card_is_collapsed_and_not_once_open(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = held("Read", [IMAGE], {"file_path": "/x.png"})
+    pane = Pane(imgui, monkeypatch, call)
+    pane.frame()
+    find_in(pane, "base64")
+    assert pane.state.find.count == 1
+    pane.frame(f"{SHOW_ALL}##more")
+    pane.frame()
+    pane.frame()
+    assert pane.draws[-1]["expanded"] and pane.state.find.count == 0
+    pane.frame(f"{tool_block.COLLAPSE}##more")
+    pane.frame()
+    pane.frame()
+    assert pane.state.find.count == 1
+
+
+def test_a_log_of_block_lists_is_read_once_each_however_many_finds_visit_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+    real = ast.literal_eval
+
+    def counting(text: str) -> Any:
+        read.append(text)
+        return real(text)
+
+    tool_block._PARSED.clear()
+    monkeypatch.setattr(ast, "literal_eval", counting)
+    calls = [held("mcp__srv__t", [text_block(f"entry {n}"), IMAGE]) for n in range(100)]
+    blocks = [tool_block.layout(call, live=False) for call in calls]
+    for needle in ("entry", "entry 9", "zzz"):
+        for call, block in zip(calls, blocks, strict=True):
+            tool_block.find(call, block, needle)
+    assert len(read) == 100
+
+
+def test_the_parses_kept_are_weighed_in_characters_and_the_oldest_go_first() -> None:
+    kept = tool_block._Parsed(limit=100)
+    first, second, third = (f"{n}" + "x" * 19 for n in range(3))
+    assert 2 * len(first) == 40
+    for output in (first, second):
+        kept.put(output, ())
+    assert kept.get(first) == ((),)
+    kept.put(third, ())
+    assert kept.get(second) is None and kept.get(first) == ((),) and kept.get(third) == ((),)
+    kept.put("x" * 51, ())
+    assert kept.get("x" * 51) is None and kept.held == 80
 
 
 # -- Layout.shown --------------------------------------------------------------------
