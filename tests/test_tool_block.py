@@ -1374,7 +1374,9 @@ def test_the_viewer_names_a_content_block_that_is_not_text_by_its_type_and_size(
     at = said.index("  2 content blocks:")
     assert said[at + 1] == "  1. text · 4 characters"
     assert said[at + 2] == f"  2. image · image/png · {900} B as base64 {1.2:.1f} KB"
-    assert output_back(tool_block.viewer_rows(held)).endswith(shot[-50:]), "and the repr is kept"
+    assert output_back(tool_block.viewer_rows(held)).endswith("here"), "then its text"
+    assert tool_block.layout(held, live=False).raw
+    assert output_back(tool_block.viewer_rows(held, raw=True)).endswith(shot[-50:])
 
 
 # -- a message that ends on its fence is coloured once its turn is over ------------------
