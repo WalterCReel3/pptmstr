@@ -1045,17 +1045,24 @@ def line_matches(lines: Sequence[Line], needle: str) -> list[int]:
 class FindBar:
     """
     The find row over the pane: what is looked for, which match is current, and
-    what the next draw owes it. ``count`` is how many matches the last draw found.
+    what the next draw owes it. ``count`` is how many matches the last draw found,
+    for ``searched``, the needle it looked for.
 
     The matches themselves are not kept: they are found again by every draw from
-    what it draws (``_typeset_matches``, ``line_matches``), so a run that grows or a
+    what it draws (``_typeset_found``, ``_wrap_found``), so a run that grows or a
     generation that is dropped can never leave one pointing at text that moved.
+    The one exception is ``holds``, the current match across the frame in which a
+    card opens, closes or switches, which the next draw looks for among its own
+    (``hold``, ``settle``).
     """
 
     open: bool = False
     needle: str = ""
     current: int = 0
     count: int = 0
+    # The needle ``count`` was found for: ``needle`` is a newer one in a frame whose
+    # field changed it after the draw found.
+    searched: str = ""
     # Bring the current match into view in the next draw: a new needle, Enter.
     reveal: bool = False
     # Give the field the keyboard in the next draw.
@@ -1126,8 +1133,12 @@ class FindBar:
         A card is about to open or close, so the matches the next frame finds may
         be more or fewer than ``found``, the ones this frame is drawn from: note
         which of them is current, and which of the equal ones it is (a block's
-        matches in one row are equal). Noted once a frame, for the first change.
+        matches in one row are equal). Noted once a frame, for the first change, and
+        not at all where the needle is no longer the one ``found`` is of: they are
+        the old needle's, and the current match is the new one's first.
         """
+        if self.needle != self.searched:
+            return
         if self.holds is None and 0 <= self.current < len(found):
             item = found[self.current]
             self.holds = (item, sum(1 for each in found[: self.current] if each == item))
@@ -1151,10 +1162,11 @@ class FindBar:
 
     def found(self, count: int) -> None:
         """
-        What the draw found: the current match is kept where there are still that
-        many, and the last one where there are fewer.
+        What the draw found for the needle it was given: the current match is kept
+        where there are still that many, and the last one where there are fewer.
         """
         self.count = count
+        self.searched = self.needle
         self.current = min(self.current, max(count - 1, 0))
 
     def status(self) -> str:

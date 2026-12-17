@@ -166,7 +166,7 @@ def test_a_command_that_prints_what_no_literal_reads_is_shown_as_it_printed_it(
         [{"type": "text", "text": "a"}, {"id": 1}],
         [{"type": 3}],
     ],
-    ids=["no type", "one block with none", "a type that is not text"],
+    ids=["no type", "one block with none", "a type that is not a string"],
 )
 def test_a_list_of_dicts_that_are_not_all_blocks_is_what_the_tool_printed(
     printed: list[dict[str, Any]],
@@ -805,14 +805,48 @@ def test_the_current_match_stays_put_when_an_earlier_card_is_switched_to_raw_and
 def test_a_current_match_in_the_repr_an_opened_card_no_longer_draws_is_left_to_the_clamp(
     imgui: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    shell = held("Bash", "base64 base64 base64\nend", {"command": "echo"})
     png = held("Read", [IMAGE], {"file_path": "/x.png"})
-    pane = Pane(imgui, monkeypatch, png)
+    pane = Pane(imgui, monkeypatch, shell, png)
     pane.frame()
     find_in(pane, "base64")
+    bar = pane.state.find
+    assert bar.count == 4
+    bar.current = 3
     pane.frame(toggle=("Read",))
     pane.frame()
     pane.frame()
-    assert pane.state.find.count == 0 and pane.state.find.current == 0
+    assert pane.draws[1]["expanded"] and bar.count == 3
+    assert bar.current == 2, "the repr's match is gone: the last of the output's three"
+    assert bar.holds is None
+
+
+def test_a_reveal_that_opens_an_image_only_card_drops_the_reprs_matches_and_keeps_its_place(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = held("mcp__srv__shot", [IMAGE], {"note": "x\ny\nimage here"})
+    pane = Pane(imgui, monkeypatch, call)
+    pane.frame()
+    scrolled: list[float] = []
+    monkeypatch.setattr(imgui, "set_scroll_y", scrolled.append)
+    bar = pane.state.find
+    bar.show()
+    bar.needle, bar.focus = "image", False
+    pane.frame()
+    block = pane.draws[-1]["block"]
+    assert block.apart and (None, 2) not in block.shown, "the card draws the repr, not the note"
+    repr_matches = sum(line.casefold().count("image") for line in block.apart)
+    assert repr_matches > 1 and bar.count == 1 + repr_matches
+    marks = [pane.draws[-1]["mark"]]
+    for _ in range(2):
+        pane.frame()
+        marks.append(pane.draws[-1]["mark"])
+    assert pane.draws[-1]["expanded"], "the first match is in a line the card does not draw"
+    assert (bar.current, bar.count) == (0, 1), "the repr's matches are gone, this one is not"
+    revealed = [m for m in marks if m is not None and m.reveal]
+    assert len(revealed) == 1 and revealed[0].row is not None
+    assert tb.texts(pane.draws[-1]["viewer"]())[revealed[0].row] == "  image here"
+    assert len(scrolled) == 1
 
 
 def test_a_log_of_block_lists_is_read_once_each_however_many_finds_visit_it(
@@ -849,7 +883,7 @@ def test_the_parses_kept_are_weighed_in_estimated_bytes_and_the_oldest_go_first(
     assert kept.get(big) is None and kept.held == 2 * each
 
 
-def test_a_character_is_weighed_by_the_bytes_it_takes_and_a_block_by_what_it_holds() -> None:
+def test_a_character_is_weighed_by_the_bytes_it_takes_and_each_block_adds_a_constant() -> None:
     plain, emoji = "a" * 100, "\U0001f600" * 100
     assert tool_block._weight(emoji, ()) > 3 * tool_block._weight(plain, ())
     blocks = (text_block(""),) * 10
@@ -863,6 +897,151 @@ def test_a_key_kept_again_is_weighed_once() -> None:
     for _ in range(3):
         kept.put("x" * 20, ())
     assert kept.held == tool_block._weight("x" * 20, ())
+
+
+# -- a line is searched whole, whatever pieces the viewer draws it in -----------------
+
+
+def piece_rows(call: ToolEntry) -> list[int]:
+    """
+    The viewer rows of the output's lines, in order: one a piece.
+    """
+    rows = tool_block.viewer_rows(call)
+    return list(range(len(rows) - len(result_rows(rows)), len(rows)))
+
+
+def test_a_needle_across_the_pieces_of_a_read_cards_tab_line_is_found_on_its_first_piece() -> None:
+    call = held("Read", [text_block("\t" + "z" * 390 + "needle"), IMAGE], {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert tb.texts(tool_block.viewer_rows(call))[first].endswith("ne")
+    assert tb.texts(tool_block.viewer_rows(call))[second] == "edle"
+    assert "needle" not in "".join(tb.texts(block.body)), "the card draws the line cut"
+    assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, False)]
+
+
+def test_a_needle_across_the_pieces_of_a_numbered_read_line_is_found_and_the_card_draws_it() -> (
+    None
+):
+    call = held("Read", [text_block("     1\t" + "z" * 390 + "needle"), IMAGE], {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    first, _ = piece_rows(call)
+    assert "needle" in "".join(tb.texts(block.body)), "the card draws the text whole"
+    assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, True)]
+
+
+def test_a_needle_across_the_pieces_of_an_agent_paragraph_is_found_and_the_card_draws_it() -> None:
+    call = held("Agent", [text_block("y" * 398 + "needle")], {"description": "d", "prompt": "p"})
+    block = tool_block.layout(call, live=False)
+    first, _ = piece_rows(call)
+    assert "needle" in "".join(tb.texts(block.body))
+    assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, True)]
+
+
+def test_a_needle_in_the_part_a_cut_line_is_drawn_in_is_one_hit_and_opens_the_viewer() -> None:
+    output = "     1\t" + "x" * 390 + "needle" + "x" * 396
+    call = held("Read", output, {"file_path": "/x"})
+    assert len(output.expandtabs(8)) == 800
+    block = tool_block.layout(call, live=False)
+    first, _ = piece_rows(call)
+    drawn = "".join(tb.texts(block.body))
+    assert drawn.endswith("…") and "needle" in drawn, "the card cuts the line after it"
+    assert tool_block.find(call, block, "needle") == [tool_block.Hit(first, False)]
+    assert (None, 0) not in block.shown, "a cut line is not drawn whole"
+    again = output + "\n     2\t" + "y" * 394 + "needle"
+    call = held("Read", again, {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    rows = piece_rows(call)
+    assert len(rows) == 4
+    assert tool_block.find(call, block, "needle") == [
+        tool_block.Hit(rows[0], False),
+        tool_block.Hit(rows[3], True),
+    ]
+
+
+def test_each_occurrence_of_a_needle_in_a_long_line_is_one_hit_on_the_piece_it_starts_in() -> None:
+    line = "needle" + "a" * 392 + "needle" + "b" * 390 + "needle"
+    call = held("mcp__srv__t", [text_block(line)])
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert [m for m in range(len(line)) if line.startswith("needle", m)] == [0, 398, 794]
+    assert [(h.row, h.shown) for h in tool_block.find(call, block, "NEEDLE")] == [
+        (first, False),
+        (first, False),
+        (second, False),
+    ]
+
+
+def test_matches_that_overlap_are_counted_as_the_pane_counts_them_across_a_boundary_too() -> None:
+    line = "b" * 398 + "aaaaa" + "b" * 3
+    call = held("mcp__srv__t", [text_block(line)])
+    block = tool_block.layout(call, live=False)
+    first, second = piece_rows(call)
+    assert line.count("aa") == 2, "str.count does not count a match inside the one before it"
+    assert [h.row for h in tool_block.find(call, block, "AA")] == [first, second]
+
+
+def test_a_needle_across_three_pieces_is_one_hit_on_the_first() -> None:
+    line = "a" + "b" * 400 + "c"
+    assert len(line) == 402
+    call = held("mcp__srv__t", [text_block("x" * 399 + line + "x")])
+    block = tool_block.layout(call, live=False)
+    rows = piece_rows(call)
+    assert len(rows) == 3
+    assert tool_block.find(call, block, line) == [tool_block.Hit(rows[0], False)]
+    assert tool_block.find(call, block, line + "d") == []
+
+
+def test_a_needle_across_two_pieces_of_an_input_value_is_found_on_the_first() -> None:
+    call = held("mcp__srv__t", [text_block("out")], {"q": "x" * 397 + "needle"})
+    block = tool_block.layout(call, live=False)
+    rows = tb.texts(tool_block.viewer_rows(call))
+    (hit,) = tool_block.find(call, block, "needle")
+    assert hit.row is not None and rows[hit.row].endswith("nee")
+    assert rows[hit.row + 1] == "  dle"
+
+
+def test_a_needle_with_a_tab_expanded_as_the_viewer_draws_it_is_found() -> None:
+    call = held("Read", [text_block("a\tb"), IMAGE], {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == ["a       b"], "the card draws the line as the viewer does"
+    (hit,) = tool_block.find(call, block, "a       b")
+    assert hit.shown and hit.row is not None
+    assert tb.texts(tool_block.viewer_rows(call))[hit.row] == "a       b"
+    assert tool_block.find(call, block, "a\tb") == []
+
+
+def test_a_read_cards_line_number_is_cut_like_its_text() -> None:
+    call = held("Read", [text_block("9" * 100_000 + "\tx"), IMAGE], {"file_path": "/f.png"})
+    block = tool_block.layout(call, live=False)
+    (row,) = block.body
+    assert len(row[0][2]) <= tool_block.LINE_CUT + 2 and row[0][2].strip().endswith("…")
+    assert sum(len(span[2]) for span in row) <= 2 * tool_block.LINE_CUT + 4
+    (hit,) = tool_block.find(call, block, "x")
+    assert not hit.shown, "a cut line is not drawn whole"
+
+
+# -- a card's press and a needle changed in the same frame --------------------------
+
+
+def test_a_card_pressed_in_the_frame_the_needle_changes_notes_no_match_of_the_old_needle(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = held("Bash", "base64 base64 base64\nend", {"command": "echo"})
+    pane = Pane(imgui, monkeypatch, shell)
+    pane.frame()
+    find_in(pane, "end")
+    bar = pane.state.find
+    assert (bar.count, bar.current) == (1, 0)
+    typed = iter([(False, "e")])
+    real = imgui.input_text_with_hint
+    monkeypatch.setattr(
+        imgui, "input_text_with_hint", lambda *a, **k: next(typed, None) or real(*a, **k)
+    )
+    pane.frame(toggle=("Bash",))
+    assert bar.needle == "e" and bar.holds is None, "the old needle's first match is not noted"
+    pane.frame()
+    assert (bar.count, bar.current) == (5, 0), "and the new needle starts at its own first"
 
 
 # -- Layout.shown --------------------------------------------------------------------
