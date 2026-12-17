@@ -605,10 +605,11 @@ def _number(value: object) -> int | None:
 def _one_text(todo: object) -> bool:
     """
     Whether a todo item is shown whole by its checklist row: its status is one the
-    row marks, it holds nothing but its two texts, and the one not drawn says the
-    same as the one drawn. Two texts either of which nests past ``NEST_LIMIT`` are
-    taken as different without being compared: such a text is drawn as its type,
-    which does not say it whole.
+    row marks, it holds nothing but its two texts, the one drawn nests no deeper
+    than ``NEST_LIMIT``, and the one not drawn, where there is one, says the same.
+    A text nested past ``NEST_LIMIT`` is drawn as its type, which does not say it
+    whole; where either text is, the two are taken as different without being
+    compared.
     """
     if not isinstance(todo, dict) or not set(todo) <= {"content", "status", "activeForm"}:
         return False
@@ -617,9 +618,11 @@ def _one_text(todo: object) -> bool:
     shown, other = ("activeForm", "content")
     if todo["status"] != "in_progress":
         shown, other = other, shown
+    if _nests_past(todo.get(shown)):
+        return False
     if other not in todo:
         return True
-    if _nests_past(todo.get(other)) or _nests_past(todo.get(shown)):
+    if _nests_past(todo.get(other)):
         return False
     return todo.get(other) == todo.get(shown)
 

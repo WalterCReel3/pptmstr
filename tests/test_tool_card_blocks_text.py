@@ -1663,3 +1663,26 @@ def test_two_equal_todo_texts_nested_as_deep_as_json_reads_make_no_card_raise() 
     block = lay_deep(todo_of(tb.deepest("[", "", "]"), tb.deepest("[", "", "]")))
     assert tb.texts(block.body) == ["[ ] <list>"]
     assert block.more == SHOW_ALL
+
+
+@pytest.mark.parametrize(
+    "status, text, mark", [("pending", "content", "[ ]"), ("in_progress", "activeForm", "[>]")]
+)
+@pytest.mark.parametrize(
+    "depth, more",
+    [(tool_block.NEST_LIMIT, ""), (tool_block.NEST_LIMIT + 1, SHOW_ALL)],
+    ids=["to the limit", "one past it"],
+)
+def test_a_lone_todo_text_is_said_whole_only_to_the_limit(
+    status: str, text: str, mark: str, depth: int, more: str
+) -> None:
+    """
+    An item with only the text its row draws is said whole by the row while that
+    text is drawn as itself; one past the limit the row draws its type, so the
+    card offers the viewer.
+    """
+    item = {"status": status, text: nested(depth, lambda v: [v])}
+    block = lay_deep(ToolEntry("t1", "TodoWrite", {"todos": [item]}, (0, 1), None))
+    [row] = tb.texts(block.body)
+    assert (row == f"{mark} <list>") == (depth > tool_block.NEST_LIMIT)
+    assert block.more == more
