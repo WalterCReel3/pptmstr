@@ -60,8 +60,9 @@ text, or text the viewer changes or cannot show (a tab, a ``\\r``, a character
 with no glyph), the block has one ``raw`` link beside ``collapse``
 (``Layout.raw``) that switches the viewer's result to the ``repr`` as held, and
 ``pretty`` back. The collapsed card of an MCP tool or an Agent draws that text; a
-Read's draws the ``repr``, cut, so a match in the text of a Read's blocks is in a
-line the card does not draw whole, and opens the viewer (``find``).
+Read's draws the ``repr``, whole where it fits ``LINE_CUT`` and cut there where it
+does not, so a match in the text of a Read's blocks is in no line of that text the
+card draws, and opens the viewer (``find``).
 
 Pure (``layout``, ``viewer_rows``) and a thin draw (``draw``).
 """
@@ -150,8 +151,10 @@ SHOW_ALL = "show all"
 """The affordance's label where nothing was left out but something was cut short."""
 
 _EXIT = re.compile(r"Exit code (\d+)")
-# A count is at most 15 digits: ``int`` raises on a longer run (the interpreter's
-# digit limit) and a count of milliseconds divided as a float on a still longer one.
+# A count is at most 15 digits, a bound chosen and not a limit: ``int`` fails only past
+# 4,300 digits (the interpreter's digit limit) and the float division of a count of
+# milliseconds only past about 308. Fifteen digits is what a float holds exactly, and
+# more than any count a tool reports.
 _FOUND = re.compile(r"Found (\d{1,15}) ")
 _TOOL_USE_ERROR = re.compile(r"\A\s*<tool_use_error>([\s\S]*)</tool_use_error>\s*\Z")
 _REDIRECT = re.compile(r"^Redirect URL \(from the server's Location header[^)]*\): (\S+)", re.M)
@@ -197,9 +200,24 @@ def state_of(entry: ToolEntry, live: bool) -> State:
     return State.ERROR if entry.result.is_error else State.DONE
 
 
+def _verbatim(value: object) -> str:
+    """
+    A string as it is and anything else as its ``repr``, or its type in angle
+    brackets where it has none: a ``repr`` raises ``RecursionError`` for a list or
+    dict nested to the interpreter's depth, and ``ValueError`` for an integer past
+    its digit limit.
+    """
+    if isinstance(value, str):
+        return value
+    try:
+        return repr(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+
+
 def _d(value: object) -> str:
     """A verbatim value as text a text call takes: ``drawable.text`` of it or its repr."""
-    return drawable.text(value if isinstance(value, str) else repr(value))
+    return drawable.text(_verbatim(value))
 
 
 def _text_of(value: object) -> str:
@@ -514,6 +532,16 @@ def _redirect_target(output: str) -> str | None:
 
 def _whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _number(value: object) -> int | None:
+    """
+    ``value`` where it is an integer of at most 15 digits, as a count is, and not a
+    ``bool``: a line number a sum of two is formatted without raising.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 10**15:
+        return value
+    return None
 
 
 def _one_text(todo: object) -> bool:
@@ -894,15 +922,23 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
     elif name == "Read":
         b.kind("read")
         offset, limit = args.get("offset"), args.get("limit")
-        b.took.update(k for k in ("offset", "limit") if _whole(args.get(k)))
-        if isinstance(offset, int) and isinstance(limit, int):
-            b.detail(f"lines {offset}–{offset + limit - 1}")
-        elif isinstance(offset, int):
-            b.detail(f"from line {offset}")
-        elif isinstance(limit, int):
-            b.detail(f"first {_count(limit, 'line')}")
-        else:
+        first, last = _number(offset), _number(limit)
+        b.took.update(k for k, v in (("offset", first), ("limit", last)) if v is not None)
+        odd = [
+            (k, v)
+            for k, v in (("offset", offset), ("limit", limit))
+            if isinstance(v, int) and _number(v) is None
+        ]
+        if first is not None and last is not None:
+            b.detail(f"lines {first}–{first + last - 1}")
+        elif first is not None:
+            b.detail(f"from line {first}")
+        elif last is not None:
+            b.detail(f"first {_count(last, 'line')}")
+        elif not odd:
             b.detail("whole file")
+        for field_name, odd_value in odd:
+            b.detail(f"{field_name} {_d(_as_text(odd_value))}")
         if "pages" in args:
             b.detail(f"pages {_d(args['pages'])}")
             b.took.add("pages")
@@ -1005,13 +1041,13 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
                 b.took.add(key)
         mode = args.get("output_mode", "files_with_matches") if name == "Grep" else None
         if name == "Grep" and mode != "files_with_matches":
-            b.detail(_d(str(mode)))
+            b.detail(_d(mode))
         b.flags(args, "-i", "-n", "-o", "multiline")
         if name == "Grep" and isinstance(mode, str):
             b.took.add("output_mode")
         flags = [k for k in ("-i", "-n", "-o", "multiline") if args.get(k)]
         numbers = [k for k in ("-A", "-B", "-C", "context", "head_limit") if k in args]
-        flags += [f"{k} {args[k]}" for k in numbers]
+        flags += [f"{k} {_verbatim(args[k])}" for k in numbers]
         b.took.update(numbers)
         if flags:
             b.detail(" ".join(_d(f) for f in flags))
@@ -1085,11 +1121,13 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
     elif name == "WebSearch":
         b.kind("search")
         for key, word in (("allowed_domains", "only"), ("blocked_domains", "not")):
-            if args.get(key):
-                b.detail(f"{word} {_d(', '.join(map(str, args[key])))}")
             value = args.get(key)
             if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                if value:
+                    b.detail(f"{word} {_d(', '.join(value))}")
                 b.took.add(key)
+            elif value:
+                b.detail(f"{word} {_d(_as_text(value))}")
         head = [
             b.value(
                 "query", lambda: (("prose", "text", f"“{_d(_as_text(args.get('query', '')))}”"),)
@@ -1452,8 +1490,9 @@ def find(
     more of its ``LINE_CUT`` pieces is found, once, and on the row of the piece it
     starts in. The result is its text where it is a list of content blocks, so a
     needle is tested against that text and not against the ``repr`` that holds
-    it, which escapes a quote, a backslash and a newline; the collapsed block
-    draws that same text.
+    it, which escapes a quote, a backslash and a newline; the collapsed block of
+    every tool but a Read draws that same text, and a Read's draws the ``repr``
+    (below).
 
     A match is ``shown`` when the collapsed block has a row that draws its line
     whole (``Layout.shown``), however many pieces the viewer has it in. A line
