@@ -1845,6 +1845,11 @@ def request_said(
             # Said before any read, so a press that launches on one approve has
             # shown them: they hold whatever the read finds.
             *([git_reach_said(None), (WARN, unread_refs_said())] if resolved.branch else []),
+            *(
+                [in_place_git_reach_said()]
+                if not resolved.branch and contained_as_edited(resolved.rung, draft)
+                else []
+            ),
             (
                 PANE,
                 (
@@ -1876,6 +1881,7 @@ def request_said(
                 else []
             ),
             *([runs_said(resolved.rung, draft)] if resolved.rung is not None else []),
+            *([in_place_git_reach_said()] if contained_as_edited(resolved.rung, draft) else []),
             *([(WARN, visible(resolved.warning))] if resolved.warning else []),
         ]
     if not isinstance(resolved, NewWorktree):
@@ -1953,6 +1959,40 @@ def git_reach_said(main_root: str | None) -> tuple[str, str]:
         f"the session can write the main repository's git directory, sandboxed or not"
         f"{where} (refs and HEAD, the index, objects, other worktrees' admin directories)",
     )
+
+
+def in_place_git_reach_said() -> tuple[str, str]:
+    """
+    What a sandboxed session started in place can write outside its directory,
+    said before the directory is read: whether it is in a linked worktree is a
+    question for git, which pptmstr does not run in that directory before the press
+    or at it, so the line is conditional and stays so on the row that comes back.
+    The reach itself is ``git_reach_said``'s. Pure.
+    """
+    return (
+        WARN,
+        "if this directory is in a linked git worktree, the session can write its main "
+        "repository's git directory (refs and HEAD, the index, objects, other worktrees' "
+        "admin directories); pptmstr does not check this before or at the press",
+    )
+
+
+def contained_as_edited(rung: RequestRung | None, draft: str | None) -> bool:
+    """
+    Whether the session is sandboxed, as ``runs_said`` says it: the rung's
+    measure at park, or the rung a kept edit ``draft`` asks for. False when the
+    rung was not measured or the draft is one the handler would refuse. Pure.
+    """
+    if rung is None:
+        return False
+    edited = review.parse_edit(draft) if draft is not None else None
+    if edited is not None:
+        asked = launchrequest.stated(edited)
+        if isinstance(asked, str):
+            return False
+        if asked.policy is not rung.asked:
+            return launchrequest.contained(asked)
+    return rung.contained
 
 
 def runs_said(rung: RequestRung, draft: str | None) -> tuple[str, str]:

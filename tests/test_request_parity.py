@@ -973,10 +973,35 @@ def test_the_unread_row_of_a_worktree_request_says_the_git_reach_and_the_local_r
     assert "can write the main repository's git directory, sandboxed or not" in said
     assert launchrequest.LOCAL_REFS_CAVEAT in said
     assert ran == []
-    in_place = {"directory": str(repo), "task": TASK, "reason": "r"}
+    in_place = {"directory": str(repo), "task": TASK, "reason": "r", "policy": "autonomous"}
     place = _measure(_state(), "/elsewhere", in_place, confirmed=False)
     said = " ".join(text for _, text in inbox.request_said(_pending(place, in_place)))
-    assert "git directory" not in said and "local refs" not in said
+    # A directory is not known to be in a linked worktree before git is asked, so the
+    # line is conditional; and the default branch is never compared in place.
+    assert "if this directory is in a linked git worktree" in said
+    assert "can write its main repository's git directory" in said
+    # and it promises no read: nothing runs in that directory at the press either
+    assert "pptmstr does not check this before or at the press" in said
+    assert "until approve is pressed" not in said
+    assert "local refs" not in said and ran == []
+
+
+def test_the_in_place_row_says_the_git_reach_only_of_a_sandboxed_session(repo: Path) -> None:
+    plain = {"directory": str(repo), "task": TASK, "reason": "r"}
+    contained = {**plain, "policy": "autonomous"}
+    state = _state()
+    unread = _measure(state, "/elsewhere", plain, confirmed=False)
+    said = " ".join(text for _, text in inbox.request_said(_pending(unread, plain)))
+    assert "runs: strict, not sandboxed" in said and "linked git worktree" not in said
+    # an edit to the rung is what the row says
+    edit = review.pretty_args(dataclasses.replace(_pending(unread, plain), raw_args=contained))
+    said = " ".join(text for _, text in inbox.request_said(_pending(unread, plain), edit))
+    assert "as edited, runs: autonomous, sandboxed" in said and "linked git worktree" in said
+    # and the line stays on the row that comes back from the press
+    read = _measure(state, "/elsewhere", contained, confirmed=True)
+    assert isinstance(read, RequestedInPlace)
+    said = " ".join(text for _, text in inbox.request_said(_pending(read, contained)))
+    assert "linked git worktree" in said
 
 
 # --- the in-place directory is resolved once, and that path is the one launched ------------
