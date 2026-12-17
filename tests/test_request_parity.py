@@ -53,6 +53,13 @@ def _hermetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path.resolve() / "home"))
     monkeypatch.setattr(launcher, "UNFINISHED", launcher.UnfinishedWorktrees())
+    # pptmstr's own checkout is a scratch directory in no repository, so what the press
+    # learns of "pptmstr's own" does not depend on where the suite is run from (a clone, or
+    # a linked worktree of pptmstr, whose main checkout git is also asked about).
+    own = tmp_path.resolve() / "pptmstr-code"
+    own.mkdir()
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(own))
+    monkeypatch.setattr(app, "_OWN_REPOSITORIES", {})
 
 
 @pytest.fixture
@@ -549,6 +556,7 @@ def test_a_clean_request_launches_on_the_one_press_that_reads_it(
     assert desk.frame(pending)  # the read landed with nothing to warn of: sent, no second press
     decision = desk.sink.decided[pending.id]
     assert decision.approved and decision.seen_at is not None
+    # a STRICT request has no git directory to protect: git runs only in the requested repo
     assert argvs and all(argv[:3] == ["git", "-C", str(repo)] for argv in argvs)
     assert not desk.review.launch_on_read
     # and what was read is what the release plans and launches, as New Task would
@@ -558,6 +566,263 @@ def test_a_clean_request_launches_on_the_one_press_that_reads_it(
     assert dataclasses.replace(requested, from_request=False) == _new_task(
         repo, ARGS["branch"], Policy.STRICT
     )
+
+
+def test_the_unread_row_names_the_repository_as_the_requester_names_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead = (tmp_path / "lead").resolve()
+    lead.mkdir()
+    ran: list[Any] = []
+    monkeypatch.setattr(worktree, "_run", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(
+        "subprocess.run", lambda *a, **k: pytest.fail("a subprocess ran before the press")
+    )
+    for cwd, args, named in (
+        (str(lead), {**ARGS, "repo": str(repo)}, str(repo)),  # the repo the requester wrote
+        (str(repo), ARGS, str(repo)),  # none written: the requester's own directory
+    ):
+        unread = _measure(_state(), cwd, args, confirmed=False)
+        assert isinstance(unread, RequestUnread), unread
+        said = [text for _, text in inbox.request_said(_pending(unread, args))]
+        reach = next(text for text in said if "git directory" in text)
+        assert f"as the requester names it: {named}" in reach
+        assert not reach.endswith("admin directories)")  # the line that named nothing
+    assert ran == []
+
+
+AUTONOMOUS = {**ARGS, "policy": "autonomous"}
+
+
+def _own_repo(tmp_path: Path, name: str = "pptmstr") -> Path:
+    """A repository standing for pptmstr's own: a main checkout with one commit."""
+    main = (tmp_path / name).resolve()
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    (main / "README").write_text("r\n")
+    git(main, "add", "README")
+    git(main, "commit", "-q", "-m", "init")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return main
+
+
+def _linked(main: Path, tmp_path: Path, name: str) -> Path:
+    tree = tmp_path / name
+    git(main, "worktree", "add", "-q", "-b", name, str(tree))
+    return tree.resolve()
+
+
+def _one_press(desk: _Desk, cwd: str, args: dict[str, Any]) -> None:
+    pending = desk.row(cwd, args)
+    assert not desk.press(pending)
+    assert desk.frame(pending)  # the read landed with nothing to warn of: sent, no second press
+    assert desk.sink.decided[pending.id].approved
+
+
+def _second_press(
+    desk: _Desk, cwd: str, args: dict[str, Any]
+) -> RequestedWorktree | RequestedInPlace:
+    """The warning row the first press brings back, and the second press that launches."""
+    pending = desk.row(cwd, args)
+    assert not desk.press(pending)
+    assert not desk.frame(pending)  # the row comes back; nothing is sent on this press
+    assert pending.id not in desk.sink.decided
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree | RequestedInPlace)
+    assert not review.approve_held(desk.review, pending)
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+    return reading
+
+
+def _request_of(route: str, checkout: Path, policy: str) -> tuple[str, dict[str, Any]]:
+    """The requester's cwd and the arguments of a request of ``checkout``, by ``route``."""
+    if route == "worktree":
+        return "/lead", {**ARGS, "repo": str(checkout), "policy": policy}
+    return "/lead", {"directory": str(checkout), "task": TASK, "reason": "r", "policy": policy}
+
+
+ROUTES = pytest.mark.parametrize("route", ["worktree", "in place"])
+
+
+@ROUTES
+@pytest.mark.parametrize("policy", ["strict", "permissive"])
+def test_a_request_below_the_containing_rungs_in_pptmstrs_repository_launches_on_one_press(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, policy: str
+) -> None:
+    ours = _own_repo(tmp_path)
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    argvs = _read_git(monkeypatch)
+    _one_press(desk, *_request_of(route, ours, policy))
+    # only a contained session gets the git directory in its sandbox, so nothing asked git
+    # about pptmstr's own, and git ran in the requested checkout alone
+    assert all(argv[:3] == ["git", "-C", str(ours)] for argv in argvs)
+    assert not app._OWN_REPOSITORIES
+
+
+def test_an_autonomous_request_from_pptmstrs_own_repository_warns_and_a_second_press_launches(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(repo))
+    reading = _second_press(desk, str(repo), AUTONOMOUS)
+    assert isinstance(reading, RequestedWorktree)
+    assert f"{repo} is pptmstr's own repository" in reading.warning
+    assert "move or rewrite the branches and history" in reading.warning
+    said = " ".join(
+        text for _, text in inbox.request_said(_pending(reading, AUTONOMOUS), None, desk.review)
+    )
+    assert f"{repo}/.git" in said  # the row that comes back names the resolved repository
+
+
+def test_a_linked_worktree_of_pptmstrs_own_repository_counts_as_its_own(
+    desk: _Desk, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(_linked(repo, tmp_path, "feature-tree")))
+    reading = _second_press(desk, "/lead", {**AUTONOMOUS, "repo": str(repo)})
+    assert isinstance(reading, RequestedWorktree)
+    assert f"{repo} is pptmstr's own repository" in reading.warning
+
+
+@ROUTES
+def test_a_request_in_another_repository_still_launches_on_the_one_press(
+    desk: _Desk, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(_own_repo(tmp_path)))
+    _one_press(desk, *_request_of(route, repo, "autonomous"))
+
+
+def test_an_autonomous_in_place_request_at_a_sibling_worktree_of_pptmstr_is_a_warning(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _own_repo(tmp_path)
+    sibling = _linked(ours, tmp_path, "sibling")
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    args = {"directory": str(sibling), "task": TASK, "reason": "r", "policy": "autonomous"}
+    reading = _second_press(desk, "/lead", args)
+    assert isinstance(reading, RequestedInPlace) and reading.asked == ""
+    assert f"{sibling} is {sibling}, a tree of pptmstr's own repository" in reading.warning
+    assert "move or rewrite the branches and history" in reading.warning
+    assert _approved(desk.state, "/lead", args, None).cwd == str(sibling)
+
+
+def test_an_autonomous_in_place_request_at_the_main_checkout_warns_from_a_worktree(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _own_repo(tmp_path)
+    running = _linked(ours, tmp_path, "running")
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(running))
+    args = {"directory": str(ours), "task": TASK, "reason": "r", "policy": "autonomous"}
+    reading = _second_press(desk, "/lead", args)
+    assert f"{ours} is {ours}, a tree of pptmstr's own repository" in reading.warning
+
+
+@pytest.mark.parametrize("runs_from", ["main", "linked"])
+def test_an_autonomous_in_place_request_at_an_ancestor_of_pptmstrs_repository_is_a_warning(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs_from: str
+) -> None:
+    above = (tmp_path / "Source").resolve()
+    above.mkdir()
+    ours = _own_repo(above, "pptmstr")
+    running = ours if runs_from == "main" else _linked(ours, tmp_path, "running")
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(running))
+    args = {"directory": str(above), "task": TASK, "reason": "r", "policy": "autonomous"}
+    reading = _second_press(desk, "/lead", args)
+    assert isinstance(reading, RequestedInPlace) and reading.asked == ""
+    assert f"{above} contains {ours}, a tree of pptmstr's own repository" in reading.warning
+    assert "the session can write that tree and" in reading.warning
+    assert _approved(desk.state, "/lead", args, None).cwd == str(above)
+
+
+def test_an_in_place_directory_beside_pptmstrs_checkout_is_not_that_warning_and_one_inside_is(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = (tmp_path / "Source" / "pptmstr").resolve()
+    beside = (tmp_path / "Source" / "pptmstr-scratch").resolve()
+    below = ours / "docs"
+    for each in (ours, beside, below):
+        each.mkdir(parents=True)
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    args = {"directory": str(beside), "task": TASK, "reason": "r", "policy": "autonomous"}
+    read = _measure(_state(), "/elsewhere", args, confirmed=True)
+    assert isinstance(read, RequestedInPlace) and read.warning == "", read
+    # inside is refused at the launch (_start_launch); the row says so as well
+    read = _measure(_state(), "/elsewhere", {**args, "directory": str(below)}, confirmed=True)
+    assert isinstance(read, RequestedInPlace)
+    assert f"{below} is inside {ours}, a tree of pptmstr's own repository" in read.warning
+
+
+def test_a_worktree_of_pptmstrs_repository_made_after_its_first_read_is_known_at_the_next_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _own_repo(tmp_path)
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    later = tmp_path / "later"
+    args = {"directory": str(later), "task": TASK, "reason": "r", "policy": "autonomous"}
+    later.mkdir()
+    first = _measure(_state(), "/lead", args, confirmed=True)
+    assert isinstance(first, RequestedInPlace) and first.warning == ""
+    later.rmdir()
+    _linked(ours, tmp_path, "later")  # a lead's worktree, made after pptmstr first read itself
+    second = _measure(_state(), "/lead", args, confirmed=True)
+    assert (
+        isinstance(second, RequestedInPlace)
+        and "a tree of pptmstr's own repository" in second.warning
+    )
+
+
+def test_pptmstrs_identity_is_read_once_and_a_later_unreadable_checkout_does_not_clear_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _own_repo(tmp_path)
+    sibling = _linked(ours, tmp_path, "sibling")
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    args = {"directory": str(sibling), "task": TASK, "reason": "r", "policy": "autonomous"}
+    assert "a tree of pptmstr's own" in _measure(_state(), "/lead", args, confirmed=True).warning
+    # a session rewrote what git reads of the checkout: git no longer answers for it
+    monkeypatch.setattr(worktree, "detect", lambda *a, **k: pytest.fail("identity read again"))
+    monkeypatch.setattr(worktree, "list_worktrees", lambda *a, **k: worktree.GitFailed("w", 1, "x"))
+    read = _measure(_state(), "/lead", args, confirmed=True)
+    assert "a tree of pptmstr's own" in read.warning  # the first good read still answers
+
+
+@ROUTES
+def test_an_autonomous_request_warns_when_pptmstrs_own_repository_cannot_be_read(
+    desk: _Desk, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    broken = tmp_path / "broken-checkout"
+    (broken / ".git").mkdir(parents=True)  # git passes over it, and detect says why not
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(broken))
+    reading = _second_press(desk, *_request_of(route, repo, "autonomous"))
+    assert (
+        f"whether {repo} is part of pptmstr's own repository could not be read; "
+        "approve starts the session without knowing"
+    ) in reading.warning
+    assert not app._OWN_REPOSITORIES  # nothing was kept from a read that failed
+
+
+@ROUTES
+def test_a_strict_request_is_not_held_up_by_pptmstrs_own_repository_being_unreadable(
+    desk: _Desk, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    broken = tmp_path / "broken-checkout"
+    (broken / ".git").mkdir(parents=True)
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(broken))
+    _one_press(desk, *_request_of(route, repo, "strict"))
+
+
+def test_at_the_press_git_runs_in_pptmstrs_checkout_and_never_in_a_directory_a_requester_named(
+    desk: _Desk, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _own_repo(tmp_path)
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(ours))
+    argvs = _read_git(monkeypatch)
+    place = {"directory": str(repo), "task": TASK, "reason": "r", "policy": "autonomous"}
+    pending = desk.row("/lead", place)
+    assert not argvs  # parked: nothing ran
+    assert not desk.press(pending)
+    assert desk.frame(pending)
+    assert argvs and all(argv[:3] == ["git", "-C", str(ours)] for argv in argvs)
 
 
 def test_an_in_place_request_with_nothing_under_claude_launches_on_the_one_press(

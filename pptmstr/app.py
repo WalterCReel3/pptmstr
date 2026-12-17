@@ -5090,14 +5090,23 @@ async def _measure_request(
     )
     if not confirmed:
         return RequestUnread(source, asked.branch, rung)
+    contained = launchrequest.contained(asked)
     if asked.directory is not None:
         resolved = await asyncio.to_thread(os.path.realpath, asked.directory)
         listed = await asyncio.to_thread(worktree.claude_on_disk, resolved)
         state.request_reads[request_id] = resolved
+        warning = "; ".join(
+            w
+            for w in (
+                await _own_in_place_warning(resolved, contained),
+                _claude_warning(listed, in_place=True),
+            )
+            if w
+        )
         return RequestedInPlace(
             resolved,
             rung,
-            _claude_warning(listed, in_place=True),
+            warning,
             "" if resolved == os.path.normpath(asked.directory) else asked.directory,
         )
     guarded = state.review.unguarded.get(request_id) != source
@@ -5157,9 +5166,11 @@ async def _measure_request(
         # A plain plan has no ``warning`` for ``ui.review.launch_when_read`` to find, so
         # that never sends it: it is left for a second press.
         return plan
+    own = await asyncio.to_thread(_own_repository, launcher.OWN_CHECKOUT) if contained else None
     warning = "; ".join(
         w
         for w in (
+            _own_worktree_warning(plan.main_root, read.shared, own) if contained else "",
             _repo_as_written_warning(asked.repo, plan.run_in),
             uncommitted,
             _claude_warning(changes, in_place=False),
@@ -5169,6 +5180,144 @@ async def _measure_request(
     return RequestedWorktree(
         **{f.name: getattr(plan, f.name) for f in fields(plan)}, rung=rung, warning=warning
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _OwnRepository:
+    """
+    pptmstr's own repository as the press knows it: ``shared``, the resolved git
+    directory every tree of it shares (None when pptmstr's code is in no repository),
+    and ``trees``, the resolved directories a session started in place can write
+    pptmstr's code or git directory from: ``launcher.OWN_CHECKOUT``, the repository's
+    main checkout and each linked worktree of it.
+    """
+
+    shared: str | None
+    trees: tuple[str, ...]
+
+
+# What ``_own_repository`` first read for each checkout, kept for the process: a
+# repository that a session rewrote after that cannot make the answer "no".
+_OWN_REPOSITORIES: dict[str, _OwnRepository] = {}
+
+
+def _own_repository(checkout: str) -> _OwnRepository | None:
+    """
+    pptmstr's own repository, read in ``checkout`` (``launcher.OWN_CHECKOUT``), or
+    None when git does not answer for it as a main checkout or a linked worktree.
+    **Blocking**; for a worker. This is the only git a request runs that is not in
+    the checkout the requester named, and it runs only at a press, in pptmstr's own
+    checkout (never a directory a requester named), unguarded as the other reads of
+    pptmstr's own tree are.
+
+    The identity (``shared``, the main checkout) is read once per process and kept
+    from the first good read. A later read that cannot say (a session rewrote an admin
+    file of a worktree, git timed out) must not turn "pptmstr's own" into "not":
+    the caller warns on None. The tree list is read again at each press and the last
+    good one kept if that read fails, because leads make linked worktrees of this
+    repository all the time and one made after the first press must still be known.
+    Code that is in no repository at all (an installed copy outside any checkout) is
+    its own tree and has no ``shared``; that answer is not kept.
+    """
+    known = _OWN_REPOSITORIES.get(checkout)
+    if known is None:
+        found = worktree.detect(checkout)
+        if isinstance(found, worktree.NotARepository):
+            return _OwnRepository(None, (os.path.realpath(checkout),))
+        if isinstance(found, worktree.MainCheckout):
+            main = found.root
+        elif isinstance(found, worktree.LinkedWorktree):
+            main = found.main_root
+        else:
+            return None
+        known = _OwnRepository(
+            os.path.realpath(os.path.join(main, ".git")),
+            (os.path.realpath(checkout), os.path.realpath(main)),
+        )
+    listed = worktree.list_worktrees(checkout)
+    if not isinstance(listed, worktree.GitFailed):
+        known = _OwnRepository(
+            known.shared,
+            tuple(
+                dict.fromkeys(
+                    (*known.trees[:2], *(os.path.realpath(entry.path) for entry in listed))
+                )
+            ),
+        )
+    _OWN_REPOSITORIES[checkout] = known
+    return known
+
+
+# What a session that is contained can do from a tree of pptmstr's own repository: a linked
+# worktree shares its main repository's git directory, and the sandbox admits it
+# (``launcher.session_writable``). Said by both routes' warnings, so they read as one rule.
+_OWN_REACH = (
+    "the repository's git directory, so it can move or rewrite the branches and "
+    "history pptmstr runs from"
+)
+
+
+def _own_unread_warning(where: str) -> str:
+    """
+    The row's note that ``where`` could not be compared with pptmstr's own
+    repository, so approve starts the session without knowing: not an empty
+    string, which would read as "it is not". Pure.
+    """
+    return (
+        f"whether {where} is part of pptmstr's own repository could not be read; "
+        "approve starts the session without knowing"
+    )
+
+
+def _own_worktree_warning(main_root: str, shared: str | None, own: _OwnRepository | None) -> str:
+    """
+    The row's note, for a worktree request of a contained session, that the worktree is
+    made from pptmstr's own repository: ``shared`` is the git directory of ``main_root``
+    as the read resolved it (``CheckoutRead.shared``), compared with ``own.shared``
+    (``_own_repository``), so a linked worktree of either counts. Empty for any other
+    repository, and the unread note when pptmstr's own could not be read. Pure.
+    """
+    if own is None:
+        return _own_unread_warning(main_root)
+    if shared is None or own.shared is None or shared != own.shared:
+        return ""
+    return f"{main_root} is pptmstr's own repository: the session can write {_OWN_REACH}"
+
+
+async def _own_in_place_warning(directory: str, contained: bool) -> str:
+    """
+    The row's note, for an in-place request of a contained session, that the resolved
+    ``directory`` is, is inside, or contains a tree of pptmstr's own repository: pptmstr's
+    main checkout or a linked worktree of it. The session can write that tree and, from
+    any of them, the repository's git directory. Empty for any other directory, and for a
+    session that is not contained, which gets no git directory in its sandbox.
+    ``_start_launch`` refuses a contained launch inside pptmstr's checkout and asks no
+    more than that, so this is the row's note for a sibling worktree, the main checkout
+    and any directory above them.
+
+    Git runs only in pptmstr's own checkout (``_own_repository``), at the press, never in
+    ``directory``. The comparison is of resolved paths.
+    """
+    if not contained:
+        return ""
+    own = await asyncio.to_thread(_own_repository, launcher.OWN_CHECKOUT)
+    if own is None:
+        return _own_unread_warning(directory)
+    here = Path(directory)
+    for owned in own.trees:
+        if directory == owned:
+            relation = "is"
+        elif Path(owned).is_relative_to(here):
+            relation = "contains"
+        elif here.is_relative_to(owned):
+            relation = "is inside"
+        else:
+            continue
+        return (
+            f"{directory} {relation} {owned}, a tree of pptmstr's own repository: "
+            f"the session can write that tree and {_OWN_REACH}"
+        )
+    return ""
 
 
 def _repo_as_written_warning(repo: str | None, run_in: str) -> str:
