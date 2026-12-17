@@ -204,20 +204,25 @@ def state_of(entry: ToolEntry, live: bool) -> State:
 NEST_LIMIT = 100
 """
 The deepest a value's containers nest for a card to show it as text; a value nested
-deeper is shown as its type in angle brackets (``_verbatim``, ``_as_text``), and a
-WebSearch ``Links:`` line nested deeper is read as no links, on every interpreter.
-``repr`` and the ``json`` module take a level of the interpreter's C recursion
-guard for each level of nesting, and where that guard trips is the
-interpreter's: 3.11 counts it against the recursion limit Python frames share
+deeper is shown as its type in angle brackets (``_verbatim``, ``_as_text``), a
+WebSearch ``Links:`` line nested deeper is read as no links, and a todo whose texts
+nest deeper is not taken as said whole by one of them (``_one_text``), on every
+interpreter. ``repr``, ``==`` and the ``json`` module take a level of the
+interpreter's C recursion guard for each level of nesting -- ``repr`` two for a
+set or frozenset, which it writes through a list -- and where that guard trips is
+the interpreter's: 3.11 counts it against the recursion limit Python frames share
 (1000 by default, less the frames a draw already has), 3.12 and 3.13 against a C
 limit of their own (gh-91079: 1500 up to 3.12.2, and since gh-112215 10000 on a
 Linux or macOS release build), and 3.14 against the thread's stack (gh-130396).
 Left to the guard, the same value is text on one and its type on another. A
-hundred is under every one of those with hundreds of levels to spare.
+hundred levels, two hundred of the guard's at most, are under every one of those
+with hundreds to spare.
 """
 
 _NESTS = (list, tuple, dict, set, frozenset)
-"""The containers ``repr`` and ``json.dumps`` descend into."""
+"""
+The containers ``repr`` and ``json.dumps`` descend into.
+"""
 
 
 def _nests_past(value: object, limit: int = NEST_LIMIT) -> bool:
@@ -225,18 +230,28 @@ def _nests_past(value: object, limit: int = NEST_LIMIT) -> bool:
     Whether ``value``'s containers nest more than ``limit`` deep, a dict's keys as
     well as its values. Walked a level at a time and not recursively, since a
     recursive walk would trip the guard it stands in front of, and given up on at
-    the first level past ``limit``. A value that holds itself nests past any limit.
+    the first level past ``limit``. A level holds each container once however many
+    times the one above holds it, so the walk costs at most ``limit`` passes over
+    the distinct containers; a value that holds itself nests past any limit. A
+    container whose walk raises -- a subclass whose ``__iter__`` does -- is taken
+    as nested past it, so what is drawn of it is its type and never the raise.
     """
     level = [value] if isinstance(value, _NESTS) else []
-    for _ in range(limit):
-        if not level:
-            return False
-        level = [
-            item
-            for held in level
-            for item in (itertools.chain(held, held.values()) if isinstance(held, dict) else held)
-            if isinstance(item, _NESTS)
-        ]
+    try:
+        for _ in range(limit):
+            if not level:
+                return False
+            below = (
+                item
+                for held in level
+                for item in (
+                    itertools.chain(held, held.values()) if isinstance(held, dict) else held
+                )
+                if isinstance(item, _NESTS)
+            )
+            level = list({id(item): item for item in below}.values())
+    except Exception:
+        return True
     return bool(level)
 
 
@@ -591,7 +606,9 @@ def _one_text(todo: object) -> bool:
     """
     Whether a todo item is shown whole by its checklist row: its status is one the
     row marks, it holds nothing but its two texts, and the one not drawn says the
-    same as the one drawn.
+    same as the one drawn. Two texts either of which nests past ``NEST_LIMIT`` are
+    taken as different without being compared: such a text is drawn as its type,
+    which does not say it whole.
     """
     if not isinstance(todo, dict) or not set(todo) <= {"content", "status", "activeForm"}:
         return False
@@ -600,7 +617,11 @@ def _one_text(todo: object) -> bool:
     shown, other = ("activeForm", "content")
     if todo["status"] != "in_progress":
         shown, other = other, shown
-    return other not in todo or todo.get(other) == todo.get(shown)
+    if other not in todo:
+        return True
+    if _nests_past(todo.get(other)) or _nests_past(todo.get(shown)):
+        return False
+    return todo.get(other) == todo.get(shown)
 
 
 def _kb(n: int) -> str:

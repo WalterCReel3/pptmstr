@@ -22,6 +22,7 @@ import ast
 import json
 import pprint
 import re
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1369,7 +1370,9 @@ def test_no_links_line_makes_a_search_card_raise(links: str) -> None:
 
 
 def links_holding(depth: int) -> str:
-    """A ``Links:`` line of one link, nested ``depth`` deep, the list and the link among them."""
+    """
+    A ``Links:`` line of one link, nested ``depth`` deep, the list and the link among them.
+    """
     inner = "[" * (depth - 2) + "]" * (depth - 2)
     return 'Links: [{"title": "t", "url": "https://a.example/", "x": ' + inner + "}]"
 
@@ -1509,7 +1512,9 @@ def test_a_list_nested_as_deep_as_json_reads_makes_no_card_raise() -> None:
 
 
 def nested(depth: int, wrap: Any) -> Any:
-    """``1`` inside ``depth`` containers, each made by ``wrap`` of the one inside it."""
+    """
+    ``1`` inside ``depth`` containers, each made by ``wrap`` of the one inside it.
+    """
     value: Any = 1
     for _ in range(depth):
         value = wrap(value)
@@ -1517,7 +1522,9 @@ def nested(depth: int, wrap: Any) -> Any:
 
 
 def mixed(value: Any) -> Any:
-    """A list around ``value`` where it is a dict, and a dict around it otherwise."""
+    """
+    A list around ``value`` where it is a dict, and a dict around it otherwise.
+    """
     return [value] if isinstance(value, dict) else {"k": value}
 
 
@@ -1529,7 +1536,9 @@ SHAPES = pytest.mark.parametrize(
 
 
 def viewer_value(call: ToolEntry, key: str) -> str:
-    """``key``'s value as the viewer's rows hold it, its pieces put back together."""
+    """
+    ``key``'s value as the viewer's rows hold it, its pieces put back together.
+    """
     rows = tb.texts(tool_block.viewer_rows(call))
     at = rows.index(f"{key}:") + 1
     pieces = []
@@ -1572,3 +1581,85 @@ def test_a_value_that_holds_itself_is_its_type() -> None:
     grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": held_in_itself}, (0, 1), None)
     assert "-A <list>" in tb.caption(lay_deep(grep))
     assert viewer_value(grep, "-A") == "<list>"
+
+
+class Counted(list[Any]):
+    """
+    A list that counts the walks made of it.
+    """
+
+    walks = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        self.walks += 1
+        return super().__iter__()
+
+
+def test_a_value_that_holds_itself_twice_is_walked_once_a_level() -> None:
+    """
+    A walk that kept each container as often as the level above holds it would
+    walk this one twice as often each level: a million times by the twentieth, and
+    at ``NEST_LIMIT`` more often than any memory holds the levels for.
+    """
+    twice = Counted()
+    twice.extend([twice, twice])
+    assert tool_block._nests_past(twice, 20)
+    assert twice.walks <= 20
+    grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": twice}, (0, 1), None)
+    assert "-A <Counted>" in tb.caption(lay_deep(grep))
+    assert viewer_value(grep, "-A") == "<Counted>"
+
+
+class Unwalkable(list[Any]):
+    """
+    A list that raises when it is walked, though its ``repr`` does not.
+    """
+
+    def __iter__(self) -> Iterator[Any]:
+        raise RuntimeError("not walked")
+
+
+class UnwalkableDict(dict[str, Any]):
+    """
+    A dict whose values raise when they are walked, though its ``repr`` does not.
+    """
+
+    def values(self) -> Any:
+        raise RuntimeError("not walked")
+
+
+@pytest.mark.parametrize("value", [Unwalkable([1]), UnwalkableDict(k=1)], ids=["list", "dict"])
+def test_a_value_whose_walk_raises_is_its_type(value: Any) -> None:
+    grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": value}, (0, 1), None)
+    kind = type(value).__name__
+    assert f"-A <{kind}>" in tb.caption(lay_deep(grep))
+    assert viewer_value(grep, "-A") == f"<{kind}>"
+
+
+def todo_of(content: Any, active_form: Any) -> ToolEntry:
+    """
+    A TodoWrite call of one pending item, whose two texts are these.
+    """
+    item = {"status": "pending", "content": content, "activeForm": active_form}
+    return ToolEntry("t1", "TodoWrite", {"todos": [item]}, (0, 1), None)
+
+
+@pytest.mark.parametrize(
+    "depth, more",
+    [(tool_block.NEST_LIMIT, ""), (tool_block.NEST_LIMIT + 1, SHOW_ALL)],
+    ids=["to the limit", "one past it"],
+)
+def test_two_equal_todo_texts_are_one_text_only_to_the_limit(depth: int, more: str) -> None:
+    """
+    The two are separate lists, so ``==`` descends them and is not answered by
+    identity. Nothing here is deep enough for any supported interpreter's ``==``
+    to give up, so the limit is the card's own.
+    """
+    block = lay_deep(todo_of(nested(depth, lambda v: [v]), nested(depth, lambda v: [v])))
+    assert block.more == more
+
+
+def test_two_equal_todo_texts_nested_as_deep_as_json_reads_make_no_card_raise() -> None:
+    block = lay_deep(todo_of(tb.deepest("[", "", "]"), tb.deepest("[", "", "]")))
+    assert tb.texts(block.body) == ["[ ] <list>"]
+    assert block.more == SHOW_ALL
