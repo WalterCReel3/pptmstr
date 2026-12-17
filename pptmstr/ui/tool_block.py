@@ -204,9 +204,10 @@ def state_of(entry: ToolEntry, live: bool) -> State:
 NEST_LIMIT = 100
 """
 The deepest a value's containers nest for a card to show it as text; a value nested
-deeper is shown as its type in angle brackets (``_verbatim``, ``_as_text``), on
-every interpreter. ``repr`` and ``json.dumps`` take a level of the interpreter's C
-recursion guard for each level of nesting, and where that guard trips is the
+deeper is shown as its type in angle brackets (``_verbatim``, ``_as_text``), and a
+WebSearch ``Links:`` line nested deeper is read as no links, on every interpreter.
+``repr`` and the ``json`` module take a level of the interpreter's C recursion
+guard for each level of nesting, and where that guard trips is the
 interpreter's: 3.11 counts it against the recursion limit Python frames share
 (1000 by default, less the frames a draw already has), 3.12 and 3.13 against a C
 limit of their own (gh-91079: 1500 up to 3.12.2, and since gh-112215 10000 on a
@@ -1181,11 +1182,13 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
             links: list[Any] = []
             for ln in lines:
                 if ln.startswith("Links: "):
+                    # A line nested past ``NEST_LIMIT`` is no links, whether or not
+                    # this interpreter's ``json`` reads it.
                     try:
                         found_links = json.loads(ln[len("Links: ") :])
                     except (ValueError, RecursionError):
                         found_links = []
-                    if isinstance(found_links, list):
+                    if isinstance(found_links, list) and not _nests_past(found_links):
                         links += [x for x in found_links if isinstance(x, dict)]
             b.caption.append(("caption", "text", _count(len(links), "result")))
             # The rest of the result -- the CLI's own wording around the links --
