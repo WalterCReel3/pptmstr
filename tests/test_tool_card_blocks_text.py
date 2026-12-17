@@ -1483,4 +1483,70 @@ def test_a_list_nested_as_deep_as_json_reads_makes_no_card_raise() -> None:
         args = {"pattern": "p", "-A": deep, "pages": deep, "q": deep}
         lay_deep(ToolEntry("t1", name, args, (0, 1), ToolResult("x\nLinks: []", 0, False, 1, 2)))
     grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": deep}, (0, 1), None)
-    assert "-A <list>" in tb.caption(lay_deep(grep)), "a value with no repr is said by its type"
+    assert "-A <list>" in tb.caption(lay_deep(grep)), "a value nested past the limit is its type"
+
+
+def nested(depth: int, wrap: Any) -> Any:
+    """``1`` inside ``depth`` containers, each made by ``wrap`` of the one inside it."""
+    value: Any = 1
+    for _ in range(depth):
+        value = wrap(value)
+    return value
+
+
+def mixed(value: Any) -> Any:
+    """A list around ``value`` where it is a dict, and a dict around it otherwise."""
+    return [value] if isinstance(value, dict) else {"k": value}
+
+
+SHAPES = pytest.mark.parametrize(
+    "wrap",
+    [lambda v: [v], lambda v: {"k": v}, mixed],
+    ids=["list", "dict", "list and dict"],
+)
+
+
+def viewer_value(call: ToolEntry, key: str) -> str:
+    """``key``'s value as the viewer's rows hold it, its pieces put back together."""
+    rows = tb.texts(tool_block.viewer_rows(call))
+    at = rows.index(f"{key}:") + 1
+    pieces = []
+    while at < len(rows) and rows[at].startswith("  "):
+        pieces.append(rows[at][2:])
+        at += 1
+    return "".join(pieces)
+
+
+@SHAPES
+def test_a_value_nested_to_the_limit_is_its_text_and_one_past_it_its_type(wrap: Any) -> None:
+    """
+    The same on every interpreter: nothing here is deep enough for any supported
+    one's ``repr`` or ``json.dumps`` to give up, so the limit is the card's own.
+    """
+    at = nested(tool_block.NEST_LIMIT, wrap)
+    past = wrap(at)
+    kind = type(past).__name__
+
+    def grep(value: Any) -> ToolEntry:
+        return ToolEntry("t1", "Grep", {"pattern": "p", "-A": value}, (0, 1), None)
+
+    assert f"-A {repr(at)}" in tb.caption(lay_deep(grep(at)))
+    assert f"-A <{kind}>" in tb.caption(lay_deep(grep(past)))
+    assert viewer_value(grep(at), "-A") == json.dumps(at)
+    assert viewer_value(grep(past), "-A") == f"<{kind}>"
+
+
+def test_a_dict_key_is_counted_in_how_deep_a_value_nests() -> None:
+    key = nested(tool_block.NEST_LIMIT - 1, lambda v: frozenset([v]))
+    grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": {key: 1}}, (0, 1), None)
+    assert f"-A {repr({key: 1})}" in tb.caption(lay_deep(grep))
+    deeper = ToolEntry("t1", "Grep", {"pattern": "p", "-A": {frozenset([key]): 1}}, (0, 1), None)
+    assert "-A <dict>" in tb.caption(lay_deep(deeper))
+
+
+def test_a_value_that_holds_itself_is_its_type() -> None:
+    held_in_itself: list[Any] = []
+    held_in_itself.append(held_in_itself)
+    grep = ToolEntry("t1", "Grep", {"pattern": "p", "-A": held_in_itself}, (0, 1), None)
+    assert "-A <list>" in tb.caption(lay_deep(grep))
+    assert viewer_value(grep, "-A") == "<list>"
