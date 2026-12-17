@@ -111,6 +111,8 @@ NEXT_EDITED = "not sent - an edited call is approved with its own approve, not a
 # Said of an approve of a request for a session that pptmstr resolved to no
 # worktree when it parked (``PendingApproval.resolved``), ahead of the hold's words.
 REQUEST_HELD = "not sent - this request starts nothing as it stands: "
+# Said of an approve whose edited arguments do not parse (``resolve``).
+NOT_JSON = "arguments are not valid JSON - not sent"
 # Said of the approve that started the read of a request's directory (``resolve``).
 READING = (
     "not sent yet - reading the request's directory: the session starts when the read "
@@ -1024,18 +1026,21 @@ def resolve(
         )
         if isinstance(reading, RequestUnread):
             args = _released_args(state, pending)
-            if args is not None:
-                if reading.unguarded:
-                    state.unguarded[pending.id] = reading.directory
-                _read_confirmed(state, pending, args)
-                state.launch_on_read.add(pending.id)
+            if args is None:
+                # Nothing is read and nothing will start: say what the other route says.
+                state.edit_error = NOT_JSON
+                return False
+            if reading.unguarded:
+                state.unguarded[pending.id] = reading.directory
+            _read_confirmed(state, pending, args)
+            state.launch_on_read.add(pending.id)
             state.refusal = Refusal(frozenset({pending.id}), READING)
             return False
     edited = None
     if approved and pending.id in state.edits:
         parsed = parse_edit(state.edits[pending.id])
         if parsed is None:
-            state.edit_error = "arguments are not valid JSON - not sent"
+            state.edit_error = NOT_JSON
             return False
         edited = parsed
     bridge.resolve(
