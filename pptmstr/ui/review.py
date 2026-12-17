@@ -34,6 +34,7 @@ from ..model import (
     NodeId,
     Obligation,
     PendingApproval,
+    RequestedInPlace,
     RequestHeld,
     RequestResolution,
     RequestUnread,
@@ -663,8 +664,9 @@ def launch_when_read(bridge: Bridge, state: ReviewState, pending: PendingApprova
     (``resolve``), once the read has landed with nothing to warn of; answers
     whether it was sent. Asked every frame the call's controls are drawn.
 
-    A read that warns, holds, or is overtaken by an edit sends nothing and ends
-    the wait: the row shows what was found and approve is pressed again, with
+    A read that warns, holds, is overtaken by an edit, or resolved a directory to
+    another path than the one written (``RequestedInPlace.asked``) sends nothing
+    and ends the wait: the row shows what was found and approve is pressed again, with
     its dwell. A clean read is sent without a second dwell, since the press
     already dwelt on the row and the read added nothing to weigh.
     """
@@ -677,6 +679,10 @@ def launch_when_read(bridge: Bridge, state: ReviewState, pending: PendingApprova
     if isinstance(reading, Rereading | RequestHeld | RequestUnread) or reading is None:
         return False
     if getattr(reading, "warning", ""):
+        return False
+    if isinstance(reading, RequestedInPlace) and reading.asked:
+        # The press resolved another path from the one the requester wrote, which the
+        # row before the press never showed.
         return False
     kept = state.rereads.get(pending.id)
     if kept is not None:

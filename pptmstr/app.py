@@ -5098,7 +5098,7 @@ async def _measure_request(
             resolved,
             rung,
             _claude_warning(listed, in_place=True),
-            "" if resolved == asked.directory else asked.directory,
+            "" if resolved == os.path.normpath(asked.directory) else asked.directory,
         )
     guarded = state.review.unguarded.get(request_id) != source
     read_as = _untrusted if guarded else _unguarded
@@ -5155,9 +5155,34 @@ async def _measure_request(
         state.request_accepts.add(request_id)
     if rung is None:
         return plan
-    warning = "; ".join(w for w in (uncommitted, _claude_warning(changes, in_place=False)) if w)
+    warning = "; ".join(
+        w
+        for w in (
+            _repo_as_written_warning(asked.repo, plan.run_in),
+            uncommitted,
+            _claude_warning(changes, in_place=False),
+        )
+        if w
+    )
     return RequestedWorktree(
         **{f.name: getattr(plan, f.name) for f in fields(plan)}, rung=rung, warning=warning
+    )
+
+
+def _repo_as_written_warning(repo: str | None, run_in: str) -> str:
+    """
+    The row's note that the checkout the press read is not the path the requester
+    wrote for ``repo``: a link, a path through one, or a directory below the
+    checkout's top level. The row before the press shows only the written path, so
+    a one-press launch would make the worktree from a checkout the operator never
+    saw named. Empty when ``repo`` is not named or is the checkout's top level as
+    written (``run_in`` is git's resolved top level). Pure.
+    """
+    if repo is None or os.path.normpath(repo) == run_in:
+        return ""
+    return (
+        f"as written, repo {repo} resolves to the checkout {run_in}, "
+        "which this worktree is made from"
     )
 
 
