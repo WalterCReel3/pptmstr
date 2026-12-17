@@ -254,7 +254,7 @@ def test_the_own_cap_leaves_the_links_mail_named() -> None:
     snap, (mail,) = step(linked(), sent(by=Z_LEAD))
     message = push_text(snap, *_own(5), mail)
 
-    assert "- 1 message(s) on #brand are quoted" in message
+    assert "- #brand: 1 message below" in message
     assert "and 2 more answered or dismissed" in message
 
 
@@ -306,7 +306,7 @@ def test_a_push_no_session_took_tells_nothing_and_is_ordered_again() -> None:
 
     assert wake(Z) in settled
     line = line_of(snap, wake(Z))
-    assert "1 message(s) on #brand" in line and "decision d-open was raised on #brand" in line
+    assert "#brand: 1 message below" in line and "decision d-open was raised on #brand" in line
 
 
 # -- sf-resume-tell2 item 1: the lead's read lets go of a worker's item that can no -----

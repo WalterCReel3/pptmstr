@@ -498,7 +498,7 @@ def test_a_session_with_a_push_out_is_sent_no_other_until_its_fate(shell: Any) -
     # Ordered again, after the link's spacing from the push not taken.
     frame(12.0 + PEER_WAKE_SPACING_S)
 
-    assert len(written) == 2 and "- 2 message(s) on #brand are quoted" in written[1]
+    assert len(written) == 2 and "- #brand: 2 messages below" in written[1]
 
 
 # -- sf-a5c: resumes are not stops ----------------------------------------------------

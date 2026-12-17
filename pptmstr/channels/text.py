@@ -198,6 +198,25 @@ def _withdrawn_message_lines(c: Concern, peers: Mapping[str, PeerIdentity]) -> l
     """
     channel = f"#{_named(c.channel or '')}"
     sender = peers.get(c.sender[0], PeerIdentity(session=c.sender[0]))
+    return _withdrawn_under(
+        c, f"withdrawn by the lead of {peer_said(sender)}, at the other end of {channel}"
+    )
+
+
+def _push_withdrawn_message_lines(c: Concern) -> list[str]:
+    """
+    ``_withdrawn_message_lines`` as a push says it: the header says the lead on
+    the link and not who that is, the push having named it in its line for the
+    link (``waketext.push_message``).
+    """
+    return _withdrawn_under(c, f"withdrawn by the lead on #{_named(c.channel or '')}")
+
+
+def _withdrawn_under(c: Concern, by: str) -> list[str]:
+    """
+    A withdrawn message under a header opening with ``by``; its reason behind the sender's mark.
+    """
+    channel = f"#{_named(c.channel or '')}"
     said = [channel, f"message {_named(c.id)}"]
     # A contract announcement is named from its mark, as a handed-over one is,
     # and its subject is pptmstr's and not shown as the sender's.
@@ -216,12 +235,7 @@ def _withdrawn_message_lines(c: Concern, peers: Mapping[str, PeerIdentity]) -> l
         why = ["Its sender gave no reason."]
     else:
         why = ["Its reason:", *_quoted(reason, len(reason), "")[0]]
-    return [
-        "",
-        f"[withdrawn by the lead of {peer_said(sender)}, at the other end of {channel}] "
-        f"{' · '.join(said)}{_subject_said(c, notice)}",
-        *why,
-    ]
+    return ["", f"[{by}] {' · '.join(said)}{_subject_said(c, notice)}", *why]
 
 
 def _operator_withdrawn_lines(gone: list[Concern], quoting: bool) -> list[str]:
@@ -377,6 +391,25 @@ def stop_said(stop: PeerStop) -> str:
             shown = error[:STOP_ERROR_CLIPPED]
             cut = f" (cut at {STOP_ERROR_CLIPPED} characters)" if shown != error else ""
             return f"stopped: its session failed with the error {between_quotes(shown)}{cut}"
+        case _:
+            return f"stopped ({stop.state.value})"
+
+
+def stop_kind(stop: PeerStop) -> str:
+    """
+    What ``stop`` was, without its error text: the part of ``stop_said`` a push
+    repeats of a stop its reader was told, so a lead that was told it is not
+    told it again.
+    """
+    match stop.state:
+        case None:
+            return "it was not running in this window"
+        case AgentState.DONE:
+            return "the operator closed its session"
+        case AgentState.CANCELLED:
+            return "its session was cancelled"
+        case AgentState.FAILED:
+            return "its session failed"
         case _:
             return f"stopped ({stop.state.value})"
 
@@ -586,6 +619,41 @@ def _stop_line(told: StopTold, peers: Mapping[str, PeerIdentity]) -> str:
     )
 
 
+def _push_stop_lines(
+    answer: PeerInboxDelivered,
+    peers: Mapping[str, PeerIdentity],
+    once: frozenset[ChannelId] = frozenset(),
+) -> list[str]:
+    """
+    ``_stopped_lines`` as a push says them: one bullet for each stop and each
+    lead running again, with no heading and no legend of their own, since the
+    push says its marks once (``waketext.PUSH_MARKS``). The lead is "that lead" for
+    a link in ``once``, which the push has named and no other link of the push
+    shares a name with; for any other it is named in full.
+    A lead running again is said by the kind of the stop it was told of and
+    not its error text, which was told with the stop.
+    """
+    lines: list[str] = []
+    for told in (*answer.stopped, *answer.again):
+        who = "that lead"
+        if told.link not in once:
+            sid = told.stop.session_id
+            who = f"the lead of {peer_said(peers.get(sid, PeerIdentity(session=sid)))}"
+        channel = f"#{_named(told.name)}"
+        if told.stop.running_since is not None:
+            lines.append(
+                f"- {channel}: {who} is running again; you were told it had stopped "
+                f"({stop_kind(told.stop)}). Told once."
+            )
+        else:
+            lines.append(
+                f"- {channel}: {who} {stop_said(told.stop)}, {_age(told.ago)} ago. A message "
+                "you send waits on the link and reaches it when the operator resumes its "
+                "session. Told once."
+            )
+    return lines
+
+
 def _lead_of(peer: PeerIdentity | None) -> str:
     """
     "the lead of <peer>" for the lead a settled send or withdrawal names. The
@@ -780,14 +848,35 @@ def _lifted_lines(answer: PeerInboxDelivered, reader: str) -> list[str]:
     Each lift the reader is told of by this read, once (R11): the read marks
     it told (``effects.PeerInboxDelivered.lifted``).
     """
+    peers = {p.session: p for p in answer.peers}
+    return _lifted_under(answer, reader, lambda m: _peer_named(peers, m))
+
+
+def _push_lifted_lines(answer: PeerInboxDelivered, reader: str) -> list[str]:
+    """
+    ``_lifted_lines`` as a push says them: a lead is named by its session alone,
+    without its card's title and project, which the push's line for the link
+    has said.
+    """
+    peers = {p.session: p for p in answer.peers}
+    return _lifted_under(
+        answer,
+        reader,
+        lambda m: peer_text(peers.get(m, PeerIdentity(session=m)), title_chars=0, project=False),
+    )
+
+
+def _lifted_under(answer: PeerInboxDelivered, reader: str, name: Callable[[str], str]) -> list[str]:
+    """
+    The lifts ``answer`` tells, a member session named by ``name``.
+    """
     if not answer.lifted:
         return []
-    peers = {p.session: p for p in answer.peers}
     names = {link.id: link.name for link in answer.links}
     lines = ["", f"{len(answer.lifted)} pause(s) on your links were lifted; you are told once."]
     for lid, pause in answer.lifted:
         on = f"#{_named(names[lid])}" if lid in names else f"link {_named(lid)}"
-        lines.append(f"- {on}: {lift_words(pause, reader, lambda m: _peer_named(peers, m), None)}")
+        lines.append(f"- {on}: {lift_words(pause, reader, name, None)}")
     return lines
 
 
@@ -909,6 +998,37 @@ def _subject_said(c: Concern, notice: str | None) -> str:
     return "" if notice is not None or not c.subject else " " + between_quotes(c.subject)
 
 
+def _message_facts(c: Concern, owed: bool) -> list[str]:
+    """
+    What a peer message's header says of the message itself, apart from the
+    link and the lead it came over: its id, a contract notice, what it
+    answers, and whether it asks for an answer or was sent quiet.
+    """
+    said = [f"message {_named(c.id)}"]
+    if (notice := _contract_notice(c)) is not None:
+        said.append(notice)
+    if c.re is not None:
+        said.append(f"answers {_named(c.re)}")
+    if owed:
+        said.append("ALREADY READ, STILL OWED AN ANSWER")
+    elif c.needs_answer:
+        said.append("NEEDS AN ANSWER")
+    if c.quiet:
+        said.append("sent quiet: it asks nothing")
+    return said
+
+
+def _message_under(c: Concern, header: str, superseded_by: ConcernId | None) -> list[str]:
+    """
+    A peer message under its ``header``: its text behind the sender's mark.
+    """
+    if superseded_by is not None:
+        # R5: its replacement is in this read, below. The body of a corrected
+        # statement read first is the stale build; history keeps it whole.
+        return ["", header, f"SUPERSEDED BY {_named(superseded_by)}, below: its text is not shown."]
+    return ["", header, *_quoted(c.body, len(c.body), "")[0], *write_lines(c.write)]
+
+
 def _peer_message_lines(
     c: Concern,
     peers: Mapping[str, PeerIdentity],
@@ -925,30 +1045,31 @@ def _peer_message_lines(
     # The channel came from a log as surely as the body did: named, so a
     # record whose channel is not a name cannot finish the header for it.
     channel = f"#{_named(c.channel or '')}"
-    said = [channel, f"message {_named(c.id)}"]
-    notice = _contract_notice(c)
-    if notice is not None:
-        said.append(notice)
-    if c.re is not None:
-        said.append(f"answers {_named(c.re)}")
-    if owed:
-        said.append("ALREADY READ, STILL OWED AN ANSWER")
-    elif c.needs_answer:
-        said.append("NEEDS AN ANSWER")
-    if c.quiet:
-        said.append("sent quiet: it asks nothing")
     sender = peers.get(c.sender[0], PeerIdentity(session=c.sender[0]))
     marks = ", ".join(message_marks(c, now_wall))
     header = (
         f"[from the lead of {peer_said(sender)}, at the other end of "
         f"{channel}, {marks}{_edited_note(c.edited)}] "
-        f"{' · '.join(said)}{_subject_said(c, notice)}"
+        f"{' · '.join([channel, *_message_facts(c, owed)])}{_subject_said(c, _contract_notice(c))}"
     )
-    if superseded_by is not None:
-        # R5: its replacement is in this read, below. The body of a corrected
-        # statement read first is the stale build; history keeps it whole.
-        return ["", header, f"SUPERSEDED BY {_named(superseded_by)}, below: its text is not shown."]
-    return ["", header, *_quoted(c.body, len(c.body), "")[0], *write_lines(c.write)]
+    return _message_under(c, header, superseded_by)
+
+
+def _push_message_lines(
+    c: Concern, now_wall: float | None = None, superseded_by: ConcernId | None = None
+) -> list[str]:
+    """
+    One peer message as a push shows it: the header says the lead on its link
+    and not who that is, since the push names the link's lead once, before the
+    messages (``waketext.push_message``); the rest is ``_peer_message_lines``'s.
+    """
+    channel = f"#{_named(c.channel or '')}"
+    marks = ", ".join(message_marks(c, now_wall))
+    header = (
+        f"[from the lead on {channel}, {marks}{_edited_note(c.edited)}] "
+        f"{' · '.join(_message_facts(c, False))}{_subject_said(c, _contract_notice(c))}"
+    )
+    return _message_under(c, header, superseded_by)
 
 
 def _peer_messages_text(

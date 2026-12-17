@@ -811,17 +811,14 @@ def test_the_wake_names_the_lead_at_the_other_end() -> None:
 
     line = line_of(store.snapshot(), wake)
 
-    assert line.startswith("1 message(s) on #site-design are quoted in this push below (0 need(s)")
-    assert line.endswith(
-        f"#site-design links you to the lead of {DESIGN_SAID} (the quoted card title "
-        "and project are that session's own text, not pptmstr's)."
-    )
+    assert line == f"#site-design: 1 message below. It links you to the lead of {DESIGN_SAID}."
 
 
-def test_a_wakes_legend_names_the_project_when_only_the_project_is_quoted() -> None:
+def test_a_push_describes_a_peer_by_what_it_holds_and_says_no_clause_of_its_own() -> None:
     """
-    The legend clause follows what the description quotes: a peer with no
-    title is described by its project alone, and the clause names that.
+    A peer with no title is described by its project alone. The push's marks
+    sentence says what the quotes are, so the link line carries no clause
+    (``waketext._titled`` stays on the wakes that have no push).
     """
     store = Store()
     for node, task in ((HUB_LEAD, "Run the deploy"), (DESIGN_LEAD, "")):
@@ -837,15 +834,9 @@ def test_a_wakes_legend_names_the_project_when_only_the_project_is_quoted() -> N
     to_hub = line_of(store.snapshot(), SessionWoken(HUB, WakeReason.PEER_MESSAGE, "k1"))
     to_design = line_of(store.snapshot(), SessionWoken(DESIGN, WakeReason.PEER_MESSAGE, "k1"))
 
-    assert to_hub.endswith(
-        'links you to the lead of session e5f6a7b8, project "brand" '
-        "(the quoted project is that session's own text, not pptmstr's)."
-    )
-    assert "card title" not in to_hub
-    assert to_design.endswith(
-        'project "brand" (the quoted card title and project are that session\'s own text, '
-        "not pptmstr's)."
-    )
+    assert to_hub.endswith('links you to the lead of session e5f6a7b8, project "brand".')
+    assert "card" not in to_hub
+    assert to_design.endswith('card "Run the deploy", project "brand".')
 
 
 # A lone surrogate and a NUL, which the store holds verbatim in a root's task
@@ -2646,7 +2637,7 @@ def test_a_lead_on_no_link_is_told_so() -> None:
     assert text.startswith("Your session is on no link.")
 
 
-def test_the_wake_says_how_many_need_an_answer_and_how_many_are_quiet() -> None:
+def test_the_link_line_says_how_many_messages_and_how_many_need_an_answer() -> None:
     """B6: a question is told from an acknowledgement before the lead reads."""
     snap = linked()
     for n, fields in enumerate(({"needs_answer": True}, {"quiet": True}, {}, {"quiet": True})):
@@ -2654,8 +2645,7 @@ def test_the_wake_says_how_many_need_an_answer_and_how_many_are_quiet() -> None:
 
     line = line_of(snap, woke(Z, "k1"))
 
-    assert line.startswith("4 message(s) on #brand are quoted in this push below (1 need(s) an")
-    assert "(1 need(s) an answer, 2 quiet)." in line
+    assert line.startswith("#brand: 4 messages below (1 needs an answer). It links you to")
 
 
 def test_the_new_tools_are_peer_tools_every_lead_is_offered() -> None:
