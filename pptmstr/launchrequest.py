@@ -941,7 +941,9 @@ class Request:
     links it is started with, as checked at release (``resolve_links``);
     ``planned`` is the worktree the shell planned for its launch at release
     (``bus.Team.plan_requested``): the handler records and launches no request
-    without one, and the launch makes exactly that one.
+    for a worktree without one, and the launch makes exactly that one. A request
+    in place (``asked.directory``) makes no worktree, so it plans none and is
+    recorded with ``planned`` None.
     """
 
     id: str
@@ -969,8 +971,9 @@ def _approval_doc(approval: Approval) -> dict[str, Any]:
 def request_doc(request: Request) -> dict[str, Any]:
     """
     ``request.json``: what was asked, by whom, when, how it was admitted, and
-    where its worktree goes (``planned``; null only on a ``Request`` the
-    handler did not build, which it never records).
+    where its worktree goes (``planned``; null for a request in place, which makes
+    no worktree, and on a ``Request`` the handler did not build, which it never
+    records).
     """
     node = request.requester.node
     planned = request.planned
