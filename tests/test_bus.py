@@ -8114,8 +8114,8 @@ _COMMAND_ASKED: dict[str, object] = {
 # a literal because the listing is some 60 KB of descriptions; what it holds is
 # that the listing changes only when a description or a schema is changed on purpose.
 _ANNOUNCED_DIGEST = {
-    False: "6056688ab4c774665b6dad09010da535393586daee14aa95db94fb75785c27c3",
-    True: "6debaffd4221a4a25d802bf2c26c3a83f02c7378f8304d5d8d20798cf512689c",
+    False: "329cba9eebdce37c9f00b902817f1fa28f8818c3969e08e6130350f5faa272c1",
+    True: "7cc9e1488ef2695c5a269ff05653ce401d1f802b4d6fa61b558310afb1833eec",
 }
 
 
@@ -10728,6 +10728,10 @@ def test_request_sessions_description_offers_only_what_its_refusals_allow() -> N
         "The operator approving is the only thing that starts one",
         "its branch, its task and why",
         "the operator can start it from New Task",
+        # what the approve press may ask a second press for, so the requester is not told
+        # it gets one press when it will not
+        "a path that resolves elsewhere than you wrote it",
+        "for autonomous only, that the directory or repository is pptmstr's own",
     ):
         assert said in told, said
     assert "cannot request another session" in launchrequest.FROM_A_REQUESTED_SESSION
