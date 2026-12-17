@@ -51,11 +51,13 @@ docstring), so every string taken from them is made drawable here, by ``_d``
 or ``_chunks``, and nothing else is handed to ImGui
 (``tests/test_verbatim_drawn.py``).
 
-**A list of content blocks** -- an MCP tool's result, an Agent's report -- is held
-as its ``repr`` (tool-entries' decision), and the block reads the text blocks back
-out of that ``repr`` where it can (``_blocks_text``). The viewer shows the
-``repr`` itself, which is what the entry holds; that is a known limit until the
-entry keeps the structure.
+**A list of content blocks** -- an MCP tool's result, an Agent's report, a Read of
+an image -- is held as its ``repr`` (tool-entries' decision), and the block reads
+the text blocks back out of that ``repr`` where it can (``_blocks_text``). The
+viewer shows their text, with real newlines, under a summary row for each block
+that is not text. Where the list holds more than one block or anything but plain
+text, the block has one ``raw`` link beside ``collapse`` (``Layout.raw``) that
+switches the viewer's result to the ``repr`` as held, and ``pretty`` back.
 
 Pure (``layout``, ``viewer_rows``) and a thin draw (``draw``).
 """
@@ -155,6 +157,8 @@ class Layout:
     label, ``""`` where the block shows everything; it is drawn above the body
     when ``tail`` (the last rows are the ones kept) and under it otherwise.
     ``shown`` is the viewer's lines its head and body draw whole (``find``).
+    ``raw`` is whether the viewer has a raw state (``has_raw``): a link beside
+    ``collapse`` that shows the result as the entry holds it.
     """
 
     tool: str
@@ -165,6 +169,7 @@ class Layout:
     more: str = ""
     tail: bool = False
     shown: frozenset[Where] = frozenset()
+    raw: bool = False
 
 
 def state_of(entry: ToolEntry, live: bool) -> State:
@@ -255,6 +260,58 @@ def _blocks_text(output: str) -> str:
         return output
     texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
     return "\n".join(t for t in texts if isinstance(t, str)) or output
+
+
+_LITERAL_OUTPUT = frozenset(
+    {"Bash", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "TodoWrite", "NotebookEdit"}
+)
+"""
+The tools whose result is text the CLI wrote and never a list of content blocks:
+a Bash command can print a list that parses as one, and it is shown as it printed it.
+"""
+
+
+def _read_blocks(entry: ToolEntry) -> list[dict[Any, Any]] | None:
+    """The content blocks of ``entry``'s result, where its tool's result can be a list of them."""
+    if entry.result is None or entry.name in _LITERAL_OUTPUT:
+        return None
+    return _blocks(entry.result.output)
+
+
+def _needs_raw(blocks: Sequence[Mapping[Any, Any]]) -> bool:
+    """
+    Whether the text of ``blocks`` leaves something of the ``repr`` out: a block
+    that is not plain text, or the boundary between blocks.
+    """
+    return not _all_text(blocks) or len(blocks) > 1
+
+
+def has_raw(entry: ToolEntry) -> bool:
+    """Whether the viewer of ``entry`` has a raw state, which shows its result as held."""
+    blocks = _read_blocks(entry)
+    return blocks is not None and _needs_raw(blocks)
+
+
+def _result_text(entry: ToolEntry, raw: bool = False) -> str:
+    """
+    The result as the viewer's rows hold it, split at ``\\n``: the text blocks'
+    text in order, joined by a newline, where the result is a list of content
+    blocks (none at all where there is no text block, a block that is not text
+    being a summary row of its own), and otherwise the output as held. ``raw``
+    is the output as held wherever ``has_raw``. A list of one empty text block
+    holds nothing to show, and is the output as held.
+    """
+    result = entry.result
+    if result is None:
+        return ""
+    blocks = _read_blocks(entry)
+    if blocks is None or (raw and _needs_raw(blocks)):
+        return result.output
+    texts = [t for b in blocks if b.get("type") == "text" and isinstance(t := b.get("text"), str)]
+    text = "\n".join(texts)
+    if text or not _all_text(blocks):
+        return text
+    return result.output
 
 
 def block_summary(block: Mapping[Any, Any]) -> str:
@@ -564,11 +621,12 @@ def _badge(state: State, word: str | None = None) -> Span:
 def _read_out(b: _Builder, output: str) -> list[str]:
     """
     The lines of a result that may be a list of content blocks: their text, read
-    back. A block that is not text -- an image -- is drawn only in the viewer, so
-    the block is shortened by it.
+    back. What the text leaves of the ``repr`` out -- an image, the boundary
+    between blocks (``_needs_raw``) -- is drawn only in the viewer, so the block
+    is shortened by it.
     """
     blocks = _blocks(output)
-    if blocks is not None and not _all_text(blocks):
+    if blocks is not None and _needs_raw(blocks):
         b.short = True
     return _blocks_text(output).splitlines()
 
@@ -995,6 +1053,7 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
         more=more,
         tail=tail and bool(body),
         shown=_shown(entry, b),
+        raw=has_raw(entry),
     )
 
 
@@ -1022,13 +1081,15 @@ def _leaves_out(entry: ToolEntry, b: _Builder) -> bool:
 def _shown(entry: ToolEntry, b: _Builder) -> frozenset[Where]:
     """
     The viewer's lines a row draws whole. An output line counts only where the
-    lines the layout read are the output's own lines, in place: an error unwrapped
-    or text read back out of content blocks is not, and none of it is counted.
+    lines the layout read are the lines the viewer shows of the result
+    (``_result_text``), in place: an error unwrapped is not, and none of it is
+    counted. Text read back out of content blocks is the viewer's own text, so
+    the lines of an MCP or an Agent result that a row draws are counted.
     """
     shown = {where for where in b.drew if where[0] is not None}
     out = {where for where in b.drew if where[0] is None}
     if out and entry.result is not None:
-        held = entry.result.output.split("\n", len(b.out))
+        held = _result_text(entry).split("\n", len(b.out))
         if held[: len(b.out)] == b.out:
             shown |= out
     return frozenset(shown)
@@ -1050,18 +1111,22 @@ def _chunks(text: str) -> Iterator[tuple[int, str]]:
             yield n, _d(line[start : start + LINE_CUT])
 
 
-def viewer_rows(entry: ToolEntry) -> tuple[Row, ...]:
+def viewer_rows(entry: ToolEntry, raw: bool = False) -> tuple[Row, ...]:
     """
     Everything ``entry`` holds, for the viewer: each input field by name, then the
-    whole output, in rows of one line each (``_chunks``).
+    whole output, in rows of one line each (``_chunks``). A result that is a list
+    of content blocks is its text (``_result_text``), or with ``raw`` and where the
+    entry ``has_raw``, the ``repr`` it is held as.
 
     One row a line so the viewer can be drawn through a clipper whatever the
     size; built once for an entry and kept by the caller.
     """
-    return _viewer_of(entry)[0]
+    return _viewer_of(entry, raw)[0]
 
 
-def _viewer_of(entry: ToolEntry) -> tuple[tuple[Row, ...], tuple[Where | None, ...]]:
+def _viewer_of(
+    entry: ToolEntry, raw: bool = False
+) -> tuple[tuple[Row, ...], tuple[Where | None, ...]]:
     """
     ``viewer_rows``, and for each row the line of the entry's own text it holds,
     or ``None`` for a label.
@@ -1092,16 +1157,19 @@ def _viewer_of(entry: ToolEntry) -> tuple[tuple[Row, ...], tuple[Where | None, .
     if result.dropped_bytes:
         said += f" · {result.dropped_bytes:,} B past the 1 MiB cap were not kept"
     label((("mono", "danger" if result.is_error else "accent", said),))
-    blocks = _blocks(result.output)
+    blocks = _read_blocks(entry)
     if blocks is not None and not _all_text(blocks):
         # What a block that is not text is -- an image is base64 in the ``repr``
-        # below -- said before the ``repr`` that holds it.
+        # that ``raw`` shows -- said before the text, in both states.
         label((("mono", "dim", f"  {_count(len(blocks), 'content block')}:"),))
         for n, block in enumerate(blocks):
             label((("mono", "text", f"  {n + 1}. {_d(block_summary(block))}"),))
     ink = "danger" if result.is_error else "dim"
-    for n, piece in _chunks(result.output):
-        content((("mono", ink, piece),), (None, n))
+    text = _result_text(entry, raw)
+    # A list with no text in it has no output rows: its summary rows are all of it.
+    if text or blocks is None:
+        for n, piece in _chunks(text):
+            content((("mono", ink, piece),), (None, n))
     return tuple(rows), tuple(held)
 
 
@@ -1117,28 +1185,34 @@ class Hit:
     shown: bool
 
 
-def find(entry: ToolEntry, block: Layout, needle: str) -> list[Hit]:
+def find(entry: ToolEntry, block: Layout, needle: str, raw: bool = False) -> list[Hit]:
     """
     Every match of ``needle`` in what ``entry`` holds, ignoring case, in viewer
     order, once for each time a row holds it: the input values and the output,
     and not the viewer's labels or the block's own wording (a caption, ``$``).
 
-    Searched in the viewer's rows, which hold every character of the entry once
-    (``_chunks``), so a match is something the viewer can scroll to. A match is
-    ``shown`` when the collapsed block has a row that draws its line whole
-    (``Layout.shown``); a line drawn cut, or said only in the caption, is not. A
-    needle across two of a long line's ``LINE_CUT`` pieces is not found. The rows
-    are built only for an entry that holds the needle.
+    Searched in the viewer's rows (``viewer_rows`` with ``raw``), which hold
+    every character of the entry's input and of the result as the viewer shows
+    it once (``_chunks``), so a match is something the viewer can scroll to. The
+    result is its text where it is a list of content blocks, so a needle is
+    tested against that text and not against the ``repr`` that holds it, which
+    escapes a quote, a backslash and a newline. A match is ``shown`` when the
+    collapsed block has a row that draws its line whole (``Layout.shown``); a
+    line drawn cut, or said only in the caption, is not, and neither is a line
+    of the ``repr`` in the raw state, which the collapsed block does not draw. A
+    needle across two of a long line's ``LINE_CUT`` pieces is not found. The
+    rows are built only for an entry that holds the needle.
     """
     if not needle:
         return []
     wanted = needle.casefold()
     values = [_as_text(v) for v in (entry.input or {}).values()]
     if entry.result is not None:
-        values.append(entry.result.output)
+        values.append(_result_text(entry, raw))
     if not any(wanted in _d(value).casefold() for value in values):
         return []
-    rows, held = _viewer_of(entry)
+    repr_rows = raw and block.raw
+    rows, held = _viewer_of(entry, raw)
     hits: list[Hit] = []
     for number, (row, where) in enumerate(zip(rows, held, strict=True)):
         if where is None:
@@ -1146,7 +1220,8 @@ def find(entry: ToolEntry, block: Layout, needle: str) -> list[Hit]:
         text = "".join(span[2] for span in row)
         count = text.casefold().count(wanted)
         if count:
-            hits += [Hit(number, where in block.shown)] * count
+            shown = where in block.shown and not (repr_rows and where[0] is None)
+            hits += [Hit(number, shown)] * count
     return hits
 
 
@@ -1167,6 +1242,8 @@ VIEWER_ROWS = 16
 """How many rows the viewer's well is tall before it scrolls."""
 
 COLLAPSE = "collapse"
+RAW = "raw"
+PRETTY = "pretty"
 _RULE = 3.0
 _ROUNDING = 5.0
 _PADDING = (10.0, 6.0)
@@ -1426,12 +1503,19 @@ def draw(
     viewer: Callable[[], Sequence[Row]] | None = None,
     mark: Mark | None = None,
     select: Select | None = None,
+    raw: bool = False,
+    on_raw: Callable[[], None] | None = None,
 ) -> bool:
     """
     One block at the cursor, as one item: a child the width of the window and as
     tall as what it holds. ``expanded`` draws the viewer (``viewer()``'s rows) in
     place of the body. ``mark`` is a find's (``Mark``). Returns whether the
     affordance was pressed this frame: the caller keeps what is expanded.
+
+    A block with a raw state (``Layout.raw``) has one link beside ``collapse``
+    above the viewer: ``raw``, or ``pretty`` where ``raw`` is the state the
+    caller drew the viewer's rows in. ``on_raw`` is called on the frame it is
+    pressed, and the caller keeps the state.
 
     ``select`` sets the head's and the body's rows in the code face as the
     library's, so a drag selects them (``_rows``). The caller gives it only
@@ -1466,6 +1550,12 @@ def draw(
             _rule()
         if expanded and viewer is not None:
             pressed = widgets.link(COLLAPSE, inks=link_inks(), ident=f"{COLLAPSE}##more")
+            if block.raw and on_raw is not None:
+                imgui.same_line()
+                imgui.text_colored(P.terminal_dim.vec4, "·")
+                imgui.same_line()
+                if widgets.link(PRETTY if raw else RAW, inks=link_inks(), ident=f"{RAW}##raw"):
+                    on_raw()
             _viewer(faces, viewer(), mark)
         else:
             if block.more and block.tail:

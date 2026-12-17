@@ -1182,12 +1182,16 @@ class TranscriptState:
     # The tool blocks the operator opened the viewer of, by node and by where the
     # block is in its transcript (``_Blocks``).
     expanded: set[tuple[NodeId, int]] = field(default_factory=set)
+    # Of those, the blocks whose viewer shows its result as held (``tool_block.draw``'s
+    # ``raw``), by the same key.
+    raw: set[tuple[NodeId, int]] = field(default_factory=set)
     # What the blocks drawn lately were built into, kept while they are drawn: a
     # block is laid out once and not every frame (``_Blocks``). ``block_frames`` is
     # the ImGui frame each was last drawn in: the log and CONTEXT draw with this
     # one state, and each keeps what the other drew in the same frame.
     layouts: dict[Hashable, tool_block.Layout] = field(default_factory=dict)
-    viewers: dict[Hashable, tuple[tool_block.Row, ...]] = field(default_factory=dict)
+    # By a block's key and whether the rows are of its raw state.
+    viewers: dict[tuple[Hashable, bool], tuple[tool_block.Row, ...]] = field(default_factory=dict)
     block_frames: dict[Hashable, int] = field(default_factory=dict)
     # When each layout was last drawn, on the clock ``prune`` keeps (``_Blocks.prune``).
     block_seen: dict[Hashable, float] = field(default_factory=dict)
@@ -1600,7 +1604,8 @@ class _Blocks:
             kept = self.state.block_hits.get(key)
             if kept is None or kept[0] != needle:
                 block = self._layout(key, entry, live)
-                kept = self.state.block_hits[key] = (needle, tool_block.find(entry, block, needle))
+                found_in = tool_block.find(entry, block, needle, self._raw(anchor))
+                kept = self.state.block_hits[key] = (needle, found_in)
             found += [BlockHit(run, anchor, hit.row, hit.shown) for hit in kept[1]]
         return found
 
@@ -1622,6 +1627,10 @@ class _Blocks:
             kept = self.state.block_hits[key] = (needle, rows)
         self.state.block_seen[key] = self.state.now
         return kept[1]
+
+    def _raw(self, anchor: int) -> bool:
+        """Whether the block at ``anchor`` shows its result as held."""
+        return (self.node, anchor) in self.state.raw
 
     def _mark(self, anchor: int) -> tool_block.Mark | None:
         """The find's mark on the block or text at ``anchor``, or None."""
@@ -1647,11 +1656,17 @@ class _Blocks:
         mark = self._mark(anchor)
         self._bring(anchor)
 
+        raw = self._raw(anchor)
+
         def viewer() -> tuple[tool_block.Row, ...]:
-            rows = self.state.viewers.get(key)
+            rows = self.state.viewers.get((key, raw))
             if rows is None:
-                rows = self.state.viewers[key] = tool_block.viewer_rows(entry)
+                rows = self.state.viewers[(key, raw)] = tool_block.viewer_rows(entry, raw)
             return rows
+
+        def toggle_raw() -> None:
+            self.state.raw ^= {(self.node, anchor)}
+            self.state.block_hits.pop(key, None)
 
         pressed = tool_block.draw(
             block,
@@ -1661,6 +1676,8 @@ class _Blocks:
             viewer=viewer,
             mark=mark,
             select=(self.state.block_views, key) if self.select else None,
+            raw=raw,
+            on_raw=toggle_raw,
         )
         if widgets.log_hovered() and imgui.is_mouse_hovering_rect(
             imgui.get_item_rect_min(), imgui.get_item_rect_max(), False
@@ -1684,7 +1701,8 @@ class _Blocks:
         state = self.state
         for key in [k for k, at in state.block_frames.items() if at < frame - 1]:
             del state.block_frames[key]
-            state.viewers.pop(key, None)
+            state.viewers.pop((key, False), None)
+            state.viewers.pop((key, True), None)
         stale = state.now - _FEED_KEEP_S
         for key in [k for k, at in state.block_seen.items() if at < stale]:
             del state.block_seen[key]
@@ -1782,7 +1800,14 @@ def draw(
         in_typeset=mode is RenderMode.TYPESET,
     )
     # Everything the log's height follows but the width its bar takes.
-    state.log_key = (selected, pinned, mode, state.show_reasoning, len(state.expanded))
+    state.log_key = (
+        selected,
+        pinned,
+        mode,
+        state.show_reasoning,
+        len(state.expanded),
+        len(state.raw),
+    )
     side = margin_px(text_px)
     if mode is RenderMode.TYPESET:
         feed = state.feed_for(selected)
