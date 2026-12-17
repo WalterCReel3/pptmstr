@@ -130,9 +130,9 @@ HUGE = "0x" + "f" * 4000
     ],
     ids=[
         "unhashable key (TypeError)",
-        "nested 1000 (SyntaxError)",
-        "a long sum (RecursionError)",
-        "a long run of signs (MemoryError)",
+        "nested 1000",
+        "a long sum",
+        "a long run of signs",
         "a type past the digit limit",
         "a media type past the digit limit",
     ],
@@ -1366,6 +1366,28 @@ def test_no_links_line_makes_a_search_card_raise(links: str) -> None:
     block = tool_block.layout(call, live=False)
     tool_block.find(call, block, "a")
     assert any("result" in text for text in tb.caption(block))
+
+
+def links_holding(depth: int) -> str:
+    """A ``Links:`` line of one link, nested ``depth`` deep, the list and the link among them."""
+    inner = "[" * (depth - 2) + "]" * (depth - 2)
+    return 'Links: [{"title": "t", "url": "https://a.example/", "x": ' + inner + "}]"
+
+
+@pytest.mark.parametrize(
+    "depth, said",
+    [
+        (tool_block.NEST_LIMIT, "1 result"),
+        (tool_block.NEST_LIMIT + 1, "0 results"),
+        (2000, "0 results"),
+    ],
+    ids=["to the limit", "one past it", "past where json reads on 3.11"],
+)
+def test_a_links_line_nested_past_the_limit_is_no_links_on_every_interpreter(
+    depth: int, said: str
+) -> None:
+    block = lay_deep(held("WebSearch", links_holding(depth), {"query": "q"}))
+    assert said in tb.caption(block)
 
 
 def test_a_count_too_long_to_read_is_not_a_count() -> None:
