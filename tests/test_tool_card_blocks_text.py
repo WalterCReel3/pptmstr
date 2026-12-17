@@ -1,7 +1,9 @@
 """
-A tool block's viewer shows a result that is a list of content blocks as its text,
-not as the ``repr`` that holds it, with the card's one ``raw`` link where the
-text leaves something of the ``repr`` out (tool-cards item 1).
+A tool block shows a result that is a list of content blocks as its text, not as
+the ``repr`` that holds it: in the viewer, and on a Read's collapsed card as well,
+so that find has one text to search. The card's one ``raw`` link is where the text
+leaves something of the ``repr`` out. A list of content blocks that holds no text
+is drawn as its ``repr`` on the card, and its lines are found there.
 
 Every entry is written as the driver writes one, through
 ``Transcript.append_tool_call`` and ``append_tool_result``.
@@ -155,6 +157,27 @@ def test_a_command_that_prints_what_no_literal_reads_is_shown_as_it_printed_it(
     assert "".join(result_rows(tool_block.viewer_rows(call))) == printed
     assert tool_block.find(call, block, "[{") != []
     assert not tool_block.has_raw(call)
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        [{"id": 1, "name": "a"}],
+        [{"type": "text", "text": "a"}, {"id": 1}],
+        [{"type": 3}],
+    ],
+    ids=["no type", "one block with none", "a type that is not text"],
+)
+def test_a_list_of_dicts_that_are_not_all_blocks_is_what_the_tool_printed(
+    printed: list[dict[str, Any]],
+) -> None:
+    call = held("mcp__srv__list", printed)
+    assert call.result is not None
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == [call.result.output]
+    assert result_rows(tool_block.viewer_rows(call)) == [call.result.output]
+    assert not block.raw and not [r for r in tb.texts(tool_block.viewer_rows(call)) if "block" in r]
+    assert len(tool_block.find(call, block, "'id'" if "id" in call.result.output else "3")) == 1
 
 
 def test_a_list_of_one_empty_text_block_is_the_output_as_held() -> None:
@@ -322,12 +345,14 @@ class Pane:
     A pane drawing one call, with the links it draws and the ones to press.
     """
 
-    def __init__(self, im: Any, monkeypatch: pytest.MonkeyPatch, call: ToolEntry) -> None:
+    def __init__(self, im: Any, monkeypatch: pytest.MonkeyPatch, *calls: ToolEntry) -> None:
         transcript = Transcript()
         transcript.append(SegmentKind.OUTPUT, "Looking.\n")
-        transcript.append_tool_call("t1", call.name, dict(call.input or {}))
-        assert call.result is not None
-        transcript.append_tool_result("t1", call.name, call.result.output, is_error=False)
+        for n, call in enumerate(calls):
+            assert call.result is not None
+            transcript.append_tool_call(f"t{n}", call.name, dict(call.input or {}))
+            transcript.append_tool_result(f"t{n}", call.name, call.result.output, is_error=False)
+        self.toggle: set[str] = set()
         self.im = im
         self.snap = tb.session(transcript)
         self.state = TranscriptState()
@@ -343,13 +368,18 @@ class Pane:
 
         def draw(block: tool_block.Layout, **given: Any) -> bool:
             self.draws.append({"block": block, **given})
-            return real_draw(block, **given)
+            return real_draw(block, **given) or block.tool in self.toggle
 
         monkeypatch.setattr(widgets, "link", link)
         monkeypatch.setattr(tool_block, "draw", draw)
 
-    def frame(self, *press: str) -> None:
+    def frame(self, *press: str, toggle: tuple[str, ...] = ()) -> None:
+        """
+        One frame, in which the links of ``press`` are pressed and the cards of the
+        tools in ``toggle`` are reported pressed (their show all or collapse).
+        """
         self.press = set(press)
+        self.toggle = set(toggle)
         self.links.clear()
         self.draws.clear()
         tb.frames(self.im, self.snap, self.state, 1)
@@ -417,7 +447,10 @@ def test_the_pane_finds_the_reprs_text_only_while_the_card_shows_it(
 
 
 def open_card(pane: Pane, *press: str) -> None:
-    """Expand the one card, then press what is given in the frame after."""
+    """
+    Expand the one card, then press what is given in the frame after, and draw
+    once more so that what was pressed has taken effect.
+    """
     pane.frame()
     pane.frame(f"{SHOW_ALL}##more")
     pane.frame()
@@ -608,12 +641,62 @@ def test_a_text_that_is_a_viewer_row_and_part_of_a_drawn_line_is_one_hit(
     assert len(tool_block.find(call, block, "hello")) == hits
 
 
-def test_a_read_text_the_repr_cut_leaves_off_is_found_in_the_viewer_row_only() -> None:
-    call = held("Read", [IMAGE, text_block("hello")], {"file_path": "/x.png"})
+@pytest.mark.parametrize(
+    "text, needle",
+    [
+        ("foo\n" + "x" * 400 + "\nfoo bar", "foo"),
+        ("C:\\x hello", "hello"),
+        ("foo\n" + "x" * 400 + "\nfoo", "foo"),
+        ("a\tb\tneedle", "needle"),
+        ('it\'s "done"', "it's"),
+    ],
+    ids=["text past a long line", "a backslash", "repeated text", "a tab", "both quote kinds"],
+)
+def test_a_read_card_draws_the_text_of_its_blocks_and_each_needle_is_found_once_where_drawn(
+    text: str, needle: str
+) -> None:
+    call = held("Read", [text_block(text), IMAGE], {"file_path": "/x.png"})
     block = tool_block.layout(call, live=False)
-    assert "hello" not in "".join(tb.texts(block.body)), "the card cuts the repr before it"
-    hits = tool_block.find(call, block, "hello")
+    drawn = "\n".join(tb.texts(block.body))
+    assert "base64" not in drawn and "'type'" not in drawn, "the card draws the text, not the repr"
+    assert block.apart == ()
+    hits = tool_block.find(call, block, needle)
+    assert len(hits) == drawn.count(needle) == text.count(needle) > 0
+    assert all(h.shown and h.row is not None for h in hits)
+    rows = tb.texts(tool_block.viewer_rows(call))
+    assert all(needle in rows[n] for n in rows_of(hits))
+
+
+def test_a_read_card_numbers_the_lines_of_a_text_block_as_it_does_a_files() -> None:
+    call = held("Read", [text_block("     1\tfirst\n     2\tsecond"), IMAGE], {"file_path": "/x"})
+    block = tool_block.layout(call, live=False)
+    assert tb.texts(block.body) == ["   1 first", "   2 second"]
+    assert "2 lines" in tb.caption(block)
+
+
+def test_a_read_card_with_text_past_its_cut_finds_it_in_its_viewer_row_and_opens_it() -> None:
+    lines = [f"line {n}" for n in range(20)]
+    call = held("Read", [IMAGE, text_block("\n".join(lines))], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    assert "line 19" not in "".join(tb.texts(block.body))
+    hits = tool_block.find(call, block, "line 19")
     assert len(hits) == 1 and not hits[0].shown and hits[0].row is not None
+    assert tb.texts(tool_block.viewer_rows(call))[hits[0].row] == "line 19"
+
+
+def test_a_line_the_card_drew_is_searched_as_drawn_and_not_made_drawable_again() -> None:
+    blocks = [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png\\u0000", "data": "AAAA"},
+        }
+    ]
+    call = held("mcp__srv__shot", blocks)
+    block = tool_block.layout(call, live=False)
+    (drawn,) = block.apart
+    assert "\\u005cu0000" in drawn, "a backslash before a u0000 is written out when it is drawn"
+    assert len(tool_block.find(call, block, "\\u005cu0000")) == 1
+    assert tool_block.find(call, block, "\\u005cu005c") == [], "that is not what the card draws"
 
 
 def test_an_open_card_finds_only_what_its_viewer_draws() -> None:
@@ -646,6 +729,92 @@ def test_the_pane_counts_a_pngs_repr_while_the_card_is_collapsed_and_not_once_op
     assert pane.state.find.count == 1
 
 
+def test_a_card_that_opens_by_the_find_keeps_the_match_the_operator_was_sent_to(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = [f"line {n}" for n in range(20)]
+    call = held("Read", [text_block("\n".join(lines)), IMAGE], {"file_path": "/x.png"})
+    pane = Pane(imgui, monkeypatch, call)
+    pane.frame()
+    find_in(pane, "line")
+    bar = pane.state.find
+    assert bar.count == 20 and not pane.draws[-1]["expanded"]
+    scrolled: list[float] = []
+    monkeypatch.setattr(imgui, "set_scroll_y", scrolled.append)
+    bar.current, bar.reveal = 12, True
+    marks = []
+    for _ in range(3):
+        pane.frame()
+        marks.append(pane.draws[-1]["mark"])
+    assert pane.draws[-1]["expanded"], "line 12 is past the cut, so the card opens on it"
+    assert (bar.current, bar.count) == (12, 20)
+    revealed = [m for m in marks if m is not None and m.reveal]
+    assert len(revealed) == 1 and revealed[0].row is not None
+    assert tb.texts(pane.draws[-1]["viewer"]())[revealed[0].row] == "line 12"
+    assert len(scrolled) == 1
+    assert marks[-1] is not None and marks[-1].row == revealed[0].row, "and it stays current"
+
+
+def test_the_current_match_stays_put_when_an_earlier_card_is_opened_and_closed_by_hand(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    png = held("Read", [IMAGE], {"file_path": "/x.png"})
+    shell = held("Bash", "base64 base64 base64\nend", {"command": "echo"})
+    pane = Pane(imgui, monkeypatch, png, shell)
+    pane.frame()
+    find_in(pane, "base64")
+    bar = pane.state.find
+    assert bar.count == 4, "one in the png's repr, and three in the output"
+    bar.current = 2
+    pane.frame(toggle=("Read",))
+    pane.frame()
+    pane.frame()
+    assert pane.draws[0]["expanded"] and bar.count == 3
+    assert bar.current == 1, "still the second of the output's three"
+    pane.frame(toggle=("Read",))
+    pane.frame()
+    pane.frame()
+    assert not pane.draws[0]["expanded"] and bar.count == 4
+    assert bar.current == 2
+
+
+def test_the_current_match_stays_put_when_an_earlier_card_is_switched_to_raw_and_back(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shot = held("mcp__srv__t", [text_block("x"), IMAGE])
+    shell = held("Bash", "base64 base64 base64\nend", {"command": "echo"})
+    pane = Pane(imgui, monkeypatch, shot, shell)
+    pane.frame(toggle=("mcp__srv__t",))
+    pane.frame()
+    find_in(pane, "base64")
+    bar = pane.state.find
+    assert pane.draws[0]["expanded"] and bar.count == 3, "the open pretty card shows no base64"
+    bar.current = 1
+    pane.frame()
+    pane.draws[0]["on_raw"]()
+    pane.frame()
+    pane.frame()
+    assert bar.count > 3, "the raw rows hold the repr, base64 and all"
+    assert bar.current == bar.count - 2, "still the second of the output's three"
+    pane.draws[0]["on_raw"]()
+    pane.frame()
+    pane.frame()
+    assert (bar.count, bar.current) == (3, 1)
+
+
+def test_a_current_match_in_the_repr_an_opened_card_no_longer_draws_is_left_to_the_clamp(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    png = held("Read", [IMAGE], {"file_path": "/x.png"})
+    pane = Pane(imgui, monkeypatch, png)
+    pane.frame()
+    find_in(pane, "base64")
+    pane.frame(toggle=("Read",))
+    pane.frame()
+    pane.frame()
+    assert pane.state.find.count == 0 and pane.state.find.current == 0
+
+
 def test_a_log_of_block_lists_is_read_once_each_however_many_finds_visit_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -666,17 +835,34 @@ def test_a_log_of_block_lists_is_read_once_each_however_many_finds_visit_it(
     assert len(read) == 100
 
 
-def test_the_parses_kept_are_weighed_in_characters_and_the_oldest_go_first() -> None:
-    kept = tool_block._Parsed(limit=100)
+def test_the_parses_kept_are_weighed_in_estimated_bytes_and_the_oldest_go_first() -> None:
     first, second, third = (f"{n}" + "x" * 19 for n in range(3))
-    assert 2 * len(first) == 40
+    each = tool_block._weight(first, ())
+    kept = tool_block._Parsed(limit=2 * each + each // 2)
     for output in (first, second):
         kept.put(output, ())
     assert kept.get(first) == ((),)
     kept.put(third, ())
     assert kept.get(second) is None and kept.get(first) == ((),) and kept.get(third) == ((),)
-    kept.put("x" * 51, ())
-    assert kept.get("x" * 51) is None and kept.held == 80
+    big = "x" * 1000
+    kept.put(big, ())
+    assert kept.get(big) is None and kept.held == 2 * each
+
+
+def test_a_character_is_weighed_by_the_bytes_it_takes_and_a_block_by_what_it_holds() -> None:
+    plain, emoji = "a" * 100, "\U0001f600" * 100
+    assert tool_block._weight(emoji, ()) > 3 * tool_block._weight(plain, ())
+    blocks = (text_block(""),) * 10
+    assert tool_block._weight(plain, blocks) == tool_block._weight(plain, ()) + (
+        10 * tool_block._BLOCK_BYTES
+    )
+
+
+def test_a_key_kept_again_is_weighed_once() -> None:
+    kept = tool_block._Parsed(limit=10_000)
+    for _ in range(3):
+        kept.put("x" * 20, ())
+    assert kept.held == tool_block._weight("x" * 20, ())
 
 
 # -- Layout.shown --------------------------------------------------------------------

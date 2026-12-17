@@ -1068,6 +1068,10 @@ class FindBar:
     # has been seen held since (``spent_escape``).
     escaped_in: int = -1
     escape_held: bool = False
+    # The current match as a card opened or closed this frame found it, and which
+    # of the equal ones before it it is: ``settle`` finds it again among the next
+    # frame's matches.
+    holds: tuple[Any, int] | None = None
 
     def show(self) -> None:
         self.open = True
@@ -1081,6 +1085,7 @@ class FindBar:
         """
         self.open = False
         self.focus = self.reveal = self.active = False
+        self.holds = None
 
     def escape(self, frame: int) -> None:
         """
@@ -1115,6 +1120,34 @@ class FindBar:
         if self.count:
             self.current = (self.current + by) % self.count
             self.reveal = True
+
+    def hold(self, found: Sequence[Any]) -> None:
+        """
+        A card is about to open or close, so the matches the next frame finds may
+        be more or fewer than ``found``, the ones this frame is drawn from: note
+        which of them is current, and which of the equal ones it is (a block's
+        matches in one row are equal). Noted once a frame, for the first change.
+        """
+        if self.holds is None and 0 <= self.current < len(found):
+            item = found[self.current]
+            self.holds = (item, sum(1 for each in found[: self.current] if each == item))
+
+    def settle(self, found: Sequence[Any]) -> None:
+        """
+        ``found`` is the next frame's matches: the current one is the one ``hold``
+        noted where that is still among them, and is otherwise left to ``found``'s
+        clamp (a match in a line the open card no longer draws).
+        """
+        held, self.holds = self.holds, None
+        if held is None:
+            return
+        item, before = held
+        for index, each in enumerate(found):
+            if each == item:
+                if before == 0:
+                    self.current = index
+                    return
+                before -= 1
 
     def found(self, count: int) -> None:
         """
@@ -1242,6 +1275,7 @@ class TranscriptState:
         self.held = False
         self.find.current = 0
         self.find.reveal = False
+        self.find.holds = None
 
     def cache_for(self, node_id: NodeId) -> NodeTranscript:
         cache = self.caches.get(node_id)
@@ -1353,6 +1387,8 @@ class _Blocks:
     marked: frozenset[int] = frozenset()
     current: BlockHit | None = None
     reveal: bool = False
+    # The matches the frame is drawn from, for a card that opens or closes in it.
+    found: Sequence[Any] = ()
     # The transcript's turn at ``pinned`` (``Transcript.turn``), read in one call
     # so the start and the open state are of one moment: a call before its start,
     # or of a turn that has ended, has no result coming.
@@ -1370,6 +1406,7 @@ class _Blocks:
         ``block_reveal`` names it, which may be a later frame than the step to
         it: a generation out of the window draws no block.
         """
+        self.found = found
         self.marked = frozenset(hit.anchor for hit in found if isinstance(hit, BlockHit))
         held = found[current] if 0 <= current < len(found) else None
         self.current = held if isinstance(held, BlockHit) else None
@@ -1672,6 +1709,7 @@ class _Blocks:
             return rows
 
         def toggle_raw() -> None:
+            self.state.find.hold(self.found)
             self.state.raw ^= {(self.node, anchor)}
             self.state.block_hits.pop(key, None)
 
@@ -1692,6 +1730,7 @@ class _Blocks:
             self.pointed = (run, self._covered(entry))
         if pressed:
             here = (self.node, anchor)
+            self.state.find.hold(self.found)
             self.state.expanded ^= {here}
             if here not in self.state.expanded:
                 # Collapsed, a card is in its pretty state, and found in it.
@@ -1831,6 +1870,7 @@ def draw(
             if bar.open
             else []
         )
+        bar.settle(found)
         bar.found(len(found))
         # Joined when the button is pressed: unlike the line modes' value, this one
         # is not needed to draw anything.
@@ -1847,6 +1887,7 @@ def draw(
         found_lines = _wrap_found(drawn, cache, blocks, bar.needle)
     elif bar.open:
         found_lines = list(line_matches(drawn, bar.needle))
+    bar.settle(found_lines)
     bar.found(len(found_lines))
     visible_text = copy_text(visible)
     _draw_controls(state, record.node_id, lambda: visible_text, side)
@@ -1979,6 +2020,7 @@ def _draw_find(bar: FindBar) -> None:
         bar.needle = needle
         bar.current = 0
         bar.reveal = True
+        bar.holds = None
     if entered:
         bar.step(-1 if imgui.get_io().key_shift else 1)
         # Enter gives the keyboard up, and the next match is one more Enter.
@@ -2633,6 +2675,9 @@ def _reveal_block(state: TranscriptState, hit: BlockHit) -> None:
     """
     Bring a block's match into view: the block, from where it is drawn, and its
     viewer opened at the row where the collapsed block does not draw the match.
+    Opening it drops the matches the collapsed block draws and no row holds
+    (``Layout.apart``), which come after every match in a row of the same block,
+    so the current match keeps its place.
     """
     node = state.node
     if node is None:

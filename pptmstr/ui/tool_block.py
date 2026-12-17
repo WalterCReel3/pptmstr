@@ -72,6 +72,7 @@ import enum
 import functools
 import json
 import re
+import sys
 from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -162,9 +163,9 @@ class Layout:
     ``shown`` is the viewer's lines its head and body draw whole (``find``).
     ``raw`` is whether the viewer has a raw state (``has_raw``): a link beside
     ``collapse`` that shows the result as the entry holds it. ``apart`` is the
-    output lines the body draws, as drawn, where the viewer shows the result as
-    its text and the body draws the ``repr`` instead (an image, a Read): lines no
-    row of the viewer holds, in the order drawn.
+    output lines the body draws, as drawn, where the result is a list of content
+    blocks that holds no text: the body draws its ``repr`` and the viewer has no
+    output row, so no row of the viewer holds any of them. In the order drawn.
     """
 
     tool: str
@@ -248,12 +249,31 @@ def _unwrap_error(output: str) -> str:
     return found[1].strip() if found else output
 
 
+_BLOCK_BYTES = 512
+"""
+What a parsed block is estimated to weigh beside its text: its dict, its keys and
+the text's own object header. A block with many keys weighs more than this, but
+its output holds each key and value in at least as many bytes, so the estimate
+is within a small factor and is not a bound.
+"""
+
+
+def _weight(output: str, blocks: tuple[dict[Any, Any], ...] | None) -> int:
+    """
+    An estimate, in bytes, of what keeping ``output`` and its parse costs: the key
+    (``sys.getsizeof``, which counts a character as 1, 2 or 4 bytes by the widest
+    in the string), the text of the blocks read from it (no more than the key's),
+    and ``_BLOCK_BYTES`` for each block.
+    """
+    return 2 * sys.getsizeof(output) + _BLOCK_BYTES * len(blocks or ())
+
+
 class _Parsed:
     """
     The parses of results kept by the output they are of, the least recently used
-    dropped first once the outputs kept weigh more than ``limit`` characters (twice
-    each: the output the key holds and the blocks read from it). A result over the
-    whole of it is answered and not kept.
+    dropped first once what they are estimated to weigh (``_weight``) is more than
+    ``limit`` bytes. A result that alone is over the whole of it is answered and
+    not kept.
     """
 
     def __init__(self, limit: int) -> None:
@@ -264,7 +284,11 @@ class _Parsed:
         )
 
     def get(self, output: str) -> tuple[tuple[dict[Any, Any], ...] | None] | None:
-        """The parse of ``output`` in a one-tuple (it may be ``None``), or ``None`` if not kept."""
+        """
+        The parse of ``output`` in a one-tuple, since the parse may itself be
+        ``None`` (it is not a list of blocks), or ``None`` where ``output`` is not
+        kept. A kept one becomes the most recently used.
+        """
         found = self._entries.get(output)
         if found is None:
             return None
@@ -272,7 +296,9 @@ class _Parsed:
         return (found[1],)
 
     def put(self, output: str, blocks: tuple[dict[Any, Any], ...] | None) -> None:
-        weight = 2 * len(output)
+        weight = _weight(output, blocks)
+        if (replaced := self._entries.pop(output, None)) is not None:
+            self.held -= replaced[0]
         if weight > self.limit:
             return
         self._entries[output] = (weight, blocks)
@@ -287,8 +313,8 @@ class _Parsed:
 
 _PARSED = _Parsed(64 * 1024 * 1024)
 """
-``_blocks``' parses: some 30,000 typical results, and a log of image results is kept
-by its most recent.
+``_blocks``' parses, up to an estimated 64 MiB (``_weight``): tens of thousands of
+typical text results, and of a log of image results its most recent.
 """
 
 
@@ -296,13 +322,16 @@ def _parse(output: str) -> tuple[dict[Any, Any], ...] | None:
     """
     ``output`` read as a list of content blocks, or ``None`` where it is not one
     or where one of its blocks cannot be named by ``block_summary``: it is then
-    the output as held.
+    the output as held. A block is a dict with a string ``type``: a list of dicts
+    without one (a tool's JSON) is what the tool printed.
     """
     try:
         blocks = ast.literal_eval(output)
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
-    if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
+    if not isinstance(blocks, list) or not all(
+        isinstance(b, dict) and isinstance(b.get("type"), str) for b in blocks
+    ):
         return None
     try:
         for block in blocks:
@@ -834,6 +863,10 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
             b.detail(f"pages {_d(args['pages'])}")
             b.took.add("pages")
         head = [b.value("file_path", lambda: b.mono(_as_text(args.get("file_path", ""))))]
+        if _read_blocks(entry) is not None and (shown_text := _result_text(entry)):
+            # The text of a list of content blocks, as the viewer shows it, and not
+            # the ``repr`` that holds it.
+            b.out = lines = shown_text.splitlines()
         if failed:
             body, more = _cut_rows(range(len(lines)), SHOWN["Read"], b.out_row("danger"))
         else:
@@ -1234,10 +1267,10 @@ def _shown(entry: ToolEntry, b: _Builder) -> frozenset[Where]:
 def _apart(entry: ToolEntry, b: _Builder, lines: Sequence[str]) -> tuple[str, ...]:
     """
     What ``Layout.apart`` holds: the output lines the body drew, where those are
-    the lines of the ``repr`` (``lines``) of a list of content blocks whose text is
-    not what the viewer shows.
+    the lines of the ``repr`` (``lines``) of a list of content blocks that holds no
+    text, so that the viewer has no output row to show them in.
     """
-    if not b.drawn or b.out != lines or _read_blocks(entry) is None or _aligned(entry, b):
+    if not b.drawn or b.out != lines or _read_blocks(entry) is None or _result_text(entry):
         return ()
     return tuple(b.drawn)
 
@@ -1347,19 +1380,20 @@ def find(
     it once (``_chunks``), so a match is something the viewer can scroll to. The
     result is its text where it is a list of content blocks, so a needle is
     tested against that text and not against the ``repr`` that holds it, which
-    escapes a quote, a backslash and a newline. A match is ``shown`` when the
-    collapsed block has a row that draws its line whole (``Layout.shown``); a
-    line drawn cut, or said only in the caption, is not, and neither is a line
-    of the ``repr`` in the raw state, which the collapsed block does not draw. A
-    needle across two of a long line's ``LINE_CUT`` pieces is not found. The
-    rows are built only for an entry that holds the needle.
+    escapes a quote, a backslash and a newline; the collapsed block draws that
+    same text. A match is ``shown`` when the collapsed block has a row that draws
+    its line whole (``Layout.shown``); a line drawn cut, or said only in the
+    caption, is not, and neither is a line of the ``repr`` in the raw state, which
+    the collapsed block does not draw. A needle across two of a long line's
+    ``LINE_CUT`` pieces is not found. The rows are built only for an entry that
+    holds the needle.
 
-    The lines the collapsed block draws that the viewer's rows do not hold
-    (``Layout.apart``: the ``repr`` of an image) are searched as drawn, once for
-    each line drawn, and a match in one is ``shown`` with no row. A row of the
-    viewer's text that such a line holds whole is that match, and is not counted
-    again. Neither is searched in the raw state, where the rows hold the ``repr``,
-    nor while the block is ``opened``, when the viewer is drawn in place of the body.
+    The lines the collapsed block draws that no row of the viewer holds
+    (``Layout.apart``: the ``repr`` of a list with no text, an image) are
+    searched as drawn, once for each line drawn, and a match in one is ``shown``
+    with no row. They are not searched in the raw state, where the rows hold the
+    ``repr``, nor while the block is ``opened``, when the viewer is drawn in
+    place of the body.
     """
     if not needle:
         return []
@@ -1368,7 +1402,10 @@ def find(
     if entry.result is not None:
         values.append(_result_text(entry, raw))
     apart = () if raw or opened else block.apart
-    if not any(wanted in _d(value).casefold() for value in (*values, *apart)):
+    if not (
+        any(wanted in _d(value).casefold() for value in values)
+        or any(wanted in line.casefold() for line in apart)
+    ):
         return []
     repr_rows = raw and block.raw
     rows, held = _viewer_of(entry, raw)
@@ -1376,12 +1413,9 @@ def find(
     for number, (row, where) in enumerate(zip(rows, held, strict=True)):
         if where is None:
             continue
-        text = "".join(span[2] for span in row)
-        count = text.casefold().count(wanted)
+        count = "".join(span[2] for span in row).casefold().count(wanted)
         if count:
             shown = where in block.shown and not (repr_rows and where[0] is None)
-            if not shown and where[0] is None and any(text in line for line in apart):
-                continue
             hits += [Hit(number, shown)] * count
     hits += [Hit(None, True)] * sum(line.casefold().count(wanted) for line in apart)
     return hits
