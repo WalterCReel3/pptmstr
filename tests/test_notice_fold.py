@@ -350,11 +350,11 @@ def test_a_shut_notice_holds_no_view_and_a_find_is_kept_for_it(seam: Any) -> Non
     )
     (run,) = cache.hosted
     first = blocks.hits(run, "changed")
-    ((needle, kept),) = state.block_hits.values()
+    ((needle, _, kept),) = state.block_hits.values()
     assert needle == "changed" and len(first) == len(kept) == 1
     assert (
         blocks.hits(run, "changed") == first
-        and state.block_hits[next(iter(state.block_hits))][1] is kept
+        and state.block_hits[next(iter(state.block_hits))][2] is kept
     )
 
 
@@ -466,3 +466,39 @@ def test_a_folded_notice_is_guessed_at_one_line_until_it_is_opened(seam: Any) ->
     opened = _guess(500.0, lambda at: at == anchor)(held)
     whole = _guess(500.0, lambda at: False)(generation(unfolded))
     assert shut < 0.05 * opened and opened == pytest.approx(whole, rel=0.02)
+
+
+def test_a_find_keeps_a_notice_and_a_tool_card_apart_in_the_one_cache(seam: Any) -> None:
+    """
+    Folded notices and tool cards keep their matches side by side in
+    ``block_hits``: a card's with whether it was open, a notice's as found shut.
+    Opening the card finds it again; the notice's matches are kept as they were.
+    """
+    card_text = repr([{"type": "text", "text": "the needle is in the card"}])
+    transcript = folded(text=f"{PPTMSTR_SAYS}\nthe needle is in the notice")
+    transcript.append_tool_call("t0", "mcp__srv__t", {})
+    transcript.append_tool_result("t0", "mcp__srv__t", card_text, is_error=False)
+    call = next(s.start for s in transcript.segments() if s.kind is SegmentKind.TOOL_CALL)
+    state = TranscriptState(mode=RenderMode.TYPESET)
+
+    def find() -> int:
+        cache = NodeTranscript()
+        cache.sync(transcript, transcript.published_length)
+        blocks = transcript_pane._Blocks(
+            state, ROOT, transcript, cache, transcript.published_length, False, 16.0
+        )
+        return sum(len(blocks.hits(run, "needle")) for run in cache.hosted)
+
+    assert find() == 2, "one in the notice and one in the card"
+    keys: list[Any] = list(state.block_hits)
+    notice = next(key for key in keys if key[-1] == "fold")
+    card = next(key for key in keys if key[-1] != "fold")
+    assert state.block_hits[notice][:2] == ("needle", False)
+    assert state.block_hits[card][:2] == ("needle", False)
+    shut_notice = state.block_hits[notice][2]
+    assert [hit.row for hit in shut_notice] == [1]
+
+    state.expanded.add((ROOT, call))
+    assert find() == 2, "the open card's viewer holds the needle once"
+    assert state.block_hits[card][:2] == ("needle", True), "found again, open"
+    assert state.block_hits[notice][2] is shut_notice, "the notice's matches are kept"
