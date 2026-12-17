@@ -55,9 +55,11 @@ or ``_chunks``, and nothing else is handed to ImGui
 an image -- is held as its ``repr`` (tool-entries' decision), and the block reads
 the text blocks back out of that ``repr`` where it can (``_blocks_text``). The
 viewer shows their text, with real newlines, under a summary row for each block
-that is not text. Where the list holds more than one block or anything but plain
-text, the block has one ``raw`` link beside ``collapse`` (``Layout.raw``) that
-switches the viewer's result to the ``repr`` as held, and ``pretty`` back.
+that is not text. Where the list holds more than one block, anything but plain
+text, or text the viewer changes or cannot show (a tab, a ``\\r``, a character
+with no glyph), the block has one ``raw`` link beside ``collapse``
+(``Layout.raw``) that switches the viewer's result to the ``repr`` as held, and
+``pretty`` back.
 
 Pure (``layout``, ``viewer_rows``) and a thin draw (``draw``).
 """
@@ -226,20 +228,27 @@ def _unwrap_error(output: str) -> str:
     return found[1].strip() if found else output
 
 
-def _blocks(output: str) -> list[dict[Any, Any]] | None:
+@functools.lru_cache(maxsize=32)
+def _blocks(output: str) -> tuple[dict[Any, Any], ...] | None:
     """
     The content blocks of a list-of-content-blocks result, read back out of the
     ``repr`` the entry holds, or ``None`` where ``output`` is not one.
+
+    Kept by ``output``, so a result is read once however many times the layout,
+    the viewer and a find ask for its blocks, and not again for each keystroke of
+    a find.
     """
     if not output.startswith("[{"):
         return None
     try:
         blocks = ast.literal_eval(output)
-    except (ValueError, SyntaxError, MemoryError, RecursionError):
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        # A literal tool's output is read too, to find an image in it, so this is
+        # whatever a command printed: a dict keyed by a list raises TypeError.
         return None
     if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
         return None
-    return blocks
+    return tuple(blocks)
 
 
 def _all_text(blocks: Sequence[Mapping[Any, Any]]) -> bool:
@@ -263,31 +272,68 @@ def _blocks_text(output: str) -> str:
 
 
 _LITERAL_OUTPUT = frozenset(
-    {"Bash", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "TodoWrite", "NotebookEdit"}
+    {
+        "Bash",
+        "Edit",
+        "Write",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+        "TodoWrite",
+        "NotebookEdit",
+        "tool",
+    }
 )
 """
-The tools whose result is text the CLI wrote and never a list of content blocks:
-a Bash command can print a list that parses as one, and it is shown as it printed it.
+The tools whose result is text the CLI wrote, and a list of content blocks only
+where it holds one that is not text (an image the CLI made of a data URL a command
+printed): a Bash command can print a list that parses as blocks of text, and it is
+shown as it printed it. ``tool`` is the name of a result whose call was never seen.
 """
 
 
-def _read_blocks(entry: ToolEntry) -> list[dict[Any, Any]] | None:
-    """The content blocks of ``entry``'s result, where its tool's result can be a list of them."""
-    if entry.result is None or entry.name in _LITERAL_OUTPUT:
+def _read_blocks(entry: ToolEntry) -> tuple[dict[Any, Any], ...] | None:
+    """
+    The content blocks of ``entry``'s result, where its tool's result can be a list
+    of them: any tool's, but for a literal one (``_LITERAL_OUTPUT``), whose list
+    must hold a block that is not text.
+    """
+    if entry.result is None:
         return None
-    return _blocks(entry.result.output)
+    blocks = _blocks(entry.result.output)
+    if blocks is None:
+        return None
+    if entry.name in _LITERAL_OUTPUT and all(b.get("type") == "text" for b in blocks):
+        return None
+    return blocks
+
+
+def _hidden(text: str) -> bool:
+    """
+    Whether the viewer changes or cannot show something of ``text``, which is
+    split at ``\\n`` and drawn a row a line: a tab (expanded), a ``\\r`` (ImGui
+    skips it), a no-break space or a character with no glyph (zero-width, a
+    control).
+    """
+    return not text.replace("\n", "").isprintable()
 
 
 def _needs_raw(blocks: Sequence[Mapping[Any, Any]]) -> bool:
     """
     Whether the text of ``blocks`` leaves something of the ``repr`` out: a block
-    that is not plain text, or the boundary between blocks.
+    that is not plain text, the boundary between blocks, or text the viewer
+    changes or hides (``_hidden``).
     """
-    return not _all_text(blocks) or len(blocks) > 1
+    if not _all_text(blocks) or len(blocks) > 1:
+        return True
+    return bool(blocks) and _hidden(blocks[0]["text"])
 
 
 def has_raw(entry: ToolEntry) -> bool:
-    """Whether the viewer of ``entry`` has a raw state, which shows its result as held."""
+    """
+    Whether the viewer of ``entry`` has a raw state, which shows its result as held.
+    """
     blocks = _read_blocks(entry)
     return blocks is not None and _needs_raw(blocks)
 
@@ -618,16 +664,13 @@ def _badge(state: State, word: str | None = None) -> Span:
     return ("caption", ink, text)
 
 
-def _read_out(b: _Builder, output: str) -> list[str]:
+def _read_out(output: str) -> list[str]:
     """
     The lines of a result that may be a list of content blocks: their text, read
     back. What the text leaves of the ``repr`` out -- an image, the boundary
-    between blocks (``_needs_raw``) -- is drawn only in the viewer, so the block
-    is shortened by it.
+    between blocks (``_needs_raw``) -- is drawn only in the viewer, which ``layout``
+    offers where the block has a raw state.
     """
-    blocks = _blocks(output)
-    if blocks is not None and _needs_raw(blocks):
-        b.short = True
     return _blocks_text(output).splitlines()
 
 
@@ -942,7 +985,7 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
                 ),
             ),
         ]
-        text = "\n".join(_read_out(b, output))
+        text = "\n".join(_read_out(output))
         if text.startswith("Async agent launched"):
             badge = "launched · runs on"
             b.short = True
@@ -1029,20 +1072,20 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
         b.caption.append(("caption", "accent", f"mcp · {_d(server)}"))
         head = [(("prose", "text", _d(tool)),), *b.kv_rows()]
         ink = "danger" if failed else "dim"
-        b.out = _read_out(b, output)
+        b.out = _read_out(output)
         body, more = _cut_rows(range(len(b.out)), SHOWN["mcp"], b.out_row(ink))
     else:
         b.caption.append(("caption", "warn", _d(name)))
         b.detail("no block of its own")
         head = b.kv_rows() or [(("mono", "dim", "(no arguments)"),)]
         ink = "danger" if failed else "dim"
-        b.out = _read_out(b, output)
+        b.out = _read_out(output)
         body, more = _cut_rows(range(len(b.out)), SHOWN["other"], b.out_row(ink))
 
     b.caption.append(_badge(state, badge))
     if result is not None and result.dropped_bytes:
         more = (more or SHOW_ALL) + f" · {result.dropped_bytes:,} B past the 1 MiB cap"
-    if not more and (b.short or _leaves_out(entry, b)):
+    if not more and (b.short or _leaves_out(entry, b) or has_raw(entry)):
         more = SHOW_ALL
     return Layout(
         tool=_d(name),
@@ -1178,11 +1221,37 @@ class Hit:
     """
     One match of a find in a block: the viewer row it is in, and whether the
     collapsed block draws that row's text, so that bringing it into view needs no
-    expansion.
+    expansion. A match in a line the collapsed block draws and no row of the
+    viewer holds (``_drawn_apart``) is in no row: ``row`` is ``None``, and it is
+    ``shown``.
     """
 
-    row: int
+    row: int | None
     shown: bool
+
+
+def _drawn_apart(entry: ToolEntry, block: Layout) -> list[str]:
+    """
+    The output lines the collapsed ``block`` draws, as it draws them, that no row
+    of the viewer holds: where the viewer shows the text of a list of content
+    blocks, the lines of its ``repr`` that the block draws instead, because the
+    list has no text (an image) or because the tool's output is drawn as it was
+    held (a Read, a Bash command's).
+    """
+    result = entry.result
+    if result is None:
+        return []
+    literal = entry.name in _LITERAL_OUTPUT or entry.name == "Read"
+    drawn = result.output if literal else _blocks_text(result.output)
+    if drawn == _result_text(entry):
+        return []
+    rows = {"".join(span[2] for span in row) for row in block.body}
+    lines = []
+    for line in drawn.splitlines():
+        whole = _d(line)
+        cut = _d(line if len(line) <= LINE_CUT else line[: LINE_CUT - 1] + "…")
+        lines += [form for form in {whole, cut} if form in rows]
+    return lines
 
 
 def find(entry: ToolEntry, block: Layout, needle: str, raw: bool = False) -> list[Hit]:
@@ -1202,6 +1271,11 @@ def find(entry: ToolEntry, block: Layout, needle: str, raw: bool = False) -> lis
     of the ``repr`` in the raw state, which the collapsed block does not draw. A
     needle across two of a long line's ``LINE_CUT`` pieces is not found. The
     rows are built only for an entry that holds the needle.
+
+    A line the collapsed block draws that the viewer's rows do not hold
+    (``_drawn_apart``: the ``repr`` of an image) is searched as drawn, cut or not,
+    and a match in it is ``shown`` with no row. Not in the raw state, where the
+    rows hold the ``repr``.
     """
     if not needle:
         return []
@@ -1209,7 +1283,8 @@ def find(entry: ToolEntry, block: Layout, needle: str, raw: bool = False) -> lis
     values = [_as_text(v) for v in (entry.input or {}).values()]
     if entry.result is not None:
         values.append(_result_text(entry, raw))
-    if not any(wanted in _d(value).casefold() for value in values):
+    apart = [] if raw else _drawn_apart(entry, block)
+    if not any(wanted in _d(value).casefold() for value in (*values, *apart)):
         return []
     repr_rows = raw and block.raw
     rows, held = _viewer_of(entry, raw)
@@ -1222,6 +1297,7 @@ def find(entry: ToolEntry, block: Layout, needle: str, raw: bool = False) -> lis
         if count:
             shown = where in block.shown and not (repr_rows and where[0] is None)
             hits += [Hit(number, shown)] * count
+    hits += [Hit(None, True)] * sum(line.casefold().count(wanted) for line in apart)
     return hits
 
 

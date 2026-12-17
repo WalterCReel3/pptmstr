@@ -9,6 +9,7 @@ Every entry is written as the driver writes one, through
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import Any
 
@@ -36,12 +37,23 @@ def text_block(text: str, **extra: Any) -> dict[str, Any]:
     return {"type": "text", "text": text, **extra}
 
 
+def rows_of(hits: list[tool_block.Hit]) -> list[int]:
+    """
+    The viewer rows of ``hits``, every one of which is in a row.
+    """
+    rows = [h.row for h in hits if h.row is not None]
+    assert len(rows) == len(hits)
+    return rows
+
+
 def held(name: str, output: object, args: dict[str, Any] | None = None) -> ToolEntry:
     return tb.entry(name, {} if args is None else args, output)
 
 
 def result_rows(rows: tuple[tool_block.Row, ...]) -> list[str]:
-    """The rows under the ``output · N B`` label that are not summary rows of a block."""
+    """
+    The rows under the ``output · N B`` label that are not summary rows of a block.
+    """
     said = tb.texts(rows)
     after = said[next(n for n, row in enumerate(said) if row.startswith("output · ")) + 1 :]
     if after and re.fullmatch(r"  \d+ content blocks?:", after[0]):
@@ -86,6 +98,16 @@ def test_a_tool_whose_output_is_the_cli_text_is_shown_as_it_printed_it() -> None
     assert rows[-1] == printed, "a Bash command can print a list that parses as blocks"
     assert not [row for row in rows if "content block" in row]
     assert not tool_block.has_raw(call) and not tool_block.layout(call, live=False).raw
+
+
+@pytest.mark.parametrize("printed", ["[{[1]: 2}]", "[{1: " + "[" * 1000 + "]" * 1000 + "}]"])
+def test_a_command_that_prints_what_no_literal_reads_is_shown_as_it_printed_it(
+    printed: str,
+) -> None:
+    call = tb.entry("Bash", {"command": "python -c ..."}, printed)
+    tool_block.layout(call, live=False)
+    assert "".join(result_rows(tool_block.viewer_rows(call))) == printed
+    assert not tool_block.has_raw(call)
 
 
 def test_a_list_of_one_empty_text_block_is_the_output_as_held() -> None:
@@ -147,16 +169,70 @@ def test_where_the_text_leaves_the_repr_out_raw_shows_the_repr_byte_for_byte(
     assert "".join(result_rows(raw)) == call.result.output
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["a\tb", "x\r\ny", "a\xa0b", "a\u200bb", "a\x00b", "a\x1b[0mb"],
+    ids=["tab", "crlf", "no-break space", "zero-width space", "NUL", "escape"],
+)
+def test_one_text_block_the_viewer_changes_or_hides_has_the_raw_link_and_the_repr(
+    text: str,
+) -> None:
+    call = held("mcp__srv__t", [text_block(text)])
+    assert call.result is not None
+    block = tool_block.layout(call, live=False)
+    assert block.raw and block.more == SHOW_ALL, "the link is reachable on a card with no cut"
+    raw = tool_block.viewer_rows(call, raw=True)
+    assert "".join(result_rows(raw)) == call.result.output
+    assert "\\" in "".join(result_rows(raw)), "the repr shows the character as an escape"
+
+
+def test_one_text_block_of_printable_characters_has_no_raw() -> None:
+    call = held("mcp__srv__t", [text_block("naïve — ✓ 日本語\nsecond line")])
+    block = tool_block.layout(call, live=False)
+    assert not block.raw and not block.more
+
+
 def test_two_text_blocks_are_their_texts_in_order_one_after_the_other() -> None:
     call = held("mcp__srv__t", [text_block("one\ntwo"), text_block("three")])
     assert result_rows(tool_block.viewer_rows(call)) == ["one", "two", "three"]
+
+
+def test_the_name_of_a_result_whose_call_was_never_seen_is_a_literal_tool() -> None:
+    printed = repr([text_block("a\tb")])
+    call = tb.entry("tool", {}, printed)
+    assert tb.texts(tool_block.viewer_rows(call))[-1] == printed
+    assert not tool_block.has_raw(call)
+
+
+@pytest.mark.parametrize("name", ["Bash", "Grep", "tool"])
+def test_a_literal_tools_output_that_is_a_list_with_an_image_is_read_as_blocks(name: str) -> None:
+    call = tb.entry(name, {}, repr([text_block("hello"), IMAGE]))
+    assert call.result is not None
+    rows = tb.texts(tool_block.viewer_rows(call))
+    assert rows[1] == "  2 content blocks:" and rows[-1] == "hello"
+    assert tool_block.layout(call, live=False).raw
+    raw = tool_block.viewer_rows(call, raw=True)
+    assert "".join(result_rows(raw)) == call.result.output
+
+
+def test_a_read_of_a_tiny_image_offers_show_all_so_its_summary_and_raw_are_reachable() -> None:
+    tiny = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+    }
+    call = held("Read", [tiny], {"file_path": "/x.png"})
+    assert call.result is not None and len(call.result.output) < tool_block.LINE_CUT
+    block = tool_block.layout(call, live=False)
+    assert block.more == SHOW_ALL and block.raw
 
 
 # -- the link, drawn -------------------------------------------------------------------
 
 
 class Pane:
-    """A pane drawing one call, with the links it draws and the ones to press."""
+    """
+    A pane drawing one call, with the links it draws and the ones to press.
+    """
 
     def __init__(self, im: Any, monkeypatch: pytest.MonkeyPatch, call: ToolEntry) -> None:
         transcript = Transcript()
@@ -252,6 +328,62 @@ def test_the_pane_finds_the_reprs_text_only_while_the_card_shows_it(
     assert pane.state.find.count == 2, "and in the raw state the rows are the repr's"
 
 
+def open_card(pane: Pane, *press: str) -> None:
+    """Expand the one card, then press what is given in the frame after."""
+    pane.frame()
+    pane.frame(f"{SHOW_ALL}##more")
+    pane.frame()
+    assert pane.draws[-1]["expanded"]
+    if press:
+        pane.frame(*press)
+        pane.frame()
+
+
+def find_in(pane: Pane, needle: str) -> None:
+    pane.state.find.show()
+    pane.state.find.needle, pane.state.find.focus = needle, False
+    pane.frame()
+    pane.frame()
+
+
+def test_raw_does_not_survive_collapse_and_find_tests_what_the_collapsed_card_draws(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = held("mcp__srv__t", [text_block('it\'s "done"'), text_block("x")])
+    pane = Pane(imgui, monkeypatch, call)
+    open_card(pane, f"{tool_block.RAW}##raw")
+    assert pane.labels() == [tool_block.PRETTY] and pane.state.raw
+    pane.frame(f"{tool_block.COLLAPSE}##more")
+    pane.frame()
+    assert not pane.draws[-1]["expanded"] and not pane.state.raw
+    find_in(pane, "it's")
+    assert pane.state.find.count == 1, "the card draws it's, which the repr holds as it\\'s"
+    assert not pane.draws[-1]["expanded"], "a line the card draws opens nothing"
+    pane.frame(f"{SHOW_ALL}##more")
+    pane.frame()
+    assert pane.draws[-1]["expanded"] and not pane.draws[-1]["raw"]
+    assert pane.labels() == [tool_block.RAW], "it opens in the pretty state"
+
+
+def test_an_open_card_marks_and_scrolls_to_a_match_on_a_line_the_collapsed_card_draws(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = [f"line {n}" for n in range(10)]
+    call = held("mcp__srv__t", [text_block("\n".join(lines))])
+    pane = Pane(imgui, monkeypatch, call)
+    pane.frame()
+    find_in(pane, "line 1")
+    assert pane.state.find.count == 1
+    mark = pane.draws[-1]["mark"]
+    assert not pane.draws[-1]["expanded"] and mark is not None and mark.row is None
+    pane.frame(f"{pane.draws[-1]['block'].more}##more")
+    pane.frame()
+    assert pane.draws[-1]["expanded"]
+    mark = pane.draws[-1]["mark"]
+    assert mark is not None and mark.row is not None
+    assert tb.texts(pane.draws[-1]["viewer"]())[mark.row] == "line 1"
+
+
 # -- find ----------------------------------------------------------------------------
 
 
@@ -260,7 +392,7 @@ def test_find_marks_the_row_that_holds_a_word_of_the_reply() -> None:
     call = held("mcp__pptmstr__read_board", [text_block(reply)], {})
     hits = tool_block.find(call, tool_block.layout(call, live=False), "NEEDLE")
     assert len(hits) == 1
-    assert tb.texts(tool_block.viewer_rows(call))[hits[0].row] == "beta needle"
+    assert tb.texts(tool_block.viewer_rows(call))[rows_of(hits)[0]] == "beta needle"
 
 
 def test_find_tests_the_text_a_row_shows_and_not_the_repr_that_escapes_it() -> None:
@@ -273,7 +405,7 @@ def test_find_tests_the_text_a_row_shows_and_not_the_repr_that_escapes_it() -> N
     assert "it's" not in str(call.input)
     hits = tool_block.find(call, tool_block.layout(call, live=False), "it's")
     rows = tb.texts(tool_block.viewer_rows(call))
-    assert [rows[h.row] for h in hits] == ['it\'s "done"', 'and it\'s "done" again']
+    assert [rows[n] for n in rows_of(hits)] == ['it\'s "done"', 'and it\'s "done" again']
 
 
 def test_find_does_not_find_the_reprs_wrapper_in_the_text_and_does_in_raw() -> None:
@@ -283,12 +415,76 @@ def test_find_does_not_find_the_reprs_wrapper_in_the_text_and_does_in_raw() -> N
     hits = tool_block.find(call, block, "'type'", raw=True)
     assert len(hits) == 2 and not any(h.shown for h in hits)
     rows = tb.texts(tool_block.viewer_rows(call, raw=True))
-    assert all("'type'" in rows[h.row] for h in hits)
+    assert all("'type'" in rows[n] for n in rows_of(hits))
 
 
 def test_find_in_a_summary_row_finds_nothing() -> None:
     call = held("mcp__srv__shot", [text_block("here"), IMAGE])
     assert tool_block.find(call, tool_block.layout(call, live=False), "image/png") == []
+
+
+@pytest.mark.parametrize(
+    "name, blocks, needle",
+    [
+        ("Read", [IMAGE], "base64"),
+        ("mcp__srv__shot", [IMAGE], "base64"),
+        ("mcp__srv__shot", [text_block(""), IMAGE], "image/png"),
+        ("ToolSearch", [{"type": "tool_reference", "tool_name": "mcp__a__b"}], "mcp__a__b"),
+        ("Agent", [IMAGE], "'type'"),
+        ("Bash", [IMAGE], "base64"),
+    ],
+    ids=["read png", "image only", "empty text and image", "tool reference", "agent", "bash image"],
+)
+def test_find_finds_what_the_collapsed_card_draws_where_the_blocks_hold_no_text(
+    name: str, blocks: list[dict[str, Any]], needle: str
+) -> None:
+    call = held(name, blocks, {"file_path": "/x.png"} if name == "Read" else {})
+    block = tool_block.layout(call, live=False)
+    drawn = " ".join(tb.texts(block.body))
+    assert needle in drawn, "the collapsed card draws it"
+    hits = tool_block.find(call, block, needle)
+    assert hits and all(h.shown and h.row is None for h in hits)
+    assert tool_block.find(call, block, needle.upper()) == hits, "ignoring case"
+
+
+def test_find_does_not_find_the_part_of_a_repr_the_collapsed_card_cuts_off() -> None:
+    call = held("Read", [IMAGE], {"file_path": "/x.png"})
+    block = tool_block.layout(call, live=False)
+    assert tool_block.find(call, block, "}}]") == []
+    hits = tool_block.find(call, block, "}}]", raw=True)
+    assert len(hits) == 1 and not hits[0].shown, "the raw state holds it, and opens the viewer"
+
+
+def test_the_pane_finds_a_png_reads_repr_on_the_card_and_opens_nothing(
+    imgui: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call = held("Read", [IMAGE], {"file_path": "/x.png"})
+    pane = Pane(imgui, monkeypatch, call)
+    pane.frame()
+    find_in(pane, "base64")
+    assert pane.state.find.count == 1
+    assert not pane.draws[-1]["expanded"] and pane.draws[-1]["mark"] is not None
+
+
+def test_a_result_is_read_back_once_however_often_it_is_laid_out_viewed_and_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+    real = ast.literal_eval
+
+    def counting(text: str) -> Any:
+        read.append(text)
+        return real(text)
+
+    monkeypatch.setattr(ast, "literal_eval", counting)
+    call = held("mcp__srv__t", [text_block("once only\nsecond"), IMAGE], {"q": "x"})
+    block = tool_block.layout(call, live=False)
+    tool_block.viewer_rows(call)
+    tool_block.viewer_rows(call, raw=True)
+    for needle in ("o", "on", "once", "base64", "zzz"):
+        tool_block.find(call, block, needle)
+    tool_block.layout(call, live=False)
+    assert len(read) == 1
 
 
 # -- Layout.shown --------------------------------------------------------------------
