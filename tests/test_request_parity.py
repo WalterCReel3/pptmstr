@@ -32,6 +32,7 @@ from pptmstr.model import (
     RequestedInPlace,
     RequestedWorktree,
     RequestHeld,
+    RequestRung,
     RequestUnread,
 )
 from pptmstr.ui import inbox, launcher, review
@@ -1126,6 +1127,36 @@ def test_a_repo_named_as_its_top_level_launches_on_the_one_press_that_reads_it(
     assert desk.frame(pending)
     reading = review.request_reading(desk.review, pending, note=False)
     assert isinstance(reading, RequestedWorktree) and reading.warning == ""
+
+
+@pytest.mark.parametrize("found", ["uncommitted", "claude", "nothing"])
+def test_a_read_without_a_measured_rung_is_never_sent_on_the_one_press(
+    desk: _Desk, repo: Path, found: str
+) -> None:
+    if found == "uncommitted":
+        (repo / "README").write_text("edited\n")
+    elif found == "claude":
+        commit_unseen(repo, {".claude/agents/helper.md": ("100644", "an agent\n")})
+
+    read = asyncio.run(app._measure_request(desk.state, "rq", str(repo), ARGS, None, True))
+
+    # A plain plan carries no warning, and an empty one is what ``launch_when_read`` sends on.
+    assert isinstance(read, NewWorktree) and not isinstance(read, RequestedWorktree), read
+    pending = _pending(read)
+    desk.review.body_shown(review.INBOX, pending.id, 0, frame=1, now=0.0)
+    desk.clock.now = 1.0  # shown for longer than the dwell, so nothing else withholds it
+    desk.review.launch_on_read.add(pending.id)
+    assert not review.launch_when_read(cast(Bridge, desk.sink), desk.review, pending)
+    assert pending.id not in desk.sink.decided and not desk.review.launch_on_read
+    # the same reading as a measured one would be sent
+    measured = RequestedWorktree(
+        **{f.name: getattr(read, f.name) for f in dataclasses.fields(read)},
+        rung=RequestRung(Policy.STRICT, False, Policy.STRICT, False),
+    )
+    sendable = _pending(measured)
+    desk.review.body_shown(review.INBOX, sendable.id, 0, frame=1, now=0.0)
+    desk.review.launch_on_read.add(sendable.id)
+    assert review.launch_when_read(cast(Bridge, desk.sink), desk.review, sendable)
 
 
 def test_a_directory_that_is_no_link_is_shown_without_an_as_written_line(repo: Path) -> None:

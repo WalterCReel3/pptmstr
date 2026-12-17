@@ -35,6 +35,7 @@ from ..model import (
     Obligation,
     PendingApproval,
     RequestedInPlace,
+    RequestedWorktree,
     RequestHeld,
     RequestResolution,
     RequestUnread,
@@ -677,6 +678,10 @@ def launch_when_read(bridge: Bridge, state: ReviewState, pending: PendingApprova
         return False
     state.launch_on_read.discard(pending.id)
     if isinstance(reading, Rereading | RequestHeld | RequestUnread) or reading is None:
+        return False
+    if not isinstance(reading, RequestedWorktree | RequestedInPlace):
+        # A plain ``NewWorktree`` is what a read with no measured rung resolves to: it has
+        # no warning to be empty, so it is never taken as clean.
         return False
     if getattr(reading, "warning", ""):
         return False

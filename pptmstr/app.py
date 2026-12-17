@@ -5154,6 +5154,8 @@ async def _measure_request(
         plan = dataclasses.replace(plan, uncommitted_accepted=True)
         state.request_accepts.add(request_id)
     if rung is None:
+        # A plain plan has no ``warning`` for ``ui.review.launch_when_read`` to find, so
+        # that never sends it: it is left for a second press.
         return plan
     warning = "; ".join(
         w
