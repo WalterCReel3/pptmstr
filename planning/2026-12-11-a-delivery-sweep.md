@@ -50,6 +50,9 @@ concerns are pulled (`read_inbox`) and are not the model.
   mail and nothing in it is the operator's input or approval; then each message under its sender
   header (`_peer_message_lines`, channels/text.py:874), every line behind the `| ` mark
   (`_QUOTE_LEGEND`, replies.py:39).
+  *Amended 2026-12-14: a push names each link's lead once and says its marks in one sentence
+  rather than the whole legend; the whole rule is in the briefing and on
+  `read_peer_messages` ([the note](archive/2026-12-14-a-peer-push-says-its-framing-once.md)).*
 - **Delivery** is counted as fix 2 defines it.
 - **Trust:** an AUTONOMOUS sender's sends stay ungated, and its quoted text now arrives in a user
   turn rather than a tool result (gate/tools.py:213-230). `model.Concern` has no rung field

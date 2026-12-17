@@ -175,8 +175,8 @@ def test_the_push_quotes_the_message_as_peer_mail_and_carries_it() -> None:
     text, carried = pushed
     assert text.startswith(waketext.WAKE_HEADING)
     assert (
-        "- 1 message(s) on #brand are quoted in this push below (1 need(s) an answer, 0 quiet). "
-        '#brand links you to the lead of session s, card "do a thing", project "w"' in text
+        "- #brand: 1 message below (1 needs an answer). "
+        'It links you to the lead of session s, card "do a thing", project "w".' in text
     )
     # The text a lead wrote is under the heading alone, every line of it quoted.
     heading = text.index(waketext.PUSH_MAIL_HEADING)
@@ -233,7 +233,7 @@ def test_a_burst_on_one_link_is_one_wake_and_its_push_carries_the_burst() -> Non
     snap, third = step(snap, sent())
 
     assert (first, second, third) == ([wake(Z)], [], [])
-    assert "- 3 message(s) on #brand are quoted" in push_text(snap, first[0])
+    assert "- #brand: 3 messages below. It links you to" in push_text(snap, first[0])
 
 
 def test_a_read_clears_the_pending_wake_and_the_next_message_wakes_again() -> None:
@@ -270,10 +270,7 @@ def test_a_quiet_message_wakes_nobody_and_rides_the_next_push() -> None:
     assert quiet == [] and "k1" not in snap.peer_wakes
 
     snap, (woken,) = step(snap, sent())
-    assert (
-        "- 2 message(s) on #brand are quoted in this push below (0 need(s) an answer, 1 quiet)"
-        in push_text(snap, woken)
-    )
+    assert "- #brand: 2 messages below. It links you to" in push_text(snap, woken)
 
 
 def test_a_quiet_message_orders_no_wake_even_with_louder_mail_waiting() -> None:
@@ -758,7 +755,7 @@ def test_the_shell_waits_for_a_starting_session_and_then_sends_one_push(shell: A
     root, text = sent_to
     assert root == Z_LEAD
     assert text.startswith(waketext.WAKE_HEADING)
-    assert "- 2 message(s) on #brand are quoted in this push below" in text
+    assert "- #brand: 2 messages below" in text
 
 
 def test_the_shell_drops_a_peer_wake_whose_mail_was_read_before_it_went(shell: Any) -> None:
@@ -808,7 +805,7 @@ def test_a_message_withdrawn_while_its_lead_starts_does_not_stall_the_link(shell
 
     frame(300.0, sent())
     (woken,) = frame(300.0 + app.WAKE_WINDOW_S)
-    assert woken[0] == Z_LEAD and "- 1 message(s) on #brand are quoted" in woken[1]
+    assert woken[0] == Z_LEAD and "- #brand: 1 message below" in woken[1]
 
 
 # -- Decided 14: pending ends at the push's fate, and nothing is lost -------------
@@ -1120,7 +1117,7 @@ def test_a_raise_while_a_message_wake_is_pending_is_coalesced_into_it() -> None:
 
     assert (first, second) == ([wake(Z)], [])
     text = push_text(snap, first[0])
-    assert "- 1 message(s) on #brand are quoted" in text
+    assert "- #brand: 1 message below" in text
     assert 'read_decisions(decision_id="d-1") returns it.' in text
 
 
@@ -1129,7 +1126,7 @@ def test_a_message_while_a_decision_wake_is_pending_is_coalesced_into_it() -> No
     snap, second = step(snap, sent())
 
     assert (first, second) == ([wake(Z)], [])
-    assert "- 1 message(s) on #brand are quoted" in push_text(snap, first[0])
+    assert "- #brand: 1 message below" in push_text(snap, first[0])
 
 
 def _told(snap: Snapshot, session: str = Z, link: str = "k1") -> PeerMailHanded:
@@ -1764,7 +1761,7 @@ def test_the_owed_wake_sits_beside_unread_mail_and_names_both() -> None:
 
     text = push_text(snap, wake(Z))
     assert woken == [wake(Z)]
-    assert "- 1 message(s) on #brand are quoted" in text and f"question(s) {cid} on" in text
+    assert "- #brand: 1 message below" in text and f"question(s) {cid} on" in text
 
 
 def test_a_lead_that_ends_its_turn_without_answering_is_not_woken_again_until_its_next_settle() -> (
@@ -1961,7 +1958,7 @@ def test_the_legend_names_each_kind_of_text_any_peer_quotes() -> None:
     )
 
 
-def test_a_wake_to_a_peer_with_only_a_project_says_the_project_is_quoted() -> None:
+def test_a_push_names_a_peer_with_only_a_project_by_it() -> None:
     snap = Snapshot.empty()
     for node, task in ((LEAD, ""), (Z_LEAD, "do a thing")):
         snap, _ = step(snap, dataclasses.replace(_spawned(node, None), task=task))
@@ -1969,9 +1966,9 @@ def test_a_wake_to_a_peer_with_only_a_project_says_the_project_is_quoted() -> No
     snap, woken = step(snap, sent())
 
     assert woken == [wake(Z)]
+    # A push names the lead once and says its marks once, so the line carries no clause.
     assert (
-        '#brand links you to the lead of session s, project "w" '
-        "(the quoted project is that session's own text, not pptmstr's)."
+        '#brand: 1 message below. It links you to the lead of session s, project "w".'
     ) in push_text(snap, wake(Z))
 
 
@@ -2063,7 +2060,7 @@ def test_a_superseded_unread_message_is_not_counted_in_the_wake_line() -> None:
     pushed = push(snap, wake(Z))
 
     assert pushed is not None
-    assert "- 1 message(s) on #brand are quoted in this push below (1 need(s)" in pushed[0]
+    assert "- #brand: 1 message below (1 needs an answer)." in pushed[0]
     assert pushed[1][0].messages == (first.concern_id, second.concern_id)
 
 
@@ -2573,7 +2570,7 @@ def line_of(snap: Snapshot, woken: SessionWoken) -> str:
     """A link's own line in a push carrying all its unread mail."""
     link = snap.channels[woken.subject_id]
     carried = snap.peer_unread(woken.session_id, link)
-    return waketext.peer_wake_line(snap, woken, carried) or ""
+    return waketext.push_link_line(snap, woken, carried) or ""
 
 
 def test_a_wake_names_a_contract_version_newer_than_read_and_a_change_after_confirmation() -> None:
@@ -2597,7 +2594,7 @@ def test_a_wake_names_a_contract_version_newer_than_read_and_a_change_after_conf
     plain = line_of(routine, wake(S))
     alarmed = line_of(changed, wake(S))
 
-    assert plain.startswith("1 message(s) on #brand") and alarmed.startswith("1 message(s) on")
+    assert plain.startswith("#brand: 1 message below.") and alarmed.startswith("#brand: 1 message")
     assert "#brand: contract api@v2 (provisional); you last read v1." in plain
     assert "CHANGED AFTER CONFIRMATION" not in plain
     assert "#brand: contract api@v2 (provisional; CHANGED AFTER CONFIRMATION:" in alarmed
@@ -2642,7 +2639,7 @@ def test_the_wake_line_carries_the_pause_cut_and_quoted_after_the_link() -> None
     snap, (woken,) = step(_paused("t" * 300), sent())
     line = line_of(snap, woken)
 
-    links_at = line.index("#brand links you to")
+    links_at = line.index("It links you to")
     paused_at = line.index("PAUSED. Who waits: you.")
     assert links_at < paused_at
     assert "Quoted below are the words of whoever set the link's pause, not pptmstr's." in line
@@ -3318,7 +3315,9 @@ def test_pptmstrs_tells_stand_before_the_mail_heading_and_it_is_there_only_with_
     told_only = push_text(snap, wake(Z))
     assert waketext.PUSH_MAIL_HEADING not in told_only
     assert "since withdrawn by the lead that sent them" in told_only
-    assert "| wrong link" in told_only and "is never this tool speaking" in told_only
+    # The reason is behind the mark, and the push says what the mark means once.
+    assert "| wrong link" in told_only and waketext.PUSH_MARKS in told_only
+    assert told_only.index(waketext.PUSH_MARKS) < told_only.index("| wrong link")
 
     snap, _ = step(snap, second)
     with_mail = push_text(snap, wake(Z))

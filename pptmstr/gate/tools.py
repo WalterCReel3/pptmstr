@@ -231,7 +231,10 @@ AUTONOMOUS_AUTO = REVIEW
 # pushed into the lead's next turn under pptmstr's heading (Decided 14 of
 # planning/2026-10-17-two-leads-in-one-window-share-a-channel.md,
 # `waketext.push_message`): there it arrives in a user turn rather than a tool
-# result, quoted and headed the same way, and no rung gates the push itself.
+# result, with every body line quoted behind the sender's mark and every agent
+# field between escaped quotes as in the reply, but its sender named once ahead
+# of the messages and its marks said in a sentence (`waketext.PUSH_MARKS`)
+# where the reply states the whole legend; no rung gates the push itself.
 #
 # `read_peer_history` and `read_links` are here on `read_peer_messages`' grounds:
 # they read the same messages -- each reviewed at its send, on its sender's rung --
