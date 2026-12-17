@@ -73,6 +73,7 @@ import ast
 import difflib
 import enum
 import functools
+import itertools
 import json
 import re
 import sys
@@ -200,15 +201,54 @@ def state_of(entry: ToolEntry, live: bool) -> State:
     return State.ERROR if entry.result.is_error else State.DONE
 
 
+NEST_LIMIT = 100
+"""
+The deepest a value's containers nest for a card to show it as text; a value nested
+deeper is shown as its type in angle brackets (``_verbatim``, ``_as_text``), on
+every interpreter. ``repr`` and ``json.dumps`` take a level of the interpreter's C
+recursion guard for each level of nesting, and where that guard trips is the
+interpreter's: 3.11 counts it against the recursion limit Python frames share
+(1000 by default, less the frames a draw already has), 3.12 and 3.13 against a C
+limit of their own (gh-91079: 1500 up to 3.12.2, and since gh-112215 10000 on a
+Linux or macOS release build), and 3.14 against the thread's stack (gh-130396).
+Left to the guard, the same value is text on one and its type on another. A
+hundred is under every one of those with hundreds of levels to spare.
+"""
+
+_NESTS = (list, tuple, dict, set, frozenset)
+"""The containers ``repr`` and ``json.dumps`` descend into."""
+
+
+def _nests_past(value: object, limit: int = NEST_LIMIT) -> bool:
+    """
+    Whether ``value``'s containers nest more than ``limit`` deep, a dict's keys as
+    well as its values. Walked a level at a time and not recursively, since a
+    recursive walk would trip the guard it stands in front of, and given up on at
+    the first level past ``limit``. A value that holds itself nests past any limit.
+    """
+    level = [value] if isinstance(value, _NESTS) else []
+    for _ in range(limit):
+        if not level:
+            return False
+        level = [
+            item
+            for held in level
+            for item in (itertools.chain(held, held.values()) if isinstance(held, dict) else held)
+            if isinstance(item, _NESTS)
+        ]
+    return bool(level)
+
+
 def _verbatim(value: object) -> str:
     """
     A string as it is and anything else as its ``repr``, or its type in angle
-    brackets where it has none: a ``repr`` raises ``RecursionError`` for a list or
-    dict nested to the interpreter's depth, and ``ValueError`` for an integer past
-    its digit limit.
+    brackets where it nests past ``NEST_LIMIT`` or has none: a ``repr`` raises
+    ``ValueError`` for an integer past the interpreter's digit limit.
     """
     if isinstance(value, str):
         return value
+    if _nests_past(value):
+        return f"<{type(value).__name__}>"
     try:
         return repr(value)
     except Exception:
@@ -236,9 +276,11 @@ def _text_of(value: object) -> str:
 
 def _as_text(value: object) -> str:
     """
-    ``_text_of`` ``value``, and where it has none, its type in angle brackets: what
-    is drawn is never what raises.
+    ``_text_of`` ``value``, and where it nests past ``NEST_LIMIT`` or has none, its
+    type in angle brackets: what is drawn is never what raises.
     """
+    if _nests_past(value):
+        return f"<{type(value).__name__}>"
     try:
         return _text_of(value)
     except Exception:
