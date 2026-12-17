@@ -152,6 +152,7 @@ from .templates import (
 )
 from .transcript import FOLD, Receipt, SegmentKind, Transcript
 from .tree import lies_inside_checkout, placed, source_tree_of
+from .wakefold import RETRY_SUMMARY, FoldedText
 from .waketext import PPTMSTR_SAYS
 
 # How long a call may wait at the gate for the operator: 72 hours, a Friday evening
@@ -2188,7 +2189,7 @@ class AgentSession:
         # makes the retry once per limit window (``_hold_for_limit``).
         self._limit_retry: asyncio.Task[None] | None = None
         self._limit_retry_for: int | None = None
-        # The plain texts a wake offered while an error stood did not hand over
+        # The texts a wake offered while an error stood did not hand over
         # (``_withhold``) or that an error result settled not taken (``_keep``),
         # sent once after the state the next good result sets is said
         # (``_send_withheld``), and the tasks sending them.
@@ -4602,7 +4603,7 @@ class AgentSession:
                     await self._offer(
                         _Held(
                             Author.PPTMSTR,
-                            lambda: self._wake_now(opened, told, folded=True),
+                            lambda: self._wake_now(opened, FoldedText(told, notice_summary(told))),
                             None,
                             self._say_started,
                             notice=opened,
@@ -5239,6 +5240,11 @@ class AgentSession:
         what writes it at the hand-over, which answers None when nothing is
         left to say and then nothing is handed over.
 
+        **A ``FoldedText`` is shown as its summary** in the transcript
+        (``wakefold``): what writes a message of pptmstr's hands it over so,
+        with a summary built from structured fields alone. A plain ``str`` is
+        written unfolded.
+
         **Answers the message's fate, not its admission** (Decided 14 of
         planning/2026-10-17-two-leads-in-one-window-share-a-channel.md):
         ``Taken`` once it is known to run as a turn of its own -- handed between
@@ -5250,9 +5256,10 @@ class AgentSession:
         outbox holds is answered once it goes or is dropped. An error result
         never lets one count as taken, handed or not (``_answered``,
         ``_wake_now``), and none is handed while one stands, except the
-        limit retry's own (``_error_stands``); a plain ``text`` so withheld, or
-        settled not taken by an error result, is kept and offered once after
-        the state of the next good result is said (``_keep``). A
+        limit retry's own (``_error_stands``); a ``text`` given as a string, not as
+        what writes it, so withheld, or settled not taken by an error result, is
+        kept and offered once after the state of the next good result is said
+        (``_keep``). A
         ``text`` that raised is logged and answers ``NotTaken``; a ``query``
         that raised raises here.
         ``NotTaken.why`` is the cause recorded where it happened.
@@ -5287,7 +5294,7 @@ class AgentSession:
         """
         Settle ``notice`` withheld (``_error_stands``). A push is written at its
         hand-over and the store orders it again when it was not taken, so it is
-        let go. A plain text (the operator's ask to answer, a charter edit) has
+        let go. A text itself (the operator's ask to answer, a charter edit) has
         no order behind it, so it is kept (``_keep``).
         """
         if notice.settle_not_taken(_WITHHELD):
@@ -5295,7 +5302,7 @@ class AgentSession:
 
     def _keep(self, notice: _Notice) -> None:
         """
-        Keep a plain text whose notice an error result settled not taken, to be
+        Keep a text whose notice an error result settled not taken, to be
         sent once after the next good result (``_send_withheld``): a hold of
         hours does not lose it. The error read after the hand-over is kept too,
         so the text may then be sent twice, the direction link mail takes. A
@@ -5344,8 +5351,6 @@ class AgentSession:
         self,
         notice: _Notice,
         text: str | Callable[[], Awaitable[str | None]],
-        *,
-        folded: bool = False,
     ) -> bool:
         """
         ``wake``'s hand-over. A wake counted during a turn is among those that
@@ -5359,9 +5364,9 @@ class AgentSession:
         (``_error_stands``): checked before the text is written, again right
         before the query with no await between, and once the client has taken it.
 
-        ``folded`` is for a text that is pptmstr's alone, the restart notice: the
-        transcript shows it as one line (``notify``). A wake's text carries what
-        agents and the operator wrote, and is never folded.
+        A ``FoldedText`` is written as a segment of its own carrying its summary,
+        which the transcript shows in place of the text; the client is handed the
+        text whole. Any other text is written unfolded.
         """
         if self._error_stands(notice):
             self._withhold(notice)
@@ -5390,7 +5395,8 @@ class AgentSession:
             if self._error_stands(notice):
                 self._withhold(notice)
                 return False
-            await client.query(said)
+            # A plain ``str``: the summary a ``FoldedText`` carries is the transcript's.
+            await client.query(str(said))
         except asyncio.CancelledError:
             notice.settle_not_taken(_RUN_ENDED)
             raise
@@ -5407,7 +5413,7 @@ class AgentSession:
                     self._keep(notice)
             else:
                 notice.settle_taken()
-        meta = ((FOLD, notice_summary(said)),) if folded else ()
+        meta = ((FOLD, said.summary),) if isinstance(said, FoldedText) else ()
         self._noted_mid_turn(self.transcript.append(SegmentKind.NOTICE, f"\n{said}\n", meta))
         self.bridge.emit(
             StateChanged(
@@ -5621,7 +5627,7 @@ class AgentSession:
         if failure is None or self.teardown_requested:
             return
         try:
-            sent = await self.wake(LIMIT_RETRY_NOTICE)
+            sent = await self.wake(FoldedText(LIMIT_RETRY_NOTICE, RETRY_SUMMARY))
         except Exception as exc:  # noqa: BLE001 - reported below as the failure it is
             LOG.error("agent", f"rate-limit retry not sent: {type(exc).__name__}: {exc}")
             sent = NotTaken(f"handing it over raised {type(exc).__name__}")

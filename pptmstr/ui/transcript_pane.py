@@ -50,13 +50,27 @@ as no markup, and every mode breaks it at the pane's width (``_written``: the
 monospace face it was always in, and in TYPESET never the library's to scroll),
 in its own ink and with no ``>``, so it never reads as the operator's: not the
 operator's dim ink, not the prose face, no mark.
-**A notice pptmstr wrote with ``FOLD`` meta is folded** in TYPESET and WRAP: one
-``[+] pptmstr: <summary>`` line (``driver.notice_summary``; ``[-]`` once open, and
-never a ``>``, which is the operator's mark), its text under it once a press has
-opened it (``_Blocks._fold``, in ``TranscriptState.expanded``), and find opens it
-as it opens a tool block and scrolls to the matching line. Only a notice written with ``FOLD`` meta
-is: it is pptmstr's text alone, where a wake carries what agents and the operator
-wrote. RAW and the clipboard have all of it.
+**A message pptmstr wrote with ``FOLD`` meta is folded** in TYPESET and WRAP: one
+``[+] pptmstr: <summary>`` line (``[-]`` once open, and never a ``>``, which is
+the operator's mark), its text under it once a press has opened it
+(``_Blocks._fold``, in ``TranscriptState.expanded``), and find opens it as it
+opens a tool block. Every message pptmstr writes to a session carries it
+(``wakefold.FoldedText``, ``driver.notice_summary``), its summary built from
+structured fields and never from a word an agent or the operator wrote; the
+operator's own prompt is another kind and is never folded. Only a text handed to
+the session as a plain ``str`` is a notice with no fold, and is set as written
+(``_written``); no production site writes one.
+**An opened fold selects and copies in TYPESET**, at every size of the code face
+(a tool block's rows are the library's only at the default one): its lines are the
+library's rows, broken at the pane's edge with every character kept
+(``_Blocks._rows``, held in ``TranscriptState.block_views`` until it is shut),
+Ctrl+C copies them even once its generation is out of sight (``_copy_undrawn``),
+and find brings the matching row into view with the view's own ``scroll_to``. WRAP draws
+the lines with ImGui and scrolls to the matching one. While a hit is in an
+opened fold the whole fold is tinted, since ImGui draws the tint over the group
+and the library's marks are not given to those rows. A generation not yet drawn
+is guessed at a fold's summary line, and at its text while it is open (``_guess``).
+RAW and the clipboard have all of it.
 
 **Receipts.** Under a prompt's run, every mode draws the receipt of each prompt
 in it (``Transcript.receipts``, ``receipt_mark``): what pptmstr saw become of it,
@@ -82,8 +96,8 @@ over the layout library). OUTPUT and REASONING runs are read as markdown and set
 by the library, wrapped, selectable and culled; a prompt is set as above; every
 other kind is not markdown. A tool call and its result are a tool entry's block
 where the transcript holds the entry (``_Blocks``), and breaks its own lines at
-the pane's edge (``tool_block``'s docstring). Every other run -- a
-notice, an error, a tool line no entry holds, a compaction -- is set as written in
+the pane's edge (``tool_block``'s docstring). Every other run -- a notice
+written with no fold, an error, a tool line no entry holds, a compaction -- is set as written in
 its ``_KIND_COLOUR``, **broken at the pane's edge, every character kept**
 (``_written``), as the library's code block broken to the measure: selected,
 found, and copied whole from the context menu. The log's own horizontal
@@ -147,6 +161,7 @@ the pane is in WRAP until it is back. The feeds are dropped with it (``draw``).
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import enum
 import re
@@ -158,7 +173,7 @@ from typing import Any, cast
 from imgui_bundle import imgui
 
 from ..model import AgentState, NodeId, Snapshot
-from ..theme import P, hint_colour
+from ..theme import Color, P, hint_colour
 from ..transcript import FOLD, SegmentKind, ToolEntry, Transcript, receipt_line
 from . import fleet_find, tool_block, typeset, widgets
 from .typeset.views import Hosted, HostOnly
@@ -486,6 +501,9 @@ class Generation:
     # The lines of its runs that are not blank, and their characters (``_guess``).
     inked: int = 0
     chars: int = 0
+    # Its folded notices, by anchor: what opening one adds to ``inked`` and
+    # ``chars``, which count it as its summary line while it is shut.
+    folds: dict[int, tuple[int, int]] = field(default_factory=dict)
     _revision: int = 0
     _shown: tuple[ClosedRun, ...] = ()
     _parts: tuple[typeset.Part, ...] = ()
@@ -521,11 +539,30 @@ class Generation:
             self._marks = marks
             self._revision += 1
 
-    def append(self, run: ClosedRun) -> None:
+    def append(self, run: ClosedRun, source: NodeTranscript | None = None) -> None:
+        """
+        Take ``run`` in. The guess of the room a generation takes (``_guess``)
+        counts a folded notice of ``source`` in it as the one line it is drawn as,
+        and its text only once the operator opens it.
+        """
         self.runs.append(run)
         self.lines += run.lines
         self.inked += sum(1 for line in run.text.split("\n") if line.strip())
         self.chars += len(run.text)
+        if source is not None and run.run in source.hosted:
+            # A feed that began inside the run holds only its last ``run.lines``
+            # lines, and so only what they hold of a notice that begins above.
+            held_from = source.run_bounds(run.run)[1] - run.lines
+            for anchor in source.folds_between(*source.run_spans[run.run]):
+                first, rows = source.fold_rows[anchor]
+                held = rows[max(0, held_from - first) :]
+                shown = len(_fold_line(False, source.folds[anchor][1]))
+                self.inked += 1 - sum(1 for _, inked in held if inked)
+                self.chars += shown - sum(chars for chars, _ in held)
+                self.folds[anchor] = (
+                    sum(1 for _, inked in rows if inked) - 1,
+                    sum(chars for chars, _ in rows) - shown,
+                )
         self._revision += 1
 
     def shown(self, show_reasoning: bool) -> tuple[ClosedRun, ...]:
@@ -809,7 +846,7 @@ class TypesetFeed:
         if newest is None or newest.lines >= _GENERATION_LINES:
             newest = self._generation()
             self.generations.append(newest)
-        newest.append(closed)
+        newest.append(closed, source)
 
     def _generation(self) -> Generation:
         self._serial += 1
@@ -899,6 +936,13 @@ class NodeTranscript:
     # The notices written folded (``transcript.FOLD``), by the byte they start at:
     # where they end and the line they are shown as. Their runs are hosted too.
     folds: dict[int, tuple[int, str]] = field(default_factory=dict)
+    # Where each starts, in order: the folds of one run are found by bisection
+    # (``folds_between``), whatever the number of folds in the node.
+    fold_starts: list[int] = field(default_factory=list)
+    # The line of ``lines`` each begins at, and for each of its lines its
+    # characters and whether it is not blank: what a generation's size guess is
+    # made of (``Generation.append``).
+    fold_rows: dict[int, tuple[int, tuple[tuple[int, bool], ...]]] = field(default_factory=dict)
     # Whether the last line can still be extended -- true when the bytes so far did
     # not end on a newline. Tracking this explicitly, rather than inferring it from
     # the next chunk, is what keeps a streamed token appending to the line it
@@ -946,11 +990,22 @@ class NodeTranscript:
             if segment.kind in _TOOL_KINDS and transcript.tool_entries(start, segment.end):
                 self.hosted.add(len(self.run_starts) - 1)
             if segment.kind is SegmentKind.NOTICE and (summary := dict(segment.meta).get(FOLD)):
+                if segment.start not in self.folds:
+                    self.fold_starts.append(segment.start)
                 self.folds[segment.start] = (segment.end, summary)
+                self.fold_rows[segment.start] = (
+                    max(0, len(self.lines) - len(pieces)),
+                    tuple((len(piece) + 1, bool(piece.strip())) for piece in pieces),
+                )
                 self.hosted.add(len(self.run_starts) - 1)
 
             self.open_line = not ends_with_newline
         self.consumed = limit
+
+    def folds_between(self, start: int, end: int) -> list[int]:
+        """The start of every fold that starts in the bytes ``[start, end)``, in order."""
+        starts = self.fold_starts
+        return starts[bisect.bisect_left(starts, start) : bisect.bisect_left(starts, end)]
 
     def run_bounds(self, run: int) -> tuple[int, int]:
         """The half-open line range of a run, or an empty range if it does not exist."""
@@ -1280,6 +1335,10 @@ class _Blocks:
     # selectable: in TYPESET, where the library sets literal text at the size
     # the blocks' code face is pushed at (``tool_block.draw``'s ``select``).
     select: bool = False
+    # Whether the pane is in TYPESET, at any size of the code face: where an
+    # opened notice's rows are the library's (``_rows``), which owe nothing to
+    # the lines of a block that ``select`` lines up with.
+    in_typeset: bool = False
     # The block under the pointer this frame, as the run it was drawn in and the
     # lines it covers (what "copy block" copies), or None.
     pointed: tuple[int | None, str] | None = None
@@ -1339,7 +1398,8 @@ class _Blocks:
             return None
         imgui.begin_group()
         kind = self.cache.lines[self.cache.run_starts[run]].kind
-        ink = getattr(P, _KIND_COLOUR[kind]).vec4
+        colour = getattr(P, _KIND_COLOUR[kind])
+        ink = colour.vec4
         faces = self.faces()
         for anchor, entry, text in pieces:
             if entry is None:
@@ -1348,7 +1408,7 @@ class _Blocks:
                 # Broken at the pane's edge, as a block's own lines are.
                 imgui.push_text_wrap_pos(0.0)
                 if anchor in self.cache.folds:
-                    self._fold(run, anchor, text, ink)
+                    self._fold(run, anchor, text, colour)
                 else:
                     imgui.text_colored(ink, text)
                 imgui.pop_text_wrap_pos()
@@ -1359,7 +1419,7 @@ class _Blocks:
         imgui.end_group()
         return True
 
-    def _fold(self, run: int, anchor: int, text: str, ink: Any) -> None:
+    def _fold(self, run: int, anchor: int, text: str, colour: Color) -> None:
         """
         A folded notice: its summary line, and under it ``text`` while the
         operator has it open. A press on the line opens or closes it, in the
@@ -1369,23 +1429,61 @@ class _Blocks:
         summary = self.cache.folds[anchor][1]
         if not opened:
             self._bring(anchor)
-        imgui.text_colored(ink, f"{'[-]' if opened else '[+]'} pptmstr: {summary}")
+            # The library's rows of the text are held while it is open.
+            self.state.block_views.drop((self._fold_key(anchor), "fold", 0))
+        imgui.text_colored(colour.vec4, _fold_line(opened, summary))
         pressed = imgui.is_item_clicked()
         over = imgui.is_item_hovered()
         if over:
             imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
         if opened:
-            # A line at a time, so a find's match scrolls into view at its own row.
             imgui.begin_group()
-            for row, line in enumerate(text.split("\n")):
-                if self.current is not None and self.current.row == row:
-                    self._bring(anchor)
-                imgui.text_colored(ink, line)
+            if not self._rows(anchor, text, colour):
+                # A line at a time, so a find's match scrolls into view at its own row.
+                for row, line in enumerate(text.split("\n")):
+                    if self.current is not None and self.current.row == row:
+                        self._bring(anchor)
+                    imgui.text_colored(colour.vec4, line)
             imgui.end_group()
         if over and widgets.log_hovered():
             self.pointed = (run, text)
         if pressed:
             self.state.expanded ^= {(self.node, anchor)}
+
+    def _rows(self, anchor: int, text: str, colour: Color) -> bool:
+        """
+        An opened notice's ``text`` as the library's rows, one for each line of
+        it, broken at the pane's edge and every character kept: in TYPESET, at
+        any size of the code face, where a drag selects them and Ctrl+C and the
+        log's menu copy them, as they do the rows of a tool block
+        (``tool_block.draw``'s ``select``). The rows are the library's own and
+        are not laid beside ImGui's, so they are not held to ``select``'s gate.
+        False, with nothing drawn, where the library does not set them: the
+        caller draws the lines.
+
+        The find's match is brought into view by the view's own ``scroll_to``, at
+        the match's line; a line the library broke is reached at its first line.
+        """
+        if not self.in_typeset:
+            return False
+        key = self._fold_key(anchor)
+        self.state.block_seen[key] = self.state.now
+        self.state.block_frames[key] = imgui.get_frame_count()
+        rows = text.split("\n")
+        given = tuple((row, ((0, len(row), colour),) if row else ()) for row in rows)
+        views = self.state.block_views
+        if not typeset.views.rows(views, (key, "fold", 0), given, wrap=True):
+            return False
+        if self.reveal and self.current is not None and self.current.anchor == anchor:
+            view = views.view((key, "fold", 0))
+            if view is not None and self.current.row is not None:
+                view.scroll_to(self.current.row, 0, align=1.0 / 3.0)
+            self.state.block_reveal = None
+        return True
+
+    def _fold_key(self, anchor: int) -> Hashable:
+        """What a fold's views and find matches are kept under."""
+        return (self.node, id(self.transcript), anchor, "fold")
 
     def _pieces(self, start: int, end: int) -> list[tuple[int, ToolEntry | None, str]]:
         """
@@ -1407,12 +1505,10 @@ class _Blocks:
                 # The call is drawn at its own line when it is on screen.
                 if call is None or call[0] < self.floor:
                     drawn.append((result.start, entry, ""))
-        for low, (high, _) in self.cache.folds.items():
-            if start <= low < end:
-                covered.append((low, high))
-                drawn.append(
-                    (low, None, self.transcript.read(low, min(high, self.pinned)).strip("\n"))
-                )
+        for low in self.cache.folds_between(start, end):
+            high = self.cache.folds[low][0]
+            covered.append((low, high))
+            drawn.append((low, None, self.transcript.read(low, min(high, self.pinned)).strip("\n")))
         at = start
         for low, high in sorted(covered):
             if low > at:
@@ -1493,10 +1589,10 @@ class _Blocks:
                     # A hit's row is its line of the text: a reveal opens the
                     # notice (``_reveal_block``) and ``_fold`` scrolls to the row.
                     opened = (self.node, anchor) in self.state.expanded
-                    for row, line in enumerate(text.split("\n")):
-                        found += [BlockHit(run, anchor, row, opened)] * line.casefold().count(
-                            wanted
-                        )
+                    found += [
+                        BlockHit(run, anchor, hit.row, opened)
+                        for hit in self._fold_hits(anchor, text, needle)
+                    ]
                 else:
                     found += [BlockHit(run, anchor, None, True)] * text.casefold().count(wanted)
                 continue
@@ -1507,6 +1603,25 @@ class _Blocks:
                 kept = self.state.block_hits[key] = (needle, tool_block.find(entry, block, needle))
             found += [BlockHit(run, anchor, hit.row, hit.shown) for hit in kept[1]]
         return found
+
+    def _fold_hits(self, anchor: int, text: str, needle: str) -> list[tool_block.Hit]:
+        """
+        The matches of ``needle`` in a folded notice's ``text``, by row, kept by
+        the notice's key and the needle as a block's are (``block_hits``); the
+        text of a notice is written whole and never changes.
+        """
+        key = self._fold_key(anchor)
+        kept = self.state.block_hits.get(key)
+        if kept is None or kept[0] != needle:
+            wanted = needle.casefold()
+            rows = [
+                tool_block.Hit(row, False)
+                for row, line in enumerate(text.split("\n"))
+                for _ in range(line.casefold().count(wanted))
+            ]
+            kept = self.state.block_hits[key] = (needle, rows)
+        self.state.block_seen[key] = self.state.now
+        return kept[1]
 
     def _mark(self, anchor: int) -> tool_block.Mark | None:
         """The find's mark on the block or text at ``anchor``, or None."""
@@ -1577,7 +1692,9 @@ class _Blocks:
             state.block_hits.pop(key, None)
         views = state.block_views
         if len(views):
-            views.prune([k for k in views.keys() if isinstance(k, tuple) and k[0] in state.layouts])
+            views.prune(
+                [k for k in views.keys() if isinstance(k, tuple) and k[0] in state.block_seen]
+            )
 
 
 _KIND_COLOUR = {
@@ -1662,6 +1779,7 @@ def draw(
         record.state in _IN_TURN,
         text_px,
         select=mode is RenderMode.TYPESET and typeset.px(typeset.Role.LITERAL) == text_px,
+        in_typeset=mode is RenderMode.TYPESET,
     )
     # Everything the log's height follows but the width its bar takes.
     state.log_key = (selected, pinned, mode, state.show_reasoning, len(state.expanded))
@@ -1872,6 +1990,11 @@ def _earlier(state: TranscriptState, count: int, first: int) -> None:
 # library's find marks behind the text; these are over it, so fainter.
 _HIT_INK = 0x4039B3E8
 _CURRENT_INK = 0x701A7AF2
+
+
+def _fold_line(opened: bool, summary: str) -> str:
+    """The line a folded notice is drawn as: never a ``>``, which is the operator's mark."""
+    return f"{'[-]' if opened else '[+]'} pptmstr: {summary}"
 
 
 def _mark_line(current: bool) -> None:
@@ -2200,13 +2323,24 @@ _LINES_SHARE = 0.6
 _WRAP_SHARE = 0.7
 
 
-def _guess(wide: float) -> Callable[[Generation], float]:
+def _guess(wide: float, opened: Callable[[int], bool]) -> Callable[[Generation], float]:
     """
     How many lines of the UI font a generation fills in a pane ``wide`` pixels across,
-    from what it holds (``_LINES_SHARE``, ``_WRAP_SHARE``).
+    from what it holds (``_LINES_SHARE``, ``_WRAP_SHARE``). A folded notice is one
+    line, and its text where ``opened`` says its anchor is.
     """
     wrap = _WRAP_SHARE * float(imgui.calc_text_size("0").x) / max(wide, 1.0)
-    return lambda generation: _LINES_SHARE * generation.inked + wrap * generation.chars
+
+    def guess(generation: Generation) -> float:
+        inked, chars = generation.inked, generation.chars
+        for anchor, (more, longer) in generation.folds.items():
+            if opened(anchor):
+                inked, chars = inked + more, chars + longer
+        # Never below nothing: a negative guess would put a generation's top
+        # above the one before it, and the window would not draw it.
+        return max(0.0, _LINES_SHARE * inked + wrap * chars)
+
+    return guess
 
 
 def _draw_typeset(
@@ -2261,11 +2395,14 @@ def _draw_typeset(
         lambda generation: _draw_generation(feed.views, generation, show, blocks, snap),
         rows.heights,
         reveal=None if moved in rows.drawn else moved,
-        lines=_guess(float(imgui.get_content_region_avail().x)),
+        lines=_guess(
+            float(imgui.get_content_region_avail().x),
+            lambda anchor: (state.node, anchor) in state.expanded,
+        ),
     )
     rows.drawn = rows.heights.keys[drawn.start : drawn.stop]
     live = list(rows.heights.keys)
-    _copy_undrawn(feed, rows)
+    _copy_undrawn(state, feed, rows)
     if shown is not None:
         _draw_run(feed.views, shown, live, blocks, snap)
     feed.views.prune(live)
@@ -2556,16 +2693,25 @@ def _typeset_run(feed: TypesetFeed, key: Hashable, part: int, show: bool) -> int
     return runs[part].run if 0 <= part < len(runs) else None
 
 
-def _copy_undrawn(feed: TypesetFeed, rows: LogRows) -> None:
+def _copy_undrawn(state: TranscriptState, feed: TypesetFeed, rows: LogRows) -> None:
     """
     Ctrl+C copies the selection of a generation the window did not draw: a view
-    reads the chord in its own draw, under the library's conditions.
+    reads the chord in its own draw, under the library's conditions. That
+    includes the selection in an opened notice's rows, which a block's draw
+    makes (``_Blocks._rows``) and so a generation out of sight does not.
     """
     io = imgui.get_io()
     if io.want_text_input or not io.key_ctrl or not imgui.is_key_pressed(imgui.Key.c, False):
         return
     for key in rows.heights.keys:
         if key not in rows.drawn and (selected := feed.views.selected(key)):
+            imgui.set_clipboard_text(selected)
+            return
+    frame = imgui.get_frame_count()
+    views = state.block_views
+    for key in views.keys():
+        block = key[0] if isinstance(key, tuple) else key
+        if state.block_frames.get(block) != frame and (selected := views.selected(key)):
             imgui.set_clipboard_text(selected)
             return
 
