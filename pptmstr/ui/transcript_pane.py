@@ -1664,7 +1664,8 @@ class _Blocks:
         """
         The matches of ``needle`` in a folded notice's ``text``, by row, kept by
         the notice's key and the needle as a block's are (``block_hits``); the
-        text of a notice is written whole and never changes.
+        text of a notice is written whole and never changes, and its matches do
+        not depend on whether it is open, so they are kept as found shut.
         """
         key = self._fold_key(anchor)
         kept = self.state.block_hits.get(key)
@@ -1675,9 +1676,9 @@ class _Blocks:
                 for row, line in enumerate(text.split("\n"))
                 for _ in range(line.casefold().count(wanted))
             ]
-            kept = self.state.block_hits[key] = (needle, rows)
+            kept = self.state.block_hits[key] = (needle, False, rows)
         self.state.block_seen[key] = self.state.now
-        return kept[1]
+        return kept[2]
 
     def _raw(self, anchor: int) -> bool:
         """
