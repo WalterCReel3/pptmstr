@@ -252,18 +252,22 @@ def _unwrap_error(output: str) -> str:
 _BLOCK_BYTES = 512
 """
 What a parsed block is estimated to weigh beside its text: its dict, its keys and
-the text's own object header. A block with many keys weighs more than this, but
-its output holds each key and value in at least as many bytes, so the estimate
-is within a small factor and is not a bound.
+the text's own object header. It is an estimate for a block of a few keys and not
+a bound: a block that holds a long nested list or dict costs an object for each
+item, many times what the ``repr`` it was read from takes (a list of 200,000 empty
+dicts is a ``repr`` of 0.8 MB and, parsed, about 14 MB, where ``_weight`` says 1.6).
 """
 
 
 def _weight(output: str, blocks: tuple[dict[Any, Any], ...] | None) -> int:
     """
-    An estimate, in bytes, of what keeping ``output`` and its parse costs: the key
-    (``sys.getsizeof``, which counts a character as 1, 2 or 4 bytes by the widest
-    in the string), the text of the blocks read from it (no more than the key's),
-    and ``_BLOCK_BYTES`` for each block.
+    An estimate, in bytes, of what keeping ``output`` and its parse costs, and not
+    a bound: twice the key (``sys.getsizeof``, which counts a character as 1, 2 or
+    4 bytes by the widest in the string), standing for the key and the text read
+    from it, and ``_BLOCK_BYTES`` for each block. The text read can be wider than
+    the key: a ``repr`` writes a character with no glyph as ASCII escapes, and one
+    such character in 500,000 of ASCII makes the parsed string four times the
+    key's size, where the estimate is twice.
     """
     return 2 * sys.getsizeof(output) + _BLOCK_BYTES * len(blocks or ())
 
@@ -348,8 +352,8 @@ def _blocks(output: str) -> tuple[dict[Any, Any], ...] | None:
 
     Kept by ``output`` (``_PARSED``), so a result is read once however many times
     the layout, the viewer and a find ask for its blocks, and not again for each
-    keystroke of a find over a log of any length: the cache is weighed in the
-    characters it holds and not counted in results. Only an output that starts like
+    keystroke of a find over a log of any length: the cache is weighed in estimated
+    bytes (``_weight``) and not counted in results. Only an output that starts like
     a list of blocks is read at all.
     """
     if not output.startswith("[{"):
@@ -876,10 +880,10 @@ def layout(entry: ToolEntry, live: bool) -> Layout:
                 num, tab, text = line.partition("\t")
                 if tab and num.strip().isdigit():
                     return (
-                        ("mono", "dim", f"{num.strip():>4} "),
+                        ("mono", "dim", f"{b.cut(num.strip()):>4} "),
                         ("mono", "text", b.cut(text.expandtabs(8))),
                     )
-                return b.mono(line, "dim")
+                return b.mono(line.expandtabs(8), "dim")
 
             if lines and result is not None:
                 b.detail(_count(len(lines), "line"))
@@ -1306,21 +1310,22 @@ def viewer_rows(entry: ToolEntry, raw: bool = False) -> tuple[Row, ...]:
 
 def _viewer_of(
     entry: ToolEntry, raw: bool = False
-) -> tuple[tuple[Row, ...], tuple[Where | None, ...]]:
+) -> tuple[tuple[Row, ...], tuple[tuple[Where, str] | None, ...]]:
     """
-    ``viewer_rows``, and for each row the line of the entry's own text it holds,
-    or ``None`` for a label.
+    ``viewer_rows``, and for each row the line of the entry's own text it holds
+    and the piece of that line it draws (without the indent an input row has), or
+    ``None`` for a label.
     """
     rows: list[Row] = []
-    held: list[Where | None] = []
+    held: list[tuple[Where, str] | None] = []
 
     def label(row: Row) -> None:
         rows.append(row)
         held.append(None)
 
-    def content(row: Row, where: Where) -> None:
+    def content(row: Row, where: Where, piece: str) -> None:
         rows.append(row)
-        held.append(where)
+        held.append((where, piece))
 
     args: Mapping[str, Any] = entry.input or {}
     if entry.input is None:
@@ -1328,7 +1333,7 @@ def _viewer_of(
     for key, value in args.items():
         label((("mono", "accent", f"{_d(key)}:"),))
         for n, piece in _chunks(_as_text(value)):
-            content((("mono", "text", "  " + piece),), (key, n))
+            content((("mono", "text", "  " + piece),), (key, n), piece)
     result = entry.result
     if result is None:
         label((("mono", "dim", "(no result)"),))
@@ -1349,7 +1354,7 @@ def _viewer_of(
     # A list with no text in it has no output rows: its summary rows are all of it.
     if text or blocks is None:
         for n, piece in _chunks(text):
-            content((("mono", ink, piece),), (None, n))
+            content((("mono", ink, piece),), (None, n), piece)
     return tuple(rows), tuple(held)
 
 
@@ -1367,26 +1372,53 @@ class Hit:
     shown: bool
 
 
+def _starts(pieces: Sequence[tuple[int, str]], wanted: str) -> list[int]:
+    """
+    The row of each match of ``wanted`` (case-folded) in one line, which is held in
+    ``pieces`` as ``(row, text)``: the row of the piece the match starts in. The
+    line is searched whole, so a match across the pieces is found, once; and a
+    match is not counted where an earlier one overlaps it, as ``str.count`` does.
+    """
+    folded = [text.casefold() for _, text in pieces]
+    line = "".join(folded)
+    rows: list[int] = []
+    end = 0
+    piece = -1
+    at = line.find(wanted)
+    while at != -1:
+        while at >= end:
+            piece += 1
+            end += len(folded[piece])
+        rows.append(pieces[piece][0])
+        at = line.find(wanted, at + len(wanted))
+    return rows
+
+
 def find(
     entry: ToolEntry, block: Layout, needle: str, raw: bool = False, opened: bool = False
 ) -> list[Hit]:
     """
     Every match of ``needle`` in what ``entry`` holds, ignoring case, in viewer
-    order, once for each time a row holds it: the input values and the output,
+    order, once for each time a line holds it: the input values and the output,
     and not the viewer's labels or the block's own wording (a caption, ``$``).
 
     Searched in the viewer's rows (``viewer_rows`` with ``raw``), which hold
     every character of the entry's input and of the result as the viewer shows
-    it once (``_chunks``), so a match is something the viewer can scroll to. The
-    result is its text where it is a list of content blocks, so a needle is
-    tested against that text and not against the ``repr`` that holds it, which
-    escapes a quote, a backslash and a newline; the collapsed block draws that
-    same text. A match is ``shown`` when the collapsed block has a row that draws
-    its line whole (``Layout.shown``); a line drawn cut, or said only in the
-    caption, is not, and neither is a line of the ``repr`` in the raw state, which
-    the collapsed block does not draw. A needle across two of a long line's
-    ``LINE_CUT`` pieces is not found. The rows are built only for an entry that
-    holds the needle.
+    it once (``_chunks``), so a match is something the viewer can scroll to. A
+    line the viewer draws in pieces is searched whole, so a needle across two or
+    more of its ``LINE_CUT`` pieces is found, once, and on the row of the piece it
+    starts in. The result is its text where it is a list of content blocks, so a
+    needle is tested against that text and not against the ``repr`` that holds
+    it, which escapes a quote, a backslash and a newline; the collapsed block
+    draws that same text.
+
+    A match is ``shown`` when the collapsed block has a row that draws its line
+    whole (``Layout.shown``), however many pieces the viewer has it in. A line
+    drawn cut is not whole, so no match in it is ``shown``, even one that is
+    wholly in the part drawn: it opens the viewer, where it has a row. The same
+    goes for a line said only in the caption, and for a line of the ``repr`` in
+    the raw state, which the collapsed block does not draw. The rows are built
+    only for an entry that holds the needle.
 
     The lines the collapsed block draws that no row of the viewer holds
     (``Layout.apart``: the ``repr`` of a list with no text, an image) are
@@ -1403,20 +1435,29 @@ def find(
         values.append(_result_text(entry, raw))
     apart = () if raw or opened else block.apart
     if not (
-        any(wanted in _d(value).casefold() for value in values)
+        any(wanted in _d(value.expandtabs(8)).casefold() for value in values)
         or any(wanted in line.casefold() for line in apart)
     ):
         return []
     repr_rows = raw and block.raw
-    rows, held = _viewer_of(entry, raw)
+    _, held = _viewer_of(entry, raw)
     hits: list[Hit] = []
-    for number, (row, where) in enumerate(zip(rows, held, strict=True)):
-        if where is None:
-            continue
-        count = "".join(span[2] for span in row).casefold().count(wanted)
-        if count:
-            shown = where in block.shown and not (repr_rows and where[0] is None)
-            hits += [Hit(number, shown)] * count
+    pieces: list[tuple[int, str]] = []
+    at: Where | None = None
+
+    def end_line() -> None:
+        if at is not None and pieces:
+            shown = at in block.shown and not (repr_rows and at[0] is None)
+            hits.extend(Hit(row, shown) for row in _starts(pieces, wanted))
+        pieces.clear()
+
+    for number, piece in enumerate(held):
+        if piece is None or piece[0] != at:
+            end_line()
+            at = None if piece is None else piece[0]
+        if piece is not None:
+            pieces.append((number, piece[1]))
+    end_line()
     hits += [Hit(None, True)] * sum(line.casefold().count(wanted) for line in apart)
     return hits
 
