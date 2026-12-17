@@ -66,7 +66,11 @@ does not compare it either). It is not a separate answer from the operator. (Rea
 - **A clean read launches in one press.** The press runs the reads, compares `.claude`, and
   starts the session when nothing was found and nothing failed.
 - **The row comes back for a second press, which launches,** when the read found a `.claude`
-  warning or uncommitted tracked changes, or could not compare `.claude` or read `status`.
+  warning or uncommitted tracked changes, or could not compare `.claude` or read `status`, or
+  the press resolved the path to another than the one written: an in-place `directory` that is
+  a link or goes through one, a worktree `repo` that is a link or is below its checkout's top
+  level. The row says "as written, ... resolves to ..." and the second press launches the
+  resolved path. A trailing slash, `//` or `/./` is the same directory and takes one press.
 - **An include in the checkout's git config stops the read that finds it** (the first press, or
   an operator's edit of `repo`). The next press reads the checkout unguarded, as New Task does,
   and launches if that read is clean. A warning on that read takes another press. (Read from
@@ -102,27 +106,58 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   read that failed on the press, with the message saying the press could not read it.
 - **A press that read `status` clean, followed by a launch whose plain `status` cannot be
   read, ends the request** ("ask again once git can read it"). New Task would offer another
-  press. Asking again reads the checkout fresh at a new press, so this is a retry. (Read from
-  the code, not run.)
+  press. Asking again reads the checkout fresh at a new press, so this is a retry. (Run:
+  `test_a_status_that_failed_only_at_the_launch_after_a_clean_press_still_refuses`.)
 - **Accepting uncommitted changes covers changes made after the press.** The second press
   accepts the checkout's uncommitted changes and not the list the row showed, so the launch
   does not run `status` and goes past a change made after that press, as New Task's acceptance
-  does. The worktree is made from the commit, so those changes are absent from it. (Read from
-  the code, not run.)
-- **A requester can race an include into the checkout** between the include check
-  (`worktree.own_includes`) and the guarded read. The read then refuses to detect, and the
-  request comes back as a hold with no approve instead of the row that offers the unguarded
-  read. Only the requester can cause it, and only against its own request. (Read from the
-  code, not run.)
-- **A symlink repointed after the in-place check is not caught.** The launch resolves the
-  directory as written once more and refuses if it differs from the row's path, but a
-  repoint between that check and the launch is not detected. The window is not an instant when
-  the session pool is at its cap: the session can wait in the queue, and the requester can
-  repoint the path while it waits, because the pool re-checks only the own-checkout rule before
-  it spawns. (Read from the code.)
+  does. The worktree is made from the commit, so those changes are absent from it. (Run:
+  `test_a_status_that_listed_changes_is_accepted_and_the_launch_runs_no_status`.)
+- **A write to the checkout's git config can race the guarded read.** `worktree.untrusted`
+  lists the config's includes, then its filters, and then runs the real call with those
+  filters emptied. An include written before the first listing ends in a hold: the read
+  refuses to detect, and the request comes back with no approve instead of the row that offers
+  the unguarded read. A filter driver, or an include that brings one in, written after the
+  filter listing and before the call is not emptied, and the guarded `status` at the press
+  runs that clean filter as the operator, outside the sandbox. Any session that can write the
+  checkout's config can do it, such as an in-place AUTONOMOUS session whose directory contains
+  that checkout, and not only the requester. It happens at the press, before the operator has
+  read the warnings. Its weight is bounded by D2(b), since the hooks of such a repository run at
+  launch anyway. Main closed it for a repository below the requester's directory
+  (`_below_requester`); that hold went with D2(b). Not closed in code. (Read from the code, not
+  run; whether the CLI sandbox protects `.git/config` and `.git/hooks` of a repository nested
+  at any depth was not measured.)
+- **A path swapped for a link after the in-place check is not caught.** The launch resolves
+  the directory as written once more and refuses if it differs from the row's path, and it
+  starts in the resolved string, so re-pointing the written link afterwards changes nothing.
+  What escapes is swapping a component of the resolved path for a link after that check. The
+  window is not an instant when the session pool is at its cap: the session can wait in the
+  queue, and the requester can make the swap while it waits, because the pool re-checks only
+  the own-checkout rule before it spawns. (Read from the code.)
 - **The in-place listing is read once, at the press.** A write to `<directory>/.claude` after
   the press is not re-read, so the session can start with configuration the row never listed.
   (Read from the code, not run.)
+- **Main's two `repo` holds are gone, and one of them is a warning.** A `repo` inside
+  `~/.pptmstr/worktrees` and a `repo` that is not a checkout's top level were held on main
+  (f6c621e removed the checks and 964a614 their tests). A `repo` inside `~/.pptmstr/worktrees`
+  is neither held nor warned: New Task plans from it as typed. A `repo` below its checkout's
+  top level, or written through a link, is no longer held but is a warning on the row that
+  comes back (`_repo_as_written_warning`, with the in-place counterpart on
+  `RequestedInPlace.asked`), because the row before the press shows only the path as written
+  and the press would otherwise make the worktree from a checkout the operator never saw
+  named. A second press launches. The clone main made of pptmstr's own repository at
+  AUTONOMOUS is a separate removal, not recorded here.
+- **A requested session has no grants, and its `subagent_cap` is the smaller of the
+  requester's and the setting.** `launchrequest.spec_for` gives `grants=()` and
+  `subagent_cap=min(requester's, setting)`, where New Task's session has the setting's cap.
+  Both were already so on main.
+- **An operator's edit of `repo` or `directory` confirms the call, so git can run before
+  Approve.** `_reread_request` confirms on any difference between the raw strings, so an edit
+  that removes `repo`, re-spells it (`R` to `R/`) or adds `"directory": ""` reads the
+  requester's own directory, or the same requester-named repository, before the press. The
+  directory is then the operator's own choice, and #36's rule is about a directory the
+  requester names; the `request_session` tool description says that an edit of `repo` or
+  `directory` reads it.
 - **The row no longer lists the project's `permissions.ask` and `permissions.deny` rules.**
   The operator removed that listing in `d44747e`, and New Task never showed it. Under
   `dontAsk` an `ask` rule acts as a `deny`, so the operator first learns of one at the
