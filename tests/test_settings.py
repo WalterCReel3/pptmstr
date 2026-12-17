@@ -148,6 +148,15 @@ def test_the_subagent_cap_default_matches_the_drivers_own() -> None:
     assert Settings().subagent_cap == DEFAULT_SUBAGENT_CAP
 
 
+def test_the_request_cap_defaults_to_none_and_round_trips(tmp_path: Path) -> None:
+    """A file from before the field has no key, and loads as no cap (0)."""
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"concurrency_cap": 12}))
+    assert load(path).request_cap == 0
+    save(Settings(request_cap=3), path, unread=None)
+    assert load(path).request_cap == 3
+
+
 def test_the_two_caps_are_separate_settings(tmp_path: Path) -> None:
     """
     Sub-agents share their parent's CLI process, so their ceiling is API concurrency

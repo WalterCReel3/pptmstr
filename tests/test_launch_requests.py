@@ -213,6 +213,7 @@ class _Requesting:
     asked: list[Request] = field(default_factory=list)
     wired: bool = True
     request_refusal: str | None = None
+    request_cap: int = 0
     # The shell's plan of the worktree (``Team.plan_requested``); by default
     # PLAN's place for the branch released.
     planner: Callable[[str, str | None, str], launchrequest.Planned | str] | None = None

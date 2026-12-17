@@ -28,8 +28,9 @@ them too. An argument this tool does not take is
 refused rather than ignored, so an edit that adds ``grants`` or a path is told
 it did nothing.
 
-**And no more than ``MAX_OPEN`` at once** (``open_requests``,
-``count_refusal``): counted at each release from the requester's records and the
+**And no more than ``Settings.request_cap`` at once, when the operator sets one**
+(``open_requests``, ``count_refusal``; the default is no cap, since every request
+stops at the operator's row): counted at each release from the requester's records and the
 store's nodes and queue, and kept nowhere, so there is no counter to fall out of
 step with either. A launched session counts while it is doing work or might be,
 and not once it is at rest (``at_rest``). A request with no outcome on record
@@ -1107,12 +1108,6 @@ def denied_doc(
 
 # -- the count (S7) -----------------------------------------------------------------
 
-# How many sessions a requester may have from its requests at once: those
-# started and not at rest (``at_rest``), those that may have started, and its
-# other requests still parked. ``command.MAX_OPEN_PER_ASKER``'s number, and
-# unmeasured (K5).
-MAX_OPEN = 3
-
 
 @dataclass(frozen=True, slots=True)
 class Recorded:
@@ -1224,13 +1219,16 @@ def open_requests(
     return Open(live=tuple(live), unsure=tuple(unsure), parked=parked, worktrees=tuple(worktrees))
 
 
-def count_refusal(held: Open) -> str | None:
+def count_refusal(held: Open, cap: int) -> str | None:
     """
     Why one more session may not be started for a requester holding ``held``,
-    or None. The sentence names what is open, so the requester knows what to
-    close or wait on; it names only sessions and requests that are its own.
+    or None. ``cap`` is how many it may have open from its requests at once:
+    those started and not at rest (``at_rest``), those that may have started, and
+    its other requests still parked. ``Settings.request_cap``, where 0 is no cap.
+    The sentence names what is open, so the requester knows what to close or wait
+    on; it names only sessions and requests that are its own.
     """
-    if held.total < MAX_OPEN:
+    if cap <= 0 or held.total < cap:
         return None
     parts = []
     if held.live:
@@ -1247,6 +1245,6 @@ def count_refusal(held: Open) -> str | None:
         parts.append(f"{held.parked} more of your requests still waiting on the operator")
     return (
         f"you already have {held.total} sessions from your requests open or asked for, "
-        f"and the limit is {MAX_OPEN} ({'; '.join(parts)}). A session counts while it "
+        f"and the limit is {cap} ({'; '.join(parts)}). A session counts while it "
         f"is working or might be, and not once its turn is over with nothing in flight."
     )

@@ -1295,9 +1295,10 @@ class Team(Protocol):
     session that is only these. A ``Team`` is a ``Roles``, which is what lets one
     session be handed to both tables (``replies.Tool``).
 
-    ``policy``, ``subagent_cap``, ``plan_requested``, ``launch_requested`` and
-    ``request_refusal`` are read by ``request_session`` alone: the rung the
-    session runs under now, how many sub-agents it may run, the shell's plan of
+    ``policy``, ``subagent_cap``, ``request_cap``, ``plan_requested``,
+    ``launch_requested`` and ``request_refusal`` are read by ``request_session``
+    alone: the rung the session runs under now, how many sub-agents it may run,
+    how many sessions from its requests it may have open (0 for any number), the shell's plan of
     the worktree a released request's launch makes -- given the request's id,
     the requester's directory and the branch as released, the plan or why there
     is none -- and its way to start that session, each None where nothing will,
@@ -1340,6 +1341,9 @@ class Team(Protocol):
 
     @property
     def request_refusal(self) -> str | None: ...
+
+    @property
+    def request_cap(self) -> int: ...
 
 
 # The five reads a handler makes of the board beside its own call. Each takes the
@@ -5125,9 +5129,10 @@ def _counting(session_id: str) -> asyncio.Lock:
     return locks.setdefault(session_id, asyncio.Lock())
 
 
-async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None:
+async def _over_count(bridge: Bridge, me: NodeId, request_id: str, cap: int) -> str | None:
     """
-    Why ``me`` may not have one more session from its requests, or None.
+    Why ``me`` may not have one more session from its requests, or None. ``cap``
+    is ``Team.request_cap``: 0 is no cap, and nothing is counted past it.
 
     The records first, then the store: a session launched from an earlier
     request is put in the store when the pool takes it, before its outcome is
@@ -5139,7 +5144,12 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
     outcome: each that recorded a plan, is not in flight here (``_LAUNCHING``)
     and has neither its branch nor its worktree is left out, and the count is
     made again (``launchrequestfile.launched_nothing``, git on a worker).
+
+    With no cap (``cap`` 0) nothing is counted, so nothing is read: neither the
+    records nor the store, and a failure of either cannot refuse a request.
     """
+    if cap <= 0:
+        return None
     found = await asyncio.to_thread(launchrequestfile.recorded, me[0])
     if isinstance(found, launchrequestfile.Unread):
         return (
@@ -5158,7 +5168,7 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
         for p in snap.approvals
         if p.tool_name == launchrequest.QUALIFIED and p.node == me and p.id != request_id
     )
-    refused = launchrequest.count_refusal(launchrequest.open_requests(found, rest, parked))
+    refused = launchrequest.count_refusal(launchrequest.open_requests(found, rest, parked), cap)
     if refused is None:
         return None
     nothing: set[str] = set()
@@ -5170,7 +5180,7 @@ async def _over_count(bridge: Bridge, me: NodeId, request_id: str) -> str | None
     if not nothing:
         return refused
     return launchrequest.count_refusal(
-        launchrequest.open_requests(found, rest, parked, frozenset(nothing))
+        launchrequest.open_requests(found, rest, parked, frozenset(nothing)), cap
     )
 
 
@@ -5286,7 +5296,7 @@ async def request_session(session: Team, bridge: Bridge, me: NodeId, args: dict[
         planned=planned,
     )
     async with _counting(me[0]):
-        over = await _over_count(bridge, me, request.id)
+        over = await _over_count(bridge, me, request.id, session.request_cap)
         if over is not None:
             return f"{_NOT_LAUNCHED} {over}"
         recorded = await asyncio.to_thread(launchrequestfile.write_request, request)

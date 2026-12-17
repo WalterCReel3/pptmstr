@@ -4751,6 +4751,7 @@ async def _start_launch(
     if spec.from_request:
         session.request_refusal = launchrequest.FROM_A_REQUESTED_SESSION
     else:
+        session.request_cap = state.settings.request_cap
         session.launch_requested = functools.partial(_launch_from_request, state)
         session.plan_requested = functools.partial(_plan_requested, state, home=session.cwd)
         # What resolves such a request as it parks, for its row (S11).

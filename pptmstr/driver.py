@@ -2144,6 +2144,10 @@ class AgentSession:
         # (``LaunchSpec.from_request``): the gate refuses the call with it before
         # it parks (``_no_launch_reason``), and the handler says it too.
         self.request_refusal: str | None = None
+        # How many sessions from its own requests this one may have open, as
+        # ``Settings.request_cap`` stood when the shell built it (``app._launch``);
+        # 0 is any number (``launchrequest.count_refusal``).
+        self.request_cap = 0
         # What resolves a ``request_session`` call as it parks -- the worktree it
         # would make, or why none can be -- given the park's id, this session's
         # directory, the call's arguments and the node that made it (a

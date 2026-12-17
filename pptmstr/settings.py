@@ -116,6 +116,13 @@ class Settings:
     # overrides it for a single session, because capacity is the kind of thing an
     # operator sizes per piece of work rather than once.
     subagent_cap: int = 8
+    # How many sessions one requester may have open from its `request_session` calls
+    # (`launchrequest.count_refusal`); 0 is no cap, and so is a file from before the
+    # field. The default is no cap because the operator's row is the guard: every
+    # request stops there to be approved, and an AUTONOMOUS session cannot request at
+    # all. A fixed number would cap the whole fleet, since every request goes through
+    # one steward. Read when a session launches, as `subagent_cap` is.
+    request_cap: int = 0
     # Full speed while any agent is active, this while everything is idle or parked.
     fps_idle: float = 9.0
     # Word-wrap the multi-line composers instead of scrolling them horizontally.
