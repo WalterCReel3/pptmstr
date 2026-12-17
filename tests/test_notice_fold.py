@@ -370,9 +370,12 @@ def test_a_notice_larger_than_the_window_leaves_the_feed_a_generation_that_is_dr
     state = TranscriptState(mode=RenderMode.TYPESET)
     drawn: list[str] = []
     real = seam.text_colored
-    monkeypatch.setattr(
-        seam, "text_colored", lambda ink, line: (drawn.append(line), real(ink, line))
-    )
+
+    def text_colored(ink: object, line: str) -> object:
+        drawn.append(line)
+        return real(ink, line)
+
+    monkeypatch.setattr(seam, "text_colored", text_colored)
     draw(seam, session(transcript), state)
     feed = state.feeds[ROOT]
     assert 0 < feed.skipped < 450
@@ -389,9 +392,12 @@ def test_the_guess_is_told_which_notices_are_open(
 ) -> None:
     told: list[Any] = []
     real = transcript_pane._guess
-    monkeypatch.setattr(
-        transcript_pane, "_guess", lambda wide, opened: told.append(opened) or real(wide, opened)
-    )
+
+    def guess(wide: float, opened: Any) -> Any:
+        told.append(opened)
+        return real(wide, opened)
+
+    monkeypatch.setattr(transcript_pane, "_guess", guess)
     transcript = folded(text=SHORT)
     state, snap, at = (
         TranscriptState(mode=RenderMode.TYPESET),
@@ -410,13 +416,15 @@ def test_ctrl_c_copies_the_selection_of_an_opened_notice_scrolled_out_of_the_win
 ) -> None:
     monkeypatch.setattr(transcript_pane, "_GENERATION_LINES", 12)
     transcript = folded(*alternating(61), text=SHORT)
-    state, snap, io, copied = typeset_state(), session(transcript), seam.get_io(), []
+    copied: list[str] = []
+    state, snap, io = typeset_state(), session(transcript), seam.get_io()
     state.expanded.add((ROOT, started(transcript)))
     monkeypatch.setattr(seam, "set_clipboard_text", copied.append)
     scroll = [0.0]
     monkeypatch.setattr(transcript_pane, "_handle_scroll", lambda _: seam.set_scroll_y(scroll[0]))
     for _ in range(3):
         draw(seam, snap, state)
+    key: Any
     (key,) = state.block_views.keys()
     view = state.block_views.view(key)
     view.select_all()
