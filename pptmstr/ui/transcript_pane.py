@@ -1195,8 +1195,9 @@ class TranscriptState:
     block_frames: dict[Hashable, int] = field(default_factory=dict)
     # When each layout was last drawn, on the clock ``prune`` keeps (``_Blocks.prune``).
     block_seen: dict[Hashable, float] = field(default_factory=dict)
-    # Each block's find matches, by its key, with the needle they are of.
-    block_hits: dict[Hashable, tuple[str, list[tool_block.Hit]]] = field(default_factory=dict)
+    # Each block's find matches, by its key, with the needle and whether the block
+    # was open (``tool_block.find``) that they are of.
+    block_hits: dict[Hashable, tuple[str, bool, list[tool_block.Hit]]] = field(default_factory=dict)
     # The block the find is bringing into view, by node and anchor, until it is drawn.
     block_reveal: tuple[NodeId, int] | None = None
     # The library's views of the blocks' rows in TYPESET (``_Blocks.select``), by
@@ -1580,8 +1581,8 @@ class _Blocks:
         bytes of the run that are drawn as text. Empty for a run that is not a
         hosted one.
 
-        A block's matches are kept by its key and the needle (``block_hits``),
-        so a frame with nothing new finds nothing again.
+        A block's matches are kept by its key, the needle and whether the block is
+        open (``block_hits``), so a frame with nothing new finds nothing again.
         """
         if not needle or not 0 <= run < len(self.cache.run_spans) or run not in self.cache.hosted:
             return []
@@ -1601,12 +1602,13 @@ class _Blocks:
                     found += [BlockHit(run, anchor, None, True)] * text.casefold().count(wanted)
                 continue
             key, live = self._key(anchor, entry)
+            opened = (self.node, anchor) in self.state.expanded
             kept = self.state.block_hits.get(key)
-            if kept is None or kept[0] != needle:
+            if kept is None or kept[:2] != (needle, opened):
                 block = self._layout(key, entry, live)
-                found_in = tool_block.find(entry, block, needle, self._raw(anchor))
-                kept = self.state.block_hits[key] = (needle, found_in)
-            found += [BlockHit(run, anchor, hit.row, hit.shown) for hit in kept[1]]
+                found_in = tool_block.find(entry, block, needle, self._raw(anchor), opened)
+                kept = self.state.block_hits[key] = (needle, opened, found_in)
+            found += [BlockHit(run, anchor, hit.row, hit.shown) for hit in kept[2]]
         return found
 
     def _fold_hits(self, anchor: int, text: str, needle: str) -> list[tool_block.Hit]:
