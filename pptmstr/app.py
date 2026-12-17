@@ -56,6 +56,7 @@ from . import (
     templates,
     theme,
     tree,
+    wakefold,
     waketext,
     worktree,
 )
@@ -191,6 +192,7 @@ from .ui import focus as focus_mod
 from .ui.launcher import CheckoutRead
 from .ui.typeset import figure_host
 from .ui.widgets import flat_line, format_elapsed
+from .wakefold import FoldedText
 
 # The two arrangements of C. Same panels in both; the rail is in the same place in
 # each, and the cursor survives the switch. That shared anchor is the whole
@@ -1610,6 +1612,10 @@ def _push_writer(
     (``store.peer_view``), and the quiet mail of each other link past its
     spacing; then ``waketext.push_message``. A stop, a check-in or a wait no
     longer to be told is left out.
+
+    The push is handed over as a ``FoldedText`` (``wakefold``): its text whole, and
+    the line the transcript shows it as, built from what it carried and the
+    wakes it was written for and not from its text.
     """
 
     async def write() -> tuple[str, tuple[MailCarried, ...]] | None:
@@ -1635,7 +1641,12 @@ def _push_writer(
             for w in wakes
             if w.reason is effects.WakeReason.PEER_MESSAGE or _still_to_read(snap, w)
         ]
-        return waketext.push_message(snap, owed, woke, riding, now_wall=time.time())
+        pushed = waketext.push_message(snap, owed, woke, riding, now_wall=time.time())
+        if pushed is None:
+            return None
+        text, carried = pushed
+        summary = wakefold.push_summary(snap, owed, {**riding, **woke}, carried)
+        return FoldedText(text, summary), carried
 
     return write
 
@@ -1911,7 +1922,10 @@ def _ask_answer(state: AppState, row: PeerQuestionUnanswered) -> None:
     (``AgentSession._keep``) and resent once after the next good result.
     """
     if state.pool is not None:
-        text = waketext.answer_asked(row.question, row.channel)
+        text = FoldedText(
+            waketext.answer_asked(row.question, row.channel),
+            wakefold.question_summary(row.channel),
+        )
         state.bridge.submit(_wake(state.pool, root=row.node, text=text))
 
 
@@ -1936,7 +1950,7 @@ def _tell_charter(state: AppState, before: Snapshot, intent: Intent, after: Snap
     if not channel_facts.charter_facts(before, intent, after):
         return
     link = after.channels[intent.channel_id]
-    text = charter_notice(link.name, link.charter)
+    text = FoldedText(charter_notice(link.name, link.charter), wakefold.charter_summary(link.name))
     pool = state.pool
     for member in sorted(link.members):
         record = after.get((member, None))
