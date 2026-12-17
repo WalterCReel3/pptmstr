@@ -87,7 +87,11 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   resolved path the one launched. Links are listed and not followed.
 - **The row says before the press** that the default-branch comparison relies on local refs a
   contained session can rewrite, and that the session can write the main repository's git
-  directory. Neither needs a read.
+  directory. Neither needs a read. That holds for a worktree request. An in-place request of
+  a sandboxed session says it conditionally ("if this directory is in a linked git
+  worktree"), because whether it is one is a question for git, and none runs there before the
+  press; it names no repository, and the comparison with the default branch is not made in
+  place.
 - **No git runs and no file is read in a requester-named directory before the press.** The park
   makes one `isdir` stat.
 
