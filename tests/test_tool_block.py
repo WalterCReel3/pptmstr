@@ -62,6 +62,14 @@ def texts(rows: tuple[tool_block.Row, ...]) -> list[str]:
     return ["".join(span[2] for span in row if span[0] != "tip") for row in rows]
 
 
+def row_at(rows: list[str], hit: tool_block.Hit) -> str:
+    """
+    The viewer row ``hit`` is in.
+    """
+    assert hit.row is not None
+    return rows[hit.row]
+
+
 def caption(block: tool_block.Layout) -> list[str]:
     return [span[2] for span in block.caption]
 
@@ -844,7 +852,7 @@ def test_a_block_finds_its_collapsed_text_shown_and_its_hidden_output_in_the_vie
     block = tool_block.layout(held, live=False)
     hits = tool_block.find(held, block, "NEEDLE")
     rows = texts(tool_block.viewer_rows(held))
-    assert [(rows[h.row].strip(), h.shown) for h in hits] == [
+    assert [(row_at(rows, h).strip(), h.shown) for h in hits] == [
         ("make needle", True),
         ("row 2 needle", False),
         ("row 39 needle", True),
@@ -1699,7 +1707,7 @@ def test_find_says_an_undrawn_argument_is_not_shown_though_its_text_is_drawn() -
     held = entry("Bash", {"command": "make test", "extra": "make"}, "ok")
     block = tool_block.layout(held, live=False)
     rows = texts(tool_block.viewer_rows(held))
-    hits = [(rows[h.row].strip(), h.shown) for h in tool_block.find(held, block, "make")]
+    hits = [(row_at(rows, h).strip(), h.shown) for h in tool_block.find(held, block, "make")]
     assert hits == [("make test", True), ("make", False)]
 
 
@@ -1708,10 +1716,10 @@ def test_find_tells_a_hidden_line_from_a_drawn_one_with_the_same_text() -> None:
     held = entry("Bash", {"command": "make"}, output)
     block = tool_block.layout(held, live=False)
     assert block.more == "1 earlier line"
-    rows = tool_block.viewer_rows(held)
+    rows = texts(tool_block.viewer_rows(held))
     hits = tool_block.find(held, block, "error")
     assert [h.shown for h in hits] == [False, True], "the first is behind '1 earlier line'"
-    assert texts(rows)[hits[0].row] == texts(rows)[hits[1].row] == "error"
+    assert row_at(rows, hits[0]) == row_at(rows, hits[1]) == "error"
 
 
 @pytest.mark.parametrize(

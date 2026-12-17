@@ -1629,7 +1629,10 @@ class _Blocks:
         return kept[1]
 
     def _raw(self, anchor: int) -> bool:
-        """Whether the block at ``anchor`` shows its result as held."""
+        """
+        Whether the block at ``anchor`` shows its result as held. Collapsing a block
+        ends it (``_block``), so a block opens in its pretty state.
+        """
         return (self.node, anchor) in self.state.raw
 
     def _mark(self, anchor: int) -> tool_block.Mark | None:
@@ -1639,7 +1642,9 @@ class _Blocks:
         current = self.current
         if current is None or current.anchor != anchor:
             return tool_block.Mark(_HIT_INK)
-        row = None if current.shown else current.row
+        # In an open viewer the match has its row, even one the collapsed block draws.
+        opened = (self.node, anchor) in self.state.expanded
+        row = None if current.shown and not opened else current.row
         return tool_block.Mark(_CURRENT_INK, row, self.reveal)
 
     def _bring(self, anchor: int) -> None:
@@ -1684,7 +1689,12 @@ class _Blocks:
         ):
             self.pointed = (run, self._covered(entry))
         if pressed:
-            self.state.expanded ^= {(self.node, anchor)}
+            here = (self.node, anchor)
+            self.state.expanded ^= {here}
+            if here not in self.state.expanded:
+                # Collapsed, a card is in its pretty state, and found in it.
+                self.state.raw.discard(here)
+                self.state.block_hits.pop(key, None)
 
     def prune(self) -> None:
         """
@@ -1806,7 +1816,7 @@ def draw(
         mode,
         state.show_reasoning,
         len(state.expanded),
-        len(state.raw),
+        frozenset(state.raw),
     )
     side = margin_px(text_px)
     if mode is RenderMode.TYPESET:
