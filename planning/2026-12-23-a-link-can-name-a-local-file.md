@@ -344,8 +344,9 @@ and some it does not (kept for a database that has them). It is not a `text/x-*`
 because any package may register a handler that acts on such a type when it opens a file (a
 registry importer for `text/x-ms-regedit`): that type, `text/x-msdos-batch`, `text/x-systemd-unit`
 and every `text/x-*` not listed are refused, as are the shell-script, desktop-entry and executable
-types. **`application/x-perl`, `application/x-ruby` and `application/x-php` are refused**: they
-are the types an interpreter registers for. XML and HTML are not text (an XML file's handler is
+types. **Perl, Ruby and PHP are refused under every spelling, `application/x-perl`, `-ruby` and
+`-php` and `text/x-perl`, `-ruby` and `-php`**: they are the types an interpreter registers for.
+XML and HTML are not text (an XML file's handler is
 often a browser, where XSLT and external entities run). Which of the listed names the database
 confirms, and the listed names that remain a residual, are §8.2.
 
@@ -996,8 +997,8 @@ each new check mutation-tested: removing it fails a named test; reported by the 
   `readlink` and no `lstat` under the outside tree; two roots; a loop with and without a bound; and
   `resolve(path)` equals `tree.placed` over ten shapes of path.
 - Every type of `_TEXT_TYPES` passes; `text/x-ms-regedit`, `text/x-msdos-batch`,
-  `text/x-systemd-unit`, `text/x-foo`, `text/x-`, `text/x` and `application/x-perl`, `-ruby` and
-  `-php` are refused.
+  `text/x-systemd-unit`, `text/x-foo`, `text/x-`, `text/x`, `application/x-perl`, `-ruby` and
+  `-php` and `text/x-perl`, `-ruby` and `-php` are refused.
 - A hundred thousand `)`, `]`, `}`, `.` and `a/b.md` runs finish under half a second, with exact
   trimmed ends; a run over `BARE_MAX` is no candidate.
 - Rungs: AUTONOMOUS and then restarted STRICT keeps the unattended treatment and the region, pure
@@ -1206,7 +1207,7 @@ The numbers are the review's, most severe first.
 4. **The rung a session ran under.** A session is judged by the least-watched rung it has run
    under in this process (`Rungs`, §3.7). What is not covered is §8.2.
 5. **The `text/x-*` wildcard.** The types a text file may be are an explicit list, and
-   `application/x-perl`, `-ruby` and `-php` are refused (§2.3). The listed names are the residual
+   Perl, Ruby and PHP are refused under every spelling (§2.3). The listed names are the residual
    of §8.2.
 6. **The facts thrash.** `get` moves nothing; a pushed-out or expired answer moves no version; the
    per-frame bound is one count for the frame; a view treats an answer that is gone as no news; a
@@ -1235,7 +1236,7 @@ The numbers are the review's, most severe first.
 - A link written through a symlink that lies outside every root is refused without a lookup, even
   when the symlink points into a root (§3.3 step 1).
 - A bare run over `BARE_MAX` is never a candidate, even if trimming would bring it under (§1.3).
-- The text types are an explicit list; `application/x-perl`, `-ruby` and `-php` are refused (§2.3).
+- The text types are an explicit list; Perl, Ruby and PHP are refused under every spelling (§2.3).
 - HTML with a refresh, or with an ESC byte, is refused anywhere in the file (§2.2).
 - Every HTML copy starts with a UTF-8 BOM (§2.3).
 
@@ -1282,13 +1283,9 @@ Each is a thing the code does not stop, or stops only by failing closed, and why
   not made safe against a dead mount here. [read, not exercised]
 - **The listed text types are the residual of the explicit list.** A package that registers a
   handler that acts on a *listed* type when it opens a file widens what a click can run; that is
-  the cost of allowing source files, and the modal names the handler ("opened by"). `text/x-perl`
-  is on the list and is an alias of `application/x-perl` in this machine's `/usr/share/mime`
-  [ran: `grep` of `/usr/share/mime/aliases`], which `xdg-mime` reports by its canonical name, so
-  a Perl file arrives as `application/x-perl` and is refused; a database without that alias would
-  report `text/x-perl` and pass it. `text/x-ruby` and `text/x-php` are not in this database at
-  all. They are on the list as written and could be deleted from it at no cost to anything this
-  machine reports.
+  the cost of allowing source files, and the modal names the handler ("opened by"). Perl, Ruby
+  and PHP are not listed under any spelling, so a handler an interpreter registers for them is
+  never reached (§2.3).
 - **The reason for a refused symlink names three causes.** The resolver answers None for a loop, a
   path that leaves every root through a symlink and a path that cannot be placed, so the reason
   says all three: "the path loops, leaves every root through a symlink, or cannot be placed". The

@@ -982,9 +982,6 @@ ALLOWED_TEXT_TYPES = sorted(
         "text/x-rust",
         "text/rust",
         "text/x-go",
-        "text/x-ruby",
-        "text/x-perl",
-        "text/x-php",
         "text/x-lua",
         "text/x-csharp",
         "text/x-kotlin",
@@ -1049,6 +1046,13 @@ def test_a_text_x_type_that_is_not_on_the_list_is_refused(kind: Kind, mime: str)
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
 @pytest.mark.parametrize("mime", ["application/x-perl", "application/x-ruby", "application/x-php"])
 def test_the_types_an_interpreter_registers_for_are_refused_as_text(kind: Kind, mime: str) -> None:
+    assert mime_refusal(kind, mime) is not None
+    assert mime not in localfiles._TEXT_TYPES
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.parametrize("mime", ["text/x-perl", "text/x-ruby", "text/x-php"])
+def test_the_text_spellings_of_perl_ruby_and_php_are_refused_as_text(kind: Kind, mime: str) -> None:
     assert mime_refusal(kind, mime) is not None
     assert mime not in localfiles._TEXT_TYPES
 
