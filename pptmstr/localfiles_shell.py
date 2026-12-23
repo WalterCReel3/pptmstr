@@ -18,12 +18,15 @@ A click is two jobs. PREPARE places the path, opens it once with ``O_NOFOLLOW`` 
 ``O_NONBLOCK``, requires a regular file from ``fstat``, asks the descriptor where it is
 (``/proc/self/fd/N``, or ``F_GETPATH`` on macOS) and holds that path to the roots, reads
 at most ``HEAD_SIZE`` bytes to classify (``COPY_CAP`` for a copy, whatever ``st_size``
-says), applies the refusals, asks ``xdg-mime`` for the type of the exact path that would
-be launched, and asks ``xdg-mime query default`` for the handler. Its answer is a
+says), applies the refusals (a page's copy is also searched over every byte it holds),
+asks ``xdg-mime`` for the type of the exact path that would be launched, and asks
+``xdg-mime query default`` for the handler; a type with none is refused, since
+``xdg-open`` would fall back to a program the modal cannot name. Its answer is a
 ``Prepared``, which the confirm modal shows. LAUNCH runs when the operator confirms.
 For an ORIGINAL it opens the file again, requires the same path and the same identity
 (device, inode, mode, size and both times), repeats every refusal on the file as it is
-now, and starts ``[opener, resolved path]``. For a COPY it requires the copy made in
+now, and opens the path once more after the type query to require the identity again,
+then starts ``[opener, resolved path]``. For a COPY it requires the copy made in
 PREPARE, from the descriptor's own bytes, to be the file it was. A copy's bytes come
 only from the one descriptor: nothing is read from the path a second time.
 

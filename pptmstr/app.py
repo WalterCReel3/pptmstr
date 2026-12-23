@@ -1355,6 +1355,10 @@ class AppState:
     # How many frames the modal for ``link_prompts[0]`` has been drawn for; 0 while it
     # is not up. Its Escape is read from the second, as ``not_done_frames`` is.
     link_prompt_frames: int = 0
+    # When ``link_prompts[0]``'s modal was first drawn (``frame_now``), and whether Open
+    # may be pressed yet (``_draw_link_prompt``).
+    link_prompt_since: float = 0.0
+    link_prompt_armed: bool = False
     # The inputs of each session's link context, last made from which snapshot
     # (``_link_context``), so the frame does not read the whole fleet every frame.
     link_inputs: dict[
@@ -6953,6 +6957,11 @@ def _draw_not_done(state: AppState) -> None:
 
 LINK_PROMPT_TITLE = "Open a file###open-file-link"
 _LINK_PROMPT_WIDTH = 640.0
+# How long after the modal is first drawn Open cannot be pressed, and a frame with the
+# mouse up must have been drawn after that: a second click of a double-click on a link
+# lands where Open is by the time the worker has answered, and is not the operator's
+# answer to a question they have not read.
+_LINK_PROMPT_GRACE = 0.5
 
 
 def _link_context(state: AppState, record: AgentRecord) -> LinkContext | None:
@@ -7050,8 +7059,16 @@ def _draw_link_prompt(state: AppState) -> None:
     modal and for the "Not done" notice to be put away**, because a popup opened at the
     root closes the one already there, and the notice waits for it once it is up
     (``_form_up``). Enter does not open the file: a key already pressed for something
-    else must not be the answer to this. Everything drawn is ``confirm_lines``'s, which
-    makes a path the file system holds drawable (``localfiles_shell.shown``).
+    else must not be the answer to this.
+
+    **Only a mouse click on Open opens the file.** hello_imgui turns keyboard navigation
+    on, and with it Enter or Space on whatever has focus is a click, so the window takes
+    no navigation input (``no_nav_inputs``; on Open alone the flag was not enough) and
+    focus starts on Cancel. Open cannot be pressed for ``_LINK_PROMPT_GRACE`` seconds, nor
+    before a frame with the mouse up has been drawn after that, so neither the click that
+    opened the modal nor a double-click's second one answers it. Everything drawn is
+    ``confirm_lines``'s, which makes a path the file system holds drawable
+    (``localfiles_shell.shown``).
     """
     if not state.link_prompts:
         state.link_prompt_frames = 0
@@ -7061,6 +7078,8 @@ def _draw_link_prompt(state: AppState) -> None:
         if _form_up(state) or state.not_done:
             return
         imgui.open_popup(LINK_PROMPT_TITLE)
+        state.link_prompt_since = state.frame_now
+        state.link_prompt_armed = False
     viewport = imgui.get_main_viewport()
     imgui.set_next_window_pos(viewport.get_center(), imgui.Cond_.appearing, imgui.ImVec2(0.5, 0.5))
     imgui.set_next_window_size_constraints(
@@ -7068,7 +7087,9 @@ def _draw_link_prompt(state: AppState) -> None:
         imgui.ImVec2(_LINK_PROMPT_WIDTH, viewport.work_size.y),
     )
     opened, _ = imgui.begin_popup_modal(
-        LINK_PROMPT_TITLE, None, imgui.WindowFlags_.always_auto_resize
+        LINK_PROMPT_TITLE,
+        None,
+        imgui.WindowFlags_.always_auto_resize | imgui.WindowFlags_.no_nav_inputs,
     )
     if not opened:
         # Closed from outside: asked again, with what the operator has not answered.
@@ -7076,6 +7097,16 @@ def _draw_link_prompt(state: AppState) -> None:
         return
     listening = state.link_prompt_frames > 0
     state.link_prompt_frames += 1
+    # Armed for good by the first frame after the grace with the mouse up, and read before
+    # this frame's buttons: an Open pressed in the frame that arms it is not one the
+    # operator made with the mouse up before it.
+    armed = state.link_prompt_armed
+    if (
+        not armed
+        and state.frame_now - state.link_prompt_since >= _LINK_PROMPT_GRACE
+        and not imgui.is_mouse_down(imgui.MouseButton_.left)
+    ):
+        state.link_prompt_armed = True
     imgui.push_text_wrap_pos(0.0)
     for label, text in localfiles_shell.confirm_lines(prepared):
         imgui.text_disabled(f"{label}:")
@@ -7084,16 +7115,19 @@ def _draw_link_prompt(state: AppState) -> None:
     imgui.pop_text_wrap_pos()
     imgui.spacing()
     answered = False
+    imgui.begin_disabled(not armed)
     if imgui.button("Open"):
         if state.local_files is not None:
             state.local_files.confirm(prepared)
         answered = True
+    imgui.end_disabled()
     imgui.same_line()
     if imgui.button("Copy path"):
         imgui.set_clipboard_text(localfiles_shell.shown(prepared.resolved))
     imgui.same_line()
     if imgui.button("Cancel") or (listening and imgui.is_key_pressed(imgui.Key.escape)):
         answered = True
+    imgui.set_item_default_focus()
     if answered:
         state.link_prompts.pop(0)
         state.link_prompt_frames = 0

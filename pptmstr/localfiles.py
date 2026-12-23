@@ -1024,7 +1024,8 @@ _REFUSED_TEXT_TYPES = frozenset(
 # are real names. ``application/x-perl``, ``-ruby`` and ``-php`` are not listed: they are
 # the types an interpreter registers for, so a click on one could run it. ``text/x-sql``,
 # ``text/x-diff``, ``text/x-yaml``, ``text/javascript`` and ``application/x-javascript``
-# are aliases of ones named here. Names the database does not have are kept, for a database that does.
+# are aliases of ones named here. Names the database does not have are kept, for a
+# database that does.
 _TEXT_TYPES = frozenset(
     {
         "text/plain",
