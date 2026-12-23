@@ -1,11 +1,14 @@
 # A link can name a local file, and a click on it never runs anything
 
 **Dated:** 2026-12-23 ·
-**Status:** design. Product choice 1 is answered; choice 2 was delegated by the operator to the lead,
-who chose B (§7.2); choices 5, 6 and 7 are settled by the session as conservative and reversible;
-choices 3 and 4 are still open with the operator, each with a provisional recommendation (§7).
-The technical choices are decided here, with their reasons (§1 to §6). The
-risk that remains for a hand-off of the original file is stated in §3.8. ·
+**Status:** design, built, and reviewed by a non-writer. Product choice 1 is answered; choice 2
+was delegated by the operator to the lead, who chose B (§7.2); choices 5, 6 and 7 are settled by
+the session as conservative and reversible; choices 3 and 4 are still open with the operator, each
+with a provisional recommendation (§7). The technical choices are decided here, with their reasons
+(§1 to §6). The risk that remains for a hand-off of the original file is stated in §3.8. What the
+review found, the rule that holds for each finding, and what was left, with the reason, are §8;
+a claim of safety in this record is of what the tests in §6.2 and §8.1 pin, and §8.3 lists what no
+test or run reached. ·
 **Origin:** the operator, 2026-12-23: "I need a pptmstr feature session for developing a way to
 hyperlink local files like markdown or HTML (as examples but not limited to those)." ·
 **Evidence:** `pptmstr/links.py`, `pptmstr/ui/typeset/{gate,views}.py`, `pptmstr/app.py`,
@@ -95,6 +98,14 @@ an opinion, labelled as one.
   `links._spawn`, `app._not_done`/`_draw_not_done` (a modal that waits for other modals),
   `bridge.submit` and `serialworker` (work off the frame thread), `grant.py`'s habit of taking
   `realpath` as a parameter so the policy stays pure [read].
+- **What the build added, by name** (the list is §6.1's; this is where to look). The core is
+  `pptmstr/localfiles.py`; the shell is `pptmstr/localfiles_shell.py`, whose `LocalFiles` runs
+  **two daemon threads** (`SerialWorker`s): `localfiles`, which does a click's PREPARE and LAUNCH,
+  the contexts they are made under and the exit cleanup, and `localfiles-facts`, which does the
+  looks that a reply's links ask for. The seam is `gate.LocalReading` and `gate._local_paths`
+  (reader), `views.follow_local_links` and `views._local_followed` (click and hover), and the
+  app's `_link_context`, `_read_local_links` and `_draw_link_prompt`. `links._spawn` gained one
+  check.
 - **Two premises in the task brief that the tree contradicts.** It says main is `e5a7bb8` with #88
   merged. This checkout's `main` and `origin/main` (a local directory, `~/Source/pptmstr`)
   are both `f4cbb4c`, and `git cat-file -t e5a7bb8` says it is not an object here [ran]. This is
@@ -163,7 +174,10 @@ opens would differ from what is shown); a path with an empty name or only `/`.
   rest of `#` is refused. `path:12` is what agents write today (`pptmstr/links.py:103`); `#L12` is
   what GitHub and the reader's own `normalizeLink` leave alone. A line is advisory: it is never
   part of the path. It is parsed and kept, but **a system handler ignores it** (§2.4): in this first
-  build nothing uses it, and it is kept for the viewer that is the likely later step.
+  build nothing uses it, and it is kept for the viewer that is the likely later step. A plain
+  anchor (`#install`: one to 128 of `A-Za-z0-9_-`) names a heading in the document, which is the
+  handler's business: it is dropped, the ref has no line and the file is opened. Any other
+  fragment (a `%`, a `.`, a `/`, a second `#`, a space, more than 128 characters) is refused.
 - **Percent-encoding.** A `file:` URI and a Markdown href are decoded **once**, because the
   reader's `normalizeLink` has already encoded a space as `%20` and a URI is encoded by
   definition (RFC 8089). The decoded text is then checked again for the characters
@@ -184,7 +198,10 @@ mean costs more than an address left as text" (§2.4). Applied here: **a bare to
 when the existence cache says it is a regular file** under the session's base. Then the grammar can
 be loose (a token with a `/`, or ending `.ext` with one to eight letters or digits, and optionally
 `:line[:col]`, trimmed of trailing punctuation as `_bare_addresses` trims it), because a wrong guess
-is not drawn as a link at all. A code span that holds only such a token is read the same way, and the
+is not drawn as a link at all. **A run of more than `BARE_MAX` (1024) characters is never a
+candidate**, even if trimming its trailing punctuation would bring it under the bound: the bound
+is checked before the trim, and the trim counts brackets once, so it is linear in the run (a
+test holds a run of a hundred thousand `)` under half a second). A code span that holds only such a token is read the same way, and the
 link wraps the code run (markdown-it allows `code_inline` inside a link; `_show_destinations` already
 reads both). Fences, indented code, tool output, prompts and notices are never linked, as now.
 
@@ -261,6 +278,18 @@ above. A name is refused outright, even when the bytes are text, if it is `.desk
 `.command`, `.jar`, `.AppImage`, `.lnk`, `.url`, `.app`, `.docm`, `.deb` or similar: with no viewer,
 nothing is "viewable as text" any more, so a script that is text has no safe route and is refused.
 
+**HTML is refused if the page redirects itself or can change its own decoding** (`page_refusal`).
+Searched over every byte of the page, comments and strings included, because failing closed is
+cheaper than parsing: an `http-equiv` of `refresh` in any case, spacing or quoting (and an
+`http-equiv` value that begins a character reference, which a browser decodes, such as
+`&#114;efresh`), and any ESC (0x1B) byte, which is how ISO-2022 switches character sets in the
+middle of a token. A redirect matters because no policy stops a navigation: a page that refreshes
+to its original leaves the copy on its own, with no click, and the original runs its scripts. An
+ESC matters because a page that selects ISO-2022-JP can read the policy element that `with_csp`
+inserts as other characters. `handoff_refusal` applies the check to the head it is given, so
+PREPARE and the LAUNCH of an original both do; the copy's staging applies it again to every byte
+the copy is made of (§2.3), since a redirect can sit after the first 64 KiB.
+
 **Two consequences worth stating.** A `.md` that is a `#!/bin/sh` script (§0's `a.md`) or a
 `[Desktop Entry]` (`b.md`) is refused by its head, though `xdg-mime` calls it `text/markdown`. And a
 file whose name says `.md` and whose bytes are an ELF has a NUL, so it is "not text", and is
@@ -278,21 +307,47 @@ A hand-off is a launch of the system opener with one argument. Its mode is one o
   worker **copies the bytes it already read** (from the descriptor, up to a cap) **into a directory
   pptmstr owns** and opens the copy:
   - The directory is `0700`, under the user's runtime or cache directory, made by pptmstr and
-    checked to be ours and not a symlink each time. The copy is `0600`, with **no execute bit**.
+    checked to be ours and not a symlink each time. It is also checked to be **at its own
+    path**: the descriptor it was opened by must say the path it was asked for, so a symlinked
+    parent (`XDG_RUNTIME_DIR` on a symlinked mount, macOS's `/var`) refuses it, and nothing is
+    written outside it. That fails closed (§8.2). The copy is `0600`, with **no execute bit**.
   - Its name is `<16 hex digits of the content's SHA-256>.<extension from our table>`. **No
     character of the model's path is in the argv**, so a leading `-`, a newline or a bidi override in
     the original name cannot be there (§3.6).
+  - **An HTML copy begins with a UTF-8 byte order mark**, whether the page had one or not (it is
+    not doubled), and then the policy meta (`with_csp`). A browser prefers a BOM to any
+    `<meta charset>`, so the page cannot pick a decoding that reads the policy as something else.
+    Staging searches every byte of the page with `page_refusal` first (§2.2).
+  - **The copy's identity is taken from the descriptor it was written through**, `fstat` after the
+    rename, and not by looking at the name: a file swapped in at the name between the rename and
+    the look would otherwise be the identity recorded. LAUNCH holds the name to that identity.
   - The copy is removed at exit and when it is a day old.
   - A copy of text is read-only in effect: **edits go nowhere**, and the confirm modal says so.
 
 Both modes run in two phases off the frame thread. **PREPARE** (on the click) places the path,
 opens it, classifies, applies the refusals, asks `xdg-mime` for the type of **the exact path that
 would be launched** (the copy, or the resolved original) and requires the answer to be in the set
-the kind allows (`text/html`, `application/pdf`, `image/png`, ..., and `text/plain`, `text/markdown`
-and `text/x-<source>` for text), and asks `xdg-mime query default` for the handler's desktop entry.
-Its answer feeds the confirm modal (§3.5). **LAUNCH** (when the operator confirms) is §3.8. A
-disagreement between `xdg-mime` and the kind is refused with both answers in the reason: this is the
-guard against the mistyping in §0's table.
+the kind allows, and asks `xdg-mime query default` for the handler's desktop entry. **A type with
+no registered handler is refused**: `xdg-open` would fall back to `run-mailcap`, `mimeopen`,
+`$BROWSER` and a list of browsers (§0), none of which the modal can name. On a machine with no
+`xdg-mime` (macOS) the query answers nothing, and the type check refuses "the file's type could not
+be read": every PREPARE is refused there (§8.2). Its answer feeds the confirm modal (§3.5).
+**LAUNCH** (when the operator confirms) is §3.8. A disagreement between `xdg-mime` and the kind is
+refused with both answers in the reason: this is the guard against the mistyping in §0's table.
+
+**The types a text file may be are an explicit list** (`_TEXT_TYPES`), and no other passes, fail
+closed. It holds `text/plain`, Markdown, the data types config and logs come in (JSON, CSV, TSV,
+YAML, TOML, INI) and a listed set of source and text types (Python, C and C++, Java, Rust, Go,
+Lua, C#, Kotlin, Scala, Haskell, SQL, diff and patch, make and CMake, TeX, reST and AsciiDoc,
+CSS, JavaScript and TypeScript, the readme family), under the names `/usr/share/mime` gives
+and some it does not (kept for a database that has them). It is not a `text/x-*` wildcard,
+because any package may register a handler that acts on such a type when it opens a file (a
+registry importer for `text/x-ms-regedit`): that type, `text/x-msdos-batch`, `text/x-systemd-unit`
+and every `text/x-*` not listed are refused, as are the shell-script, desktop-entry and executable
+types. **`application/x-perl`, `application/x-ruby` and `application/x-php` are refused**: they
+are the types an interpreter registers for. XML and HTML are not text (an XML file's handler is
+often a browser, where XSLT and external entities run). Which of the listed names the database
+confirms, and the listed names that remain a residual, are §8.2.
 
 **Why a copy, where there is one.** The check and the open are two moments, and the file is the
 model's to change between them. An autonomous session can run
@@ -317,9 +372,12 @@ the network. How far a script can read other local files differs by browser and 
 not checked here [unverified]; what is certain from the page's own point of view is that it runs
 code the model wrote with the operator's browser profile and network. Options for what a click does
 are choice 3. What is decided regardless: nothing is opened in a browser without the confirm (§3.5),
-which names HTML as "runs scripts" or "scripts blocked" in words; and, unless the operator picks
-choice 3's option C, a browser is given the copy and never the original path (it is the model's to
-swap).
+which says of a page "runs scripts", or "scripts blocked in this copy; links in the page can still
+open other pages" (a click on a link in the page navigates, which no policy stops); a page that
+redirects itself or holds an ESC byte is refused (§2.2); and, unless the operator picks choice 3's
+option C, a browser is given the copy and never the original path (it is the model's to swap).
+What a PDF viewer does with a PDF's active content (JavaScript, launch actions, embedded files)
+is left to the viewer and is unmeasured (§8.2).
 
 ---
 
@@ -373,10 +431,31 @@ Whichever roots are chosen, the check is the same and is made **on the resolved 
 descriptor we opened**:
 
 1. Join the written path to the base (relative) or take it (absolute, `~/`). A relative path with no
-   base is refused.
-2. Resolve it with `tree.placed`. `placed` follows symlinks and reports a loop as unplaceable on
-   every Python (`tree.py`, "One answer for every Python"). That is the answer for `..` too: `a/..`
+   base is refused. **Then collapse the joined path as text** (`.` and `..` folded, no symlink
+   read) **and require it to lie under a root, in its written spelling or its resolved one. A path
+   that does not is refused as "outside every root", and the resolver is not asked about it.**
+   Resolving is an `lstat` of every component, and a path under an automounted `/net`, an AFS cell
+   or a dead `sshfs` is a lookup on a host the model chose, made by merely displaying a reply
+   (every bare token of every reply is looked at, §4.2). This is a prefilter and only that; it
+   never allows anything: step 3 is still asked of the resolved path. Two consequences, both
+   fail closed: a link **written through a symlink that lies outside every root is refused without
+   a lookup, even when the symlink points into a root** (`/home/op/shortcut/a.md` where
+   `shortcut` leads to `/work/proj`: write the path the operator sees under the root); and the
+   collapse is textual, so `a/../b` where `a` is a symlink is judged first as `b`, and then, if
+   that passes, resolved physically.
+2. Resolve it with the shell's `resolve(path, roots)`, which gives the answer `tree.placed`
+   gives (a test holds them equal over ten shapes of path) and reports a loop as unplaceable
+   (more than 40 symlinks, the kernel's own bound). That is the answer for `..` too: `a/..`
    is resolved **physically**, after `a`'s symlinks, as the kernel will, not folded lexically.
+   **It is bounded by the roots**: it walks one component at a time with `lstat` and `readlink`
+   and, as soon as the prefix it has reached is neither inside some root nor an ancestor of
+   one, answers None with no further `lstat`. A symlink inside a root that points at
+   `/net/host` therefore costs one `readlink` and nothing under `/net`. The core cannot tell a
+   loop, a path that leaves every root through a symlink and a path that cannot be placed apart
+   (the resolver answers None for each), so its reason names all three: "the path loops, leaves
+   every root through a symlink, or cannot be placed". A component that does not exist ends the
+   lookup and the rest is taken as written, as `tree.placed` does, so a file not yet written is
+   still placed (and then reported missing).
 3. Require the result to be under a root, compared as path **components** on both sides resolved
    (`is_relative_to`, as `tree.py` does: `/work/proj-evil` is not under `/work/proj`). A root that is
    itself a symlink is resolved first.
@@ -393,8 +472,9 @@ descriptor we opened**:
 7. **Ask the descriptor where it is** (`/proc/self/fd/N` on Linux, `fcntl F_GETPATH` on macOS)
    and repeat step 3 on that. This closes the one thing `O_NOFOLLOW` does not: a *parent*
    component swapped to a symlink between steps 2 and 5. It is the substitute for `openat2` with
-   `RESOLVE_BENEATH`, which Python does not expose. [judgement; the `/proc/self/fd` readlink is
-   `readlink(2)` on a standard Linux interface, and was **not run** here.]
+   `RESOLVE_BENEATH`, which Python does not expose. [The shell's tests open real files in a
+   temporary tree through the default `Ports.fd_path`, the `/proc/self/fd` readlink on Linux
+   [read in the tests, not re-run by this record's editor]; `F_GETPATH` on macOS was **not run**.]
 8. Read at most a cap (64 KiB of head to classify, 64 MiB to copy), whatever `st_size` says: a file
    that grows, or a `/proc` entry that reports 0, cannot make the read unbounded.
 
@@ -443,7 +523,11 @@ is stated as a rule, with tests (§6.2). Widening to the whole home stays possib
 explicit choice of a subdirectory, never by accident. The cost of the guard: a session started in
 `~` or `/` has no root of its own, so its relative links are refused unless the target lies under
 another root, with a reason that says the `cwd` is too wide. The guard is applied to the unattended
-set of §3.7 too, so a wide `cwd` is no root there either.
+set of §3.7 too, so a wide `cwd` is no root there either. **The guard is narrow, and says so**:
+it covers `/`, the home and its ancestors, and nothing else. A session started in `~/.config`,
+`~/.local`, `/tmp` or `/etc` makes that directory a root for the whole fleet; the credential list
+(§3.3 step 4) is then the only fence between a reply and the tokens under it that are not on
+that list. That is the reason to revisit this choice (§7.2, §8.2).
 
 **One function computes the set.** `localfiles_shell.roots_for(record, fleet, settings)` returns the
 roots, the guard included, and feeds `LinkContext.roots` (§6.1). The core only reads
@@ -459,16 +543,30 @@ code.
 
 ### 3.5 Showing the resolved path before anything opens
 
-- **A hover shows it.** The tooltip says `written -> resolved`, the kind, and the root it is under
-  (or why it is refused), from the facts cache (§4); while the worker has not answered it says
-  "checking...". It is never computed on the frame thread.
-- **Every hand-off asks first** (choice 5, settled by the session): a modal in the pattern of
-  `_draw_not_done` (waits for any other modal) with the resolved path, the size, the kind, the mode
-  (the original, or a read-only copy where "edits go nowhere"), the type `xdg-mime` reports for
-  the path to be launched, "opens in: <the handler's desktop entry from `xdg-mime query default`>",
-  "scripts blocked" or "runs scripts" for HTML, and Open, Copy path, Cancel. The entry name is said
-  because the operator is the one who knows what that handler is. The facts come from PREPARE
-  (§2.3). Open starts LAUNCH (§3.8).
+- **A hover shows it.** The tooltip says `written -> resolved`, or "not opened: <why>" (outside
+  the roots, not there, not a regular file), from the facts cache (§4); while the worker has not
+  answered it says "checking...". It is never computed on the frame thread
+  (`LocalFiles.hover`: memory and a queue). Anything a file system made, a resolved path
+  included, is drawn through `shown`, which writes a newline, a bidi override or a lone surrogate
+  as `\u{XXXX}`, so a symlink target cannot move or hide what the operator reads.
+- **Every hand-off asks first** (choice 5, settled by the session): a modal
+  (`app._draw_link_prompt`) in the pattern of `_draw_not_done` (it waits for any other modal)
+  with the resolved path, the destination as written, the kind, the size, the type `xdg-mime`
+  reports for the path to be launched, "opened by" the handler's desktop entry from `xdg-mime
+  query default`, the mode (the original, or a read-only copy where "edits go nowhere", with the
+  copy's path), "runs scripts", or "scripts blocked in this copy; links in the page can still
+  open other pages", for HTML, and "from a session nobody was watching" for an unattended one;
+  and Open, Copy path, Cancel (`localfiles_shell.confirm_lines` makes the lines). The entry name
+  is said because the operator is the one who knows what that handler is. The facts come from
+  PREPARE (§2.3). Open starts LAUNCH (§3.8).
+- **Only a mouse click on Open opens the file.** Enter, Keypad Enter and Space do not, and
+  neither does the click that raised the modal nor the second click of a double-click that lands
+  where Open appears. The window takes no navigation input (`no_nav_inputs`; the flag on Open
+  alone was not enough in the test), default focus is on Cancel, and Open is disabled until half
+  a second after the modal is first drawn and a frame has been drawn with the mouse up after
+  that. The tests that show it set `nav_enable_keyboard` on the ImGui context, which is what
+  hello_imgui is believed to do; **whether the app's own context has it is unmeasured, and
+  nobody has seen the modal in a real window** (§8.2).
 - **There is no View action in the first build.** The gate keeps a place for one (its `Action` can
   gain a variant without reworking the dispatch of §5.2), and the modal has room for a second
   button beside Open.
@@ -505,12 +603,28 @@ write region). So a link from it is trusted less, with the same policy and a sma
 
 Only `policy is AUTONOMOUS` is known at render time (§0). A session "with no operator attached"
 (`interactive` false) is not told apart on the record; it is treated as attended, which is the
-less strict side. That is a gap in what the store holds, and closing it is a small addition to
+less strict side (§8.2). That is a gap in what the store holds, and closing it is a small addition to
 `AgentRecord` that this feature should not make silently. A recalled session is treated by `granted_policy()`, and one that says
 nothing (None) as unattended: nothing says it was watched.
 
-**An unattended region** is a resolved directory an AUTONOMOUS session can write: every autonomous
-session's `cwd`. The context carries them (`unattended_regions`) and the core answers
+**A session is judged by the least-watched rung it has run under, not only the rung it runs at.**
+A session's words and files are made under the rung it runs at the time, and a record carries
+only the rung it has now, with no field for the one before. So that the brake (the operator
+moves an AUTONOMOUS session to STRICT with `_restart_as`) does not raise the trust of what it
+wrote while nobody watched, the app keeps one fact per session id outside `AgentRecord`:
+`localfiles_shell.Rungs`, held as `AppState.link_rungs`, with the sessions that have run
+`AUTONOMOUS` or under no rung anyone knew (`unattended`) and those that have run `AUTONOMOUS`
+(`autonomous`). It is added to from the snapshot every frame (`_read_local_links`) and when a
+restart moves an AUTONOMOUS session off the rung (`_restart_locked`), and never forgotten while
+the process runs. `inputs_for` makes such a session's links unattended, so the roots narrow, HTML
+is refused and text is a COPY, and makes its `cwd` an unattended region once it has run
+AUTONOMOUS, so other sessions' links into it are COPIES too. The transcript survives the restart
+(`_carried_transcript`), which is why its earlier words are still on screen to be judged. **What
+`Rungs` cannot know** is a rung from before this process: a session recalled from a session file
+that says STRICT, after an AUTONOMOUS run in an earlier process, is treated as attended (§8.2).
+
+**An unattended region** is a resolved directory an AUTONOMOUS session can write: the `cwd` of
+every session that runs AUTONOMOUS or has run so in this process. The context carries them (`unattended_regions`) and the core answers
 `in_unattended_region(resolved, context)`. The provisional fallback of choice 4 is that a text hand-off
 is a COPY when the link came from an unattended session **or** the resolved path lies in an
 unattended region, whoever wrote the link. The reason is §3.8's: the race belongs to the writer of
@@ -525,26 +639,44 @@ The mitigations, in the order a click meets them:
 1. **PREPARE, then LAUNCH.** PREPARE runs on the click and shows the modal. LAUNCH runs when the
    operator confirms, and **redoes** open, `fstat`, the descriptor's own path, `under_roots`,
    classify and every refusal on the file as it is then.
-2. **An identity check.** The `st_dev`, `st_ino`, `st_mode`, `st_size` and `st_mtime_ns` of the
-   descriptor at LAUNCH must equal what the modal showed. A file replaced, or edited, between the
-   modal and the confirm is refused with a reason that names what changed.
+2. **An identity check.** The `st_dev`, `st_ino`, `st_mode`, `st_size`, `st_mtime_ns` and
+   `st_ctime_ns` of the descriptor at LAUNCH must equal what the modal showed. The change time is
+   in it because the modification time can be set back with `utime` and the change time cannot,
+   and any write or `chmod` moves it. A file replaced, or edited, between the modal and the
+   confirm is refused with a reason that names what changed. The descriptor must also be at the
+   very path it was shown at (`expected`), not only under a root.
 3. **The refusals of §2.2, applied to the file as it is at LAUNCH:** an execute bit, a `#!` head, a
    `[Desktop Entry]` head, a refused suffix, a kind outside the allow-list, and a type from
    `xdg-mime` for the **exact path launched** outside the kind's allow-list (`mime_refusal`; it fails
    closed on an unknown type).
 4. **The resolved path re-checked** for refused characters (§3.6).
+5. **The path is opened again after the `xdg-mime` query and the identity compared once more**
+   (`_unchanged_since_asked`). The query takes tens of milliseconds, and a file swapped while it
+   ran had passed every check before it. The path is opened again, and not only `fstat`ed on the
+   first descriptor, since that descriptor keeps the old file whatever the name is now. A swap
+   made after this last open is the window below.
 
-**What is left, stated plainly.** After step 4 the handler opens the path by name. That is from
+**What is left, stated plainly.** After step 5 the handler opens the path by name. That is from
 milliseconds to seconds later, and in that window whoever can write that directory can swap the file
 for another, **including a symlink to an executable**. The §0 table showed that a symlink changes
 `xdg-mime`'s answer (`g.md` types as `application/x-executable`), so the type we asked for is not
 the type of what the handler may meet. Whether KDE's `kde-open5` or GNOME's `gio open` then **runs**
 it was not measured here: no handler was launched [unverified]. The steps above shrink the window's
-usefulness (the file must pass the same refusals twice and keep its identity once), not the window.
-Only a COPY closes it, which is why a COPY is the fallback where the directory's writer is least
+usefulness (the file must pass the same refusals twice and keep its identity across two opens),
+not the window. Only a COPY closes it, which is why a COPY is the fallback where the directory's writer is least
 trusted (§3.7, choice 4). An original in an attended session, in a directory no autonomous session
 writes, is a click the operator confirmed on a path they were shown, and the remaining attacker is
 whatever else the operator's account runs.
+
+**A COPY is safe from the writer of the original, not from another process of the same user.** The
+copies folder is `0700` and ours, and not hidden from the operator's own account. LAUNCH holds the
+copy to the identity of the descriptor it was written through, its mode and its owner; it does not
+re-hash the content, and it does not close the instant between the rename and the `fstat` of the
+still-open descriptor. Who can use that, by the reviewer's reading of the gate [relayed, not re-traced here]: no session
+silently (a STRICT or PERMISSIVE write waits for approval; an AUTONOMOUS session's Bash writes
+are bounded by the sandbox to its `cwd`; the write tools are gated), so a process already running as the operator, outside any sandbox, with
+write approval, and that process already owns the account. It is stated as a residual (§8.2) and
+not as closed.
 
 ---
 
@@ -574,8 +706,8 @@ whatever else the operator's account runs.
    `_show_destinations`) is the one that needs facts at parse time. It reads the same map and
    **queues** what it does not know, in a `wanted` set kept on the view's entry. It runs inside
    `gate.read`, on the frame thread, so it is `peek` and nothing else. Its context (base, roots, kind
-   of session) is a `contextvars.ContextVar` set by `views._open` around `gate.read` and reset in a
-   `finally`: the parser cannot be handed it as an argument (§0), and a `ContextVar` is scoped to the
+   of session) is a `contextvars.ContextVar` (`gate._READING`) set inside `gate.read` when a
+   `gate.LocalReading` is given (`views._reading` makes it), and reset in a `finally`: the parser cannot be handed it as an argument (§0), and a `ContextVar` is scoped to the
    call, where a bare module global would make the tests order-dependent (`gate/policy.py`, the
    `Policy` docstring, makes the same argument against module state). The alternative is an upstream change to imscribe to pass `env`; it is
    a better design and is not ours to make.
@@ -585,23 +717,48 @@ whatever else the operator's account runs.
    do (`bridge.submit`'s docstring: "results come back as intents"; here it is UI state, not a
    store intent).
 
-The worker is one daemon thread with a queue (the shape of `serialworker`, whose `settle` must be
-total). It answers: exists and is a regular file or not, the resolved path, the root it is under, the
-kind candidate by name. It does **no reading of content** for a hover; content is read only for a
-click (PREPARE) and again for a confirm (LAUNCH).
+**Two daemon threads**, each a `SerialWorker` (whose `settle` must be total), so that a click is
+never queued behind a reply's hundreds of paths, and a path that hangs a look (a dead mount under
+a root) stalls the facts and not the click:
+
+- `localfiles` (`LocalFiles._worker`) does PREPARE, LAUNCH, the making of a session's context
+  (`LocalFiles.context`: the roots are resolved on the disk, so the first asking queues the job and
+  answers None, and a later frame has the answer) and the exit cleanup of the copies.
+- `localfiles-facts` (`LocalFiles._looker`) does the looks a reply's links ask for: exists and is a
+  regular file or not, the resolved path, the root it is under. It does **no reading of content**;
+  content is read only for a click (PREPARE) and again for a confirm (LAUNCH).
+
+`close` queues the cleanup on `localfiles`, waits for it for at most `serialworker.CLOSE_TIMEOUT`,
+and gives `localfiles-facts` up without waiting, so a look held by a dead mount cannot hold the
+exit. Nothing on the frame thread but `peek`, `request`, `click`, `confirm`, `drain`, `hover`,
+`context`, `new_sweep` and `confirm_lines` is called, and each is memory and a queue.
 
 ### 4.3 The cache and its invalidation
 
-- Keyed by `(base, written path)`; the answer is `(kind of answer, resolved, checked_at)`.
+- Keyed by `(LinkContext, written destination)`; the answer is `Fact(state, resolved, root,
+  reason, checked_at)`, with the state one of a file, not there, not a regular file, and not opened.
 - A positive answer is kept for the run and dropped when a click on it fails.
-- **A negative answer expires after 10 seconds**, because the commonest miss is "I wrote report.html"
-  said before the file is on disk. A view with a negative answer on screen re-asks when it expires.
-  At most 64 paths per sweep; at most 512 entries, least recently used out.
+- **A negative answer expires after 10 seconds** (`NEGATIVE_TTL`), because the commonest miss is
+  "I wrote report.html" said before the file is on disk. A view with a negative answer on screen
+  re-asks when it expires.
+- **At most 64 new requests per frame** (`SWEEP_LIMIT`): the app starts a sweep once a frame
+  (`LocalFiles.new_sweep`, from `_read_local_links`), and a view reading never starts one, so
+  the bound holds whatever number of views read in the frame; what is left over is asked next
+  frame. At most 512 entries (`FACTS_MAX`), the one **put** longest ago out: a look from the
+  frame (`get`) moves nothing, since an order made by looking would keep what is drawn and push
+  out what is not.
+- **The version moves only for news.** A changed answer, or a first answer that says a file is
+  there or is not, moves it. An answer pushed out to make room, a first answer that says only
+  "not opened" or "not a regular file", and an answer that expired change nothing, so more than
+  512 paths in the views do not make every view read again every frame.
 - **A new answer that differs from what a view was read with re-reads that view**, as a fence left
-  plain is lexed again on a later frame: `_Entry.pending` (`views.py` line 424, `_Lexing` line 2206)
-  is that mechanism for another cause. The entry keeps the set it `wanted` and the facts version
-  it read with; a frame that finds either changed marks the entry for a re-read (`_open`) and
-  nothing else. Cost: one re-read of that view, only when a link on it changed state.
+  plain is lexed again on a later frame: `_Entry.pending` is that mechanism for another cause. The
+  entry keeps the set it `wanted` and the facts version it read with; a frame that finds either
+  changed marks the entry for a re-read (`views._facts_changed`) and nothing else. **An answer
+  that is gone is not an answer that changed**: a destination with none is asked for at once only
+  if it was read as "not that", and otherwise when the five-second timer (`_FACTS_EVERY`) is due,
+  which is what lets an expired "not there" find the file that has appeared since. Cost: one
+  re-read of that view, only when a link on it changed state.
 - **A stream does not make bare-token links** while it is open: the library reads a stream inside
   its own calls, where the context cannot be set, and a half-streamed `pptmstr/lin` would be a
   stat for nothing. They appear when the run closes into a settled document. Explicit `[x](path)` links
@@ -621,8 +778,18 @@ typeset.document(views, key, parts, links=LinkContext(base=cwd, roots=roots, una
 ```
 
 (Besides `base`, `roots` and `unattended`, the context carries the home directory, the denied
-credential paths as resolved strings, and `unattended_regions`: the resolved directories an
-AUTONOMOUS session can write, which are every autonomous session's `cwd`, §3.7.)
+credential paths as resolved strings, `unattended_roots`, `unattended_regions`: the resolved
+directories an AUTONOMOUS session can write, which are every autonomous session's `cwd`, §3.7,
+and `written_roots` and `written_unattended_roots`: the same roots as written, collapsed
+lexically, which is the spelling a link through a symlinked root starts with (§3.3 step 1).)
+
+A context is built from a session's inputs by `make_context`, on the worker. The frame holds only
+the inputs: `localfiles_shell.inputs_for(record, snap, settings, rungs)` reads text off the
+snapshot (no filesystem call) and the app compares it each frame; `LocalFiles.context(inputs)`
+answers None while the worker makes the context and the same context afterwards, so what the facts
+hold for it is kept across frames. The transcript pane is handed `link_context`, a callable from
+a record to its context (`app._link_context`), and draws every markdown view of the record's
+output and reasoning with it.
 
 `LinkContext` is a frozen dataclass held on `_Entry`. `_show_view` builds the `_Followed` for that view from the
 global handler and its context, so a click and a hover both know which session they came from.
@@ -662,47 +829,80 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
 
 ### 6.1 Modules
 
-- **`pptmstr/localfiles.py`, the pure core.** No filesystem, no process, no clock; the same
-  contract as `links.followable`. Total.
+- **`pptmstr/localfiles.py`, the pure core.** No filesystem, no process, no clock, and no `os`
+  import; the same contract as `links.followable`. Total: every function answers a `Refused` with a
+  one-line reason where it does not like its input, and raises nothing.
   - `parse(destination) -> LocalRef | Refused | None` (None: not ours, so `links` takes it).
-  - `LinkContext` (frozen: base, roots, unattended, home, denied credential paths,
-    `unattended_regions`; `roots` is already computed and already guarded, and the core only reads
-    it), `Kind`, `Placed`, `Action = Handoff | Refused`. A `Handoff` carries a
-    `mode`, ORIGINAL or COPY. A View variant is not built; `Action` can gain one.
+    `bare_ref(token)` and `bare_candidates(text)` (a `Bare` is a span and a `LocalRef`) read the
+    bare tokens of prose, bounded by `BARE_MAX`.
+  - `LinkContext` (frozen: base, roots, unattended, `unattended_roots`, denied credential paths,
+    `unattended_regions`, home, and the written spellings of the roots; `roots` is already computed
+    and already guarded, and the core only reads it), built by `make_context(base, roots,
+    realpath, ...)`; `Kind`, `Placed`, `Action = Handoff | Refused`. A `Handoff` carries a
+    `Mode`, ORIGINAL or COPY. A View variant is not built; `Action` can gain one.
   - `place(ref, context, realpath, home) -> Placed | Refused`, with `realpath` injected, as
-    `grant.py` injects it (no `os` import in the core). `under_roots(resolved, context)` and
-    `in_unattended_region(resolved, context)` are exposed, so the shell's descriptor re-check shares
-    the rule.
+    `grant.py` injects it. Its type is `Realpath = Callable[[str, tuple[str, ...] | None], str |
+    None]`, called `resolve(path, roots)`: the roots are those in force, in the context's spelling
+    and as written, or None for no bound (what `make_context` asks for the operator's own paths).
+    `place` collapses the joined path lexically and refuses it as outside every root before the
+    resolver is called (§3.3). `under_roots(resolved, context)`, `containing_root` and
+    `in_unattended_region(resolved, context)` are exposed, so the shell's descriptor re-check
+    shares the rule.
   - `classify(name, head) -> Kind`, and the table.
   - `handoff_refusal(kind, head, mode_bits)`: the exec bit, `#!`, a `[Desktop Entry]`, a kind
-    outside the allow-list, and a refused name (§2.2). It applies to either mode.
+    outside the allow-list, a refused name, and for HTML `page_refusal` of the head (§2.2). It
+    applies to either mode. `page_refusal(html)`: a meta refresh or an ESC byte anywhere in the
+    bytes; the shell calls it on the whole of a page it copies.
   - `mime_refusal(kind, mime)`: the type `xdg-mime` reports for the exact path to be launched;
-    fails closed on an unknown type; refuses a shell-script type, `application/x-desktop`,
-    `application/x-executable`, `application/x-*-executable` and `application/x-sharedlib` for
-    text.
+    for text, only the explicit `_TEXT_TYPES` pass, and the executable, shell-script and
+    desktop-entry types are named as refused (§2.3); fails closed on an unknown type or none.
   - `launch_path_refusal(resolved)`: for an ORIGINAL, absolute, no leading `-`, no refused
     character in the resolved path (§3.6).
-  - `decide(placed, kind, context) -> Action`, its defaults named, one place each to change.
-  - `copy_name(kind, content)` and `with_csp(html: bytes) -> bytes` for choice 3's CSP copy.
-- **The shell, in the same file below the core or a sibling, `pptmstr/localfiles_shell.py`.**
-  `roots_for(record, fleet, settings) -> tuple[Path, ...]` is the **one** place the root set is
-  computed (§3.4, choice 2 option B): the session's resolved `cwd`, every fleet session's resolved
-  `cwd`, the worktrees directory, the briefs directory and `Settings.extra_link_roots`, with the
-  guard (a `cwd` that is `/`, the home or an ancestor of it is dropped, and an `extra_link_roots`
-  entry that is `/` or the home is dropped with a log line) and the unattended narrowing of §3.7. It
-  feeds `LinkContext.roots`. The worker thread, the reader (`open`, `fstat`, fd path, capped read), PREPARE and LAUNCH (§2.3,
-  §3.8) with the identity record, the copier, the facts map
-  (`peek`, `request`, TTL, LRU), the opener (`links._spawn`), and the queue of outcomes. Every
-  filesystem and process call here, injected (`open_fd`, `fd_path`, `launch`, `now`) so the tests need
-  no real desktop.
-- **`gate.py`:** `_local_paths` rule and the `ContextVar`. **`views.py`:** `links=` on
-  `document`/`markdown`/`stream`, `_Entry.links`, `_Followed` taking the context, the re-read on a
-  changed fact. **`app.py`:** installs the shell and drains its outcomes beside `_draw_not_done`,
-  and draws the confirm modal. **No viewer is built:** it is the likely later step, a modal in
-  `charter_form._modal`'s pattern.
+  - `decide(placed, kind, context) -> Action`, its defaults named (`HTML_ATTENDED`,
+    `HTML_UNATTENDED`, `TEXT_COPY_WHEN_UNATTENDED`), one place each to change.
+  - `copy_name(kind, content)` and `with_csp(html: bytes) -> bytes` for choice 3's CSP copy (it
+    begins with a UTF-8 BOM, §2.3).
+- **`pptmstr/localfiles_shell.py`, the shell.** Every filesystem and process call is a field of
+  `Ports` (`open_fd`, `fstat`, `read`, `fd_path`, `stat_path`, `realpath`, `xdg_mime`,
+  `xdg_default`, `launch`, `now`, `copy_dir`, ...), so a test needs no real desktop; the copier's
+  directory work calls `os` on the directory `Ports.copy_dir` names.
+  - `resolve(path, roots)` is the bounded resolver (§3.3 step 2). `identity_of`, `Identity`.
+  - `_prepare` (placing, `_opened`, the capped `_read`, `classify`, the refusals, `decide`),
+    `_stage` (the copy, from the descriptor's bytes, by `_Copier.write`, with `page_refusal` over
+    all of an HTML page and then `with_csp`) and `_typed` (`xdg-mime` type and handler): PREPARE,
+    giving a `Prepared`. `_launch`, with `_original_refusal` and `_unchanged_since_asked` for an
+    ORIGINAL and `_Copier.verify` for a COPY: LAUNCH (§3.8). The opener is `links._spawn`.
+  - `_Facts` (the map, §4.3), `Fact` and `FactState`, `_look`.
+  - `Rungs` and `inputs_for(record, fleet, settings, seen) -> LinkInputs` read a session's rung and
+    directories off the snapshot as text (§3.7). `roots_for(record, fleet, settings) -> Roots`
+    (`roots`, `unattended_roots`, `unattended_regions`, all resolved) is the **one** place the root
+    set is computed (§3.4, choice 2 option B): the session's resolved `cwd`, every fleet session's
+    resolved `cwd`, the worktrees directory, the briefs directory and `Settings.extra_link_roots`,
+    with the guard (a `cwd` that is `/`, the home or an ancestor of it is dropped, and an
+    `extra_link_roots` entry that is `/` or the home is dropped with a log line) and the
+    unattended narrowing of §3.7. It reads the filesystem, so it is the worker's to call. `Roots`
+    feeds `make_context`, which makes `LinkContext.roots`.
+  - `LocalFiles`: the frame's handle (`peek`, `request`, `hover`, `context`, `new_sweep`, `click`,
+    `confirm`, `drain`, `close`; a `PrepareDone`, `LaunchDone` or `Gone` is an outcome) over the
+    two worker threads of §4.2, `localfiles` and `localfiles-facts`. `confirm_lines(prepared)` and
+    `shown(text)` make what the modal draws drawable (§3.5).
+- **`gate.py`:** `LocalReading` (a context, `peek`, `request` and what a read decided),
+  `read(source, theme, links)`, the `_READING` `ContextVar`, `_validating` (a `file:` address is a
+  link only while a read is of one session's words), and the `_local_paths` rule with
+  `_linked_files`, `_linked_code` and `_mark_missing`. **`views.py`:** `links=` on
+  `document`/`markdown`/`stream`, `_Entry.links`, `follow_local_links` and `_local_followed`
+  (a `_Followed` for a context, whose click calls the local gate and whose hint is
+  `LocalFiles.hover`), `LocalSeam`, and the re-read on a changed fact (`_reading`,
+  `_facts_changed`). **`transcript_pane.py`:** `draw(..., link_context=...)`. **`app.py`:**
+  installs `LocalFiles` and `follow_local_links` once beside `follow_links`, makes the context
+  (`_link_context`), starts the sweep and drains the outcomes beside `_draw_not_done`
+  (`_read_local_links`, `_link_refused`), draws the confirm modal (`_draw_link_prompt`), keeps
+  `AppState.link_rungs`, and closes the worker at exit (`_close_local_files`). **No viewer is
+  built:** it is the likely later step, a modal in `charter_form._modal`'s pattern.
 - **`settings.py`:** one new field, `Settings.extra_link_roots` (a tuple of paths, default empty),
-  read from `settings.json` and written by no session (§3.4). It is the only new setting, and it is
-  what makes B reversible toward C without a code change.
+  read from `settings.json` and written by no session (§3.4), shown with a note in
+  `settings_dialog`. It is the only new setting, and it is what makes B reversible toward C
+  without a code change.
 - `links.py` changes by one thing: `_spawn` also requires `os.path.isabs(argv[1])` when it is
   not a URI. Its policy tests do not change.
 
@@ -783,8 +983,40 @@ wiring, not only the unit")
   links a bare token; a literal view never links.
 - **Mutation:** each refusal's test fails when its check is removed from the current code.
 
+**Added with the review's fixes** (each written as a failing test first and then made to pass, and
+each new check mutation-tested: removing it fails a named test; reported by the three fix builders
+[relayed, not re-run by this record's editor]):
+- `page_refusal`: fifteen spellings and quotings of a refresh, one inside a comment, with and
+  without a BOM, a character-reference spelling, the near-misses that must not be refused, and the
+  reviewer's ISO-2022 input; a refresh and an ESC placed past 64 KiB are refused at staging with no
+  copy left, and a clean 70 KiB page copies whole. `with_csp` always begins with one BOM.
+- `place` with a recording resolver: `/net/attacker.example/x.md`, `/afs/...`, `../../../../net/x`,
+  `/work/proj/a/../../../net/x.md`, `~/...`, `/`, `/work` and a sibling prefix make no resolver
+  call. The shell's `resolve` with an `lstat` and `readlink` spy: a symlink out of a root costs one
+  `readlink` and no `lstat` under the outside tree; two roots; a loop with and without a bound; and
+  `resolve(path)` equals `tree.placed` over ten shapes of path.
+- Every type of `_TEXT_TYPES` passes; `text/x-ms-regedit`, `text/x-msdos-batch`,
+  `text/x-systemd-unit`, `text/x-foo`, `text/x-`, `text/x` and `application/x-perl`, `-ruby` and
+  `-php` are refused.
+- A hundred thousand `)`, `]`, `}`, `.` and `a/b.md` runs finish under half a second, with exact
+  trimmed ends; a run over `BARE_MAX` is no candidate.
+- Rungs: AUTONOMOUS and then restarted STRICT keeps the unattended treatment and the region, pure
+  and through `_restart_as`; a frame notes a session and forgets none.
+- Facts: a click is served while 500 facts are queued and the first look is held; a hung look does
+  not hold the exit; `get` moves nothing; an eviction and an expiry bump nothing; the per-frame
+  bound holds across three views; an evicted answer causes no re-read.
+- Copy: the identity is of the descriptor (a swap of the name inside `os.replace` is refused at
+  LAUNCH on inode), and a symlinked parent of the copies folder is refused with nothing written
+  outside it. LAUNCH re-opens the path after the query: a swap by rename and a write in place
+  during the query are each refused. A type with no handler is refused at PREPARE.
+- The confirm modal: none of Enter, Keypad Enter and Space answers it, with the harness set to
+  `nav_enable_keyboard` (with `no_nav_inputs` removed, each does); Open is disabled in the grace
+  period and until a frame with the mouse up.
+
 **Not in these tests, and so not claimed:** any handler launching anything, and so whether a real
-handler runs a swapped symlink (§3.8); a real browser's treatment of the CSP meta; macOS.
+handler runs a swapped symlink (§3.8); a real browser's treatment of the CSP meta, a refresh or a
+charset; macOS; KDE and GNOME handlers; a real autofs or NFS mount (only an `lstat` spy); a real
+hello_imgui window. §8.3 lists them.
 
 ---
 
@@ -860,6 +1092,8 @@ Widening to the home stays an explicit choice of a subdirectory. Tests: §6.2.
   `extra_link_roots`, or revisiting toward C with a larger credential list.
 - Evidence that a fleet session's `cwd` is broader than its project, for example `~/Source`. Then the
   cross-session roots would narrow to worktrees and repos only.
+- A session started in a directory the guard does not cover: `~/.config`, `~/.local`, `/tmp`, `/etc`
+  and the like are admitted as a `cwd`, and become a root for the whole fleet (§3.4, §8.2).
 - Decision 4's answer, which may narrow the unattended set further. Decision 4's provisional narrower
   set (§3.7) stays as it is.
 
@@ -877,8 +1111,11 @@ build**. The options are three:
   `file:` page, and to everything after the tag, is from the CSP specification and MDN's page says
   only that the meta form "does not support all CSP features" [unverified for `file:` in a real
   browser]; the build is therefore done with a probe file (`<script>` that writes "SCRIPT RAN")
-  the operator can open to see for themselves. A meta refresh and a link click in the page still
-  navigate: the CSP cannot stop that.
+  the operator can open to see for themselves. A link click in the page still navigates: the CSP
+  cannot stop that, and the modal says so. A page that redirects itself with a meta refresh, or
+  holds an ESC byte, is not copied at all (§2.2): a refresh navigates with no click, to the
+  original (which runs its scripts) or to a `https:` address (which carries data out), and no
+  directive stops a navigation. The copy begins with a UTF-8 BOM (§2.3).
 - **The original, scripts running**, after the confirm. The page works as its author meant; a
   model-written script runs in the operator's browser with the operator's network, and the original
   is opened by name (§3.8). Never for an unattended session in any option.
@@ -904,7 +1141,8 @@ and the confirm modal says so, when the link came from an unattended session **o
 path lies under any AUTONOMOUS session's `cwd` (its write region), whoever wrote the link. The
 cost: an operator who clicks a path in an autonomous session's worktree cannot edit what opens, and
 a fleet with many autonomous sessions turns more clicks into copies. The core's `decide` takes this
-as the default, in one place.
+as the default, in one place. Whichever way it is answered, "unattended" means the least-watched
+rung the session has run under in this process, not only the one it runs at (§3.7).
 
 ### 5. Whether a hand-off asks first (§3.5): settled by the session
 
@@ -937,30 +1175,179 @@ renders markdown, which needs a base for each, and most panes have none.
 
 ---
 
-## 8. What was not established
+## 8. What the review found, what was left, and what was not established
+
+An adversarial review by a non-writer read the build (the record, `localfiles.py`,
+`localfiles_shell.py`, `links._spawn`, and the wiring in `gate`, `views`, `app` and the transcript
+pane) and tried to make a click execute something, open outside the roots, or touch the
+filesystem on the frame thread. It found sixteen things, by reading, and ran nothing; the three
+fix builders reproduced each as a failing test where a test can show it. This section says, per
+finding, the rule as it holds now and where it lives, then what was left with the reason, then what
+nobody measured. Attributions as at the top: a line marked [relayed] is a builder's report that
+this record's editor did not re-run; the rest is [read] in the tree at the tip.
+
+### 8.1 Each finding, and the rule that holds
+
+The numbers are the review's, most severe first.
+
+1. **A page that redirects itself.** The HTML hand-off is refused when the page holds a meta
+   refresh, anywhere, comments included (`page_refusal`, §2.2), at PREPARE, at the staging of the
+   copy over every byte, and at the LAUNCH of an original. The modal says what a click in the page
+   can still do: "scripts blocked in this copy; links in the page can still open other pages"
+   (§3.5). What remains is a link the operator clicks in the page, and it belongs to open decision 3.
+2. **A charset that swallows the policy.** An HTML copy always begins with a UTF-8 BOM and then the
+   policy meta (`with_csp`); a page holding an ESC byte is refused; the doctype pattern spans no
+   control byte (§2.2, §2.3). Not tried in a browser (§8.3).
+3. **Showing a reply makes the worker resolve paths outside every root.** A path that is
+   outside every root once collapsed as text is refused with no lookup (`place`), and the shell's
+   resolver stops, with no further `lstat`, at the first prefix that is neither inside a root nor
+   an ancestor of one (§3.3 steps 1 and 2). Looks run on their own thread, so a look that hangs
+   stalls the facts and not a click or the exit (§4.2). What is not covered is §8.2.
+4. **The rung a session ran under.** A session is judged by the least-watched rung it has run
+   under in this process (`Rungs`, §3.7). What is not covered is §8.2.
+5. **The `text/x-*` wildcard.** The types a text file may be are an explicit list, and
+   `application/x-perl`, `-ruby` and `-php` are refused (§2.3). The listed names are the residual
+   of §8.2.
+6. **The facts thrash.** `get` moves nothing; a pushed-out or expired answer moves no version; the
+   per-frame bound is one count for the frame; a view treats an answer that is gone as no news; a
+   click, a confirm and the exit cleanup do not queue behind facts (§4.2, §4.3).
+7. **A quadratic trim on the frame thread.** A bare run over `BARE_MAX` is no candidate and the trim
+   counts brackets once (§1.3).
+8. **The copies folder.** The identity is of the descriptor, after the rename; the folder must be at
+   its own path (§2.3); LAUNCH holds the copy to that identity, its mode and its owner. A content
+   hash is not re-taken, and the same-user writer is §8.2.
+9. **An unknown handler.** A type with no registered handler is refused at PREPARE (§2.3).
+10. **Keyboard and double-click confirm.** Only a mouse click on Open opens the file (§3.5). That the
+    harness's flag is the app's is §8.2.
+11. **The swap during the type query.** LAUNCH opens the path again after the query and compares the
+    identity once more (§3.8 step 5). What is left is the window after that last open.
+12. **The guard is narrow.** Stated as a limit of the rule in §3.4. §8.2.
+13. **Unattended regions.** A region is the `cwd` of a session that runs AUTONOMOUS or has run so in
+    this process (§3.7). What a region misses is §8.2.
+14. **A test name that overclaimed.** What the code does is the rule: a session whose rung is not
+    known reads as unattended, and its directory is **not** a region, because nothing says it can be
+    written unwatched; a session that has run AUTONOMOUS is both. The tests say each.
+15. **PDF active content.** §8.2.
+16. **A non-interactive STRICT or PERMISSIVE session.** §3.7 and §8.2.
+
+**Behaviour changes the lead ratified, and where they hold:**
+
+- A link written through a symlink that lies outside every root is refused without a lookup, even
+  when the symlink points into a root (§3.3 step 1).
+- A bare run over `BARE_MAX` is never a candidate, even if trimming would bring it under (§1.3).
+- The text types are an explicit list; `application/x-perl`, `-ruby` and `-php` are refused (§2.3).
+- HTML with a refresh, or with an ESC byte, is refused anywhere in the file (§2.2).
+- Every HTML copy starts with a UTF-8 BOM (§2.3).
+
+### 8.2 Residuals, each with its reason
+
+Each is a thing the code does not stop, or stops only by failing closed, and why it was left.
+
+- **The guard admits `~/.config`, `/tmp`, `/etc` and the like as a session's `cwd`** (finding 12).
+  `_too_wide` covers `/`, the home and its ancestors, because those are the cases where one session
+  turns B into C for the whole fleet (§3.4); a denylist of more directories is a list of what was
+  known when it was written (§3.2). A session started in `~/.config` makes it a root for the fleet,
+  and the credential list is then the only fence for tokens under it that the list does not name.
+  This is the reason to revisit choice 2 (§7.2).
+- **Regions miss a shared `.git` and processes outside the snapshot** (finding 13). An AUTONOMOUS
+  session in a linked worktree can write the main repository's `.git`; if a fleet session works in
+  the main checkout, files under that `.git` are in an attended root and outside every region, so a
+  text file there is handed over as the original. And `~/.pptmstr/worktrees` is a root as a whole,
+  so a worktree of an autonomous process that is not in this snapshot (another pptmstr instance)
+  is also handed over as the original. A region is built from the sessions pptmstr can see; a
+  writer it cannot see has no region, and the alternative (every root is a region) turns every
+  text click into a copy, which choice 4 has not been asked to accept.
+- **PDF active content is left to the PDF viewer, and is unmeasured** (finding 15). JavaScript, launch
+  actions and embedded files in a PDF are the viewer's to refuse. The design treats a PDF as a
+  COPY with the bytes checked for the `%PDF-` signature and nothing more; scanning a PDF for active
+  content is a parser pptmstr does not have, and which viewers act on which was not measured.
+- **A non-interactive STRICT or PERMISSIVE session is treated as attended** (finding 16). `interactive`
+  is on the driver's session and not on `AgentRecord` (§0), so nothing at render time says no one is
+  attached. The impact is low by the reviewer's reading of the driver [relayed]: such a session's
+  writes are denied, so it has few files of its own to link; adding the field to the record is a change the feature does not make silently.
+- **The record of rungs knows only what this process has seen.** A session recalled from a session
+  file that says STRICT, after an AUTONOMOUS run in an earlier process, is treated as attended: the
+  file does not say what it ran under before. A recalled session with no rung at all is
+  unattended (§3.7).
+- **Same-user writers of the copies folder** (finding 8). The folder is `0700` and ours, and any
+  process running as the operator can write it. LAUNCH holds a copy to the identity of the
+  descriptor it was written through, its mode and its owner, and does not re-hash it; a swap
+  between the rename and the `fstat` is not closed. By the reviewer's reading of the gate, no
+  session can do this silently, so the process that can already owns the account [relayed].
+- **A resolved path through a lookup that hangs under or above a root.** The bounded resolver
+  stops at a prefix outside every root, but it still `lstat`s the components of a root and of its
+  ancestors, and the context's own roots are resolved unbounded on the worker that serves a click
+  (`roots_for`), so a root that is a dead mount stalls the click worker until it answers. The
+  roots are the operator's and the fleet's own directories and not a model's choice; they are
+  not made safe against a dead mount here. [read, not exercised]
+- **The listed text types are the residual of the explicit list.** A package that registers a
+  handler that acts on a *listed* type when it opens a file widens what a click can run; that is
+  the cost of allowing source files, and the modal names the handler ("opened by"). `text/x-perl`
+  is on the list and is an alias of `application/x-perl` in this machine's `/usr/share/mime`
+  [ran: `grep` of `/usr/share/mime/aliases`], which `xdg-mime` reports by its canonical name, so
+  a Perl file arrives as `application/x-perl` and is refused; a database without that alias would
+  report `text/x-perl` and pass it. `text/x-ruby` and `text/x-php` are not in this database at
+  all. They are on the list as written and could be deleted from it at no cost to anything this
+  machine reports.
+- **The reason for a refused symlink names three causes.** The resolver answers None for a loop, a
+  path that leaves every root through a symlink and a path that cannot be placed, so the reason
+  says all three: "the path loops, leaves every root through a symlink, or cannot be placed". The
+  operator cannot tell which; telling them apart would change the resolver's contract.
+- **macOS refuses every PREPARE, because there is no `xdg-mime`.** The query answers nothing and the
+  type check fails closed ("the file's type could not be read"). Nothing is skipped; nothing opens. A macOS type check is a build of its own and is not made here. `F_GETPATH` was not run.
+- **A copies folder whose own spelling runs through a symlink is refused.** `XDG_RUNTIME_DIR` on a
+  symlinked mount, or macOS's `/var`, makes the descriptor's path differ from the expected one. That
+  fails closed, and a copy is not made at all there; a copies folder whose path has no symlinked
+  component (`XDG_RUNTIME_DIR` or `XDG_CACHE_HOME` set so) is accepted.
+- **The confirm modal's keyboard and grace-period behaviour was tested with a harness that sets
+  `nav_enable_keyboard`.** Whether hello_imgui sets the flag in the app is unmeasured, the
+  window flag `no_nav_inputs` holds either way, and nobody has seen the modal in a real window.
+- **The meta CSP and charset behaviour in a real browser is unmeasured.** That a meta policy
+  stops scripts and the network in a `file:` page, and that a BOM beats a `<meta charset>`
+  and an ISO-2022 doctype, rest on the specifications and on tests of the bytes, and not on a
+  browser.
+- **The handler behaviour on KDE, GNOME and macOS is unmeasured.** No `xdg-open`, `kde-open5`,
+  `gio open` or `open` was run: what a handler does with a file whose name lies about it, or
+  with a symlink swapped in after the last check, is not known (§3.8). A COPY does not depend on
+  it; an ORIGINAL does.
+
+### 8.3 What was not established
 
 - **Nothing was launched.** No `xdg-open`, `kde-open5`, `gio open` or `open`, no browser, no PDF
   viewer. What a handler does with an executable whose name says `.txt`, or with a symlink to an
   executable swapped in after our check, is unmeasured on KDE, GNOME and macOS. The design needed
   not to depend on it for a COPY. **For an ORIGINAL it does depend on it**, and so §3.8 states the
   remaining risk rather than claiming it closed.
-- **The meta CSP** blocking scripts and the network in a `file:` page, in Firefox and Chrome.
-  MDN's CSP page does not say, and was the only source read.
+- **The meta CSP** blocking scripts and the network in a `file:` page, in Firefox and Chrome, and
+  the BOM beating a meta charset and an ISO-2022 doctype. MDN's CSP page does not say, and was the
+  only source read.
 - **Browsers' cross-file reads** from a local page: unmeasured. §2.5 relies only on the page running
   its own code.
-- **`/proc/self/fd/N` readlink and `F_GETPATH`** as the descriptor's path: standard, not run here.
+- **`F_GETPATH`** as the descriptor's path on macOS, and the macOS opener, are not run. The
+  Linux `/proc/self/fd/N` readlink is the default `Ports.fd_path`, which the shell's tests use on
+  real temporary files [read in the tests].
+- **A real autofs, NFS or `sshfs` mount.** The bounded resolver is tested with an `lstat` and
+  `readlink` spy, which shows what it does not look at; no host was reached either way.
 - **imscribe 0.3.0.** The checkout read is 0.2.0. The lead checked the 0.3.0 installed in
   `~/Source/pptmstr/.venv`: it still calls `parser.parse(source)` without a user `env`,
   and still has `_link_color` and `hovered_link` [read by the lead; relayed here, not re-read by
   this record's editor]. The claim of one ink and no per-link style is of 0.2.0 and is inferred, not
-  read, for 0.3.0.
+  read, for 0.3.0. The reviewer read that the singleton parser `parse_markdown(reader=None)` uses is
+  the one `gate._validating` is installed on, with no parse cache in 0.3.0 [relayed]; a later
+  imscribe that caches parses by source, parses on another thread or is called with `reader=` options
+  would get a different parser object, and then a `file:` address stays text, which fails closed.
 - **Whether a sub-agent's `cwd` is its parent's** when it works elsewhere: `model.py` says it is
   inherited at launch; pptmstr cannot see a later change.
 - **`interactive`** is not on `AgentRecord`, so a session "with no operator attached" but not
-  `AUTONOMOUS` cannot be told at render time (§3.7).
-- **The real window.** No frame was drawn for any of this; the tooltip, the marks and the confirm modal
-  are a design.
-- **The identity check and the refusals of §3.8** are specified, not measured: how much they narrow
-  the window against a real swap loop is not known until the shell's tests run, and no test can
-  say what a handler does after them.
+  `AUTONOMOUS` cannot be told at render time (§3.7, §8.2).
+- **The real window.** No frame was drawn for any of this in a real display; the tooltip, the marks
+  and the confirm modal are tested against ImGui contexts made by the tests and not against the
+  app's.
+- **What the identity check and the refusals of §3.8 buy against a real swap loop** is not known:
+  the swaps in the tests are made at chosen moments (between PREPARE and LAUNCH, inside the
+  query, inside the rename), and no test can say what a handler does after them.
+- **The tree-wide gate, and Python 3.12 to 3.14.** The builders ran the localfiles, links, typeset,
+  transcript-pane, app, settings and restart tests on this machine's 3.11, with ruff, black and
+  mypy [relayed]; the full gate is run once by a non-writer on the final tip, and 3.12 to 3.14 are
+  left to CI.
 - **The brief's base commit** `e5a7bb8` is not reachable in this checkout (§0).
