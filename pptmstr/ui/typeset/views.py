@@ -212,10 +212,12 @@ import weakref
 from collections.abc import Callable, Collection, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from ... import theme as ui_theme
 from ...figures import fences
+from ...localfiles import LinkContext, parse
+from ...localfiles_shell import Fact
 from ...log import LOG
 from ...theme import Color
 from . import gate, roles, syntax, themes
@@ -267,6 +269,10 @@ class _Followed:
 
     handler: Callable[[str], object]
     refusal: Callable[[str], str | None] | None
+    # What the tooltip under a link says, or None for none, where it is more than a
+    # refusal's reason: a view of one session's words says "checking...", the path
+    # a link resolves to, or why it is not opened (``_local_followed``).
+    hint: Callable[[str], str | None] | None = None
 
     def __call__(self, destination: str) -> None:
         try:
@@ -318,14 +324,120 @@ def follow_links(
     if _FOLLOW is not None and _FOLLOW.handler is handler and _FOLLOW.refusal is refusal:
         return
     _FOLLOW = None if handler is None else _Followed(handler, refusal)
+    _LOCAL_FOLLOWED.clear()
     roles.moved()
 
 
-def _handler_for(on_link: Callable[[str], None] | None) -> Callable[[str], None] | None:
+class LocalSeam(Protocol):
     """
-    The handler a markdown view is given: its caller's, else the process's.
+    What the seam asks of the local-file shell (``localfiles_shell.LocalFiles``): memory
+    and a queue, never the disk, because every one of these is asked on the frame thread.
     """
-    return on_link if on_link is not None else _FOLLOW
+
+    @property
+    def version(self) -> int: ...
+
+    def peek(self, destination: str, context: LinkContext) -> Fact | None: ...
+
+    def request(self, destination: str, context: LinkContext) -> bool: ...
+
+    def new_sweep(self) -> None: ...
+
+    def hover(self, destination: str, context: LinkContext) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Local:
+    files: LocalSeam
+    click: Callable[[str, LinkContext], object]
+
+
+_LOCAL: _Local | None = None
+"""
+The local-file shell the app installed (``follow_local_links``), and what a click on a
+link that names a local file calls. None, and every local destination is refused as
+``links.followable`` refuses it.
+"""
+
+_LOCAL_FOLLOWED: dict[LinkContext, _Followed] = {}
+"""
+The handler of each context's views, made once (``_local_followed``) and dropped when
+either installed handler changes, so a view's ``on_link`` is one object across frames.
+"""
+
+_LOCAL_FOLLOWED_MAX = 64
+
+
+def follow_local_links(
+    files: LocalSeam | None, *, click: Callable[[str, LinkContext], object] | None = None
+) -> None:
+    """
+    Make links to local files live in a view that is handed a ``LinkContext`` (the
+    ``links=`` of ``document``, ``markdown`` and ``stream``): ``files`` answers what is
+    known of a destination and what a tooltip says, and ``click`` is called, with the
+    destination and the view's context, for a click on one. The app installs it once
+    beside ``follow_links``. ``None`` turns it off: a view with a context is then a view
+    with none.
+
+    A view with no context behaves as it always did, whatever is installed here.
+    """
+    global _LOCAL
+    _LOCAL = None if files is None or click is None else _Local(files, click)
+    _LOCAL_FOLLOWED.clear()
+
+
+def _local_followed(context: LinkContext) -> _Followed | None:
+    """
+    The handler of a view that is one session's words: a click on a destination the
+    local gate claims (``localfiles.parse``: a ``file:`` address, a path, a path with a
+    line) goes to it and to nothing else, and one it does not claim goes where every
+    view's goes (``_FOLLOW``). The tooltip likewise: the local gate's for what it
+    claims, ``links.followable``'s reason for what it does not.
+
+    **A claimed destination never reaches ``links.follow``**, a refused one included:
+    the gate answers it. ``links.followable`` stays what refuses ``file:`` and a path
+    for every view that has no context.
+    """
+    local, base = _LOCAL, _FOLLOW
+    if local is None:
+        return base
+    made = _LOCAL_FOLLOWED.get(context)
+    if made is not None:
+        return made
+
+    def handler(destination: str) -> None:
+        if parse(destination) is not None:
+            local.click(destination, context)
+        elif base is not None:
+            base.handler(destination)
+
+    def hint(destination: str) -> str | None:
+        said = local.files.hover(destination, context)
+        if said is not None or base is None or base.refusal is None:
+            return said
+        reason = base.refusal(destination)
+        return None if reason is None else f"not opened: {reason}"
+
+    if len(_LOCAL_FOLLOWED) >= _LOCAL_FOLLOWED_MAX:
+        _LOCAL_FOLLOWED.clear()
+    made = _LOCAL_FOLLOWED[context] = _Followed(
+        handler, None if base is None else base.refusal, hint
+    )
+    return made
+
+
+def _handler_for(
+    on_link: Callable[[str], None] | None, links: LinkContext | None = None
+) -> Callable[[str], None] | None:
+    """
+    The handler a markdown view is given: its caller's, else its session's when it was
+    handed a context, else the process's.
+    """
+    if on_link is not None:
+        return on_link
+    if links is not None:
+        return _local_followed(links)
+    return _FOLLOW
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,6 +565,14 @@ class _Entry:
     scales: tuple[float, ...] = ()
     # For the kind ``stream``: the ``Stream`` a pane appends to.
     stream: Stream | None = None
+    # Whose words the parts are, when links to their files are live (``links=``): the
+    # context they were read with. What each read of a destination made of it, which
+    # a fact can change (``gate.LocalReading``), the version of the facts it was read
+    # at, and when it is next worth asking again for a fact that has expired.
+    links: LinkContext | None = None
+    wanted: dict[tuple[bool, str], bool] = field(default_factory=dict)
+    facts_at: int = -1
+    facts_due: float = 0.0
     # For the kind ``diff``: the library's model of what was last handed over,
     # and the model ``diffs.unfit`` was last asked of, with what was read of
     # it then: the lines said above the view (``diffs.above``), and the
@@ -515,7 +635,8 @@ class ViewCache:
         from imscribe import TypesetUnavailable
 
         try:
-            _take(self._held(key, "document"), parts, None, apart, literal, False)
+            held = self._held(key, "document")
+            _take(held, parts, None, apart, literal, False, held.links)
         except TypesetUnavailable as stopped:
             gate.stopped(stopped)
 
@@ -977,7 +1098,7 @@ class Stream:
                     self._captioned,
                     palette=palette,
                     follow=self._follow,
-                    on_link=_handler_for(None),
+                    on_link=_handler_for(None, self._entry.links),
                 )
                 self._view.copy_as = _formula_copy
             self._entry.segments = [_Segment((), self._view)]
@@ -1090,7 +1211,7 @@ class Stream:
             if self._captioned is not None:
                 self._captioned.measure = wide
             self._ink(ink, frame)
-            _show_view(im, entry.segments[0], wide, themes.palette(ink), None)
+            _show_view(im, entry.segments[0], wide, themes.palette(ink), None, entry.links)
             short = _short(entry, noted)
             entry.missing = 0
             if short == _NOT_ALL_SET and self._unset is None and _formulas_refused(entry):
@@ -1168,6 +1289,57 @@ def _colour(ink: Color | str | None) -> Color | None:
     return ink
 
 
+def _reading(entry: _Entry) -> gate.LocalReading | None:
+    """
+    What a read of ``entry``'s markdown is given to link local files with, or None for
+    a view with no context or no shell installed: the read is then what it always was.
+    A read is one sweep of the facts (``LocalSeam.new_sweep``).
+    """
+    local = _LOCAL
+    if entry.links is None or local is None:
+        return None
+    local.files.new_sweep()
+    entry.facts_at = local.files.version
+    entry.facts_due = time.monotonic() + _FACTS_EVERY
+    return gate.LocalReading(entry.links, local.files.peek, local.files.request, entry.wanted)
+
+
+_FACTS_EVERY = 5.0
+"""
+How often, in seconds, a view that read with a link's facts looks at whether one has
+expired and been asked again, though none has changed since: an answer that a file is
+not there is believed for 10 seconds (``localfiles_shell.NEGATIVE_TTL``), and a file
+named before it is on disk is the commonest miss.
+"""
+
+
+def _facts_changed(entry: _Entry) -> bool:
+    """
+    Whether what a read of ``entry`` made of a destination would differ now: a file it
+    left as text is there, or one it marked is not. Only when the facts' version moved,
+    or every ``_FACTS_EVERY`` seconds, and then asking again for what has expired. Not a
+    filesystem call: ``peek`` is a map and ``request`` a queue.
+    """
+    local = _LOCAL
+    if entry.links is None or local is None or not entry.wanted:
+        return False
+    now = time.monotonic()
+    version = local.files.version
+    if version == entry.facts_at and now < entry.facts_due:
+        return False
+    entry.facts_at = version
+    entry.facts_due = now + _FACTS_EVERY
+    local.files.new_sweep()
+    reading = gate.LocalReading(entry.links, local.files.peek, local.files.request, {})
+    changed = False
+    for (bare, destination), decided in entry.wanted.items():
+        if local.files.peek(destination, entry.links) is None:
+            local.files.request(destination, entry.links)
+        if reading.current(bare, destination) != decided:
+            changed = True
+    return changed
+
+
 def _open(entry: _Entry, parts: tuple[Part, ...], on_link: Callable[[str], None] | None) -> None:
     """
     Make of ``parts`` what draws them, keeping every view that still has a run of
@@ -1178,6 +1350,7 @@ def _open(entry: _Entry, parts: tuple[Part, ...], on_link: Callable[[str], None]
     from . import diffs
 
     hosting = diffs.adopted()
+    reading = _reading(entry)
     kept = [
         segment.view
         for segment in entry.segments
@@ -1202,7 +1375,11 @@ def _open(entry: _Entry, parts: tuple[Part, ...], on_link: Callable[[str], None]
             if made is None:
                 theme = themes.demoted(part.demote)
                 with _READING:
-                    parsed = gate.read(part.text, theme).blocks
+                    parsed = (
+                        gate.read(part.text, theme)
+                        if reading is None
+                        else gate.read(part.text, theme, reading)
+                    ).blocks
                 made = _captioned(parsed, hosting, plain=plain, figures=True, theme=theme)
             read[key] = made
             blocks += (_sized(block, entry.measure) for block in made)
@@ -1213,10 +1390,12 @@ def _open(entry: _Entry, parts: tuple[Part, ...], on_link: Callable[[str], None]
             with _MAKING:
                 # The handler in the constructor: the view makes the converter
                 # that takes the link ink there (``follow_links``).
-                view = TypesetView(theme=theme, palette=palette, on_link=_handler_for(on_link))
+                view = TypesetView(
+                    theme=theme, palette=palette, on_link=_handler_for(on_link, entry.links)
+                )
         fences = _hosts(hosting)
         with _HANDING:
-            view.on_link = _handler_for(on_link)
+            view.on_link = _handler_for(on_link, entry.links)
             view.host_for = fences
             view.copy_as = _formula_copy
             view.set_document(tuple(blocks))
@@ -2319,7 +2498,7 @@ def _show(
                 _native(im, part, wide)
             foot = float(im.get_item_rect_max().y)
         else:
-            foot = _show_view(im, segment, wide, palette, on_link)
+            foot = _show_view(im, segment, wide, palette, on_link, entry.links)
             if segment.literal and entry.parts[segment.parts[0]].tight:
                 im.set_cursor_pos_y(im.get_cursor_pos_y() - im.get_style().item_spacing.y)
         segment.band = (top, foot)
@@ -2327,17 +2506,22 @@ def _show(
 
 
 def _show_view(
-    im: Any, segment: _Segment, wide: float, palette: Any, on_link: Callable[[str], None] | None
+    im: Any,
+    segment: _Segment,
+    wide: float,
+    palette: Any,
+    on_link: Callable[[str], None] | None,
+    links: LinkContext | None = None,
 ) -> float:
     """
     Draw one of the library's views at the cursor and tell the window how far
     right its text runs. Returns the view's foot, in pixels down the screen.
 
-    A markdown view follows a link through ``_handler_for(on_link)``; a literal one
+    A markdown view follows a link through ``_handler_for(on_link, links)``; a literal one
     is handed none, whatever its document's caller passed.
     """
     with _DRAWING:
-        segment.view.on_link = None if segment.literal else _handler_for(on_link)
+        segment.view.on_link = None if segment.literal else _handler_for(on_link, links)
         segment.whole = bool(segment.view.draw(palette=palette, width_px=wide))
     foot = float(im.get_item_rect_max().y)
     _say_a_refusal(im, segment.view)
@@ -2363,15 +2547,20 @@ def _say_a_refusal(im: Any, view: Any) -> None:
     draw, which it answers with or without a handler.
     """
     followed = view.on_link
-    if not isinstance(followed, _Followed) or followed.refusal is None:
+    if not isinstance(followed, _Followed) or (followed.refusal is None and followed.hint is None):
         return
     with _ASKING:
         hovered = view.hovered_link
     if hovered is None:
         return
-    reason = followed.refusal(hovered)
-    if reason is not None:
-        im.set_tooltip(f"not opened: {reason}")
+    if followed.hint is not None:
+        said = followed.hint(hovered)
+    else:
+        assert followed.refusal is not None
+        reason = followed.refusal(hovered)
+        said = None if reason is None else f"not opened: {reason}"
+    if said is not None:
+        im.set_tooltip(said)
 
 
 _WIDEST_EM = 1.5
@@ -2516,16 +2705,32 @@ def _capped(
 _Link = Callable[[str], None] | None
 
 
+def _same_links(held: LinkContext | None, given: LinkContext | None) -> bool:
+    return held is given or held == given
+
+
 def _take(
-    entry: _Entry, parts: Sequence[Part], on_link: _Link, apart: bool, literal: bool, bare: bool
+    entry: _Entry,
+    parts: Sequence[Part],
+    on_link: _Link,
+    apart: bool,
+    literal: bool,
+    bare: bool,
+    links: LinkContext | None = None,
 ) -> None:
     """
     Hold ``parts`` in ``entry``, made into views (``_open``) unless they are what it holds.
+
+    Another ``links`` is another reading of the same text, so what was read is dropped:
+    a context the pane holds across frames is the same object and costs a comparison.
     """
-    if entry.token is not parts or entry.bare is not bare:
+    moved = not _same_links(entry.links, links)
+    if entry.token is not parts or entry.bare is not bare or moved:
         given = parts if isinstance(parts, tuple) else tuple(parts)
-        if given != entry.parts or entry.bare is not bare:
+        if given != entry.parts or entry.bare is not bare or moved:
             entry.apart, entry.literal, entry.bare = apart, literal, bare
+            if moved:
+                entry.links, entry.read, entry.wanted = links, {}, {}
             _open(entry, given, on_link)
         entry.token = given
 
@@ -2543,6 +2748,7 @@ def _draw(
     apart: bool = False,
     literal: bool = False,
     host: Host | None = None,
+    links: LinkContext | None = None,
 ) -> float:
     """
     Draw what is held under ``key`` for ``parts``, building what changed. The
@@ -2561,7 +2767,12 @@ def _draw(
         wide = _width(im, width)
         noted = gate.noted()
         entry.measure = wide if height_cap is None else _inner(im, wide)
-        _take(entry, parts, on_link, apart, literal, ink is not None)
+        _take(entry, parts, on_link, apart, literal, ink is not None, links)
+        if _facts_changed(entry):
+            # A file a link's view left as text is there now, or one it marked is
+            # not: read again, once, with what is known.
+            entry.read, entry.wanted = {}, {}
+            _open(entry, entry.parts, on_link)
         if entry.fits and _scales(entry.fits, entry.measure) != entry.scales:
             # A formula's scale changed with the measure: its views are handed
             # their blocks again, read as they were, and lay out only what changed.
@@ -2610,6 +2821,7 @@ def markdown(
     ink: Color | None = None,
     on_link: Callable[[str], None] | None = None,
     demote: int = 0,
+    links: LinkContext | None = None,
 ) -> float:
     """
     A markdown document at the cursor: selectable, culled, as wide as the window.
@@ -2624,7 +2836,8 @@ def markdown(
     colour: no fence's code is coloured by token or told it is too long to be,
     and a fence's info string keeps its accent, as in a stream drawn in an ink
     (``Stream.draw``). ``demote`` sets headings that many levels down (``Part.demote``).
-    ``on_link`` is called with a link's destination on a click.
+    ``on_link`` is called with a link's destination on a click. ``links`` says whose
+    words the source is, and so which files its links may open (``document``).
     """
     return _draw(
         cache,
@@ -2635,6 +2848,7 @@ def markdown(
         height_cap=height_cap,
         ink=ink,
         on_link=on_link,
+        links=links,
     )
 
 
@@ -2649,6 +2863,7 @@ def document(
     apart: bool = False,
     literal: bool = False,
     host: Host | None = None,
+    links: LinkContext | None = None,
 ) -> float:
     """
     Several parts in sequence under one key, each read its own way and in its own
@@ -2685,6 +2900,14 @@ def document(
     ``host`` draws each ``Hosted`` part where it falls (``Host``). It is asked
     in every draw, so what it draws can change from frame to frame with the
     parts unchanged.
+
+    ``links`` is the context of the session whose words the markdown parts are
+    (``localfiles.LinkContext``): with it, and the shell installed
+    (``follow_local_links``), a link to a local file is followed through the local
+    gate and its facts are read as the parts are, as ``gate.read`` says. A context
+    held across frames is the same object and costs a comparison; another is another
+    reading of the same text. Without, as ever: every local destination is refused.
+    A literal part is never a link, whatever is passed.
     """
     return _draw(
         cache,
@@ -2697,6 +2920,7 @@ def document(
         apart=apart,
         literal=literal,
         host=host,
+        links=links,
     )
 
 
@@ -2981,6 +3205,7 @@ def stream(
     key: Hashable,
     *,
     follow: bool = False,
+    links: LinkContext | None = None,
 ) -> Stream:
     """
     The stream held under a key, made on first asking.
@@ -2989,6 +3214,11 @@ def stream(
     does not raise where the library cannot draw. ``follow`` is taken when the
     stream is made. What arrived is read at the next draw (the module docstring
     has what that costs).
+
+    ``links`` is ``document``'s, taken at each asking. A stream is read inside the
+    library's own calls, so a path written bare in it is not a link until the run
+    closes and is read as a document; a link written ``[x](path)`` is followed from
+    the start, and its tooltip says what is known of it.
     """
     entry = cache._entries.get(key)
     if entry is None or entry.kind != "stream" or entry.stream is None:
@@ -2998,6 +3228,7 @@ def stream(
         # Another face or size: the text is set again, in the theme there is now.
         entry.epoch = roles._STATE.epoch
         entry.stream._forget()
+    entry.links = links
     return entry.stream
 
 

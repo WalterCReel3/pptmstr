@@ -93,6 +93,11 @@ def test_app_start_up_installs_links_follow_before_the_loop() -> None:
     assert main.index("hello_imgui.RunnerParams()") < main.index("typeset.follow_links(")
     assert main.index("typeset.follow_links(") < main.index("immapp.run(runner)")
     assert inspect.getsource(app).count("follow_links(") == 1
+    # The local-file shell is installed beside it, not instead of it: the global default
+    # stays ``links.follow``, and a view with no link context takes only that.
+    assert main.count("typeset.follow_local_links(") == 1
+    assert main.index("typeset.follow_links(") < main.index("typeset.follow_local_links(")
+    assert main.index("typeset.follow_local_links(") < main.index("immapp.run(runner)")
 
 
 @pytest.mark.parametrize(

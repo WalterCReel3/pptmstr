@@ -66,13 +66,17 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
-from . import links, tree
+from . import brief, links, tree
+from .gate.policy import Policy
+from .gate.sandbox import DENIED_CREDENTIAL_FILES, denied_channels, denied_records
 from .localfiles import (
     COPY_CAP,
     HEAD_SIZE,
@@ -90,6 +94,7 @@ from .localfiles import (
     decide,
     handoff_refusal,
     launch_path_refusal,
+    make_context,
     mime_refusal,
     parse,
     place,
@@ -98,6 +103,10 @@ from .localfiles import (
 )
 from .log import LOG
 from .serialworker import CLOSE_TIMEOUT, SerialWorker
+
+if TYPE_CHECKING:
+    from .model import AgentRecord, Snapshot
+    from .settings import Settings
 
 __all__ = [
     "FACTS_MAX",
@@ -108,12 +117,20 @@ __all__ = [
     "Identity",
     "Launched",
     "LaunchDone",
+    "LinkInputs",
     "LocalFiles",
     "Outcome",
+    "Places",
     "Ports",
     "Prepared",
     "PrepareDone",
+    "Roots",
+    "confirm_lines",
+    "default_places",
+    "inputs_for",
     "resolve",
+    "roots_for",
+    "shown",
 ]
 
 # How long a "not there" is believed: the commonest miss is a file named in a reply
@@ -929,6 +946,260 @@ def _look(destination: str, context: LinkContext, ports: Ports) -> Fact:
 
 
 # ---------------------------------------------------------------------------
+# Where a session's links may reach
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Places:
+    """
+    The directories of pptmstr's own that links may reach, and the credential paths
+    they never may, as text and with no filesystem call. ``denied`` is every
+    credential path the sandbox denies a session, ``~`` expanded.
+    """
+
+    home: str
+    worktrees: str
+    briefs: str
+    denied: tuple[str, ...]
+
+
+def default_places() -> Places:
+    """
+    This process's: the home directory, the directory pptmstr makes worktrees under
+    (``<home>/.pptmstr/worktrees``), the briefs directory (``brief.default_root``) and
+    the sandbox's credential paths. Reads the environment and nothing on disk.
+    """
+    home = os.path.expanduser("~")
+    secrets = (*DENIED_CREDENTIAL_FILES, denied_records(), denied_channels())
+    return Places(
+        home=home,
+        worktrees=os.path.join(home, ".pptmstr", "worktrees"),
+        briefs=str(brief.default_root()),
+        denied=tuple(os.path.expanduser(each) for each in secrets),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class LinkInputs:
+    """
+    What a session's context is made from, as text read off the snapshot with no
+    filesystem call, so the frame can build one every frame and compare it. ``base``
+    is the writing session's directory; ``unattended`` says nobody watched it;
+    ``fleet`` is every session's directory, ``autonomous`` those of the AUTONOMOUS
+    ones, and ``extra`` is ``Settings.extra_link_roots``. Each is as the record holds
+    it, not resolved: ``roots_for`` does that.
+    """
+
+    base: str | None
+    unattended: bool
+    fleet: tuple[str, ...]
+    autonomous: tuple[str, ...]
+    extra: tuple[str, ...]
+
+
+def _directory(record: AgentRecord) -> str | None:
+    return record.session_base or record.cwd or None
+
+
+def inputs_for(record: AgentRecord, fleet: Snapshot, settings: Settings) -> LinkInputs:
+    """
+    The inputs for a link in ``record``'s words. A session whose policy nothing says
+    (a recalled one with no recorded rung) is unattended: nothing says it was watched.
+    """
+    nodes = tuple(fleet.nodes.values())
+    return LinkInputs(
+        base=_directory(record),
+        unattended=record.granted_policy in (None, Policy.AUTONOMOUS),
+        fleet=tuple(dict.fromkeys(each for r in nodes if (each := _directory(r)))),
+        autonomous=tuple(
+            dict.fromkeys(
+                each
+                for r in nodes
+                if r.granted_policy is Policy.AUTONOMOUS and (each := _directory(r))
+            )
+        ),
+        extra=settings.extra_link_roots,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Roots:
+    """
+    ``roots`` are where an attended session's links may open files; ``unattended_roots``
+    where an unattended one's may; ``unattended_regions`` the directories an
+    autonomous session can write. All resolved, and none of them too wide.
+    """
+
+    roots: tuple[str, ...]
+    unattended_roots: tuple[str, ...]
+    unattended_regions: tuple[str, ...]
+
+
+def _too_wide(resolved: str, home: str) -> bool:
+    """
+    Whether a directory is ``/``, the home directory or an ancestor of it, compared as
+    path components: a root that wide is every file the operator has.
+    """
+    return resolved == "/" or PurePosixPath(home).is_relative_to(PurePosixPath(resolved))
+
+
+def _admitted(
+    path: str, what: str, home: str, places: Places, realpath: Realpath, *, warn: bool
+) -> str | None:
+    """
+    ``path`` resolved if it may be a root, else None. A path that is not absolute, that
+    cannot be placed, or that is too wide is not, and is logged: ``warn`` for what the
+    operator wrote (``extra_link_roots``), a line at info for a session's directory.
+    """
+    if path == "~" or path.startswith("~/"):
+        path = places.home + path[1:]
+    resolved = realpath(path) if path.startswith("/") and "\x00" not in path else None
+    log = LOG.warn if warn else LOG.info
+    if resolved is None:
+        log(
+            "link", f"{what} {path[:200]!r} is not a root: it is not a directory that can be placed"
+        )
+        return None
+    if _too_wide(resolved, home):
+        log(
+            "link",
+            f"{what} {path[:200]!r} is not a root: it is the home folder, or above it,"
+            " and links under it could reach any file",
+        )
+        return None
+    return resolved
+
+
+def _roots(inputs: LinkInputs, places: Places, realpath: Realpath) -> Roots:
+    home = realpath(places.home) or places.home
+
+    def session(path: str) -> str | None:
+        return _admitted(path, "the session folder", home, places, realpath, warn=False)
+
+    def own(path: str) -> str | None:
+        return _admitted(path, "the folder of pptmstr's", home, places, realpath, warn=False)
+
+    def extra(path: str) -> str | None:
+        return _admitted(path, "extra_link_roots entry", home, places, realpath, warn=True)
+
+    def kept(found: list[str | None]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(each for each in found if each is not None))
+
+    mine = None if inputs.base is None else session(inputs.base)
+    briefs = own(places.briefs)
+    return Roots(
+        roots=kept(
+            [
+                mine,
+                *(session(each) for each in inputs.fleet),
+                own(places.worktrees),
+                briefs,
+                *(extra(each) for each in inputs.extra),
+            ]
+        ),
+        unattended_roots=kept([mine, briefs]),
+        unattended_regions=kept([session(each) for each in inputs.autonomous]),
+    )
+
+
+def roots_for(
+    record: AgentRecord,
+    fleet: Snapshot,
+    settings: Settings,
+    *,
+    places: Places | None = None,
+    realpath: Realpath = resolve,
+) -> Roots:
+    """
+    Where ``record``'s links may open files: the one place the root set is made
+    (planning record 3.4, choice 2, option B).
+
+    An attended session's roots are, once each and in this order, its own directory,
+    every session's directory in the fleet, pptmstr's worktrees directory, the briefs
+    directory and ``Settings.extra_link_roots``. An unattended session's are its own
+    directory and the briefs directory (choice 4, provisional), and
+    ``unattended_regions`` are the directories of the AUTONOMOUS sessions.
+
+    **The guard.** A directory that is ``/``, the home directory or an ancestor of it is
+    in none of them, whoever's it is, and an ``extra_link_roots`` entry refused so is
+    logged: one session started in the home directory would otherwise make option B
+    into option C for the whole fleet. The home is the one ``realpath`` gives, and so is
+    each directory, so the guard does not depend on how either is spelled.
+
+    This reads the filesystem (``realpath``): it is the worker's to call, never the
+    frame's. The frame holds ``inputs_for`` and asks ``LocalFiles.context``.
+    """
+    return _roots(inputs_for(record, fleet, settings), places or default_places(), realpath)
+
+
+def _context_of(inputs: LinkInputs, places: Places, realpath: Realpath) -> LinkContext:
+    roots = _roots(inputs, places, realpath)
+    return make_context(
+        inputs.base,
+        roots.roots,
+        realpath,
+        unattended=inputs.unattended,
+        unattended_roots=roots.unattended_roots,
+        denied=places.denied,
+        unattended_regions=roots.unattended_regions,
+        home=places.home,
+    )
+
+
+# ---------------------------------------------------------------------------
+# What the operator is shown
+# ---------------------------------------------------------------------------
+
+_HIDDEN = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def shown(text: str) -> str:
+    """
+    ``text`` with every character that cannot be seen, or that moves what is around it,
+    written as ``\\u{XXXX}``, so what is drawn is what it is. A resolved path is made
+    by the file system and not by the writer: a symlink's target can hold a newline, a
+    bidirectional override or a lone surrogate that no ImGui text call takes.
+    Everything else, accented letters included, is as it is.
+    """
+    return "".join(
+        (
+            f"\\u{{{ord(ch):X}}}"
+            if (unicodedata.category(ch) in _HIDDEN or (ch != " " and ch.isspace()))
+            else ch
+        )
+        for ch in text
+    )
+
+
+def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
+    """
+    What the confirm modal says of a click, as (label, text) pairs, drawable as they are:
+    the resolved path, the destination as written, what it is, how big, the type the
+    system reports, what opens it, whether it is the original or a copy, and what a page
+    may do. Nothing here is the writer's text but ``written``, and that is ``shown``.
+    """
+    lines = [
+        ("opens", shown(prepared.resolved)),
+        ("written as", shown(prepared.written)),
+        ("kind", prepared.kind.value),
+        ("size", _size(prepared.size)),
+        ("type", shown(prepared.mime) or "unknown"),
+        ("opened by", shown(prepared.handler) or "an unknown handler"),
+    ]
+    if prepared.mode is Mode.ORIGINAL:
+        lines.append(("given", f"{prepared.mode.value}: what the program saves is saved to it"))
+    else:
+        lines.append(("given", f"{prepared.mode.value}: edits go nowhere"))
+        lines.append(("copy", shown(prepared.launch_path)))
+    if prepared.kind is Kind.HTML:
+        lines.append(("page", "scripts blocked" if prepared.scripts_blocked else "runs scripts"))
+    if prepared.unattended:
+        lines.append(("from", "a session nobody was watching"))
+    return tuple(lines)
+
+
+# ---------------------------------------------------------------------------
 # The worker
 # ---------------------------------------------------------------------------
 
@@ -955,7 +1226,14 @@ class _CleanupJob:
     pass
 
 
-_Job = _FactJob | _PrepareJob | _LaunchJob | _CleanupJob
+@dataclass(frozen=True, slots=True)
+class _ContextJob:
+    inputs: LinkInputs
+
+
+_Job = _FactJob | _PrepareJob | _LaunchJob | _CleanupJob | _ContextJob
+
+CONTEXTS_MAX = 32
 
 
 class LocalFiles:
@@ -965,8 +1243,9 @@ class LocalFiles:
     ``close`` once at exit. None of them touches the disk or starts a process.
     """
 
-    def __init__(self, ports: Ports | None = None) -> None:
+    def __init__(self, ports: Ports | None = None, places: Places | None = None) -> None:
         self._ports = Ports() if ports is None else ports
+        self._places = default_places() if places is None else places
         self._copier = _Copier(self._ports)
         self._facts = _Facts(self._ports.now)
         self._worker: SerialWorker[int, _Job, Outcome] = SerialWorker(
@@ -976,6 +1255,10 @@ class LocalFiles:
         self._lock = threading.Lock()
         self._asked: set[FactKey] = set()
         self._swept = 0
+        # Contexts made on the worker, by their inputs; None is one that could not be
+        # made, kept so that it is not asked for again every frame.
+        self._contexts: OrderedDict[LinkInputs, LinkContext | None] = OrderedDict()
+        self._building: set[LinkInputs] = set()
 
     # -- the frame's side ---------------------------------------------------
 
@@ -991,6 +1274,50 @@ class LocalFiles:
         What is known of ``destination`` now, or None. Reads memory and nothing else.
         """
         return self._facts.get((context, destination))
+
+    def context(self, inputs: LinkInputs) -> LinkContext | None:
+        """
+        The context for ``inputs``, or None while the worker is making it (or could not).
+        Its paths are resolved on the disk, which is the worker's work: the first asking
+        queues it and answers None, and a later frame has the answer. The same inputs are
+        the same context, so what ``peek`` holds for it is kept across frames.
+        """
+        with self._lock:
+            if inputs in self._contexts:
+                self._contexts.move_to_end(inputs)
+                return self._contexts[inputs]
+            if inputs in self._building:
+                return None
+            self._building.add(inputs)
+        self._worker.submit(next(self._tickets), _ContextJob(inputs))
+        return None
+
+    def hover(self, destination: str, context: LinkContext) -> str | None:
+        """
+        What the tooltip says under a link in a view that has ``context``, or None when
+        ``destination`` does not name a local file (``links.followable`` speaks then).
+        "checking..." until the worker has looked, then the path as written and as it
+        resolves, or why it will not be opened. Memory and a queue, never the disk.
+        """
+        ref = parse(destination)
+        if ref is None:
+            return None
+        if isinstance(ref, Refused):
+            return f"not opened: {ref.reason}"
+        fact = self.peek(destination, context)
+        if fact is None:
+            self.request(destination, context)
+            return "checking\u2026"
+        where = shown(fact.resolved)
+        match fact.state:
+            case FactState.EXISTS:
+                return f"{shown(destination)} -> {where}"
+            case FactState.MISSING:
+                return f"not opened: there is no file at {where}"
+            case FactState.NOT_A_FILE:
+                return f"not opened: {where} is {fact.reason}"
+            case FactState.REFUSED:
+                return f"not opened: {shown(fact.reason)}"
 
     def new_sweep(self) -> None:
         """
@@ -1079,6 +1406,18 @@ class LocalFiles:
             case _CleanupJob():
                 self._copier.remove_made()
                 return ()
+            case _ContextJob():
+                made = _context_of(job.inputs, self._places, ports.realpath)
+                self._keep(job.inputs, made)
+                return ()
+
+    def _keep(self, inputs: LinkInputs, made: LinkContext | None) -> None:
+        with self._lock:
+            self._building.discard(inputs)
+            self._contexts[inputs] = made
+            self._contexts.move_to_end(inputs)
+            while len(self._contexts) > CONTEXTS_MAX:
+                self._contexts.popitem(last=False)
 
     def _forget(self, key: FactKey) -> None:
         with self._lock:
@@ -1095,6 +1434,9 @@ class LocalFiles:
                 return (LaunchDone(ticket, Refused(reason)),)
             case _CleanupJob():
                 return ()
+            case _ContextJob():
+                self._keep(job.inputs, None)
+                return ()
 
     def _given_up(self, ticket: int, job: _Job, reason: str) -> Outcome:
         match job:
@@ -1105,5 +1447,5 @@ class LocalFiles:
                 return PrepareDone(ticket, job.destination, Refused(reason))
             case _LaunchJob():
                 return LaunchDone(ticket, Refused(reason))
-            case _CleanupJob():
+            case _CleanupJob() | _ContextJob():
                 return Gone(ticket)
