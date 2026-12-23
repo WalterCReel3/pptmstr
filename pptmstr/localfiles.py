@@ -664,7 +664,7 @@ def place(
         return Refused(f"the path is outside every root {who} links may open")
     resolved = _resolve(realpath, joined, roots)
     if resolved is None:
-        return Refused("the path runs into a symlink loop or cannot be placed")
+        return Refused("the path loops, leaves every root through a symlink, or cannot be placed")
     refusal = under_roots(resolved, context)
     root = containing_root(resolved, context)
     if refusal is not None or root is None:
