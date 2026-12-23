@@ -174,7 +174,7 @@ def refused_with(result: object, *words: str) -> None:
 
 def test_a_dotdot_out_of_the_base_is_outside_the_roots(world: World) -> None:
     world.write(world.outside / "secret.md")
-    refused_with(prepare(world, "../outside/secret.md"), "outside the folders")
+    refused_with(prepare(world, "../outside/secret.md"), "outside every root")
 
 
 def test_a_dotdot_after_a_symlink_is_resolved_physically_not_folded_away(world: World) -> None:
@@ -184,19 +184,135 @@ def test_a_dotdot_after_a_symlink_is_resolved_physically_not_folded_away(world: 
     os.symlink(world.outside / "o1" / "o2", world.root / "a")
     world.write(world.outside / "secret.md", "the real one")
     world.write("secret.md", "the decoy")
-    refused_with(prepare(world, "a/../../secret.md"), "outside the folders")
+    refused_with(prepare(world, "a/../../secret.md"), "outside every root")
 
 
 def test_a_symlink_out_of_the_root_is_refused(world: World) -> None:
     world.write(world.outside / "secret.md")
     os.symlink(world.outside / "secret.md", world.root / "link.md")
-    refused_with(prepare(world, "link.md"), "outside the folders")
+    refused_with(prepare(world, "link.md"), "cannot be placed")
 
 
 def test_a_symlink_loop_is_refused_and_not_placed(world: World) -> None:
     os.symlink(world.root / "b", world.root / "a")
     os.symlink(world.root / "a", world.root / "b")
     refused_with(prepare(world, "a"), "loop")
+
+
+class Looks:
+    """
+    Every path ``os.lstat`` and ``os.readlink`` are asked about, while it is installed.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.lstat: list[str] = []
+        self.readlink: list[str] = []
+        real_lstat, real_readlink = os.lstat, os.readlink
+
+        def lstat(path: str | os.PathLike[str], *args: object, **kwargs: object) -> os.stat_result:
+            self.lstat.append(os.fspath(path))
+            return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        def readlink(path: str | os.PathLike[str], *args: object, **kwargs: object) -> str:
+            self.readlink.append(os.fspath(path))
+            return real_readlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "lstat", lstat)
+        monkeypatch.setattr(os, "readlink", readlink)
+
+
+def under(path: str, directory: Path) -> bool:
+    return Path(path).is_relative_to(directory)
+
+
+def test_a_symlink_inside_a_root_that_leaves_every_root_costs_one_readlink_and_no_lstat_beyond(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (world.outside / "deep").mkdir()
+    world.write(world.outside / "deep" / "x.md")
+    os.symlink(world.outside, world.root / "out")
+    looks = Looks(monkeypatch)
+    found = resolve(str(world.root / "out" / "deep" / "x.md"), (str(world.root),))
+    assert found is None
+    assert looks.readlink == [str(world.root / "out")]
+    assert not [each for each in looks.lstat if under(each, world.outside)], looks.lstat
+
+
+def test_a_symlink_to_a_network_automount_is_not_looked_into(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os.symlink("/net/attacker.example/share", world.root / "mount")
+    looks = Looks(monkeypatch)
+    assert resolve(str(world.root / "mount" / "notes.md"), (str(world.root),)) is None
+    assert not [each for each in looks.lstat if each.startswith("/net")], looks.lstat
+    assert looks.readlink == [str(world.root / "mount")]
+
+
+def test_a_path_that_is_neither_inside_a_root_nor_above_one_is_not_looked_at(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks = Looks(monkeypatch)
+    assert resolve("/net/attacker.example/x.md", (str(world.root),)) is None
+    assert looks.lstat == [], looks.lstat
+
+
+def test_the_ancestors_of_a_root_are_walked_and_a_path_inside_it_is_resolved(
+    world: World,
+) -> None:
+    real = world.write("a/real.md")
+    os.symlink(real, world.root / "a" / "alias.md")
+    found = resolve(str(world.root / "a" / "alias.md"), (str(world.root),))
+    assert found == str(real)
+
+
+def test_a_symlink_that_stays_inside_the_roots_is_followed_through_a_second_root(
+    world: World,
+) -> None:
+    second = world.base / "second"
+    second.mkdir()
+    real = world.write(second / "x.md")
+    os.symlink(second, world.root / "to-second")
+    roots = (str(world.root), str(second))
+    assert resolve(str(world.root / "to-second" / "x.md"), roots) == str(real)
+    assert resolve(str(world.root / "to-second" / "x.md"), (str(world.root),)) is None
+
+
+@pytest.mark.parametrize("roots", [None, "inside"])
+def test_a_symlink_loop_is_none_with_or_without_a_bound(world: World, roots: str | None) -> None:
+    os.symlink(world.root / "b", world.root / "a")
+    os.symlink(world.root / "a", world.root / "b")
+    bound = None if roots is None else (str(world.root),)
+    assert resolve(str(world.root / "a"), bound) is None
+    assert resolve(str(world.root / "a" / "x.md"), bound) is None
+
+
+def test_resolve_without_a_bound_agrees_with_the_tree_for_every_shape_of_path(
+    world: World,
+) -> None:
+    from pptmstr import tree
+
+    real = world.root / "real"
+    real.mkdir()
+    world.write(real / "f.md")
+    os.symlink(real, world.root / "dir")
+    os.symlink("real/f.md", world.root / "rel")
+    os.symlink(world.root / "dir" / "f.md", world.root / "chain")
+    os.symlink("../outside", world.root / "up")
+    paths = [
+        world.root / "dir" / "f.md",
+        world.root / "rel",
+        world.root / "chain",
+        world.root / "up" / "x",
+        world.root / "dir" / ".." / "rel",
+        world.root / "missing" / "x.md",
+        world.root / "missing" / ".." / "real" / "f.md",
+        world.root / "real" / "f.md" / "below",
+        world.root / "." / "real" / "." / "f.md",
+        world.root,
+    ]
+    for path in paths:
+        expected = tree.placed(Path(path))
+        assert resolve(str(path)) == (None if expected is None else str(expected)), path
 
 
 def test_a_symlink_to_a_file_inside_the_root_is_followed_and_shown_resolved(world: World) -> None:
@@ -270,7 +386,7 @@ def test_a_deleted_file_held_open_is_refused() -> None:
         st_mode: int = stat.S_IFREG | 0o644
         st_nlink: int = 0
 
-    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     ports = replace(
         Ports(), fstat=lambda fd: cast(os.stat_result, Gone()), fd_path=lambda fd: "/r/x"
     )
@@ -809,7 +925,7 @@ def test_peek_and_request_touch_neither_the_filesystem_nor_a_process(
     real = world.write("x.md")
     st = os.stat(real)
     context = world.context()
-    ports = Ports(realpath=lambda p: p, stat_path=lambda p: st, now=lambda: 0.0)
+    ports = Ports(realpath=lambda p, roots=None: p, stat_path=lambda p: st, now=lambda: 0.0)
     files = LocalFiles(ports)
     fact = None
     with forbidden_system(monkeypatch):
@@ -925,7 +1041,7 @@ def _fact(state: FactState = FactState.EXISTS, at: float = 100.0, resolved: str 
 def test_a_positive_answer_is_kept_for_the_run() -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     facts.put((context, "x"), _fact())
     clock.now += 10**7
     assert facts.get((context, "x")) is not None
@@ -935,7 +1051,7 @@ def test_a_positive_answer_is_kept_for_the_run() -> None:
 def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     facts.put((context, "x"), _fact(state, at=clock.now))
     clock.now += NEGATIVE_TTL - 0.1
     assert facts.get((context, "x")) is not None
@@ -946,7 +1062,7 @@ def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
 def test_the_map_holds_at_most_512_and_drops_the_least_recently_used() -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     for n in range(FACTS_MAX):
         facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
     assert facts.get((context, "0")) is not None  # now the most recent
@@ -959,7 +1075,7 @@ def test_the_map_holds_at_most_512_and_drops_the_least_recently_used() -> None:
 
 def test_the_version_changes_only_when_an_answer_does() -> None:
     facts = shell_module._Facts(_Clock())
-    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     key = (context, "x")
     start = facts.version
     facts.put(key, _fact(FactState.MISSING))

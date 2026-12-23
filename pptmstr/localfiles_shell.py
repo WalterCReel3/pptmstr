@@ -161,13 +161,73 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # ---------------------------------------------------------------------------
 
 
-def resolve(path: str) -> str | None:
+# The kernel's own limit on symlinks followed in one lookup (ELOOP beyond it).
+_LINKS_MAX = 40
+
+
+def _worth_a_look(candidate: PurePosixPath, roots: tuple[str, ...]) -> bool:
     """
-    ``path`` with its symlinks followed (``tree.placed``: a loop is None), as the core's
-    ``Realpath`` wants it.
+    Whether ``candidate`` is inside some root or an ancestor of one: the only places a
+    path bound for a root can pass through.
     """
-    found = tree.placed(Path(path))
-    return None if found is None else str(found)
+    return any(
+        candidate.is_relative_to(root) or PurePosixPath(root).is_relative_to(candidate)
+        for root in roots
+    )
+
+
+def resolve(path: str, roots: tuple[str, ...] | None = None) -> str | None:
+    """
+    ``path`` with its symlinks followed, as the core's ``Realpath`` wants it, or None.
+
+    It walks the path one component at a time with ``lstat`` and ``readlink`` (what
+    ``os.path.realpath`` does) and, when ``roots`` are given, stops with no further look
+    as soon as the prefix it has reached is neither inside a root nor an ancestor of
+    one: a link inside a root that points at ``/net/host`` costs one ``readlink`` and no
+    ``lstat`` under ``/net``, so showing a reply cannot make this process reach for a
+    host the model named. A component that is not there ends the lookup and the rest is
+    taken as written, as ``tree.placed`` does: a file not yet written is still placed.
+    More symlinks than the kernel follows (``_LINKS_MAX``) is a loop, and None, as it is
+    for ``tree.placed``. ``roots`` None is no bound.
+    """
+    if not path.startswith("/"):
+        path = os.path.join(os.getcwd(), path)
+    resolved: list[str] = []
+    todo = path.split("/")[::-1]
+    links = 0
+    there = True
+    while todo:
+        name = todo.pop()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if resolved:
+                resolved.pop()
+            continue
+        if not there:
+            resolved.append(name)
+            continue
+        candidate = PurePosixPath("/", *resolved, name)
+        if roots is not None and not _worth_a_look(candidate, roots):
+            return None
+        here = str(candidate)
+        try:
+            found = os.lstat(here)
+        except (FileNotFoundError, NotADirectoryError):
+            there = False
+            resolved.append(name)
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            resolved.append(name)
+            continue
+        links += 1
+        if links > _LINKS_MAX:
+            return None
+        target = os.readlink(here)
+        if target.startswith("/"):
+            resolved.clear()
+        todo.extend(target.split("/")[::-1])
+    return "/" + "/".join(resolved)
 
 
 def _open_fd(path: str) -> int:
@@ -1054,7 +1114,7 @@ def _admitted(
     """
     if path == "~" or path.startswith("~/"):
         path = places.home + path[1:]
-    resolved = realpath(path) if path.startswith("/") and "\x00" not in path else None
+    resolved = realpath(path, None) if path.startswith("/") and "\x00" not in path else None
     log = LOG.warn if warn else LOG.info
     if resolved is None:
         log(
@@ -1072,7 +1132,7 @@ def _admitted(
 
 
 def _roots(inputs: LinkInputs, places: Places, realpath: Realpath) -> Roots:
-    home = realpath(places.home) or places.home
+    home = realpath(places.home, None) or places.home
 
     def session(path: str) -> str | None:
         return _admitted(path, "the session folder", home, places, realpath, warn=False)

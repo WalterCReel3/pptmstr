@@ -1046,6 +1046,13 @@ def test_a_text_x_type_that_is_not_on_the_list_is_refused(kind: Kind, mime: str)
     assert mime_refusal(kind, mime) is not None
 
 
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.parametrize("mime", ["application/x-perl", "application/x-ruby", "application/x-php"])
+def test_the_types_an_interpreter_registers_for_are_refused_as_text(kind: Kind, mime: str) -> None:
+    assert mime_refusal(kind, mime) is not None
+    assert mime not in localfiles._TEXT_TYPES
+
+
 def test_the_msdos_batch_type_is_refused_as_one_that_can_be_run() -> None:
     assert "can be run" in str(mime_refusal(Kind.TEXT, "text/x-msdos-batch"))
 

@@ -670,10 +670,10 @@ def test_the_hover_the_refusal_and_the_reader_rule_touch_no_file_and_no_process(
         held.wait(5)
         return real
 
-    ports = site.ports(realpath=lambda p: p, stat_path=stat_path, now=lambda: 0.0)
+    ports = site.ports(realpath=lambda p, roots=None: p, stat_path=stat_path, now=lambda: 0.0)
     files = LocalFiles(ports, places=site.places)
     site.made.append(files)
-    context = localfiles.make_context(str(site.proj), [str(site.proj)], lambda p: p)
+    context = localfiles.make_context(str(site.proj), [str(site.proj)], lambda p, roots=None: p)
     said: list[str] = []
     paths = " ".join(f"dir{n}/file{n}.md:{n} [x](lnk{n}.md)" for n in range(30))
     typeset.follow_links(Recorder(), refusal=links.followable)
@@ -809,7 +809,7 @@ def test_the_tooltip_says_checking_then_where_a_path_resolves_to(
     ("destination", "said"),
     [
         ("docs/gone.md", "not opened: there is no file at {proj}/docs/gone.md"),
-        ("../outside/secret.md", "not opened: the file is outside the folders this session's"),
+        ("../outside/secret.md", "not opened: the path is outside every root this session's"),
         ("file://host/share/x.md", "not opened: "),
         ("docs", "not opened: "),
     ],
@@ -1095,7 +1095,7 @@ def test_a_path_under_the_home_is_refused_when_a_session_started_in_the_home(sit
     ref = localfiles.parse("~/Source/x.md")
     assert isinstance(ref, localfiles.LocalRef)
     refused = localfiles.place(ref, context, resolve)
-    assert isinstance(refused, Refused) and "outside the folders" in refused.reason
+    assert isinstance(refused, Refused) and "outside every root" in refused.reason
     ok = localfiles.parse("~/proj/docs/guide.md")
     assert isinstance(ok, localfiles.LocalRef)
     assert isinstance(localfiles.place(ok, context, resolve), localfiles.Placed)
@@ -1159,10 +1159,10 @@ def test_a_context_is_made_on_the_worker_and_the_frame_is_told_nothing_until_it_
     gate_ = threading.Event()
     calls: list[str] = []
 
-    def slow(path: str) -> str | None:
+    def slow(path: str, roots: tuple[str, ...] | None) -> str | None:
         calls.append(threading.current_thread().name)
         assert gate_.wait(5)
-        return resolve(path)
+        return resolve(path, roots)
 
     files = site.files(realpath=slow)
     with forbidden_system(monkeypatch):
@@ -1180,7 +1180,7 @@ def test_a_context_is_made_on_the_worker_and_the_frame_is_told_nothing_until_it_
 
 
 def test_a_context_that_cannot_be_made_is_none_and_is_not_asked_for_again(site: Site) -> None:
-    def broken(path: str) -> str | None:
+    def broken(path: str, roots: tuple[str, ...] | None) -> str | None:
         raise RuntimeError("the disk is gone")
 
     files = site.files(realpath=broken)
@@ -1554,7 +1554,7 @@ def test_a_refused_click_is_said_once_in_the_notice_and_opens_nothing(
     until(lambda: len(drained(state).not_done) >= 3)
     assert state.link_prompts == []
     assert all(line.startswith("not opened: ") for line in state.not_done)
-    assert any("outside the folders" in line for line in state.not_done)
+    assert any("outside every root" in line for line in state.not_done)
     assert any("does not exist" in line for line in state.not_done)
     assert site.launched == []
 
