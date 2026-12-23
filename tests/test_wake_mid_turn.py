@@ -146,7 +146,7 @@ def test_with_no_read_the_held_wake_goes_when_the_turn_ends(shell: Any) -> None:
 
     assert woken[0] == Z_LEAD
     assert woken[1].startswith(waketext.WAKE_HEADING)
-    assert "- 1 message(s) on #brand are quoted" in woken[1]
+    assert "- #brand: 1 message below" in woken[1]
     snap = state.store.snapshot()
     assert snap.peer_unread(Z, snap.channels["k1"]) == ()
 
@@ -158,7 +158,7 @@ def test_mail_arriving_while_held_is_one_wake_at_the_turns_end(shell: Any) -> No
     assert frame(103.0) == []
     frame(105.0, sent())
     (woken,) = frame(110.0, to(AgentState.AWAITING_INPUT))
-    assert "- 2 message(s) on #brand are quoted" in woken[1]
+    assert "- #brand: 2 messages below" in woken[1]
 
 
 def test_a_supervising_lead_is_woken_at_once(shell: Any) -> None:
