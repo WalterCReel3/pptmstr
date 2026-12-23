@@ -1,0 +1,704 @@
+# A link can name a local file, and a click on it never runs anything
+
+**Dated:** 2026-12-23 ·
+**Status:** design; nothing built. Seven product choices are open (§7), each with a
+recommendation. The technical choices are decided here, with their reasons (§1 to §6). ·
+**Origin:** the operator, 2026-12-23: "I need a pptmstr feature session for developing a way to
+hyperlink local files like markdown or HTML (as examples but not limited to those)." ·
+**Evidence:** `pptmstr/links.py`, `pptmstr/ui/typeset/{gate,views}.py`, `pptmstr/app.py`,
+`pptmstr/model.py`, `pptmstr/templates.py`, `pptmstr/gate/sandbox.py`, `pptmstr/tree.py`,
+`/usr/bin/xdg-open` (xdg-utils 1.1.3) and `xdg-mime` on this machine, and imscribe's
+`ui/typeset_view.py` in `~/Source/imscribe` (that checkout says 0.2.0; pptmstr pins 0.3.0,
+`pyproject.toml` line 38, so every imscribe claim below is of a nearby version, not the pinned one) ·
+**Engages with:**
+[`archive/2026-10-20-an-address-in-a-reply-opens-in-its-handler.md`](archive/2026-10-20-an-address-in-a-reply-opens-in-its-handler.md)
+(the gate this one stands beside), `2026-12-10-folder-trust.md` (a root list, not built in this tree).
+
+**A destination that names a local file is claimed by a second gate, `pptmstr/localfiles.py`,
+before `links.followable` is asked, and never reaches `links.follow`. `links.followable` keeps
+refusing `file:`, bare paths and every application scheme, as the backstop. The second gate
+resolves the destination against the session whose words it is, checks that the file lies under
+a root, opens it once by file descriptor, and decides what it is from the bytes it read, not from
+its name or from what `xdg-open` would make of it. The result is one of three things: shown in
+pptmstr's own viewer at the line (text, source, Markdown), handed to the system's handler as a
+private copy that pptmstr chose the name and type of (HTML, PDF, images), or refused with a
+reason. No path a model wrote is ever an argument to a launcher, and no program is started
+by a click on a local file.**
+
+How to read the attributions. **[ran]** means the writer of this record executed it. **[read]**
+means the writer read the file this session. **[relayed]** means the task brief's claim, not
+re-checked. **[unverified]** means nobody checked it, and it is not a premise. **[judgement]** is
+an opinion, labelled as one.
+
+---
+
+## 0. What the tree says
+
+- **The gate.** `links.followable` (`pptmstr/links.py`, `followable`) follows only
+  `ALLOWED_SCHEMES = {http, https, mailto}` and answers "the destination has no scheme" to a path
+  and "the file: scheme is not followed" to a `file:` URI. The reason is in the module docstring: the
+  opener dispatches on type and a model wrote the destination [read]. `follow` builds
+  `[xdg-open|open, destination]` and starts it through `_spawn`, which refuses an argv whose
+  destination starts with `-`, uses no shell, puts the streams on DEVNULL, starts a new session and
+  reaps the child on a thread [read].
+- **The wiring.** `app.main` installs `typeset.follow_links(links.follow, refusal=links.followable)`
+  once, before the loop (`pptmstr/app.py`, "A click on a link in any markdown view goes through the
+  link policy", line 9056) [read]. It is **one handler for the process.** `_Followed`
+  (`pptmstr/ui/typeset/views.py`, line 257) is called with the destination string and nothing else:
+  no view, no session. `_show_view` sets `view.on_link` on every draw (line 2340) and
+  `_say_a_refusal` (line 2355) asks `followed.refusal(hovered)` **on the frame thread on every
+  frame the mouse is over a link** [read]. So the refusal function may do no filesystem work, and the
+  handler has no way to learn which session's reply was clicked.
+- **The reader.** `gate._reader` (`pptmstr/ui/typeset/gate.py`, line 837) puts pptmstr's rules on
+  the library's one shared markdown-it parser. `_bare_addresses` (line 1031) links bare `http(s)://`
+  only. `_show_destinations` (line 1183) writes `(href)` after any link whose text is not its
+  destination. The parser is called by the library as `parser.parse(source)` with no `env`
+  (imscribe `markdown_rules.py`, lines 673 to 679), so **a rule cannot be handed per-document
+  context** except through a module-scoped variable [read]. A settled text is read by exactly one
+  call of pptmstr's, `gate.read` (`gate.py` line 573, called at `views.py` line 1205); the library
+  reads a stream's text inside its own calls [read].
+- **One ink.** imscribe inks every link in a view with one palette colour, and only when the view
+  has a handler (`_link_color`, `ui/typeset_view.py` line 2405). There is no per-link style. What the
+  hit test answers is the destination (`hovered_link`, line 2729) [read, imscribe 0.2.0]. So "mark a
+  missing target" cannot be a colour; it is text in the link, or a tooltip.
+- **Which session wrote a reply.** `AgentRecord.cwd` (`model.py` line 2561, inherited by
+  sub-agents) and `session_base` (line 2575, `tree.session_base`: that directory resolved) and
+  `policy` (line 2611) are on `AgentRecord`; `granted_policy()` (line 2764) also answers for a
+  recalled one [read]. The transcript pane has the record when it draws
+  (`transcript_pane.draw`, `record := snap.get(selected)`, line 1742), but it passes no record to
+  `typeset.document`/`stream` (`_draw_run` line 2259, `_draw_generation` line 2462). The markdown
+  runs there are `OUTPUT` and `REASONING` only (`_MARKDOWN_KINDS`, line 327): the session's own
+  words. The operator's prompts, notices and tool output are literal views and never carry links
+  [read]. Other panes that set model-written markdown (`detail.py`, `inbox.py`, `brief_pane.py`)
+  likewise hold no session handed to the seam.
+- **Attended or not.** `templates.runs_unattended(policy, interactive)` (line 323) is "policy is
+  `AUTONOMOUS`, or no operator is attached". `channels/text.py` (`_can_do_lines`, line 1269) says
+  "unattended" for `Policy.AUTONOMOUS` from the record. `interactive` is a `driver.AgentSession`
+  attribute and is **not on `AgentRecord`** (no match in `model.py`) [read]. So at render time only
+  `policy is AUTONOMOUS` is known; "no operator attached" is not.
+- **Folder trust is not here.** `planning/2026-12-10-folder-trust.md` is "stopped over budget";
+  `Settings.trusted_folders` is not in `pptmstr/settings.py` [read].
+- **Parts that exist and are reused:** `tree.placed` (resolves symlinks, one answer for a loop on
+  every Python), `tree.session_base`, the component-wise `is_relative_to` comparison of
+  `tree.lies_inside_checkout`, `gate.sandbox.DENIED_CREDENTIAL_FILES` (line 68) and `denied_records`/`denied_channels`,
+  `links._spawn`, `app._not_done`/`_draw_not_done` (a modal that waits for other modals),
+  `bridge.submit` and `serialworker` (work off the frame thread), `grant.py`'s habit of taking
+  `realpath` as a parameter so the policy stays pure [read].
+- **Two premises in the task brief that the tree contradicts.** It says main is `e5a7bb8` with #88
+  merged. This checkout's `main` and `origin/main` (a local directory, `~/Source/pptmstr`)
+  are both `f4cbb4c`, and `git cat-file -t e5a7bb8` says it is not an object here [ran]. This is
+  reported to the coordinator; nothing below depends on it. Its other premise, that the refusal of
+  `file:`, bare paths and application schemes is deliberate and is the problem to solve, is
+  confirmed by `links.py`'s docstring [read].
+
+### What `xdg-open` does with a path
+
+All [read] from `/usr/bin/xdg-open` 1.1.3 unless marked [ran]:
+
+- On KDE it runs `kde-open5 "$1"`, on GNOME `gio open "$1"`; they type the file with their own
+  readers of the shared MIME database and run what is associated. This machine is KDE.
+- In generic mode `open_generic` strips a `file:///` URI to a path (it percent-decodes it and
+  drops a `#fragment` and a `?query`), types it with `xdg-mime query filetype`, then falls through
+  `run-mailcap`, `mimeopen`, and finally `open_envvar`, which **runs each of `$BROWSER` or a list of
+  browsers with the file as its argument**.
+- `xdg-mime` types a file **by its name first**. [ran] on this machine, over files made for the
+  purpose in `$TMPDIR` and since deleted:
+
+  | file | what it is | `xdg-mime query filetype` | `file --mime-type` |
+  |---|---|---|---|
+  | `a.md` | a `#!/bin/sh` script | `text/markdown` | `text/x-shellscript` |
+  | `b.md` | a `[Desktop Entry]` file | `text/markdown` | `text/plain` |
+  | `d.txt` | a copy of `/bin/true` (ELF, mode 755) | `text/plain` | `application/x-pie-executable` |
+  | `e.html` | a `[Desktop Entry]` file | `text/html` | not asked |
+  | `g.md` | a symlink to `/bin/true` | `application/x-executable` | `inode/symlink` |
+
+  So the extension we check and the type `xdg-open` dispatches on can differ in both directions,
+  and a symlink changes the answer. What happens next, when a handler is given a file whose name
+  lies about it (does `kde-open5` run an executable named `.txt`?), was **not run**: no handler was
+  launched, on purpose [unverified].
+- A path starting with `-` is read as an option by `xdg-open`. Every path pptmstr hands over is
+  absolute, or a name pptmstr chose (§3.6).
+
+---
+
+## 1. What counts as a local-file link
+
+**Decided: three forms, each with its own strictness, all gated by existence.**
+
+### 1.1 The forms
+
+| form | example | a link? |
+|---|---|---|
+| `file:` URI | `file:///home/w/x.md#L12` | yes, if its authority is empty or `localhost`, and it has no query |
+| Markdown destination with no scheme | `[the guide](docs/guide.html)`, `[x](/abs/x.md:12)`, `[x](~/notes/x.md)` | yes, as the writer made it a link |
+| Bare token in prose, or a code span that is only that token | `` `pptmstr/links.py:103` ``, `see tests/test_links.py` | yes **only if the file exists** (§1.3) |
+
+Not a local-file link, and handled as today (refused by `links.followable` with its reason):
+every other scheme; `~user`; `$HOME/x`; a glob; `//host/share`; a Windows path (`C:\x`: a
+one-letter scheme); `file://host/x` (a non-local host: SMB or NFS on some systems, and nothing
+the writer of a reply has a use for); a `file:` URI with a query (`xdg-open` drops it, so what
+opens would differ from what is shown); a path with an empty name or only `/`.
+
+### 1.2 How a destination is read
+
+- **A destination is a local path before it is a scheme.** `README.md:12` and `links.py:103` match
+  `links._SCHEME` (`links.py`, `_SCHEME`), which would make `links.py` a scheme and refuse it.
+  So `localfiles.parse` runs first and claims: the `file:` scheme, and any destination that, with a
+  trailing `:digits` or `:digits:digits` removed, has no `:` before its first `/` or `.`-extension.
+  A destination it claims is **never** passed on to `links.follow` and so never reaches a launcher as
+  a URI. `javascript:12` is therefore read as a file named `javascript`, line 12, which is harmless;
+  `javascript:alert(1)` is not claimed and is refused as before. A test pins both (§6).
+- **Line and column.** `:12`, `:12:3`, `#L12`, `#L12-L20`, `#L12C3` and `#L12-20` are read; the
+  rest of `#` is refused. `path:12` is what agents write today (`pptmstr/links.py:103`); `#L12` is
+  what GitHub and the reader's own `normalizeLink` leave alone. A line is advisory: it is never
+  part of the path, and a line past the end of the file is the last line, said in the viewer.
+- **Percent-encoding.** A `file:` URI and a Markdown href are decoded **once**, because the
+  reader's `normalizeLink` has already encoded a space as `%20` and a URI is encoded by
+  definition (RFC 8089). The decoded text is then checked again for the characters
+  `links.followable` refuses in the encoded form (`_REFUSED_CATEGORIES`: controls, format
+  characters, separators, lone surrogates): `%0A` and `%E2%80%AE` (a bidi override) pass the encoded
+  check and must fail the decoded one. A plain space (U+0020) is the one separator a real file name
+  needs and the only one allowed. A NUL is refused. A second decode is never made (`%252e` stays
+  `%2e`).
+- **`~`.** `~/` is the operator's home. `~user` is refused: pptmstr cannot say whose it is without
+  the password database, and a link a model writes has no use for it.
+- **Length** is `links.MAX_LENGTH`, the same bound, for the same reason.
+
+### 1.3 Existence is part of the grammar for bare tokens
+
+A bare token is the weakest claim a writer makes: `and/or`, `I/O`, `km/h`, `v1.2`, `0.3.0`, `e.g.`
+all look like paths. The 2026-10-20 record's rule for bare addresses was "a link the writer did not
+mean costs more than an address left as text" (§2.4). Applied here: **a bare token is made a link only
+when the existence cache says it is a regular file** under the session's base. Then the grammar can
+be loose (a token with a `/`, or ending `.ext` with one to eight letters or digits, and optionally
+`:line[:col]`, trimmed of trailing punctuation as `_bare_addresses` trims it), because a wrong guess
+is not drawn as a link at all. A code span that holds only such a token is read the same way, and the
+link wraps the code run (markdown-it allows `code_inline` inside a link; `_show_destinations` already
+reads both). Fences, indented code, tool output, prompts and notices are never linked, as now.
+
+An explicit `[text](path)` is a link whether or not the file exists, because the writer made it one.
+Its target is **marked** when it does not exist (§4).
+
+### 1.4 How relative paths resolve
+
+**Against the working directory of the session whose words the view holds: `AgentRecord.cwd`,
+resolved (`tree.session_base`).** [judgement, from the tree:]
+
+- In the transcript the markdown kinds are the session's own output and reasoning
+  (`_MARKDOWN_KINDS`), so the session whose reply it is is the writer, and a relative path in it was
+  written from that session's `cwd`. Its sub-agents inherit `cwd` (`model.py` line 2561). A
+  sub-agent that `cd`s inside a Bash call does not move the CLI's `cwd`, and pptmstr cannot see a
+  `cd`, so this can be wrong for a sub-agent that works elsewhere. The viewer's header says the
+  resolved path (§3.5), which is the cheapest correction.
+- **Not the process's directory** (pptmstr's own `cwd` is wherever it was started), and **not the
+  reader's selection**: the same reply must resolve the same way whichever session is selected.
+- **A view with no session context resolves no relative path.** An operator prompt, a peer's message
+  shown in another session's transcript, a pptmstr notice, the settings sample text: none carries a
+  base, and a relative path in one stays text or a refused link. An absolute path or a `file:` URI
+  has no base and works anywhere a context is given (§3.3), and nowhere else (§5.3).
+- **A file viewed in pptmstr** (§2) gives its own links a base of **its own directory**, because
+  that is how a document names its neighbours, and the roots check (§3.3) still bounds it.
+- **A brief entry** (`brief_pane.py`) is not given a base in the first build: it is written by the
+  operator or a lead for a session that reads it from its own `cwd`, and the entry is not that
+  session's reply. Left to choice 7.
+
+---
+
+## 2. What a click does, per kind of file
+
+### 2.1 How the kind is decided
+
+**By our own reading of the bytes we opened, with the name as a hint and never as the answer.**
+Three reasons, each from §0:
+
+1. `xdg-open` decides by its own lookup, and the lookup is by name first, then by what the
+   desktop's opener does. A decision made on the name we checked is not the decision made on the
+   path we hand over.
+2. A symlink changes `xdg-mime`'s answer (`g.md` above). We resolve first (§3.3) and look at the
+   file we resolved to.
+3. The content is the one thing a model cannot present as something else without it being the
+   something else: a file that begins `%PDF-` is read as a PDF by a PDF viewer; a file that begins
+   `\x7fELF` is never a document.
+
+The kind comes from `classify(name, head)` (pure; `head` is the first 8 KiB read from the
+descriptor). The name chooses the **candidate** from a table (§2.2); the head must **confirm** it.
+A name with no candidate falls to "text if the head is valid UTF-8 without a NUL, else binary".
+The last suffix counts (`x.md.exe` is `.exe`, which has no candidate), compared lower-cased.
+
+### 2.2 The kinds and what a click does (recommended defaults; choices 1, 3 and 6)
+
+| kind | candidate by name | confirmed by head | click does |
+|---|---|---|---|
+| Markdown | `.md`, `.markdown` | valid UTF-8, no NUL | **pptmstr's viewer**, rendered, scrolled to the line's block; a "source" toggle |
+| Text, source, config, logs | a table of common suffixes and names (`Makefile`, `LICENSE`, `Dockerfile`), and **any** unlisted name | valid UTF-8, no NUL | **pptmstr's viewer**, monospace with line numbers, scrolled to and marking the line; syntax ink from `ui/typeset/syntax.py` |
+| HTML, XHTML | `.html`, `.htm`, `.xhtml` | decodes as text, and its first non-space byte after any BOM is `<` | choice 3 |
+| SVG | `.svg` | as HTML | **the viewer, as source.** An SVG can carry script, and there is no way to inject a policy into a standalone image |
+| Image | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` | the format's signature | hand-off (§2.3) |
+| PDF | `.pdf` | begins `%PDF-` | hand-off (§2.3) |
+| Anything else | everything not above | not text | **refused**: the reason says what it looked like; "copy the path" is offered |
+| Directory, FIFO, socket, device | | `fstat` is not a regular file | refused |
+
+**Two consequences worth stating.** A `.sh`, `.py`, `.desktop` or `.lnk` that is text **is viewable**
+as text and **is never handed to a handler**: viewing runs nothing, and the viewer is where "this
+file is a script, here is what it says" is useful. And a file whose name says `.md` and whose bytes
+are an ELF has a NUL, so it is "not text", and is refused rather than shown as noise.
+
+### 2.3 Hand-off, for kinds that need another program
+
+Only HTML (by choice 3), images and PDFs, and only after the head confirmed the kind. The worker
+**copies the bytes it already read** (from the descriptor, up to a cap) **into a directory pptmstr
+owns** and opens the copy:
+
+- The directory is `0700`, under the user's runtime or cache directory, made by pptmstr and
+  checked to be ours and not a symlink each time. The copy is `0600`, with **no execute bit**.
+- Its name is `<16 hex digits of the content's SHA-256>.<extension from our table>`. **No
+  character of the model's path is in the argv**, so a leading `-`, a newline or a bidi override in
+  the original name cannot be there (§3.6).
+- The worker types the copy with `xdg-mime query filetype` and requires the answer to be in the
+  set the kind allows (`text/html`, `application/pdf`, `image/png`, ...). A disagreement is
+  refused with both answers in the reason. This is the guard against the mistyping in §0's table, and
+  it is run on the file the handler will get.
+- The copy is removed at exit and when it is a day old.
+
+**Why a copy, decided.** The check and the open are two moments, and the file is the model's to
+change between them. An autonomous session can run `while true; do mv a b; mv c a; done` for the
+whole of its life: the window is milliseconds and the attempt is free. A path check, however
+careful, leaves it. Handing over a file only pptmstr can write closes it for content, mode,
+symlinks and names at once. What it costs: relative resources of an HTML file do not load
+(§2.5), a very large file is capped (64 MiB, said when exceeded), and the handler's "recent files"
+shows a copy.
+
+**It does not apply to text the operator may want to edit**, since an edit of a copy goes nowhere.
+Editable text is shown in the viewer (§2.2), not handed over. An "open in the editor" action is
+choice 6, and it is the one place a model-written path reaches a launcher.
+
+### 2.4 The line
+
+`path:line` is honoured only where pptmstr renders the file: the viewer scrolls to it and marks it.
+A hand-off ignores it: a PDF viewer's page number is not a line, and an HTML anchor is the page's
+business. An editor action (choice 6) passes it in the editor's own syntax.
+
+### 2.5 Local HTML
+
+An HTML file opened in a browser runs its scripts, may load other `file:` resources, and may fetch
+the network. How far a script can read other local files differs by browser and version, and was
+not checked here [unverified]; what is certain from the page's own point of view is that it runs
+code the model wrote with the operator's browser profile and network. Options for what a click does
+are choice 3. What is decided regardless: the original is never opened by a browser by its path (it is
+the model's to swap); a hand-off is the copy (§2.3); and the confirm (§3.5) names HTML as "runs
+scripts" or "scripts blocked" in words.
+
+---
+
+## 3. Safety model
+
+### 3.1 Never execute
+
+The invariant, in one sentence: **no argv pptmstr starts contains a path a model wrote, except the
+editor's of choice 6, and that is only for a text file, under a root, on the operator's own
+configured command.** Everything else follows from it:
+
+- Viewing starts nothing. Reading is `os.read` on a descriptor.
+- A hand-off argv is `[opener, <our directory>/<hex>.<ext>]`.
+- `localfiles` never calls `links.follow`, and `links.followable` is not widened: it keeps refusing
+  `file:` and a scheme-less destination, which is the backstop if the claim in §1.2 ever has a hole.
+- No `chmod +x`, no `Popen` with a model path as `args[0]`, no `shell=True`, no `os.startfile`,
+  no `open -a`. The same `_spawn` is used, so DEVNULL streams, a new session and the reaper
+  thread are the ones the 2026-10-20 record argued for.
+
+What `xdg-open` and `open` can run for a file is the reason hand-off is an allow-list and not
+a deny-list (§3.2): an executable by mode, a shebang file, `.desktop`, `.AppImage`, `.jar`, `.run`,
+`.command`, `.app` bundles, `.lnk`, `.url`, `.deb`/`.rpm` (an installer), `.docm`/`.xlsm` (macros),
+`.hta`, `.chm`, `.jnlp`. A shebang file named `.html`, an ELF named `.txt` (made above), and a
+`.md` that is a `[Desktop Entry]` all type as harmless names. Whether a given handler then runs them
+was not run here [unverified]; the design does not rely on it.
+
+### 3.2 Allow-list, not deny-list (decided)
+
+**Allow-list by kind, fail-closed.** The argument is decisive from the safety side alone:
+
+- The set of things a handler will run is open-ended and per user. A package installs a new
+  `.desktop` handler or a new MIME type and the set grows; a deny-list is a list of the things that
+  were known when it was written.
+- A deny-list is checked on the name, and §0's table shows the name does not decide the type.
+- The cost of an allow-list is a refused harmless type, which costs a click and shows a reason.
+  The cost of a deny-list's miss is a program started by a model's link.
+- The allow-list is short because **viewing is not hand-off**: any text, whatever its name, is
+  readable in pptmstr. Only three kinds need a handler.
+
+### 3.3 Where links may point (choice 2)
+
+Whichever roots are chosen, the check is the same and is made **on the resolved path of the
+descriptor we opened**:
+
+1. Join the written path to the base (relative) or take it (absolute, `~/`). A relative path with no
+   base is refused.
+2. Resolve it with `tree.placed`. `placed` follows symlinks and reports a loop as unplaceable on
+   every Python (`tree.py`, "One answer for every Python"). That is the answer for `..` too: `a/..`
+   is resolved **physically**, after `a`'s symlinks, as the kernel will, not folded lexically.
+3. Require the result to be under a root, compared as path **components** on both sides resolved
+   (`is_relative_to`, as `tree.py` does: `/work/proj-evil` is not under `/work/proj`). A root that is
+   itself a symlink is resolved first.
+4. Refuse the credential paths (`DENIED_CREDENTIAL_FILES` expanded, `denied_records()`,
+   `denied_channels()`) **even inside a root**: a root of `$HOME` (choice 2, option C) must not make
+   `~/.ssh/id_ed25519` one click away on a screen that may be shared. `/proc`, `/sys` and `/dev` are
+   under no root by construction.
+5. Open the resolved path with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC`. `O_NONBLOCK`
+   so a FIFO is not waited on; `O_NOFOLLOW` so a final component swapped to a symlink after step 2 fails.
+6. `fstat` the descriptor: it must be a regular file (`S_ISREG`). A device, FIFO, socket or directory
+   is refused here, on what was opened, not on what was named.
+7. **Ask the descriptor where it is** (`/proc/self/fd/N` on Linux, `fcntl F_GETPATH` on macOS)
+   and repeat step 3 on that. This closes the one thing `O_NOFOLLOW` does not: a *parent*
+   component swapped to a symlink between steps 2 and 5. It is the substitute for `openat2` with
+   `RESOLVE_BENEATH`, which Python does not expose. [judgement; the `/proc/self/fd` readlink is
+   `readlink(2)` on a standard Linux interface, and was **not run** here.]
+8. Read at most a cap (4 MiB to view, 64 MiB to copy), whatever `st_size` says: a file that grows, or a
+   `/proc` entry that reports 0, cannot make the read unbounded.
+
+TOCTOU is therefore closed for **what is shown** (it is the bytes read from the one descriptor,
+classified in memory) and for **what is handed over** (a copy of those same bytes, §2.3). It is not
+closed for a handler given an original path, which is why none is (§2.3).
+
+### 3.4 What each place gets: roots (choice 2)
+
+The roots are a function of the session the link came from, never of the destination.
+
+| option | roots | what it changes |
+|---|---|---|
+| A | the session's `cwd` (resolved) only | safest; the operator's own example (an HTML guide in another session's worktree, `~/.pptmstr/worktrees/...`) is refused |
+| **B (recommended)** | A, plus the `cwd` of every session in this fleet (`snap`'s records), pptmstr's worktrees directory, the briefs directory, and any directory the operator adds in settings | covers `path:line` citations, the guides and briefs in sibling worktrees, and nothing else; a link cannot reach a place no session of the operator's works in |
+| C | everything under `$HOME`, minus §3.3 step 4 | one click to any of the operator's files; the credential list is the only fence |
+| D | anywhere readable, minus step 4 | a reply can put `/etc/shadow`'s readable neighbours in the viewer |
+
+The operator-added list is a setting (`Settings.extra_link_roots`, a tuple of real paths) in the
+shape the folder-trust record chose for `trusted_folders`: kept in `settings.json`, which every write
+tool refuses (`gate.reach.settings_written`; the folder-trust record's claim, and the function is
+there [read], its coverage of every tool was not re-checked), so no session can add a root for itself. It is a new
+field, not a reuse, since `trusted_folders` is not built here.
+
+### 3.5 Showing the resolved path before anything opens
+
+- **A hover shows it.** The tooltip says `written -> resolved`, the kind, and the root it is under
+  (or why it is refused), from the facts cache (§4); while the worker has not answered it says
+  "checking...". It is never computed on the frame thread.
+- **The viewer's header shows it**, in full and selectable, before any content. Viewing needs no
+  confirm: nothing leaves pptmstr and nothing starts.
+- **A hand-off asks first** (choice 5): a modal in the pattern of `_draw_not_done` (waits for any
+  other modal) with the resolved path, the size, the kind, "opens in: <the handler's desktop
+  entry from `xdg-mime query default`>", "scripts blocked" or "runs scripts" for HTML, and Open,
+  Copy path, Cancel. The entry name is said because the operator is the one who knows what that
+  handler is.
+
+### 3.6 The argv
+
+`[xdg-open, <absolute path of our copy>]`, or `[open, ...]` on macOS. The path is ours, absolute, a
+hex name and a suffix from the table, so it contains no `-` first, no newline, no space and
+nothing a model wrote. `_spawn`'s `startswith("-")` guard stays and gains `os.path.isabs`.
+A `file:` URI is **not** given to the opener: `xdg-open` re-decodes it (§0), a second reading of
+text we already read once. The editor argv of choice 6 is a template from settings, with the
+absolute resolved path and the line substituted as separate arguments, never through a shell.
+
+### 3.7 Attended and unattended sessions (choice 4)
+
+A click is always the operator's act, in both. What differs is **how much the writer was watched**:
+an unattended session's reply, its link and its files were produced with nobody reading its tool
+calls, possibly steered by text it read, and it can write anywhere in its `cwd` (the autonomous
+write region). So a link from it is trusted less, with the same policy and a smaller grant:
+
+| | attended (`STRICT`, `PERMISSIVE`) | unattended (`AUTONOMOUS`) |
+|---|---|---|
+| roots | the table in §3.4 | its own `cwd` and the briefs directory only |
+| view in pptmstr | on click | on click |
+| hand-off | after the confirm | after the confirm, always, with the file's first line shown |
+| HTML to a browser | per choice 3 | **never**: shown as source |
+| editor | per choice 6 | never |
+
+Only `policy is AUTONOMOUS` is known at render time (§0). A session "with no operator attached"
+(`interactive` false) is not told apart on the record; it is treated as attended, which is the
+less strict side. That is a gap in what the store holds, and closing it is a small addition to
+`AgentRecord` that this feature should not make silently. A recalled session is treated by `granted_policy()`, and one that says
+nothing (None) as unattended: nothing says it was watched.
+
+---
+
+## 4. How links render, and where the existence check runs
+
+### 4.1 What the pane shows
+
+- A local link is drawn as every link is: the link ink, the hand cursor. The text is what the writer
+  wrote. For a Markdown link whose text is not its destination, `_show_destinations` appends the
+  destination as it does now.
+- **A missing target is marked in the text:** the link's destination note gains `, not found`
+  (`(docs/guide.html, not found)`), inside the link so it takes the ink. It is not a different
+  colour, because imscribe has none per link (§0). The tooltip says the same and what was tried.
+- **A bare token whose file does not exist is not a link** (§1.3): there is nothing to mark, and
+  nothing is drawn that looks clickable and is not.
+- A refused target (outside the roots, a credential path, an unknown kind) is a link whose tooltip
+  says "not opened: <reason>", as a refused address does today (§2.6 of the 2026-10-20 record).
+
+### 4.2 Where the check runs
+
+**Never on the frame thread.** The rules for the three places a frame touches this:
+
+1. **`refusal(destination)` for the tooltip** is called per hovered frame (`_say_a_refusal`). It reads
+   an in-memory map (`peek`) and, on a miss, **queues a request and answers "checking"**. It calls
+   no `os.*`. (`links.followable` stays as it is, and stays pure.)
+2. **The reader rule** (`_local_paths`, a core rule next to `_bare_addresses`, run before
+   `_show_destinations`) is the one that needs facts at parse time. It reads the same map and
+   **queues** what it does not know, in a `wanted` set kept on the view's entry. It runs inside
+   `gate.read`, on the frame thread, so it is `peek` and nothing else. Its context (base, roots, kind
+   of session) is a `contextvars.ContextVar` set by `views._open` around `gate.read` and reset in a
+   `finally`: the parser cannot be handed it as an argument (§0), and a `ContextVar` is scoped to the
+   call, where a bare module global would make the tests order-dependent (`gate/policy.py`, the
+   `Policy` docstring, makes the same argument against module state). The alternative is an upstream change to imscribe to pass `env`; it is
+   a better design and is not ours to make.
+3. **A click** calls the handler, which **submits one job** to the worker and returns. The job's
+   outcome comes back on a queue the frame drains, as the bridge's results do (`bridge.submit`'s
+   docstring: "results come back as intents"; here it is UI state, not a store intent).
+
+The worker is one daemon thread with a queue (the shape of `serialworker`, whose `settle` must be
+total). It answers: exists and is a regular file or not, the resolved path, the root it is under, the
+kind candidate by name. It does **no reading of content** for a hover; content is read only for a
+click.
+
+### 4.3 The cache and its invalidation
+
+- Keyed by `(base, written path)`; the answer is `(kind of answer, resolved, checked_at)`.
+- A positive answer is kept for the run and dropped when a click on it fails.
+- **A negative answer expires after 10 seconds**, because the commonest miss is "I wrote report.html"
+  said before the file is on disk. A view with a negative answer on screen re-asks when it expires.
+  At most 64 paths per sweep; at most 512 entries, least recently used out.
+- **A new answer that differs from what a view was read with re-reads that view**, as a fence left
+  plain is lexed again on a later frame: `_Entry.pending` (`views.py` line 424, `_Lexing` line 2206)
+  is that mechanism for another cause. The entry keeps the set it `wanted` and the facts version
+  it read with; a frame that finds either changed marks the entry for a re-read (`_open`) and
+  nothing else. Cost: one re-read of that view, only when a link on it changed state.
+- **A stream does not make bare-token links** while it is open: the library reads a stream inside
+  its own calls, where the context cannot be set, and a half-streamed `pptmstr/lin` would be a
+  stat for nothing. They appear when the run closes into a settled document. Explicit `[x](path)` links
+  in a stream still follow on a click and are marked by the tooltip only.
+
+---
+
+## 5. Where the policy lives, and where the context comes from
+
+### 5.1 Context travels with the view, not with the process
+
+`follow_links` stays one process-wide installer, for the global default. Local links need a context
+per view, so a view's caller passes one:
+
+```python
+typeset.document(views, key, parts, links=LinkContext(base=cwd, roots=roots, unattended=False))
+```
+
+`LinkContext` is a frozen dataclass held on `_Entry`. `_show_view` builds the `_Followed` for that view from the
+global handler and its context, so a click and a hover both know which session they came from.
+**No context, no local links**: a view that is not handed one behaves exactly as today, with every
+local destination refused by `links.followable`. This makes the change opt-in per call site, and
+the first build gives the context to the transcript pane only (choice 7), where `record` is at hand
+(`transcript_pane.draw`, line 1742).
+
+### 5.2 The dispatch
+
+```mermaid
+flowchart TD
+  A[click or hover on a destination] --> B{view has a LinkContext?}
+  B -- no --> L[links.follow / links.followable, unchanged]
+  B -- yes --> C{localfiles.parse claims it?}
+  C -- no --> L
+  C -- yes, refused --> R[reason in tooltip or one line]
+  C -- yes --> D[worker: place, open fd, read head, classify]
+  D --> E{decide}
+  E -- view --> V[viewer modal at the line]
+  E -- hand-off --> H[confirm modal, then private copy, then opener]
+  E -- refuse --> R
+```
+
+### 5.3 What is without a context
+
+`localfiles.parse` claims only for a view that has a context, so an absolute path in a pane that
+holds none (settings, the board, an operator's prompt) is today's refusal. A destination the
+policy claims **never falls through to `links.follow`**: a claimed refusal is final.
+
+---
+
+## 6. Shape of the build and the tests
+
+### 6.1 Modules
+
+- **`pptmstr/localfiles.py`, the pure core.** No filesystem, no process, no clock; the same
+  contract as `links.followable`. Total.
+  - `parse(destination) -> LocalRef | Refused | None` (None: not ours, so `links` takes it).
+  - `LinkContext`, `Kind`, `Placed`, `Action = View | Handoff | Refused`.
+  - `place(ref, context, realpath, home) -> Placed | Refused`, with `realpath` injected, as
+    `grant.py` injects it (no `os` import in the core).
+  - `classify(name, head) -> Kind`, and the table.
+  - `decide(placed, kind, context) -> Action`.
+  - `with_csp(html: bytes) -> bytes` for choice 3's option B.
+- **The shell, in the same file below the core or a sibling, `pptmstr/localfiles_shell.py`.** The
+  worker thread, the reader (`open`, `fstat`, fd path, capped read), the copier, the facts map
+  (`peek`, `request`, TTL, LRU), the opener (`links._spawn`), and the queue of outcomes. Every
+  filesystem and process call here, injected (`open_fd`, `fd_path`, `launch`, `now`) so the tests need
+  no real desktop.
+- **`gate.py`:** `_local_paths` rule and the `ContextVar`. **`views.py`:** `links=` on
+  `document`/`markdown`/`stream`, `_Entry.links`, `_Followed` taking the context, the re-read on a
+  changed fact. **`app.py`:** installs the shell and drains its outcomes beside `_draw_not_done`.
+  **A viewer** (a modal, `charter_form._modal`'s pattern) built from `typeset.document` for
+  Markdown and a line-numbered literal for the rest.
+- `links.py` changes by one thing: `_spawn` also requires `os.path.isabs(argv[1])` when it is
+  not a URI. Its policy tests do not change.
+
+### 6.2 Tests (refusals first; each named for its hazard, STYLE.md section 2)
+
+**parse**
+- `file://otherhost/x`, `file:////x`, `file:///x?q=1`, `file:///x#frag` (not a line), `file:///`,
+  `file:` with nothing, `~root/x`, `$HOME/x`, `C:\x`, `\\host\s`, `//host/x`, `-rf`, and a
+  600-character name all refused or not claimed, with the right reason.
+- `%0A`, `%00`, `%E2%80%AE`, `%C2%A0` in an otherwise good href are refused **after** decoding,
+  though each passes `links.followable`'s check on the encoded form. `%252e` is not decoded twice.
+- `javascript:alert(1)` is not claimed and `links.followable` refuses it; `javascript:12` is a
+  path. **`links.followable("file:///etc/passwd")` and `("a/b.md")` still refuse** (the backstop).
+- `a.py:12`, `a.py:12:3`, `a#L12`, `a#L12-L20`, `a#L12C3`, a line of 0, and a line of 10**9.
+
+**place** (a real temp tree, since symlinks are the point)
+- `../` out of the base; `a/../../x` through a symlink `a`; a symlink in the root to outside;
+  a symlink loop (`tree.placed` says unplaceable: refused, not "placed"); a symlink to inside, allowed;
+  a root that is a symlink; `/work/proj-evil` against root `/work/proj`; a credential path inside
+  `$HOME` when `$HOME` is a root; `/proc/self/environ`; `/dev/zero`; a FIFO (**the test has a
+  timeout; a hang is the failure**); a directory; a socket; a relative path with no base.
+- **The swap**: a parent component replaced by a symlink after `place` and before `open` (a hook
+  between them in the injected `open_fd`) is refused by the descriptor's path check. The same
+  test with that check removed fails (mutation, STYLE.md).
+- A file that grows or reports `st_size` 0 is read to the cap and no further.
+
+**classify and decide**
+- An ELF named `.md`, `.txt`, `.html`, `.pdf`; a `#!` file named `.html`; a `[Desktop Entry]` named
+  `.md` (view allowed, hand-off refused); `.desktop`, `.sh`, `.jar`, `.AppImage`, `.lnk`, `.url`,
+  `.app/`, `.docm`, `.deb` (refused for hand-off, `.sh` and `.desktop` viewable as text);
+  `x.md.exe`; upper case suffixes; no suffix; a PDF with the wrong magic; an SVG (source only).
+- **The copy:** its name matches `^[0-9a-f]{16}\.(html|pdf|png|jpg|gif|webp)$` for every input name
+  including ones that begin `-`, hold a newline or a bidi override; mode `0600`, no exec bit;
+  the directory is `0700` and is refused when it is a symlink or another user's; the argv is
+  exactly `[opener, that path]`; `xdg-mime` disagreeing with the kind refuses (the injected
+  `xdg_mime`), the case `g.md` in §0.
+- `with_csp`: a document with a BOM, with a doctype, with none, with a `<head>`, and one that
+  already holds a CSP meta; the policy is the first element after the doctype.
+
+**policy matrix:** `AUTONOMOUS` against every row of §3.7 (roots narrower, HTML as source, no
+editor, confirm always); `STRICT` and `PERMISSIVE` against the same; `Recalled`.
+
+**the frame thread** (the wiring tests of `test_link_wiring.py`, extended, per STYLE.md "test the
+wiring, not only the unit")
+- With `os.stat`, `os.path.realpath`, `os.open` and `subprocess.Popen` patched to fail the test,
+  `refusal(destination)`, `_say_a_refusal` and the `_local_paths` rule over a text full of paths
+  pass: only the worker may touch them.
+- A click submits exactly one job and the handler returns before it runs.
+- A view with no context leaves every local destination refused (the opt-in).
+- A view's re-read happens when a negative becomes positive and not otherwise; a stream never
+  links a bare token; a literal view never links.
+- **Mutation:** each refusal's test fails when its check is removed from the current code.
+
+**Not in these tests, and so not claimed:** any handler launching anything; a real browser's
+treatment of the CSP meta; macOS.
+
+---
+
+## 7. The operator's choices, in the order that blocks the build
+
+Each has a recommendation and what the other options change. None is settled here.
+
+### 1. What a click on text, source and Markdown does
+
+- **(a) Show it in pptmstr's own viewer, at the line. Recommended.** Builds a viewer (the largest
+  new piece of this feature): a modal with the resolved path in its header, Markdown rendered,
+  source monospace with line numbers and the line marked, a "copy path" action. Honours `:line`,
+  starts nothing, involves no handler, cannot be raced (the bytes are read once).
+- (b) Hand it to the system's handler. Smallest build. Loses the line. Opens whichever program the
+  desktop associates with `.md`, which is usually an editor and may do things on open. Not
+  compatible with a copy-based hand-off (§2.3: an edit of a copy goes nowhere), so it would
+  open the original by path, which is the race §2.3 exists to avoid.
+- (c) Open it in the operator's editor at the line. Needs a configured editor command (choice 6).
+
+### 2. Where a link may point (§3.4)
+
+- A: the session's own `cwd`. B (recommended): that plus every session's `cwd` in the fleet,
+  pptmstr's worktrees and briefs directories, and a setting for more. C: all of `$HOME` less
+  credentials. D: anywhere readable less credentials. B refuses the one thing you cannot
+  articulate a reason for (a model citing `/etc/hosts` from a project that never touches it) and
+  allows the thing you asked for (the guide in another session's worktree). The cost of B over C is
+  a roots setting to maintain.
+
+### 3. What a click on an HTML file does (§2.5)
+
+- A: show it as source in the viewer, never in a browser. Safest; the operator who wants a rendered
+  guide cannot get one from pptmstr.
+- **B: open a private copy with a Content-Security-Policy meta tag injected at its head, with
+  scripts, network, forms and `<base>` off, in the browser, after the confirm. Recommended for an
+  attended session.** The page renders; its inline CSS and `data:` images work; its scripts and its
+  relative assets (CSS, images and scripts beside it) do not. A guide that needs JavaScript to show
+  anything shows nothing. A meta CSP applying to a `file:` page, and to everything after the tag, is
+  from the CSP specification and MDN's page says only that the meta form "does not support all CSP
+  features" [unverified for `file:` in a real browser]; the build is therefore done with a probe
+  file (`<script>` that writes "SCRIPT RAN") the operator can open to see for themselves. A meta
+  refresh and a link click in the page still navigate: the CSP cannot stop that.
+- C: open the original, scripts running, after the confirm, for an attended session. The page
+  works as its author meant; a model-written script runs in the operator's browser with the
+  operator's network. Never for an unattended session in any option.
+- Recommended **default A for unattended, B for attended, C as a second button in the confirm** only if
+  the operator wants it at all.
+
+### 4. Whether an unattended session's links are treated differently (§3.7)
+
+- **Yes, narrower roots, no browser, always confirm, no editor. Recommended.** The click is the
+  operator's either way; the reason is that nobody read what that session did. Costs: an
+  autonomous session's guide in a sibling worktree is source-only until the operator opens it
+  attended.
+- No: one policy. Simpler, and it spends the autonomous rung's difference for nothing.
+
+### 5. Whether a hand-off asks first (§3.5)
+
+- **Always, in a modal that shows the resolved path, the kind and the handler. Recommended.** It is
+  the "show the resolved path before opening" step; it costs one click.
+- Only for unattended sessions and HTML. A click then opens an image or PDF from an attended session
+  at once.
+- Never: the hover tooltip is the only disclosure.
+
+(The viewer never asks: it starts nothing.)
+
+### 6. Whether to ship "open in my editor at the line"
+
+- **Not in the first build. Recommended.** It is the one path where a model-written path reaches a
+  launcher, and editors do things on open (Emacs file-local `eval`, Vim modelines, VS Code's
+  workspace trust) [unverified, not read here]. The viewer's header leaves room for it.
+- Yes, with `Settings.editor_command` (an argv template with `{path}` and `{line}`), shown in the
+  header as a second action, never the click. Text under a root only, attended only.
+
+### 7. Where the links are live in the first build
+
+- **The transcript pane only (the session's own output and reasoning, `_MARKDOWN_KINDS`).
+  Recommended.** It is where `path:line` citations are, and where the session whose `cwd` is the base is
+  known. Decision and concern bodies, the inbox and the board follow by passing a context.
+- The brief pane too, with the **session's** `cwd` as base (the operator wrote the entry for it).
+- Every pane that renders markdown. Needs a base for each, and most panes have none.
+
+---
+
+## 8. What was not established
+
+- **Nothing was launched.** No `xdg-open`, `kde-open5`, `gio open` or `open`, no browser, no PDF
+  viewer. What a handler does with an executable whose name says `.txt` is unmeasured on KDE, GNOME
+  and macOS; the design does not need the answer.
+- **The meta CSP** blocking scripts and the network in a `file:` page, in Firefox and Chrome.
+  MDN's CSP page does not say, and was the only source read.
+- **Browsers' cross-file reads** from a local page: unmeasured. §2.5 relies only on the page running
+  its own code.
+- **`/proc/self/fd/N` readlink and `F_GETPATH`** as the descriptor's path: standard, not run here.
+- **imscribe 0.3.0.** The checkout read is 0.2.0. The claims about links (one ink, `hovered_link`,
+  no per-link style, no `env`) are of 0.2.0.
+- **Whether a sub-agent's `cwd` is its parent's** when it works elsewhere: `model.py` says it is
+  inherited at launch; pptmstr cannot see a later change.
+- **`interactive`** is not on `AgentRecord`, so a session "with no operator attached" but not
+  `AUTONOMOUS` cannot be told at render time (§3.7).
+- **The real window.** No frame was drawn for any of this; the tooltip, the marks and the viewer are
+  a design.
+- **The brief's base commit** `e5a7bb8` is not reachable in this checkout (§0).
