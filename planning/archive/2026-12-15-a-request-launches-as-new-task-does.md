@@ -141,7 +141,7 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   (Read from the code, not run.)
 - **Main's two `repo` holds are gone, and one of them is a warning.** A `repo` inside
   `~/.pptmstr/worktrees` and a `repo` that is not a checkout's top level were held on main
-  (f6c621e removed the checks and 964a614 their tests). A `repo` inside `~/.pptmstr/worktrees`
+  (acf06ac removed the checks and 7f10c8c their tests). A `repo` inside `~/.pptmstr/worktrees`
   is neither held nor warned: New Task plans from it as typed. A `repo` below its checkout's
   top level, or written through a link, is no longer held but is a warning on the row that
   comes back (`_repo_as_written_warning`, with the in-place counterpart on
@@ -151,7 +151,7 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   AUTONOMOUS is a separate removal, recorded in the next bullet.
 - **pptmstr's own repository is a warning at AUTONOMOUS, and only there.** On main an
   AUTONOMOUS request whose main repository was pptmstr's own got a `--no-hardlinks` clone, so
-  the session could not write the refs, `HEAD`, index and objects pptmstr runs from; 0a8874e
+  the session could not write the refs, `HEAD`, index and objects pptmstr runs from; 32c9796
   removed it, as New Task never cloned. The operator's ruling, 2026-12-17, on the
   coordinator's offer to "make the warning on the row name the repository and say it's
   pptmstr's own": "Let's go with the cheaper option." The rungs are the coordinator's
@@ -202,8 +202,8 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   requester names; the `request_session` tool description says that an edit of `repo` or
   `directory` reads it.
 - **The row no longer lists the project's `permissions.ask` and `permissions.deny` rules.**
-  The operator removed the listing code in `f6c621e` (the WIP commit) and deleted its test
-  file in `d44747e`, and New Task never showed it. Under `dontAsk` an `ask` rule acts as a
+  The operator removed the listing code in `acf06ac` (the WIP commit) and deleted its test
+  file in `b125857`, and New Task never showed it. Under `dontAsk` an `ask` rule acts as a
   `deny`, so the operator first learns of one at the session's first refusal. Main read the
   listing with `ls-tree` and `cat-file` in the requester's checkout at park, before any
   press, so dropping it also serves #36. The coordinator accepted the drop under D1 as
