@@ -1006,7 +1006,7 @@ def test_the_session_base_is_the_directory_when_it_is_recorded(site: Site) -> No
     assert roots(site, mine).roots[0] == str(site.sibling.resolve())
 
 
-def test_an_autonomous_sessions_directory_is_a_region_and_so_is_one_nothing_is_said_of(
+def test_an_autonomous_sessions_directory_is_a_region_and_its_own_links_are_unattended(
     site: Site,
 ) -> None:
     watched = record("a", str(site.proj))
@@ -1015,9 +1015,87 @@ def test_an_autonomous_sessions_directory_is_a_region_and_so_is_one_nothing_is_s
     assert found.unattended_regions == (str(site.sibling.resolve()),)
     assert inputs_for(watched, snapshot(watched, loose), Settings()).unattended is False
     assert inputs_for(loose, snapshot(watched, loose), Settings()).unattended is True
-    recalled = dataclasses.replace(watched, recalled=SimpleNamespace(policy=None))  # type: ignore[arg-type]
+
+
+def test_a_session_nothing_is_said_of_reads_unattended_and_its_directory_is_no_region(
+    site: Site,
+) -> None:
+    watched = record("a", str(site.proj))
+    recalled = dataclasses.replace(
+        record("r", str(site.sibling)),
+        recalled=SimpleNamespace(policy=None),  # type: ignore[arg-type]
+    )
     assert recalled.granted_policy is None
-    assert inputs_for(recalled, snapshot(recalled), Settings()).unattended is True
+    fleet = snapshot(watched, recalled)
+    assert inputs_for(recalled, fleet, Settings()).unattended is True
+    assert roots(site, watched, recalled).unattended_regions == ()
+
+
+def test_a_session_that_ran_autonomous_stays_unattended_after_the_brake(site: Site) -> None:
+    """
+    The brake narrows the rung the record holds, and the words and files made under
+    AUTONOMOUS are no more watched for it: its links keep the unattended treatment and
+    its directory stays a region for everyone else's.
+    """
+    other = record("o", str(site.sibling))
+    loose = record("b", str(site.proj), Policy.AUTONOMOUS)
+    seen = shell_module.Rungs().after(snapshot(other, loose))
+    braked = record("b", str(site.proj), Policy.STRICT)
+    fleet = snapshot(other, braked)
+    assert inputs_for(braked, fleet, Settings()).unattended is False, "no memory: attended"
+    inputs = inputs_for(braked, fleet, Settings(), seen)
+    assert inputs.unattended is True
+    assert inputs.autonomous == (str(site.proj),)
+    assert inputs_for(other, fleet, Settings(), seen).unattended is False
+    found = roots_for(braked, fleet, Settings(), places=site.places, seen=seen)
+    assert found.unattended_regions == (str(site.proj.resolve()),)
+    assert inputs_for(other, fleet, Settings(), seen).autonomous == (str(site.proj),)
+
+
+def test_the_app_remembers_a_session_that_was_autonomous_through_a_restart(
+    site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.test_restart_as import _state
+
+    state, session, launches = _state(monkeypatch, tmp_path, Policy.AUTONOMOUS)
+    sid = session.session_id
+    assert state.link_rungs.autonomous == frozenset()
+    app._restart_as(state, (sid, None), Policy.STRICT)
+    assert launches.calls, "the restart was asked for"
+    assert state.link_rungs.autonomous == frozenset({sid})
+    assert state.link_rungs.unattended == frozenset({sid})
+
+
+def test_a_frame_notes_every_session_it_sees_unattended_and_forgets_none(site: Site) -> None:
+    loose = record("b", str(site.sibling), Policy.AUTONOMOUS)
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    state.local_files = site.files()
+    state.frame_snap = snapshot(loose)
+    app._read_local_links(state)
+    assert state.link_rungs.autonomous == frozenset({"b"})
+    first = state.link_rungs
+    state.frame_snap = snapshot(record("b", str(site.sibling), Policy.STRICT))
+    app._read_local_links(state)
+    assert state.link_rungs is first, "nothing added, nothing changed"
+    assert app._link_context(state, state.frame_snap.nodes[("b", None)]) is None
+    context = until(lambda: app._link_context(state, state.frame_snap.nodes[("b", None)]))
+    assert context.unattended is True
+
+
+def test_a_session_taken_off_autonomous_in_the_frame_that_drew_its_links_is_read_again(
+    site: Site,
+) -> None:
+    mine = record("a", str(site.proj))
+    state = app.AppState(store=Store(), bridge=Bridge(), settings=Settings())
+    state.local_files = site.files()
+    state.frame_snap = snapshot(mine)
+    attended = until(lambda: app._link_context(state, mine))
+    assert attended.unattended is False
+    state.link_rungs = state.link_rungs.having_run_autonomous("a")
+    after = until(
+        lambda: app._link_context(state, mine) is not attended and app._link_context(state, mine)
+    )
+    assert after.unattended is True
 
 
 def wide_cwds(site: Site) -> list[tuple[str, str]]:
