@@ -29,10 +29,13 @@ Policy, as it holds now:
   no query. A scheme-less destination may be absolute, relative, or ``~/``-relative to
   the operator's home; ``~user``, ``$VAR``, ``-x``, ``//host``, a backslash, a glob
   star, a query and a path that names a directory are refused.
-- The fragment of a destination is a line or it is refused: ``#L12``, ``#L12-L20``,
-  ``#L12C3``, ``#L12-20``. ``:12`` and ``:12:3`` after the name are read the same
-  way. A line of 0 is "no line" (compilers say it for a file-level finding). A line is
-  advisory and is never part of the path.
+- The fragment of a destination is a line, a plain anchor, or it is refused: ``#L12``,
+  ``#L12-L20``, ``#L12C3``, ``#L12-20``. ``:12`` and ``:12:3`` after the name are read
+  the same way. A line of 0 is "no line" (compilers say it for a file-level finding). A
+  line is advisory and is never part of the path. A plain anchor (``#install``: one to
+  128 of ``A-Za-z0-9_-``) is a heading in the document, which is the handler's business
+  and not ours: it is dropped, the ref has no line, and the file is opened. Any other
+  fragment (``%``, ``.``, ``/``, a second ``#``, more than 128 characters) is refused.
 - The path is percent-decoded once, after the query, fragment and line have been cut
   from the written text, and the decoded characters are checked against the
   categories ``links.followable`` refuses (controls, format characters such as bidi
@@ -174,6 +177,7 @@ class LocalRef:
 
 _LINE_SUFFIX = re.compile(r"(.*?):(\d{1,10})(?::(\d{1,10}))?", re.DOTALL)
 _FRAGMENT_LINE = re.compile(r"L(\d{1,10})(?:C(\d{1,10}))?(?:-L?(\d{1,10})(?:C\d{1,10})?)?")
+_FRAGMENT_ANCHOR = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _unsafe(text: str, what: str = "the destination") -> str | None:
@@ -258,11 +262,12 @@ def _finish(
     column: int | None = None
     if fragment is not None:
         found = _FRAGMENT_LINE.fullmatch(fragment)
-        if found is None:
+        if found is not None:
+            line = _number(found.group(1))
+            column = _number(found.group(2))
+            end_line = _number(found.group(3))
+        elif _FRAGMENT_ANCHOR.fullmatch(fragment) is None:
             return Refused(f"the fragment #{_shown(fragment)} is not a line (#L12, #L12-L20)")
-        line = _number(found.group(1))
-        column = _number(found.group(2))
-        end_line = _number(found.group(3))
     elif suffix is not None:
         line, column = _number(suffix.group(2)), _number(suffix.group(3))
     if line is not None and end_line is not None and end_line < line:
@@ -935,7 +940,20 @@ _REFUSED_TEXT_TYPES = frozenset(
         "application/vnd.appimage",
     }
 )
-_TEXT_TYPES = frozenset({"text/plain", "text/markdown", "text/x-markdown"})
+_TEXT_TYPES = frozenset(
+    {
+        "text/plain",
+        "text/markdown",
+        "text/x-markdown",
+        "text/csv",
+        "application/json",
+        "application/yaml",
+        "application/x-yaml",
+        "text/yaml",
+        "application/toml",
+        "text/x-toml",
+    }
+)
 _EXECUTABLE_TYPE = re.compile(r"application/x-.*(executable|shellscript|script)", re.IGNORECASE)
 
 
@@ -944,11 +962,13 @@ def mime_refusal(kind: Kind, mime: str) -> str | None:
     Why the type ``xdg-mime`` reports for the exact path to be launched is not one the
     kind allows, or None.
 
-    Text allows ``text/plain``, ``text/markdown``, ``text/x-markdown`` and the
-    ``text/x-<source>`` types, and refuses every shell-script, desktop-entry and
-    executable type, which ``xdg-mime`` gives to a symlink to a program. HTML, PDF and
-    images allow only their own. Fails closed: a type not listed is refused, and so is
-    a kind that is not handed over.
+    Text allows ``text/plain``, ``text/markdown``, ``text/x-markdown``, the
+    ``text/x-<source>`` types and the data types config and logs come in (JSON, CSV,
+    YAML, TOML), and refuses every shell-script, desktop-entry and executable type,
+    which ``xdg-mime`` gives to a symlink to a program. XML and HTML are not text here:
+    HTML is its own kind, and an XML file's handler is often a browser, where XSLT and
+    external entities run. HTML, PDF and images allow only their own. Fails closed: a
+    type not listed is refused, and so is a kind that is not handed over.
     """
     refusal = _kind_refusal(kind)
     if refusal is not None:
