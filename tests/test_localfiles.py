@@ -273,8 +273,8 @@ REFUSED = [
     ("file://evil.example/x", "not this machine"),
     ("file:////x", "network share"),
     ("file:///x?q=1", "query"),
-    ("file:///x#frag", "not a line"),
-    ("file:///x#L", "not a line"),
+    ("file:///x#L.", "not a line"),
+    ("file:///x#", "not a line"),
     ("file:///x#L12-L3", "backwards"),
     ("file:///", "no file"),
     ("file://", "no file"),
@@ -293,9 +293,18 @@ REFUSED = [
     ("-x/y.md", "option"),
     ("a/*.md", "glob"),
     ("a.md?plain=1", "query"),
-    ("docs/guide.md#install", "not a line"),
     ("a.py#L12#L13", "not a line"),
-    ("a.py#l12", "not a line"),
+    ("docs/guide.md#install#more", "not a line"),
+    ("docs/guide.md#a%20b", "not a line"),
+    ("docs/guide.md#a.b", "not a line"),
+    ("docs/guide.md#a/b", "not a line"),
+    ("docs/guide.md#a b", "not a line"),
+    ("docs/guide.md#a+b", "not a line"),
+    ("docs/guide.md#a:b", "not a line"),
+    ("docs/guide.md#a(1)", "not a line"),
+    ("docs/guide.md#!top", "not a line"),
+    ("docs/guide.md#" + "a" * 129, "not a line"),
+    ("docs/guide.md#caf\u00e9", "not a line"),
     ("/", "no file"),
     ("///", "no file"),
     ("a/", "directory"),
@@ -310,6 +319,33 @@ def test_a_destination_that_is_not_followed_is_claimed_and_refused_with_a_reason
     destination: str, why: str
 ) -> None:
     assert why in refusal(parse(destination))
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "docs/guide.md#install",
+        "file:///work/docs/guide.md#install",
+        "docs/guide.md#a_b-C9",
+        "docs/guide.md#l12",
+        "docs/guide.md#L",
+        "docs/guide.md#L12C",
+        "docs/guide.md#" + "a" * 128,
+    ],
+)
+def test_a_plain_anchor_is_the_documents_business_so_the_file_is_opened_without_a_line(
+    destination: str,
+) -> None:
+    found = parse(destination)
+    assert isinstance(found, LocalRef), found
+    assert found.path.endswith("docs/guide.md")
+    assert (found.line, found.end_line, found.column) == (None, None, None)
+
+
+def test_a_line_fragment_is_still_read_as_a_line_and_not_dropped_as_an_anchor() -> None:
+    assert parse("a.py#L12") == LocalRef("a.py", 12)
+    assert parse("a.py#L12-L20") == LocalRef("a.py", 12, 20)
+    assert "backwards" in refusal(parse("a.py#L20-L12"))
 
 
 def test_a_name_longer_than_a_filesystem_allows_is_refused() -> None:
@@ -824,6 +860,14 @@ def test_the_name_refusals_reach_the_hand_off_through_the_kind() -> None:
         "text/x-python",
         "text/x-csrc",
         "text/x-c++src",
+        "text/csv",
+        "application/json",
+        "application/yaml",
+        "application/x-yaml",
+        "text/yaml",
+        "application/toml",
+        "text/x-toml",
+        "APPLICATION/JSON; charset=utf-8",
         "TEXT/PLAIN",
         "text/plain; charset=utf-8",
         " text/markdown ",
@@ -865,7 +909,23 @@ def test_text_typed_as_a_script_a_desktop_entry_or_a_program_is_refused(
 
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
 @pytest.mark.parametrize(
-    "mime", ["", "  ", ";", "text/", "text/x-", "application/json", "text/html", "image/png", "x"]
+    "mime",
+    [
+        "",
+        "  ",
+        ";",
+        "text/",
+        "text/x-",
+        "text/html",
+        "application/xml",
+        "text/xml",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "application/x-xml",
+        "application/ld+json",
+        "image/png",
+        "x",
+    ],
 )
 def test_text_with_an_unknown_or_missing_type_is_refused(kind: Kind, mime: str) -> None:
     assert mime_refusal(kind, mime) is not None
@@ -1182,6 +1242,29 @@ def test_a_byte_order_mark_stays_first_and_a_doctype_after_it_is_found() -> None
 
 def test_white_space_before_the_doctype_is_kept_and_the_policy_follows_the_doctype() -> None:
     assert with_csp(b"\n  <!doctype html><p>") == b"\n  <!doctype html>" + META + b"<p>"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b"<script>alert(1)</script><html><head><title>t</title></head>",
+        b"<!-- note --><script>alert(1)</script><html><head></head>",
+        b"<!-- note --><html><head></head><script>alert(1)</script>",
+        b"<!doctype html><!-- note --><script>alert(1)</script><html><head></head>",
+        b"\xef\xbb\xbf<!DOCTYPE html>\n<script>alert(1)</script><html><head></head>",
+        b"\xef\xbb\xbf<script>alert(1)</script><!-- c --><html>",
+    ],
+)
+def test_the_policy_comes_before_a_script_or_a_comment_ahead_of_the_html_element(
+    page: bytes,
+) -> None:
+    out = with_csp(page)
+    at = out.index(META)
+    assert out.count(META) == 1
+    assert b"<script" not in out[:at], "a script ahead of the policy runs before it"
+    assert b"<!--" not in out[:at], "nothing but a BOM and a doctype may precede the policy"
+    assert b"<html" not in out[:at] and b"<head" not in out[:at]
+    assert out[:at].removeprefix(b"\xef\xbb\xbf").lower().strip() in (b"", b"<!doctype html>")
 
 
 def test_a_page_with_a_head_is_not_searched_for_one_and_still_gets_the_policy_first() -> None:
