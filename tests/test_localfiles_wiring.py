@@ -255,27 +255,44 @@ def document(cache: typeset.ViewCache, source: str, context: LinkContext | None)
 PROSE = "See docs/guide.md:12, and/or v1.2 and 3.14, `pptmstr/links.py` and notes.md here."
 
 
-def test_a_bare_path_is_a_link_only_once_the_facts_say_it_is_a_file(
-    seam: Any, installed: SimpleNamespace
-) -> None:
+def test_a_bare_path_is_a_link_only_once_the_facts_say_it_is_a_file(seam: Any, site: Site) -> None:
     """
     ``and/or`` and ``km/h`` look like paths; a bare token is a link only when the
     worker found a regular file at it (planning record 1.3), and a token nothing is
-    known of is text for as long as nothing is.
+    known of is text for as long as nothing is. The worker is held at its stat until
+    the first draw has read: a draw that asks can be answered before it reads.
     """
-    cache = typeset.ViewCache()
-    draw(seam, lambda: document(cache, PROSE, installed.context))
-    assert targets(only_view(cache, "k")) == []
+    held = threading.Event()
 
-    def linked() -> list[str]:
-        draw(seam, lambda: document(cache, PROSE, installed.context))
-        return targets(only_view(cache, "k"))
+    def stat_path(path: str) -> os.stat_result:
+        held.wait(5)
+        return os.stat(path)
 
-    both = until(lambda: len(linked()) == 2 and linked())
-    assert both == ["docs/guide.md:12", "pptmstr/links.py"]
-    asked = set(installed.spy.asked)
-    assert {"docs/guide.md:12", "and/or", "pptmstr/links.py", "notes.md"} <= asked
-    assert not {"3.14", "or"} & asked, "a number, and a word the path split, are never asked about"
+    files = site.files(stat_path=stat_path)
+    spy = Spy(files)
+    typeset.follow_links(Recorder(), refusal=links.followable)
+    typeset.follow_local_links(files, click=Clicks())
+    try:
+        context = context_of(files, site.inputs())
+        cache = typeset.ViewCache()
+        draw(seam, lambda: document(cache, PROSE, context))
+        assert targets(only_view(cache, "k")) == []
+        held.set()
+
+        def linked() -> list[str]:
+            draw(seam, lambda: document(cache, PROSE, context))
+            return targets(only_view(cache, "k"))
+
+        both = until(lambda: len(linked()) == 2 and linked())
+        assert both == ["docs/guide.md:12", "pptmstr/links.py"]
+        asked = set(spy.asked)
+        assert {"docs/guide.md:12", "and/or", "pptmstr/links.py", "notes.md"} <= asked
+        assert (
+            not {"3.14", "or"} & asked
+        ), "a number, and a word the path split, are never asked about"
+    finally:
+        held.set()
+        typeset.follow_local_links(None)
 
 
 def test_a_code_span_that_holds_more_than_a_path_is_not_a_link(
@@ -560,10 +577,18 @@ def test_a_view_is_read_again_when_a_missing_file_appears_and_not_otherwise(
     """
     A file named in a reply before it is on disk is the commonest miss (planning record
     4.3): a negative answer is believed for ``NEGATIVE_TTL`` and asked again, and the view
-    is read once more when the answer turns positive. The facts' clock is the test's.
+    is read once more when the answer turns positive. The facts' clock is the test's, and
+    the worker is held at its stat until the first draw has read, so that draw cannot
+    already have been answered.
     """
     clock = [100.0]
-    files = site.files(now=lambda: clock[0])
+    held = threading.Event()
+
+    def stat_path(path: str) -> os.stat_result:
+        held.wait(5)
+        return os.stat(path)
+
+    files = site.files(now=lambda: clock[0], stat_path=stat_path)
     typeset.follow_links(Recorder(), refusal=links.followable)
     typeset.follow_local_links(files, click=Clicks())
     try:
@@ -573,6 +598,7 @@ def test_a_view_is_read_again_when_a_missing_file_appears_and_not_otherwise(
         draw(seam, lambda: document(cache, source, context))
         first = len(reads)
         assert first == 1
+        held.set()
         until(
             lambda: files.peek("report.html", context) and files.peek("later.md", context),
         )
@@ -603,6 +629,7 @@ def test_a_view_is_read_again_when_a_missing_file_appears_and_not_otherwise(
             draw(seam, lambda: document(cache, source, context))
         assert len(reads) == after, "settled again: no further read"
     finally:
+        held.set()
         typeset.follow_local_links(None)
 
 
@@ -992,6 +1019,15 @@ def test_the_pane_gives_a_context_to_output_and_reasoning_and_to_nothing_else(
     assert set(asked) == {ROOT}
     feed = state.feeds[ROOT]
     (held,) = feed.generations
+
+    def bare_path_linked() -> bool:
+        draw(seam, pane)
+        return any(
+            str(view.texts[0]).startswith("Done:") and len(targets(view)) == 2
+            for view in feed.views.views(held.key)
+        )
+
+    until(bare_path_linked)
     kinds = [run.kind for run in held.runs]
     assert SegmentKind.REASONING in kinds and SegmentKind.OUTPUT in kinds
     linked: list[tuple[str, list[str]]] = []
