@@ -13,6 +13,7 @@ import ast
 import dataclasses
 import inspect
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -55,9 +56,11 @@ class Tree:
     def __init__(self, links: dict[str, str] | None = None) -> None:
         self.links = links or {}
         self.asked: list[str] = []
+        self.roots_given: list[tuple[str, ...] | None] = []
 
-    def __call__(self, path: str) -> str | None:
+    def __call__(self, path: str, roots: tuple[str, ...] | None = None) -> str | None:
         self.asked.append(path)
+        self.roots_given.append(roots)
         pending = [part for part in path.split("/") if part and part != "."]
         done: list[str] = []
         hops = 0
@@ -82,7 +85,7 @@ class Tree:
 
 
 def context(
-    realpath: Callable[[str], str | None] | None = None,
+    realpath: Callable[[str, tuple[str, ...] | None], str | None] | None = None,
     *,
     base: str | None = "/work/proj",
     roots: tuple[str, ...] = ("/work/proj", "/work/sibling"),
@@ -157,7 +160,9 @@ def test_the_constants_it_shares_with_links_are_the_ones_links_holds() -> None:
 def test_a_resolver_that_raises_is_a_refusal_and_not_an_exception() -> None:
     for error in (OSError("x"), ValueError("embedded null byte"), RuntimeError("loop")):
 
-        def raises(path: str, error: Exception = error) -> str | None:
+        def raises(
+            path: str, roots: tuple[str, ...] | None = None, error: Exception = error
+        ) -> str | None:
             raise error
 
         assert isinstance(place(ref("/work/proj/a"), context(), raises, HOME), Refused)
@@ -497,7 +502,7 @@ def test_a_base_that_is_a_symlink_is_resolved_and_a_relative_answer_grants_nothi
     tree = Tree({"/work/current": "/work/proj"})
     assert context(tree, base="/work/current").base == "/work/proj"
     assert context(tree, base="/work/loop-less/../x").base == "/work/x"
-    relative = make_context("/work/proj", ("/work/proj",), lambda path: "relative")
+    relative = make_context("/work/proj", ("/work/proj",), lambda path, roots: "relative")
     assert relative.base is None
     assert relative.roots == ()
 
@@ -559,8 +564,8 @@ def test_a_path_with_a_nul_is_refused_and_asks_nothing_of_the_resolver() -> None
 
 
 def test_an_unplaced_resolver_answer_is_refused_if_it_is_not_absolute() -> None:
-    assert isinstance(place(ref("a"), context(), lambda p: "relative", HOME), Refused)
-    assert isinstance(place(ref("a"), context(), lambda p: None, HOME), Refused)
+    assert isinstance(place(ref("a"), context(), lambda p, r: "relative", HOME), Refused)
+    assert isinstance(place(ref("a"), context(), lambda p, r: None, HOME), Refused)
 
 
 def test_the_roots_of_an_unattended_session_are_its_own_narrower_list() -> None:
@@ -584,6 +589,93 @@ def test_under_roots_is_the_one_rule_the_descriptors_path_is_held_to() -> None:
     assert "is not opened" in str(under_roots("/proc/self/environ", context(roots=("/",))))
     assert "not resolved" in str(under_roots("/work/proj/../../etc/passwd", inside))
     assert "not resolved" in str(under_roots("work/proj/a.md", inside))
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "/net/attacker.example/x.md",
+        "/afs/cell.example/x.md",
+        "../../../../net/x",
+        "../../../../net/x.md",
+        "/work/proj/../../net/x.md",
+        "/work/proj/a/../../../net/x.md",
+        "/work/proj-evil/a.md",
+        "/work//..//net/x.md",
+        "~/notes/x.md",
+        "/",
+        "/work",
+    ],
+)
+def test_a_path_lexically_outside_every_root_is_never_put_to_the_resolver(written: str) -> None:
+    tree = Tree()
+    inside = context(tree)
+    tree.asked.clear()
+    result = place(ref(written), inside, tree, HOME)
+    assert "outside every root" in refusal(result)
+    assert tree.asked == [], "the resolver lstats every component, and so reaches the network"
+
+
+def test_the_prefilter_asks_the_unattended_roots_for_an_unattended_context() -> None:
+    tree = Tree()
+    unwatched = context(tree, unattended=True)
+    tree.asked.clear()
+    assert "outside every root" in refusal(place(ref("/work/sibling/a.md"), unwatched, tree, HOME))
+    assert tree.asked == []
+    assert isinstance(place(ref("/work/proj/a.md"), unwatched, tree, HOME), Placed)
+    assert tree.asked == ["/work/proj/a.md"]
+
+
+def test_a_path_lexically_under_a_root_is_resolved_with_the_roots_in_force() -> None:
+    tree = Tree()
+    inside = context(tree)
+    tree.asked.clear()
+    tree.roots_given.clear()
+    result = place(ref("sub/../a.md"), inside, tree, HOME)
+    assert result == Placed(ref("sub/../a.md"), "/work/proj/a.md", "/work/proj")
+    assert tree.asked == ["/work/proj/sub/../a.md"]
+    assert tree.roots_given == [("/work/proj", "/work/sibling")]
+    tree = Tree()
+    unwatched = context(tree, unattended=True)
+    tree.roots_given.clear()
+    place(ref("a.md"), unwatched, tree, HOME)
+    assert tree.roots_given == [("/work/proj",)]
+
+
+def test_a_dot_dot_that_a_symlink_would_redirect_into_a_root_is_still_resolved_physically() -> None:
+    tree = Tree({"/work/proj/a": "/etc/deep"})
+    inside = context(tree)
+    tree.asked.clear()
+    assert "outside" in refusal(place(ref("a/../x"), inside, tree, HOME))
+    assert tree.asked == ["/work/proj/a/../x"]
+
+
+def test_a_root_written_through_a_symlink_admits_its_written_and_its_resolved_form() -> None:
+    tree = Tree({"/work/current": "/work/proj-2"})
+    inside = context(tree, roots=("/work/current",))
+    assert isinstance(place(ref("/work/current/a.md"), inside, tree, HOME), Placed)
+    assert isinstance(place(ref("/work/proj-2/a.md"), inside, tree, HOME), Placed)
+    # The resolver is told both spellings, so it can follow either without leaving.
+    seen = tree.roots_given[-1]
+    assert seen is not None and {"/work/current", "/work/proj-2"} <= set(seen)
+    tree.asked.clear()
+    assert "outside every root" in refusal(place(ref("/work/other/a.md"), inside, tree, HOME))
+    assert tree.asked == []
+
+
+def test_a_symlink_from_outside_every_root_into_one_is_refused_without_a_lookup() -> None:
+    tree = Tree({"/home/op/shortcut": "/work/proj"})
+    inside = context(tree)
+    tree.asked.clear()
+    result = place(ref("/home/op/shortcut/a.md"), inside, tree, HOME)
+    assert "outside every root" in refusal(result)
+    assert tree.asked == []
+
+
+def test_make_context_resolves_its_own_paths_unbounded() -> None:
+    tree = Tree()
+    context(tree)
+    assert tree.asked and all(given is None for given in tree.roots_given)
 
 
 def test_a_context_that_was_not_made_resolved_fails_closed() -> None:
@@ -875,6 +967,96 @@ def test_the_name_refusals_reach_the_hand_off_through_the_kind() -> None:
 )
 def test_text_may_be_typed_as_text_markdown_or_a_source_type(kind: Kind, mime: str) -> None:
     assert mime_refusal(kind, mime) is None
+
+
+ALLOWED_TEXT_TYPES = sorted(
+    [
+        "text/x-python",
+        "text/x-c",
+        "text/x-csrc",
+        "text/x-chdr",
+        "text/x-c++",
+        "text/x-c++src",
+        "text/x-c++hdr",
+        "text/x-java",
+        "text/x-rust",
+        "text/rust",
+        "text/x-go",
+        "text/x-ruby",
+        "text/x-perl",
+        "text/x-php",
+        "text/x-lua",
+        "text/x-csharp",
+        "text/x-kotlin",
+        "text/x-scala",
+        "text/x-haskell",
+        "text/x-sql",
+        "text/x-diff",
+        "text/x-patch",
+        "text/x-log",
+        "text/x-makefile",
+        "text/x-cmake",
+        "text/x-toml",
+        "text/x-yaml",
+        "text/x-ini",
+        "text/x-tex",
+        "text/x-rst",
+        "text/x-asciidoc",
+        "text/x-typescript",
+        "application/javascript",
+        "text/javascript",
+        "application/x-javascript",
+        "application/typescript",
+        "text/css",
+        "text/x-scss",
+        "text/tab-separated-values",
+    ]
+)
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.parametrize("mime", ALLOWED_TEXT_TYPES)
+def test_every_type_on_the_text_allow_list_is_allowed(kind: Kind, mime: str) -> None:
+    assert mime_refusal(kind, mime) is None
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.parametrize(
+    "mime",
+    [
+        "text/x-ms-regedit",
+        "text/x-msdos-batch",
+        "text/x-systemd-unit",
+        "text/x-dbus-service",
+        "text/x-foo",
+        "text/x-evil-handler",
+        "text/x-",
+        "text/x",
+        "TEXT/X-MS-REGEDIT; charset=utf-16",
+        "text/html",
+        "text/xml",
+        "text/calendar",
+        "text/vcard",
+        "text/vbscript",
+        "text/x-python-evil",
+        "text/x-python/extra",
+    ],
+)
+def test_a_text_x_type_that_is_not_on_the_list_is_refused(kind: Kind, mime: str) -> None:
+    assert mime_refusal(kind, mime) is not None
+
+
+def test_the_msdos_batch_type_is_refused_as_one_that_can_be_run() -> None:
+    assert "can be run" in str(mime_refusal(Kind.TEXT, "text/x-msdos-batch"))
+
+
+def test_the_regedit_type_is_refused_as_not_a_text_type_that_is_opened() -> None:
+    assert "not a text type" in str(mime_refusal(Kind.TEXT, "text/x-ms-regedit"))
+
+
+def test_no_wildcard_is_left_in_the_text_types() -> None:
+    assert all("*" not in t for t in localfiles._TEXT_TYPES)
+    assert "text/x-" not in localfiles._TEXT_TYPES
 
 
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
@@ -1211,6 +1393,7 @@ def test_a_kind_that_is_never_handed_over_has_no_copy_name(kind: Kind) -> None:
 # ---------------------------------------------------------------------------
 
 META = localfiles._POLICY_META
+BOM = b"\xef\xbb\xbf"
 
 
 def test_the_policy_blocks_script_network_forms_and_base() -> None:
@@ -1226,22 +1409,25 @@ def test_the_policy_blocks_script_network_forms_and_base() -> None:
 
 def test_a_page_with_no_doctype_gets_the_policy_before_everything() -> None:
     page = b"<script>alert(1)</script><p>x"
-    assert with_csp(page) == META + page
+    assert with_csp(page) == BOM + META + page
 
 
 def test_a_page_with_a_doctype_gets_the_policy_as_the_first_thing_after_it() -> None:
     page = b"<!DOCTYPE html>\n<html><head><script>x</script></head>"
-    assert with_csp(page) == b"<!DOCTYPE html>" + META + b"\n<html><head><script>x</script></head>"
+    assert (
+        with_csp(page)
+        == BOM + b"<!DOCTYPE html>" + META + b"\n<html><head><script>x</script></head>"
+    )
 
 
 def test_a_byte_order_mark_stays_first_and_a_doctype_after_it_is_found() -> None:
     page = b"\xef\xbb\xbf<!doctype html><p>"
-    assert with_csp(page) == b"\xef\xbb\xbf<!doctype html>" + META + b"<p>"
-    assert with_csp(b"\xef\xbb\xbf<p>") == b"\xef\xbb\xbf" + META + b"<p>"
+    assert with_csp(page) == BOM + b"<!doctype html>" + META + b"<p>"
+    assert with_csp(BOM + b"<p>") == BOM + META + b"<p>"
 
 
 def test_white_space_before_the_doctype_is_kept_and_the_policy_follows_the_doctype() -> None:
-    assert with_csp(b"\n  <!doctype html><p>") == b"\n  <!doctype html>" + META + b"<p>"
+    assert with_csp(b"\n  <!doctype html><p>") == BOM + b"\n  <!doctype html>" + META + b"<p>"
 
 
 @pytest.mark.parametrize(
@@ -1264,61 +1450,148 @@ def test_the_policy_comes_before_a_script_or_a_comment_ahead_of_the_html_element
     assert b"<script" not in out[:at], "a script ahead of the policy runs before it"
     assert b"<!--" not in out[:at], "nothing but a BOM and a doctype may precede the policy"
     assert b"<html" not in out[:at] and b"<head" not in out[:at]
-    assert out[:at].removeprefix(b"\xef\xbb\xbf").lower().strip() in (b"", b"<!doctype html>")
+    assert out[:at].removeprefix(BOM).lower().strip() in (b"", b"<!doctype html>")
 
 
 def test_a_page_with_a_head_is_not_searched_for_one_and_still_gets_the_policy_first() -> None:
     page = b"<html><head><title>t</title></head><body>"
-    assert with_csp(page) == META + page
+    assert with_csp(page) == BOM + META + page
 
 
 def test_a_page_with_its_own_policy_keeps_it_after_ours() -> None:
     own = b'<meta http-equiv="Content-Security-Policy" content="script-src *">'
     page = b"<!doctype html>" + own + b"<p>"
     out = with_csp(page)
-    assert out == b"<!doctype html>" + META + own + b"<p>"
+    assert out == BOM + b"<!doctype html>" + META + own + b"<p>"
     assert out.index(META) < out.index(own)
 
 
 def test_a_script_before_a_doctype_is_not_stepped_over() -> None:
     page = b"<script>alert(1)</script><!doctype html><p>"
     out = with_csp(page)
-    assert out.startswith(META), "a script ahead of the policy would run before it"
+    assert out.startswith(BOM + META), "a script ahead of the policy would run before it"
 
 
 def test_a_comment_that_hides_a_doctype_or_a_script_is_not_trusted() -> None:
     # `<!-->` is a whole comment to a browser, so a reader that looked for the end of the
     # comment would take the script that follows for part of it.
     page = b"<!--><script>alert(1)</script>--><!doctype html><p>"
-    assert with_csp(page).startswith(META)
+    assert with_csp(page).startswith(BOM + META)
     page = b"<!-- <!doctype html> --><script>alert(1)</script>"
-    assert with_csp(page).startswith(META)
+    assert with_csp(page).startswith(BOM + META)
 
 
 def test_a_doctype_named_inside_a_script_is_not_a_doctype() -> None:
     page = b"<script>'<!doctype html>'</script>"
-    assert with_csp(page).startswith(META)
+    assert with_csp(page).startswith(BOM + META)
 
 
 def test_a_doctype_is_ended_by_the_first_bracket_as_a_browser_ends_it() -> None:
     page = b'<!doctype html public "a>b"><script>x</script>'
     out = with_csp(page)
-    assert out.startswith(b'<!doctype html public "a>') and out.index(META) == len(
-        b'<!doctype html public "a>'
+    assert out.startswith(BOM + b'<!doctype html public "a>') and out.index(META) == len(
+        BOM + b'<!doctype html public "a>'
     )
 
 
 def test_an_empty_or_odd_page_still_gets_the_policy() -> None:
-    assert with_csp(b"") == META
-    assert with_csp(b"<!doctype") == META + b"<!doctype"
-    assert with_csp(b"\xef\xbb\xbf") == b"\xef\xbb\xbf" + META
+    assert with_csp(b"") == BOM + META
+    assert with_csp(b"<!doctype") == BOM + META + b"<!doctype"
+    assert with_csp(BOM) == BOM + META
 
 
 def test_the_policy_is_added_once_to_what_it_is_given_and_changes_nothing_else() -> None:
     page = b"<!doctype html><title>\xc3\xa9</title>"
     out = with_csp(page)
     assert out.count(META) == 1
-    assert out.replace(META, b"") == page
+    assert out.replace(META, b"") == BOM + page
+
+
+@pytest.mark.parametrize("page", [b"<p>x", BOM + b"<p>x", b"<!doctype html><p>", b"", BOM])
+def test_the_copy_always_begins_with_one_byte_order_mark(page: bytes) -> None:
+    # A byte order mark beats any `<meta charset>`, so the page cannot choose a decoding
+    # under which the policy is not read as the element it is.
+    out = with_csp(page)
+    assert out.startswith(BOM)
+    assert not out.startswith(BOM + BOM)
+
+
+def test_an_iso_2022_jp_doctype_cannot_swallow_the_policy() -> None:
+    page = b'<!DOCTYPE html\x1b$B>\x1b(B><meta charset="iso-2022-jp"><script>alert(1)</script>'
+    assert "escape" in str(handoff_refusal(Kind.HTML, page, 0o644))
+    out = with_csp(page)
+    assert out.startswith(BOM + META), "a doctype that spans a control byte is not stepped over"
+
+
+def test_a_doctype_does_not_span_a_control_byte() -> None:
+    assert with_csp(b"<!doctype html\x01>x").startswith(BOM + META)
+    assert with_csp(b"<!doctype\thtml\n>x") == BOM + b"<!doctype\thtml\n>" + META + b"x"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b"<!doctype html>\x1b",
+        b"<p>\x1b$B",
+        b"<meta charset=iso-2022-jp>\x1b(B",
+    ],
+)
+def test_html_holding_an_escape_byte_is_refused(page: bytes) -> None:
+    assert "escape" in str(handoff_refusal(Kind.HTML, page, 0o644))
+    assert "escape" in str(localfiles.page_refusal(page))
+
+
+def test_an_escape_byte_in_other_kinds_is_not_this_refusals_business() -> None:
+    assert handoff_refusal(Kind.TEXT, b"\x1b[0mcolour", 0o644) is None
+    assert handoff_refusal(Kind.MARKDOWN, b"\x1b[0mcolour", 0o644) is None
+
+
+REFRESHES = [
+    b'<meta http-equiv="refresh" content="0;url=file:///x.html">',
+    b"<meta http-equiv='refresh' content='0'>",
+    b"<meta http-equiv=refresh content=0>",
+    b'<META HTTP-EQUIV="REFRESH" CONTENT="0">',
+    b'<meta http-equiv = "Refresh" content="5">',
+    b'<meta http-equiv\t=\n"refresh" content="5">',
+    b'<meta http-equiv=" refresh" content="5">',
+    b"<meta http-equiv=' \nrefresh'>",
+    b'<meta content="0" http-equiv="refresh">',
+    b'<!-- <meta http-equiv="refresh" content="0"> -->',
+    b'<!-- x --><p>a</p><meta http-equiv="refresh" content="0">',
+    b'<meta http-equiv="refresh',
+    b'<meta http-equiv="&#114;efresh" content="0">',
+    b'<meta http-equiv="re&#x66;resh" content="0">',
+    b"<meta http-equiv=&#114;efresh content=0>",
+]
+
+
+@pytest.mark.parametrize("page", REFRESHES)
+def test_html_that_redirects_itself_is_refused_at_every_stage_that_asks(page: bytes) -> None:
+    said = str(handoff_refusal(Kind.HTML, page, 0o644))
+    assert "redirects itself" in said
+    assert "redirects itself" in str(localfiles.page_refusal(page))
+    assert "redirects itself" in str(handoff_refusal(Kind.HTML, BOM + page, 0o644))
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b'<meta http-equiv="Content-Security-Policy" content="x">',
+        b'<meta http-equiv="content-type" content="text/html">',
+        b'<meta name="refresh" content="0">',
+        b"<p>a refresh of the page, http-equiv is an attribute</p>",
+        b"<p>x</p>",
+        b"",
+    ],
+)
+def test_html_that_does_not_redirect_itself_is_not_refused_for_it(page: bytes) -> None:
+    assert handoff_refusal(Kind.HTML, page, 0o644) is None
+    assert localfiles.page_refusal(page) is None
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+def test_a_refresh_in_text_or_markdown_is_only_text(kind: Kind) -> None:
+    assert handoff_refusal(kind, b'<meta http-equiv="refresh" content="0">', 0o644) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1421,6 +1694,40 @@ def test_an_address_in_prose_is_not_a_candidate_and_is_left_to_the_address_rule(
 def test_cjk_punctuation_ends_a_token_as_it_ends_an_address() -> None:
     found = bare_candidates("a/b.md。c/d.md，e/f.md")
     assert [b.ref.path for b in found] == ["a/b.md", "c/d.md", "e/f.md"]
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (")" * 100_000, 0),
+        ("a/b.md" + ")" * 100_000, 6),
+        ("(" + "]" * 100_000, 1),
+        ("}" * 100_000, 0),
+        ("." * 100_000, 0),
+    ],
+)
+def test_a_long_run_of_closers_is_trimmed_in_linear_time(text: str, kept: int) -> None:
+    # Counting the brackets inside the loop made this about n squared: seconds.
+    started = time.perf_counter()
+    assert localfiles._trimmed(text, 0, len(text)) == kept
+    assert bare_candidates(text) == ()
+    assert time.perf_counter() - started < 0.5
+
+
+def test_trimming_is_unchanged_for_the_ordinary_cases() -> None:
+    assert localfiles._trimmed("(a/b.md)", 1, 8) == 7
+    assert localfiles._trimmed("a/b(1).md)", 0, 10) == 9
+    assert localfiles._trimmed("f(x/y.md)", 0, 9) == 9
+    assert localfiles._trimmed("x/y.md).,", 0, 9) == 6
+    assert localfiles._trimmed("[a]b]", 0, 5) == 4
+    assert localfiles._trimmed("{a}}}", 0, 5) == 3
+    assert localfiles._trimmed("a/b.md;", 0, 7) == 6
+
+
+def test_a_run_longer_than_the_bound_is_not_a_candidate() -> None:
+    too_long = "a/" + "b" * localfiles.BARE_MAX + ".md"
+    assert bare_candidates(too_long) == ()
+    assert bare_candidates("x/" + "b" * 100 + ".md")
 
 
 def test_bare_candidates_is_total_over_whatever_text_it_is_given() -> None:

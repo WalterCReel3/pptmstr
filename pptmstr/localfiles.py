@@ -42,9 +42,13 @@ Policy, as it holds now:
   overrides, separators, lone surrogates). A plain space is the one separator a file
   name needs and the only one allowed. Bytes that are not UTF-8 are refused, not
   replaced, so the name opened is the name shown. ``%252e`` stays ``%2e``.
-- ``place`` joins a relative path to the session's base (no base: refused), has the
-  injected ``realpath`` resolve it physically (``a/..`` is one level above what ``a``
-  points at, as the kernel reads it), and refuses a path it cannot place, a path
+- ``place`` joins a relative path to the session's base (no base: refused), refuses a
+  path that lies outside every root once ``.`` and ``..`` are collapsed lexically (the
+  resolver is not asked about it: resolving lstats every component, and a path under
+  an automounted ``/net`` or an AFS cell is a lookup on a host the model chose), has
+  the injected ``realpath`` resolve the rest physically (``a/..`` is one level above
+  what ``a`` points at, as the kernel reads it) and is told the roots in force so it
+  can stop at a symlink that leaves them, and refuses a path it cannot place, a path
   outside every root, and a credential path even inside a root. Roots are compared as
   path components, never as text. ``under_roots`` is that rule alone, so the shell's
   second check on the descriptor it opened is the same rule and not a copy of it.
@@ -119,6 +123,7 @@ __all__ = [
     "launch_path_refusal",
     "make_context",
     "mime_refusal",
+    "page_refusal",
     "parse",
     "place",
     "under_roots",
@@ -392,6 +397,8 @@ def bare_candidates(text: str) -> tuple[Bare, ...]:
         start, end = run.start(), run.end()
         while start < end and text[start] in _BARE_LEADING:
             start += 1
+        if end - start > BARE_MAX:
+            continue
         end = _trimmed(text, start, end)
         ref = bare_ref(text[start:end])
         if ref is not None:
@@ -400,16 +407,23 @@ def bare_candidates(text: str) -> tuple[Bare, ...]:
 
 
 def _trimmed(text: str, start: int, end: int) -> int:
+    """
+    ``end`` moved back over trailing punctuation and over a closing bracket with no
+    opener before it in the run. The brackets are counted once and the counts kept as
+    characters come off, so a long run of ``)`` is one pass.
+    """
+    counts = {ch: text.count(ch, start, end) for ch in "()[]{}"}
     while end > start:
         last = text[end - 1]
         if last in _BARE_TRAILING or last == ";":
-            end -= 1
-        elif last in _CLOSERS and text.count(last, start, end) > text.count(
-            _CLOSERS[last], start, end
-        ):
-            end -= 1
+            pass
+        elif last in _CLOSERS and counts[last] > counts[_CLOSERS[last]]:
+            pass
         else:
             break
+        if last in counts:
+            counts[last] -= 1
+        end -= 1
     return end
 
 
@@ -417,10 +431,15 @@ def _trimmed(text: str, start: int, end: int) -> int:
 # Where a path lies
 # ---------------------------------------------------------------------------
 
-Realpath = Callable[[str], str | None]
+Realpath = Callable[[str, tuple[str, ...] | None], str | None]
 """
-The injected resolver: an absolute path with its symlinks followed, or None when it
-cannot be placed (a symlink loop). ``tree.placed`` is the shell's.
+The injected resolver, ``resolve(path, roots)``: an absolute path with its symlinks
+followed, or None when it cannot be placed (a symlink loop) or when a symlink on the way
+leaves every root. ``roots`` are the absolute roots in force, in the spelling the
+context holds them and as they were written, so a resolver may stop at the first link
+that leads outside all of them and lstat nothing beyond it. None means no bound, which
+is what ``make_context`` asks for its own paths. ``localfiles_shell.resolve`` is the
+shell's.
 """
 
 
@@ -437,6 +456,9 @@ class LinkContext:
     even inside a root. ``unattended_regions`` are the directories an autonomous
     session can write, which no one reads while it does: a file in one is not trusted
     to be as it was last read, whoever wrote the link. ``home`` is what ``~/`` means.
+    ``written_roots`` and ``written_unattended_roots`` are the same roots as they were
+    written, collapsed lexically: the spelling a link that goes through a symlinked root
+    starts with.
     """
 
     base: str | None
@@ -446,18 +468,25 @@ class LinkContext:
     denied: tuple[str, ...] = ()
     unattended_regions: tuple[str, ...] = ()
     home: str | None = None
+    written_roots: tuple[str, ...] = ()
+    written_unattended_roots: tuple[str, ...] = ()
 
     @property
     def active_roots(self) -> tuple[str, ...]:
         return self.unattended_roots if self.unattended else self.roots
 
+    @property
+    def active_written_roots(self) -> tuple[str, ...]:
+        return self.written_unattended_roots if self.unattended else self.written_roots
 
-def _resolve(realpath: Realpath, path: str) -> str | None:
+
+def _resolve(realpath: Realpath, path: str, roots: tuple[str, ...] | None = None) -> str | None:
     """
-    ``path`` resolved, or None when the resolver says it cannot place it or raises.
+    ``path`` resolved within ``roots`` (None: unbounded), or None when the resolver says
+    it cannot place it or raises.
     """
     try:
-        resolved = realpath(path)
+        resolved = realpath(path, roots)
     except (OSError, ValueError, RuntimeError):
         return None
     if resolved is None or not resolved.startswith("/"):
@@ -477,7 +506,8 @@ def make_context(
     home: str | None = None,
 ) -> LinkContext:
     """
-    A context with every path resolved through ``realpath``.
+    A context with every path resolved through ``realpath`` (unbounded: these are the
+    operator's own settings and not a model's words).
 
     A root that cannot be resolved is left out, so the answer to it is a refusal. A
     denied path is kept as written and resolved, so a symlink to a credential file and
@@ -488,16 +518,24 @@ def make_context(
         done = (_resolve(realpath, p) for p in paths)
         return tuple(dict.fromkeys(p for p in done if p is not None))
 
+    def written(paths: Iterable[str]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(_collapsed(p) for p in paths if p.startswith("/")))
+
+    roots = tuple(roots)
+    narrow = tuple(unattended_roots)
+
     secrets = tuple(denied)
     kept = tuple(dict.fromkeys([*secrets, *resolved(secrets)]))
     return LinkContext(
         base=None if base is None else _resolve(realpath, base),
         roots=resolved(roots),
         unattended=unattended,
-        unattended_roots=resolved(unattended_roots),
+        unattended_roots=resolved(narrow),
         denied=kept,
         unattended_regions=resolved(unattended_regions),
         home=None if home is None else _resolve(realpath, home),
+        written_roots=written(roots),
+        written_unattended_roots=written(narrow),
     )
 
 
@@ -515,6 +553,30 @@ class Placed:
 
 def _under(path: PurePosixPath, root: str) -> bool:
     return path.is_relative_to(PurePosixPath(root))
+
+
+def _collapsed(path: str) -> str:
+    """
+    The absolute ``path`` with ``.`` and ``..`` collapsed as text, and no symlink read:
+    ``/a/b/../c`` is ``/a/c``, and ``..`` at the top stays at the top.
+    """
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def _roots_in_force(context: LinkContext) -> tuple[str, ...]:
+    """
+    Every spelling of the roots a link may open under, written and resolved.
+    """
+    return tuple(dict.fromkeys([*context.active_roots, *context.active_written_roots]))
 
 
 def containing_root(resolved: str, context: LinkContext) -> str | None:
@@ -570,9 +632,16 @@ def place(
     ``ref`` as a resolved path under a root, or why it is not.
 
     ``home`` is the operator's home directory, for ``~/``; the context's is read when
-    it is not given. The path is joined, never
-    folded: ``realpath`` resolves ``..`` after the symlinks before it, as the kernel
-    will, and a path it cannot place (a loop) is refused.
+    it is not given. The path is joined and never folded for what is opened:
+    ``realpath`` resolves ``..`` after the symlinks before it, as the kernel will, and
+    a path it cannot place (a loop) is refused.
+
+    Before ``realpath`` is asked, the joined path is collapsed as text and must lie under
+    a root in its written or resolved spelling, else it is refused as outside every root
+    and nothing is looked up: the resolver reads the disk, and a path no root contains is
+    not worth a lookup on a host the model named. This is a prefilter and only that: the
+    resolved path is held to ``under_roots`` after. A path that goes round a symlink
+    outside the roots to get into one is refused by it.
     """
     path = ref.path
     home = context.home if home is None else home
@@ -588,7 +657,12 @@ def place(
         return Refused("a relative path has no folder to start from here")
     else:
         joined = str(PurePosixPath(context.base) / path)
-    resolved = _resolve(realpath, joined)
+    roots = _roots_in_force(context)
+    lexical = PurePosixPath(_collapsed(joined))
+    if not any(_under(lexical, root) for root in roots):
+        who = "an unattended session's" if context.unattended else "this session's"
+        return Refused(f"the path is outside every root {who} links may open")
+    resolved = _resolve(realpath, joined, roots)
     if resolved is None:
         return Refused("the path runs into a symlink loop or cannot be placed")
     refusal = under_roots(resolved, context)
@@ -904,7 +978,8 @@ def handoff_refusal(kind: Kind, head: bytes, mode_bits: int) -> str | None:
     ``head`` and ``mode_bits`` are of the file as the shell has it open now, and are
     asked again at the launch. A kind outside the allow-list, an execute bit, a ``#!``
     head and a ``[Desktop Entry]`` head are each refused whatever the name says: a
-    ``.md`` that is a script types as ``text/markdown``.
+    ``.md`` that is a script types as ``text/markdown``. An HTML head is also held to
+    ``page_refusal``; the bytes past the head are for the caller that has them.
     """
     refusal = _kind_refusal(kind)
     if refusal is not None:
@@ -916,6 +991,8 @@ def handoff_refusal(kind: Kind, head: bytes, mode_bits: int) -> str | None:
         return "the file begins #!, which makes it a script"
     if _first_line(head).startswith(_DESKTOP_ENTRIES):
         return "the file is a desktop entry, which the system's opener may run"
+    if kind is Kind.HTML:
+        return page_refusal(head)
     return None
 
 
@@ -940,18 +1017,76 @@ _REFUSED_TEXT_TYPES = frozenset(
         "application/vnd.appimage",
     }
 )
+# The types a text file may be, and no others: a ``text/x-*`` name is not text that is
+# safe to open merely for its shape, since any package may register a handler that acts
+# on one (a registry importer for ``text/x-ms-regedit``). The names are the ones the
+# shared MIME database gives (``/usr/share/mime``): ``text/rust`` and ``text/x-python3``
+# are real names, ``application/x-perl``, ``-ruby`` and ``-php`` are the names that
+# Perl, Ruby and PHP sources resolve to, and ``text/x-sql``, ``text/x-diff``,
+# ``text/x-yaml``, ``text/javascript`` and ``application/x-javascript`` are aliases of
+# ones named here. Names the database does not have are kept, for a database that does.
 _TEXT_TYPES = frozenset(
     {
         "text/plain",
         "text/markdown",
         "text/x-markdown",
         "text/csv",
+        "text/tab-separated-values",
         "application/json",
         "application/yaml",
         "application/x-yaml",
         "text/yaml",
         "application/toml",
         "text/x-toml",
+        "text/x-yaml",
+        "text/x-ini",
+        "text/css",
+        "text/x-scss",
+        "text/x-sass",
+        "application/javascript",
+        "text/javascript",
+        "application/x-javascript",
+        "application/typescript",
+        "text/x-typescript",
+        "text/x-python",
+        "text/x-python3",
+        "text/x-c",
+        "text/x-csrc",
+        "text/x-chdr",
+        "text/x-c++",
+        "text/x-c++src",
+        "text/x-c++hdr",
+        "text/x-java",
+        "text/x-rust",
+        "text/rust",
+        "text/x-go",
+        "text/x-ruby",
+        "application/x-ruby",
+        "text/x-perl",
+        "application/x-perl",
+        "text/x-php",
+        "application/x-php",
+        "text/x-lua",
+        "text/x-csharp",
+        "text/x-kotlin",
+        "text/x-scala",
+        "text/x-haskell",
+        "text/x-sql",
+        "application/sql",
+        "text/x-diff",
+        "text/x-patch",
+        "text/x-log",
+        "text/x-makefile",
+        "text/x-cmake",
+        "text/x-tex",
+        "text/x-rst",
+        "text/x-asciidoc",
+        "text/x-readme",
+        "text/x-changelog",
+        "text/x-authors",
+        "text/x-copying",
+        "text/x-credits",
+        "text/x-install",
     }
 )
 _EXECUTABLE_TYPE = re.compile(r"application/x-.*(executable|shellscript|script)", re.IGNORECASE)
@@ -962,10 +1097,11 @@ def mime_refusal(kind: Kind, mime: str) -> str | None:
     Why the type ``xdg-mime`` reports for the exact path to be launched is not one the
     kind allows, or None.
 
-    Text allows ``text/plain``, ``text/markdown``, ``text/x-markdown``, the
-    ``text/x-<source>`` types and the data types config and logs come in (JSON, CSV,
-    YAML, TOML), and refuses every shell-script, desktop-entry and executable type,
-    which ``xdg-mime`` gives to a symlink to a program. XML and HTML are not text here:
+    Text allows the types of ``_TEXT_TYPES`` and no other: ``text/plain``, Markdown, the
+    data types config and logs come in (JSON, CSV, TSV, YAML, TOML) and a listed set of
+    source and text types. A ``text/x-*`` name that is not on it is refused, as is every
+    shell-script, desktop-entry and executable type, which ``xdg-mime`` gives to a
+    symlink to a program. XML and HTML are not text here:
     HTML is its own kind, and an XML file's handler is often a browser, where XSLT and
     external entities run. HTML, PDF and images allow only their own. Fails closed: a
     type not listed is refused, and so is a kind that is not handed over.
@@ -977,10 +1113,12 @@ def mime_refusal(kind: Kind, mime: str) -> str | None:
     if not said:
         return "the file's type could not be read"
     if kind in _TEXT_KINDS:
-        if said in _REFUSED_TEXT_TYPES or _EXECUTABLE_TYPE.fullmatch(said):
+        if said in _REFUSED_TEXT_TYPES:
             return f"the file's type is {said}, which can be run"
-        if said in _TEXT_TYPES or (said.startswith("text/x-") and len(said) > len("text/x-")):
+        if said in _TEXT_TYPES:
             return None
+        if _EXECUTABLE_TYPE.fullmatch(said):
+            return f"the file's type is {said}, which can be run"
         return f"the file's type is {said}, which is not a text type that is opened"
     if said in _MIME[kind]:
         return None
@@ -1029,7 +1167,32 @@ _POLICY = (
     "form-action 'none'; base-uri 'none'"
 )
 _POLICY_META = f'<meta http-equiv="Content-Security-Policy" content="{_POLICY}">'.encode("ascii")
-_DOCTYPE = re.compile(rb"[ \t\n\r\x0c]*<!doctype[^>]*>", re.IGNORECASE)
+# A doctype ends at the first ``>``, and holds no control byte but white space: an
+# ESC in one is how ISO-2022 switches character sets inside it.
+_DOCTYPE = re.compile(rb"[ \t\n\r\x0c]*<!doctype[^>\x00-\x08\x0b\x0e-\x1f]*>", re.IGNORECASE)
+
+# `http-equiv=refresh` in any quoting or case, anywhere in the bytes, a comment or a
+# string included: failing closed is cheaper than parsing. A value that begins a
+# character reference (`&#114;efresh`) is read as a refresh too, because a browser
+# decodes it.
+_REFRESH = re.compile(rb"http-equiv\s*=\s*[\"']?\s*(?:refresh|[^\"'\s>]*&)", re.IGNORECASE)
+_ESCAPE = b"\x1b"
+
+
+def page_refusal(html: bytes) -> str | None:
+    """
+    Why the page ``html`` may not be handed to a browser even with a policy in it, or
+    None. A policy cannot stop a navigation, and a page that holds a meta refresh
+    leaves the copy for its original on its own, with no click: the original runs its
+    scripts. A page that holds an ESC byte can switch an ISO-2022 decoding, and with it
+    read the policy as something else. Both are searched over every byte, so a caller
+    that has only the head of a file should ask again of all of it.
+    """
+    if _ESCAPE in html:
+        return "the page holds an escape byte, which can switch its character set"
+    if _REFRESH.search(html) is not None:
+        return "the page redirects itself (a meta refresh), which no policy stops"
+    return None
 
 
 def with_csp(html: bytes) -> bytes:
@@ -1038,14 +1201,17 @@ def with_csp(html: bytes) -> bytes:
     page holds: no script, no network (``default-src 'none'``; inline style and
     ``data:`` images only), no form submission and no ``<base>``.
 
-    After the byte order mark, and after the doctype when the page opens with one,
-    which keeps standards mode. Nothing else is skipped: no comment and no element is
-    stepped over, because a script before the policy runs before the policy. A page
-    that has its own policy keeps it, and both apply. A meta refresh or a link click
-    in the page still navigates, which no policy stops.
+    The result always begins with a UTF-8 byte order mark, whether ``html`` had one or
+    not (it is not doubled), which a browser prefers to any ``<meta charset>``: the page
+    cannot pick a decoding that reads the policy as something else. The policy follows,
+    after the doctype when the page opens with one, which keeps standards mode. Nothing
+    else is skipped: no comment and no element is stepped over, because a script before
+    the policy runs before the policy. A page that has its own policy keeps it, and both
+    apply. A link click in the page still navigates, which no policy stops, and a meta
+    refresh does it unasked: ``page_refusal`` is what keeps a page that holds one from
+    being copied.
     """
-    bom = _BOM if html.startswith(_BOM) else b""
-    rest = html[len(bom) :]
+    rest = html.removeprefix(_BOM)
     found = _DOCTYPE.match(rest)
     at = found.end() if found else 0
-    return bom + rest[:at] + _POLICY_META + rest[at:]
+    return _BOM + rest[:at] + _POLICY_META + rest[at:]
