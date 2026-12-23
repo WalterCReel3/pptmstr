@@ -35,7 +35,7 @@ dependencies = [
     # Sets typeset text: markdown, streaming and diff views, met in one
     # package (pptmstr/ui/typeset/). It requires the two pins beside it
     # itself.
-    "imscribe==0.3.0",
+    "imscribe==0.4.0",
     # The library imscribe draws through. imscribe requires it already; it is
     # named here so that the unit is three lines in one place and an install
     # of pptmstr cannot resolve to another. The marker is imscribe's own,

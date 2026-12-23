@@ -197,7 +197,7 @@ cancel. [planning/archive/2026-10-08-settings-have-one-place.md](planning/archiv
 says what is a setting and what is deliberately a constant in code.
 
 **The three are one unit and are pinned exactly**: `imgui-bundle==1.92.900`,
-`imscribe==0.2.0` and `imtypeset==0.4.3.192900`. The imtypeset library is linked
+`imscribe==0.4.0` and `imtypeset==0.4.3.192900`. The imtypeset library is linked
 against that one `imgui-bundle` binary and is refused beside any other, so they move
 together and never by `pip install -U` of one. **The install is supported on CPython
 3.11 to 3.14 on macOS 14 or later on Apple Silicon, and on Linux x86-64 with glibc 2.28
