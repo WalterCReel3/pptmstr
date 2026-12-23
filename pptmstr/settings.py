@@ -246,6 +246,14 @@ class Settings:
     launch_grants: bool = False
     # DETAIL's pins as ``ui.focus.encode_pin`` writes them; plain data, free of the UI.
     detail_pins: tuple[dict[str, Any], ...] = ()
+    # Directories a link in a session's reply may open a file under, besides the
+    # directories sessions work in (``localfiles_shell.roots_for``). Absolute paths
+    # or ``~/...``, as written. One that is ``/``, the home directory or an ancestor
+    # of it is refused with a log line when the roots are made, so a widening is
+    # always a subdirectory the operator chose. Edited in this file and nowhere
+    # else, as ``admitted_connectors`` is: no session writes it (``gate.reach``), so
+    # none can add a root for itself. Read at start-up, like the rest.
+    extra_link_roots: tuple[str, ...] = ()
 
     def merged(self, **changes: Any) -> Settings:
         return replace(self, **changes)
@@ -329,6 +337,21 @@ def _roles(value: Any) -> tuple[RoleChoice, ...] | None:
             )
         )
     return tuple(sorted(out, key=lambda each: each.role))
+
+
+def _link_roots(value: Any) -> tuple[str, ...] | None:
+    """
+    Decode the persisted extra link roots, or None when it is not a list. An entry
+    that is not a string starting ``/`` or ``~`` (the home directory, expanded when
+    the roots are made), or holds a NUL, is dropped for the reason ``_connectors``
+    gives; the rest are kept in the order written, once each.
+    Whether a root is too wide is the roots' to say (``localfiles_shell.roots_for``),
+    since that needs the home directory resolved.
+    """
+    if not isinstance(value, list):
+        return None
+    kept = (each for each in value if isinstance(each, str) and each.startswith(("/", "~")))
+    return tuple(dict.fromkeys(each for each in kept if "\x00" not in each))
 
 
 def _pins(value: Any) -> tuple[dict[str, Any], ...] | None:
@@ -543,6 +566,7 @@ _DECODERS: dict[str, Any] = {
     "typeset_roles": _roles,
     "typeset_panes": _panes,
     "detail_pins": _pins,
+    "extra_link_roots": _link_roots,
     "peer_answer_age_s": _positive_seconds,
     "peer_wait_wake_s": _positive_seconds,
 }

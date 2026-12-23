@@ -50,6 +50,7 @@ from . import (
     launchrequestfile,
     layout_ini,
     links,
+    localfiles_shell,
     model_catalog,
     naming,
     sessionfile,
@@ -129,6 +130,8 @@ from .intents import (
 )
 from .journal import codec
 from .journal import files as journal_files
+from .localfiles import LinkContext, Refused
+from .localfiles_shell import Prepared
 from .log import LOG
 from .model import (
     EFFORT_LEVELS,
@@ -1342,6 +1345,21 @@ class AppState:
     # How many frames the notice for ``not_done`` has been drawn for; its keys
     # are read from the second, as a card's confirmation reads its own.
     not_done_frames: int = 0
+    # The shell of links to local files: the worker that looks at the disk for them
+    # (``localfiles_shell.LocalFiles``). None until ``main`` installs it, which is
+    # what every test of the frame that draws no link leaves it.
+    local_files: localfiles_shell.LocalFiles | None = None
+    # The files a click has been prepared for (PREPARE answered) and the operator has
+    # not yet answered, oldest first; the first is the modal's (``_draw_link_prompt``).
+    link_prompts: list[localfiles_shell.Prepared] = field(default_factory=list)
+    # How many frames the modal for ``link_prompts[0]`` has been drawn for; 0 while it
+    # is not up. Its Escape is read from the second, as ``not_done_frames`` is.
+    link_prompt_frames: int = 0
+    # The inputs of each session's link context, last made from which snapshot
+    # (``_link_context``), so the frame does not read the whole fleet every frame.
+    link_inputs: dict[NodeId, tuple[Snapshot, tuple[str, ...], localfiles_shell.LinkInputs]] = (
+        field(default_factory=dict)
+    )
     # Held across "read or move a session's gate, then queue what the file is
     # to say of it". Two threads do that: the draw thread moves a gate and
     # queues the move, and the asyncio thread reads the gate a run started
@@ -3386,6 +3404,7 @@ def begin_frame(state: AppState) -> None:
     state.frame_snap = state.store.snapshot()
     # Before any pane draws a box, so a message given back is in it this frame.
     _read_sends(state)
+    _read_local_links(state)
     state.compose.settle(state.frame_snap)
     state.cards.prune(state.frame_snap)
     state.transcripts.prune(state.frame)
@@ -5854,8 +5873,8 @@ def _form_up(state: AppState, but: str | None = None) -> bool:
     """
     Whether one of the application's modals other than the "Not done" notice is
     up or has been asked for: New Task, a resume form, Details, a card menu's
-    question, or the settings dialog. ``but`` names a session whose own resume
-    form does not count.
+    question, the settings dialog, or the confirmation of a file a link would
+    open. ``but`` names a session whose own resume form does not count.
 
     **What must not be opened over.** Every one of these is a popup opened at
     the root, and Dear ImGui holds one popup per level: opening a second closes
@@ -5875,6 +5894,7 @@ def _form_up(state: AppState, but: str | None = None) -> bool:
         or state.pause.busy
         or state.charter.busy
         or state.settings_dialog.is_open
+        or state.link_prompt_frames > 0
     )
 
 
@@ -6922,6 +6942,154 @@ def _draw_not_done(state: AppState) -> None:
     imgui.end_popup()
 
 
+LINK_PROMPT_TITLE = "Open a file###open-file-link"
+_LINK_PROMPT_WIDTH = 640.0
+
+
+def _link_context(state: AppState, record: AgentRecord) -> LinkContext | None:
+    """
+    The context for the links in ``record``'s words, or None while the worker is making
+    it (``LocalFiles.context``). The frame reads its inputs off the snapshot, which is
+    text and no filesystem call, and only when the snapshot or the setting changed;
+    the roots are resolved on the worker (``localfiles_shell.roots_for``).
+    """
+    files, snap = state.local_files, state.frame_snap
+    if files is None or snap is None:
+        return None
+    held = state.link_inputs.get(record.node_id)
+    extra = state.settings.extra_link_roots
+    if held is None or held[0] is not snap or held[1] != extra:
+        if len(state.link_inputs) >= _LINK_INPUTS_KEPT:
+            state.link_inputs.clear()
+        inputs = localfiles_shell.inputs_for(record, snap, state.settings)
+        state.link_inputs[record.node_id] = held = (snap, extra, inputs)
+    return files.context(held[2])
+
+
+_LINK_INPUTS_KEPT = 16
+
+
+def _click_local_link(state: AppState, destination: str, context: LinkContext) -> None:
+    """
+    A click on a link to a local file: one job to the worker, which places it, opens it
+    and says what it is, and returns. What it found comes back as an outcome
+    (``_read_local_links``); nothing starts until the operator has answered the modal.
+    """
+    if state.local_files is not None:
+        state.local_files.click(destination, context)
+
+
+def _read_local_links(state: AppState) -> None:
+    """
+    Take what the worker has settled: a file prepared is put in front of the operator
+    (``_draw_link_prompt``), and a click that was refused, before or after the modal, is
+    said once in the "Not done" notice. A new sweep of the facts begins, so each frame
+    may ask for as many as a sweep allows.
+    """
+    files = state.local_files
+    if files is None:
+        return
+    files.new_sweep()
+    for outcome in files.drain():
+        match outcome:
+            case localfiles_shell.PrepareDone(result=Prepared() as prepared):
+                state.link_prompts.append(prepared)
+            case localfiles_shell.PrepareDone(result=Refused() as refused):
+                _link_refused(state, refused)
+            case localfiles_shell.LaunchDone(result=Refused() as refused):
+                _link_refused(state, refused)
+            case localfiles_shell.LaunchDone() | localfiles_shell.Gone():
+                pass
+
+
+def _link_refused(state: AppState, refused: Refused) -> None:
+    """
+    Say once, in the "Not done" notice, that a click on a link to a file opened nothing,
+    and why: the click is the operator's, the worker answered after the frame drew, and
+    a line in the log is in a pane that is not resident.
+    """
+    reason = widgets.one_line(refused.reason)
+    LOG.warn("link", f"a local file was not opened: {reason}")
+    _not_done(state, f"not opened: {reason}")
+
+
+def _close_local_files(state: AppState) -> None:
+    """
+    Remove this run's private copies and stop the worker, for at most
+    ``serialworker.CLOSE_TIMEOUT``. Raises nothing: what is shut down after it must be.
+    """
+    files = state.local_files
+    if files is None:
+        return
+    try:
+        files.close()
+    except Exception as exc:  # noqa: BLE001 - the shutdown behind this must still run
+        LOG.error("link", f"the local-file worker could not be closed: {type(exc).__name__}: {exc}")
+
+
+def _draw_link_prompt(state: AppState) -> None:
+    """
+    What a click on a link to a file is about to open, until the operator answers: the
+    path it resolves to, what it is, the type and the program the system gives it to,
+    whether that is the file itself or a read-only copy, and whether a page's scripts
+    are blocked. Open starts the second job (LAUNCH, which looks at the file again);
+    Cancel, Escape and closing the window start nothing.
+
+    A modal at the root, in ``_draw_not_done``'s pattern: **it waits for every other
+    modal and for the "Not done" notice to be put away**, because a popup opened at the
+    root closes the one already there, and the notice waits for it once it is up
+    (``_form_up``). Enter does not open the file: a key already pressed for something
+    else must not be the answer to this. Everything drawn is ``confirm_lines``'s, which
+    makes a path the file system holds drawable (``localfiles_shell.shown``).
+    """
+    if not state.link_prompts:
+        state.link_prompt_frames = 0
+        return
+    prepared = state.link_prompts[0]
+    if state.link_prompt_frames == 0:
+        if _form_up(state) or state.not_done:
+            return
+        imgui.open_popup(LINK_PROMPT_TITLE)
+    viewport = imgui.get_main_viewport()
+    imgui.set_next_window_pos(viewport.get_center(), imgui.Cond_.appearing, imgui.ImVec2(0.5, 0.5))
+    imgui.set_next_window_size_constraints(
+        imgui.ImVec2(_LINK_PROMPT_WIDTH, 0.0),
+        imgui.ImVec2(_LINK_PROMPT_WIDTH, viewport.work_size.y),
+    )
+    opened, _ = imgui.begin_popup_modal(
+        LINK_PROMPT_TITLE, None, imgui.WindowFlags_.always_auto_resize
+    )
+    if not opened:
+        # Closed from outside: asked again, with what the operator has not answered.
+        state.link_prompt_frames = 0
+        return
+    listening = state.link_prompt_frames > 0
+    state.link_prompt_frames += 1
+    imgui.push_text_wrap_pos(0.0)
+    for label, text in localfiles_shell.confirm_lines(prepared):
+        imgui.text_disabled(f"{label}:")
+        imgui.same_line()
+        imgui.text_unformatted(text)
+    imgui.pop_text_wrap_pos()
+    imgui.spacing()
+    answered = False
+    if imgui.button("Open"):
+        if state.local_files is not None:
+            state.local_files.confirm(prepared)
+        answered = True
+    imgui.same_line()
+    if imgui.button("Copy path"):
+        imgui.set_clipboard_text(localfiles_shell.shown(prepared.resolved))
+    imgui.same_line()
+    if imgui.button("Cancel") or (listening and imgui.is_key_pressed(imgui.Key.escape)):
+        answered = True
+    if answered:
+        state.link_prompts.pop(0)
+        state.link_prompt_frames = 0
+        imgui.close_current_popup()
+    imgui.end_popup()
+
+
 def _menus(state: AppState) -> None:
     """
     The menu bar: built from the frame's facts (``main_menu``), and what was
@@ -7687,6 +7855,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 node,
                 _closed_path(state, node),
                 show_reasoning=state.settings.show_reasoning,
+                link_context=lambda record: _link_context(state, record),
             )
 
     def detail_pane() -> None:
@@ -7754,6 +7923,7 @@ def _panels(state: AppState) -> dict[str, Callable[[], None]]:
                 node,
                 _closed_path(state, node),
                 show_reasoning=state.settings.show_reasoning,
+                link_context=lambda record: _link_context(state, record),
             )
             log = _log_text_edges()
         imgui.end_child()
@@ -7855,6 +8025,7 @@ def _draw_overlays(state: AppState) -> None:
     # Ahead of the return for want of a pool: Details needs none.
     _draw_card_overlays(state)
     _draw_not_done(state)
+    _draw_link_prompt(state)
     # Ahead of the draw, so a launch that failed is on screen the frame it is known,
     # and ahead of the return below, so one refused for want of a pool is still read.
     _reap_launches(state)
@@ -8047,6 +8218,7 @@ def _shut_down(state: AppState) -> None:
         _close_channel_log(state)
         _close_fleet(state)
         _close_commands(state)
+        _close_local_files(state)
         if state.driver is not None:
             state.driver.stop()
         if state.pool is not None:
@@ -9149,6 +9321,14 @@ def main(argv: list[str] | None = None) -> int:
     # link it refuses says why under the mouse. Before the loop, where no view
     # exists yet: a change of handler makes every view again (``follow_links``).
     typeset.follow_links(links.follow, refusal=links.followable)
+    # And a link in a session's own words may name a file on this machine: asked of the
+    # local gate, which looks at the disk on a worker and asks the operator before
+    # anything opens (``_draw_link_prompt``). A view with no context is not affected.
+    state.local_files = localfiles_shell.LocalFiles()
+    typeset.follow_local_links(
+        state.local_files,
+        click=lambda destination, context: _click_local_link(state, destination, context),
+    )
     figure_render.install(typeset.figure_fonts)
     the_loop_returned = exit_on_signals(_ask_window_to_close)
     try:

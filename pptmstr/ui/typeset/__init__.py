@@ -18,7 +18,9 @@ those answers live here once.
 - ``themes``: a role's face, size and leading as the library's theme, pptmstr's
   inks as its palette, and which text the library sets at all.
 - ``views``: ``ViewCache``, and the calls a pane's typeset branch makes;
-  ``follow_links``, what a click on a link in any markdown view calls.
+  ``follow_links``, what a click on a link in any markdown view calls, and
+  ``follow_local_links``, what a view handed a ``LinkContext`` calls for a link to a
+  file on this machine.
 - ``find``: the matches of a needle in a ``ViewCache``'s views
   (``find_matches``), the marks a view is handed (``find_marks``), and where a
   match in a hosted table is (``find_inside``).
@@ -159,6 +161,7 @@ from .views import (
     document,
     figure_fonts,
     follow_links,
+    follow_local_links,
     font,
     imfont,
     label,
@@ -222,6 +225,7 @@ __all__ = [
     "find_marks",
     "find_matches",
     "follow_links",
+    "follow_local_links",
     "font",
     "imfont",
     "is_diff_fence",

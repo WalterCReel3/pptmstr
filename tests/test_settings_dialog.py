@@ -153,8 +153,8 @@ def test_the_navigation_lists_every_section_and_each_control_is_on_exactly_one_p
     # And the read-only fields are said on a page of their own.
     (read_only,) = [each for each in pages if each.key == dialog.READ_ONLY_PAGE]
     said = [row.text for row in read_only.rows if isinstance(row, dialog.Line)]
-    assert model.connectors_note in said[-3]
-    assert said[-2:] == [model.board_log_note, model.launch_grants_note]
+    assert model.connectors_note in said[-4]
+    assert said[-3:] == [model.board_log_note, model.launch_grants_note, model.link_roots_note]
 
 
 def test_stepping_through_the_navigation_holds_at_either_end() -> None:

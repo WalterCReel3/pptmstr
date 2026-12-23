@@ -148,6 +148,7 @@ import traceback
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -155,6 +156,8 @@ from typing import Any
 
 from ... import pairing
 from ... import theme as ui_theme
+from ...localfiles import LinkContext, LocalRef, bare_candidates, bare_ref, parse
+from ...localfiles_shell import Fact, FactState
 from ...log import LOG
 from . import roles, themes
 from .parts import AS_WRITTEN
@@ -168,6 +171,7 @@ by the last, and the body's recipient gets the five characters.
 
 _DESTINATIONS_RULE = "pptmstr_link_destinations"
 _BARE_ADDRESSES_RULE = "pptmstr_bare_addresses"
+_LOCAL_PATHS_RULE = "pptmstr_local_paths"
 _STARS_RULE = "pptmstr_written_stars"
 _AS_WRITTEN_RULE = "pptmstr_as_written"
 
@@ -570,7 +574,60 @@ def settle() -> None:
     pairing.release()
 
 
-def read(source: str, theme: Any) -> Any:
+@dataclass(slots=True)
+class LocalReading:
+    """
+    What one read of a settled text is given to make links to local files of: the
+    ``context`` of the session whose words it is, and where to ask what is known of a
+    destination (``peek``) and to say what is wanted (``request``): memory and a queue,
+    no filesystem call (``LocalFiles``). ``decided`` is filled with what the read made
+    of each destination it asked about, so a view can tell later whether a fact it
+    read with has changed what it would show (``current``).
+
+    A key is ``(bare, destination)``: a bare token is a link only once it is known to
+    be a file (``bare``); an explicit ``[x](path)`` is always a link, and is marked when
+    it is known to be missing (``not bare``).
+    """
+
+    context: LinkContext
+    peek: Callable[[str, LinkContext], Fact | None]
+    request: Callable[[str, LinkContext], object]
+    decided: dict[tuple[bool, str], bool]
+
+    def current(self, bare: bool, destination: str) -> bool:
+        """
+        What the facts say of ``destination`` now, without asking for anything: that it
+        is a file (``bare``) or that it is not there.
+        """
+        fact = self.peek(destination, self.context)
+        return fact is not None and _says(bare, fact)
+
+    def ask(self, bare: bool, destination: str) -> bool:
+        """
+        ``current``, recorded in ``decided``; a destination nothing is known of is queued.
+        """
+        fact = self.peek(destination, self.context)
+        if fact is None:
+            self.request(destination, self.context)
+        answer = fact is not None and _says(bare, fact)
+        self.decided[(bare, destination)] = answer
+        return answer
+
+
+def _says(bare: bool, fact: Fact) -> bool:
+    return fact.state is (FactState.EXISTS if bare else FactState.MISSING)
+
+
+_READING: ContextVar[LocalReading | None] = ContextVar("pptmstr_local_reading", default=None)
+"""
+The links a read is being made of (``read``): set around the library's one call and
+reset after it, because the reader's rules are handed nothing but the text (the parser
+is called as ``parse(source)``), and a variable scoped to the call makes the answer of
+a read depend on that read and on nothing left behind by another.
+"""
+
+
+def read(source: str, theme: Any, links: LocalReading | None = None) -> Any:
     """
     Markdown source as the library's blocks, read with ``theme``: the one call the
     seam reads a settled text with.
@@ -578,10 +635,21 @@ def read(source: str, theme: Any) -> Any:
     Link reference definitions are off, as they are in the library's stream, so
     a text reads the same finished as it did arriving; and that is the parser
     ``_reader`` put pptmstr's rules on.
+
+    With ``links`` the text is read as one session's words: a file the facts say is
+    there is a link where it is named bare (``_local_paths``), and a ``file:`` address
+    is a link. Without, as it always was. A stream is read inside the library's own
+    calls, where this cannot be set, so it makes no bare link.
     """
     from imscribe import parse_markdown
 
-    return parse_markdown(source, theme, references=False)
+    if links is None:
+        return parse_markdown(source, theme, references=False)
+    held = _READING.set(links)
+    try:
+        return parse_markdown(source, theme, references=False)
+    finally:
+        _READING.reset(held)
 
 
 _FORMULAS_KEPT = 256
@@ -880,6 +948,11 @@ def _reader() -> None:
         # Before the destinations are written, so that a bare address is a link
         # whose text is its destination and is not said twice.
         parser.core.ruler.before(_DESTINATIONS_RULE, _BARE_ADDRESSES_RULE, _bare_addresses)
+    if _LOCAL_PATHS_RULE not in parser.core.ruler.get_all_rules():
+        # Then local files, for the same reason, and after the addresses so that an
+        # address already a link is left to be one.
+        parser.core.ruler.before(_DESTINATIONS_RULE, _LOCAL_PATHS_RULE, _local_paths)
+        parser.validateLink = _validating(parser.validateLink)  # type: ignore[method-assign,assignment]
     if _STARS_RULE not in parser.inline.ruler.get_all_rules():
         parser.inline.ruler.before("emphasis", _STARS_RULE, _written_stars)
     parser.inline.ruler.at("escape", _written_escapes)
@@ -1017,6 +1090,12 @@ def _as_written(state: Any, silent: bool) -> bool:
     state.pos = at + 2
     return True
 
+
+NOT_FOUND = "not found"
+"""
+What a link to a local file the facts say is not there is marked with, inside the
+parentheses its destination is written in (``_show_destinations``).
+"""
 
 _BARE_SCHEME = re.compile(r"https?://", re.IGNORECASE)
 # White space, <, >, ", and CJK and full-width punctuation: the CJK Symbols and
@@ -1180,6 +1259,140 @@ def _trimmed(source: str, start: int, end: int) -> int:
     return end
 
 
+def _validating(original: Callable[[str], bool]) -> Callable[[str], bool]:
+    """
+    The parser's ``validateLink``, except that while a read is of one session's words
+    (``read`` with ``links``) a ``file:`` address is a link. markdown-it leaves
+    ``file:``, ``javascript:``, ``vbscript:`` and ``data:`` as text; of those only
+    ``file:`` is a destination here, and only where ``_local_paths`` is on and the
+    view's click is the local gate's (``views._local_followed``), which claims every
+    ``file:`` destination and so never hands one to ``links.follow``.
+    """
+
+    def validate(url: str) -> bool:
+        if _READING.get() is not None and url.strip().lower().startswith("file:"):
+            return True
+        return original(url)
+
+    return validate
+
+
+def _local_paths(state: Any) -> None:
+    """
+    Make the files a session names links, and mark the ones that are not there.
+
+    Only while a read is of one session's words (``read`` with ``links``); otherwise it
+    does nothing, and the reader is what it was. It asks the facts and nothing else: no
+    filesystem call, because it runs on the frame thread (``LocalReading``). What is not
+    known is queued and drawn as it is until a view reads again with the answer.
+
+    - **A bare token** in prose, or a code span that is only one, is a link when the
+      facts say it is a regular file (planning record 1.3): ``and/or`` and ``v1.2``
+      are never asked about, and a token the facts do not know is text. The link's text
+      and destination are the token as written, so nothing is said after it.
+    - **An explicit** ``[text](path)`` is a link whether or not the file is there, as the
+      writer made it one, and a path the facts say is missing is marked
+      (``_show_destinations``: ``(path, not found)``).
+
+    Text inside a link is left alone, and so are fences, indented code, and anything
+    that is not an ``inline`` token's text or code span.
+    """
+    reading = _READING.get()
+    if reading is None:
+        return
+    for token in state.tokens:
+        if token.type != "inline" or not token.children:
+            continue
+        out: list[Any] = []
+        inside = 0
+        for child in token.children:
+            if child.type == "link_open":
+                inside += 1
+                _mark_missing(child, reading)
+            elif child.type == "link_close":
+                inside = max(0, inside - 1)
+            elif child.type == "text" and not inside:
+                out += _linked_files(child, reading)
+                continue
+            elif child.type == "code_inline" and not inside:
+                out += _linked_code(child, reading)
+                continue
+            out.append(child)
+        token.children = out
+
+
+def _claims(destination: str) -> bool:
+    return isinstance(parse(destination), LocalRef)
+
+
+def _mark_missing(opened: Any, reading: LocalReading) -> None:
+    href = str((opened.attrs or {}).get("href", ""))
+    if _claims(href) and reading.ask(False, href):
+        opened.meta = {**(opened.meta or {}), "missing": True}
+
+
+def _link_around(like: Any, destination: str) -> tuple[Any, Any]:
+    """
+    The tokens that open and close a link to ``destination``, made like ``like``.
+    """
+    Token = type(like)
+    opened = Token("link_open", "a", 1)
+    opened.attrs = {"href": destination}
+    opened.markup = "linkify"
+    opened.info = "auto"
+    opened.level = like.level
+    closed = Token("link_close", "a", -1)
+    closed.markup = "linkify"
+    closed.info = "auto"
+    closed.level = like.level
+    return opened, closed
+
+
+def _linked_files(text: Any, reading: LocalReading) -> list[Any]:
+    """
+    One text token as itself, or cut into text and links around each token that names
+    a file the facts say is there.
+    """
+    source = str(text.content)
+    Token = type(text)
+    pieces: list[Any] = []
+    done = 0
+
+    def said(content: str) -> None:
+        if content:
+            piece = Token("text", "", 0)
+            piece.content = content
+            piece.level = text.level
+            pieces.append(piece)
+
+    for found in bare_candidates(source):
+        token = source[found.start : found.end]
+        if found.start < done or not reading.ask(True, token):
+            continue
+        said(source[done : found.start])
+        opened, closed = _link_around(text, token)
+        pieces.append(opened)
+        said(token)
+        pieces.append(closed)
+        done = found.end
+    if not done:
+        return [text]
+    said(source[done:])
+    return pieces
+
+
+def _linked_code(code: Any, reading: LocalReading) -> list[Any]:
+    """
+    A code span as itself, or inside a link when it is only a token that names a file
+    the facts say is there.
+    """
+    content = str(code.content)
+    if bare_ref(content) is None or not reading.ask(True, content):
+        return [code]
+    opened, closed = _link_around(code, content)
+    return [opened, code, closed]
+
+
 def _show_destinations(state: Any) -> None:
     """
     Append to each link's text where it goes: ``text (https://...)``.
@@ -1195,20 +1408,24 @@ def _show_destinations(state: Any) -> None:
             continue
         out: list[Any] = []
         opened: list[tuple[str, str, int]] = []
+        missing: list[bool] = []
         for child in token.children:
             if child.type == "link_open":
                 attrs = child.attrs or {}
                 opened.append((str(attrs.get("href", "")), str(attrs.get("title") or ""), len(out)))
+                missing.append(bool((child.meta or {}).get("missing")))
             elif child.type == "link_close" and opened:
                 href, title, start = opened.pop()
+                absent = missing.pop()
                 said = "".join(
                     str(each.content)
                     for each in out[start + 1 :]
                     if each.type in ("text", "code_inline")
                 )
-                if title or not _names_itself(said, href):
+                if title or absent or not _names_itself(said, href):
                     note = type(child)("text", "", 0)
-                    note.content = f' ({href} "{title}")' if title else f" ({href})"
+                    where = f"{href}, {NOT_FOUND}" if absent else href
+                    note.content = f' ({where} "{title}")' if title else f" ({where})"
                     out.append(note)
             out.append(child)
         token.children = out

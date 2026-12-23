@@ -145,6 +145,7 @@ READ_ONLY: tuple[str, ...] = (
     "board_log",
     "launch_grants",
     "detail_pins",
+    "extra_link_roots",
 )
 """
 Fields the dialog shows and does not edit, and that no ``defaults`` button restores.
@@ -158,6 +159,8 @@ file too, and is read once at startup: a ``defaults`` that restored it would swi
 board recording back on over the operator's hand edit. ``launch_grants`` is the same
 for the other direction: it widens what a launch may arm, so it is a hand edit, and a
 ``defaults`` that restored it would never be the one to switch grants on.
+``extra_link_roots`` widens where a link in a reply may open a file, so it is a hand edit
+of the file too, which no session can write.
 """
 
 _SCALARS = frozenset(name for owned in SECTIONS.values() for name in owned) - {
@@ -391,6 +394,7 @@ class Model:
     connectors_note: str
     board_log_note: str
     launch_grants_note: str
+    link_roots_note: str
 
     @property
     def pages(self) -> tuple[Page, ...]:
@@ -434,6 +438,7 @@ class Model:
                     Line(f"{none}{self.connectors_note}", dim=True),
                     Line(self.board_log_note, dim=True),
                     Line(self.launch_grants_note, dim=True),
+                    Line(self.link_roots_note, dim=True),
                 ),
             ),
         )
@@ -717,6 +722,11 @@ def build(settings: Settings, known: Facts | None = None) -> Model:
         launch_grants_note=(
             f"grants in New Task {'on' if settings.launch_grants else 'off'} - edit"
             f" launch_grants in {known.path or 'settings.json'}"
+        ),
+        link_roots_note=(
+            "folders links may open files under, besides those sessions work in: "
+            f"{', '.join(map(widgets.author_text, settings.extra_link_roots)) or 'none'}"
+            f" - edit extra_link_roots in {known.path or 'settings.json'}"
         ),
     )
 

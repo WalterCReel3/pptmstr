@@ -172,7 +172,8 @@ from typing import Any, cast
 
 from imgui_bundle import imgui
 
-from ..model import AgentState, NodeId, Snapshot
+from ..localfiles import LinkContext
+from ..model import AgentRecord, AgentState, NodeId, Snapshot
 from ..theme import Color, P, hint_colour
 from ..transcript import FOLD, SegmentKind, ToolEntry, Transcript, receipt_line
 from . import fleet_find, tool_block, typeset, widgets
@@ -1800,6 +1801,7 @@ def draw(
     closed_path: str | None = None,
     *,
     show_reasoning: bool | None = None,
+    link_context: Callable[[AgentRecord], LinkContext | None] | None = None,
 ) -> None:
     """
     One agent's transcript, or one line for a session that has none loaded.
@@ -1814,6 +1816,12 @@ def draw(
 
     ``show_reasoning`` is ``Settings.show_reasoning``; left out, the pane keeps
     what it was last told, which starts as shown.
+
+    ``link_context`` makes the context of the selected record's words, for the links to
+    local files in its output and reasoning (``typeset.document``'s ``links``), or None
+    while it is not made yet: asked once a frame, and it does no filesystem work.
+    Nothing else the pane draws is given one: a prompt, a notice, an error or a tool's
+    lines are never a link to a file.
     """
     if show_reasoning is not None:
         state.show_reasoning = show_reasoning
@@ -1889,7 +1897,8 @@ def draw(
         # is not needed to draw anything.
         _draw_controls(state, record.node_id, lambda: feed.visible_text(state.show_reasoning), side)
         imgui.separator()
-        _draw_typeset(state, feed, cache, found, blocks, snap)
+        links = None if link_context is None else link_context(record)
+        _draw_typeset(state, feed, cache, found, blocks, snap, links)
         blocks.prune()
         return
 
@@ -2354,6 +2363,7 @@ def _draw_run(
     live: list[Hashable],
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
+    links: LinkContext | None = None,
 ) -> None:
     """
     The open run in a view of its own: a stream for markdown, which lays out once
@@ -2384,7 +2394,7 @@ def _draw_run(
     if run.kind not in _MARKDOWN_KINDS:
         typeset.document(views, key, run.written, apart=True, literal=True)
         return
-    stream = typeset.stream(views, key)
+    stream = typeset.stream(views, key, links=links)
     text = run.text
     over = blocks is not None and not blocks.in_turn
     if stream.closed and (not over or len(stream.text) < len(text)):
@@ -2442,6 +2452,7 @@ def _draw_typeset(
     found: Sequence[Any] = (),
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
+    links: LinkContext | None = None,
 ) -> None:
     # Only a table of a markdown run is wider than the pane: the library
     # never breaks one and tells the window how far it reaches, hence the
@@ -2484,7 +2495,7 @@ def _draw_typeset(
     drawn = widgets.virtual_rows(
         feed.generations,
         lambda generation: generation.key,
-        lambda generation: _draw_generation(feed.views, generation, show, blocks, snap),
+        lambda generation: _draw_generation(feed.views, generation, show, blocks, snap, links),
         rows.heights,
         reveal=None if moved in rows.drawn else moved,
         lines=_guess(
@@ -2496,7 +2507,7 @@ def _draw_typeset(
     live = list(rows.heights.keys)
     _copy_undrawn(state, feed, rows)
     if shown is not None:
-        _draw_run(feed.views, shown, live, blocks, snap)
+        _draw_run(feed.views, shown, live, blocks, snap, links)
     feed.views.prune(live)
 
     if not imgui.is_popup_open(_CONTEXT_ID):
@@ -2557,6 +2568,7 @@ def _draw_generation(
     show: bool,
     blocks: _Blocks | None = None,
     snap: Snapshot | None = None,
+    links: LinkContext | None = None,
 ) -> None:
     """
     One generation, as one document. A run that closed is in it from the frame it
@@ -2597,7 +2609,9 @@ def _draw_generation(
                 return None if snap is None else _draw_gloss(snap, owners[index])
             return False if blocks is None else blocks.draw_run(owners[index].run)
 
-        typeset.document(views, generation.key, parts, apart=True, literal=True, host=host)
+        typeset.document(
+            views, generation.key, parts, apart=True, literal=True, host=host, links=links
+        )
 
 
 def _gloss_key(run: int) -> str:
