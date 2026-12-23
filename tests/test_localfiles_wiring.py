@@ -1298,15 +1298,30 @@ def test_a_page_is_a_copy_whose_scripts_are_blocked_and_the_modal_says_so(site: 
     _, ready = prepared_for(site, "docs/page.html")
     lines = dict(confirm_lines(ready))
     assert ready.mode is Mode.COPY
-    assert lines["page"] == "scripts blocked"
+    assert lines["page"] == (
+        "scripts blocked in this copy; links in the page can still open other pages"
+    )
     assert lines["given"] == f"{Mode.COPY.value}: edits go nowhere"
     assert lines["copy"] == ready.launch_path
     assert lines["opens"] == str((site.proj / "docs" / "page.html").resolve())
 
 
-def test_a_handler_nothing_is_known_of_is_said_to_be_unknown(site: Site) -> None:
-    _, ready = prepared_for(site, "docs/guide.md", xdg_default=lambda mime: "")
-    assert dict(confirm_lines(ready))["opened by"] == "an unknown handler"
+def test_a_type_with_no_registered_handler_is_refused_before_the_modal(site: Site) -> None:
+    files = site.files(xdg_default=lambda mime: "")
+    context = context_of(files, site.inputs())
+    files.click("docs/guide.md", context)
+    done = until(lambda: files.drain())
+    assert isinstance(done[0], PrepareDone) and isinstance(done[0].result, Refused)
+    assert done[0].result.reason == (
+        "no handler is registered for text/markdown; xdg-open would fall back to a program"
+        " it cannot name"
+    )
+
+
+def test_the_modal_still_says_so_when_it_is_handed_a_handler_that_is_not_named(site: Site) -> None:
+    _, ready = prepared_for(site, "docs/guide.md")
+    unnamed = dataclasses.replace(ready, handler="")
+    assert dict(confirm_lines(unnamed))["opened by"] == "an unknown handler"
 
 
 def test_a_resolved_path_the_file_system_made_is_never_drawn_as_it_is(site: Site) -> None:

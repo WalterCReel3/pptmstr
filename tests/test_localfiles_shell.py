@@ -124,8 +124,14 @@ def prepared(world: World, destination: str, context: LinkContext | None = None)
     return result
 
 
-def launch(world: World, ready: Prepared) -> Launched | Refused:
-    ports = world.ports()
+def prepared_with(world: World, destination: str, **over: object) -> Prepared:
+    result = prepare(world, destination, **over)
+    assert isinstance(result, Prepared), result
+    return result
+
+
+def launch(world: World, ready: Prepared, **over: object) -> Launched | Refused:
+    ports = world.ports(**over)
     return shell_module._launch(ready, ports, shell_module._Copier(ports))
 
 
@@ -500,6 +506,48 @@ def test_an_in_place_rewrite_of_the_same_size_with_the_time_put_back_is_still_a_
     assert world.launched == []
 
 
+def test_a_file_swapped_while_the_system_is_asked_what_it_is_is_not_opened(
+    world: World,
+) -> None:
+    ready, path = _attended_original(world)
+
+    def swapping_query(launched: str) -> str:
+        _replaced_by_another_file(world, path)
+        return "text/markdown"
+
+    refused_with(launch(world, ready, xdg_mime=swapping_query), "while the system was asked")
+    assert world.launched == []
+
+
+def test_a_file_written_in_place_while_the_system_is_asked_is_not_opened(
+    world: World,
+) -> None:
+    ready, path = _attended_original(world)
+    asked = []
+
+    def rewriting_query(launched: str) -> str:
+        asked.append(launched)
+        with path.open("a") as out:
+            out.write("more\n")
+        return "text/markdown"
+
+    refused_with(launch(world, ready, xdg_mime=rewriting_query), "changed")
+    assert asked and world.launched == []
+
+
+def test_without_the_look_after_the_query_a_file_swapped_during_it_is_opened(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready, path = _attended_original(world)
+    monkeypatch.setattr(shell_module, "_unchanged_since_asked", lambda prepared, ports: None)
+
+    def swapping_query(launched: str) -> str:
+        _replaced_by_another_file(world, path)
+        return "text/markdown"
+
+    assert isinstance(launch(world, ready, xdg_mime=swapping_query), Launched)
+
+
 def test_without_the_identity_check_another_file_of_the_same_name_is_opened(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -694,6 +742,39 @@ def test_an_html_page_is_handed_over_as_a_private_0600_copy_in_a_0700_folder(
     assert ready.scripts_blocked is True
 
 
+_PAST_THE_HEAD = "<p>" + "x" * (70 * 1024)
+
+
+@pytest.mark.parametrize(
+    ("tail", "word"),
+    [
+        ('<meta http-equiv="refresh" content="0;url=file:///etc/hostname">', "redirects itself"),
+        ("<p>\x1b$B</p>", "escape byte"),
+    ],
+    ids=["a meta refresh", "an escape byte"],
+)
+def test_a_page_whose_redirect_or_escape_lies_past_the_head_is_not_copied(
+    world: World, tail: str, word: str
+) -> None:
+    world.write("late.html", _PAST_THE_HEAD + tail)
+    refused_with(prepare(world, "late.html"), word)
+    assert not world.copies.exists() or list(world.copies.iterdir()) == []
+
+
+def test_a_large_page_with_neither_is_copied_whole(world: World) -> None:
+    world.write("big.html", _PAST_THE_HEAD)
+    ready = prepared(world, "big.html")
+    assert Path(ready.launch_path).read_bytes().endswith(_PAST_THE_HEAD.encode())
+
+
+def test_without_the_check_on_every_byte_a_redirect_past_the_head_is_copied(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shell_module, "page_refusal", lambda data: None)
+    world.write("late.html", _PAST_THE_HEAD + '<meta http-equiv="refresh" content="0;url=x">')
+    assert isinstance(prepare(world, "late.html"), Prepared)
+
+
 @pytest.mark.parametrize("hostile", ["-rf.html", "a\nb.html", "x‮y.html", "--help.html"])
 def test_a_copy_is_named_by_us_whatever_the_original_is_called(world: World, hostile: str) -> None:
     target = world.write(hostile, "<p>hello")
@@ -734,6 +815,26 @@ def test_a_symlinked_copy_folder_is_refused(world: World) -> None:
     assert list(world.outside.iterdir()) == []
 
 
+def test_a_copy_folder_under_a_symlinked_parent_is_refused_and_nothing_is_written(
+    world: World,
+) -> None:
+    os.symlink(world.outside, world.base / "parent")
+    world.write("p.html", "<p>")
+    where = world.base / "parent" / "copies"
+    result = prepare(world, "p.html", copy_dir=lambda: str(where))
+    refused_with(result, "symbolic link")
+    assert list(world.outside.rglob("*.html")) == []
+    assert list(world.outside.rglob("*.tmp")) == []
+
+
+def test_a_copy_folder_named_with_dots_is_used_at_its_normal_path(world: World) -> None:
+    world.write("p.html", "<p>")
+    (world.base / "x").mkdir()
+    where = world.base / "x" / ".." / "copies"
+    ready = prepared_with(world, "p.html", copy_dir=lambda: str(where))
+    assert Path(ready.launch_path).parent == world.copies
+
+
 def test_a_copy_folder_that_another_user_owns_is_refused(world: World) -> None:
     world.copies.mkdir(mode=0o700)
     world.write("p.html", "<p>")
@@ -755,6 +856,32 @@ def test_a_copy_folder_whose_name_cannot_be_one_argument_is_refused_and_leaves_n
     result = prepare(world, "p.html", copy_dir=lambda: str(odd))
     refused_with(result, "resolved path")
     assert list(odd.iterdir()) == []
+
+
+def test_the_identity_of_a_copy_is_the_one_its_own_descriptor_has_not_the_names(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A writer that replaces the name between the rename and the first look must not have
+    its file's identity recorded as ours: LAUNCH compares the name with what we wrote.
+    """
+    world.write("p.html", "<p>")
+    real_replace = os.replace
+
+    def replace_then_swap(src: str, dst: str, **kwargs: int) -> None:
+        real_replace(src, dst, **kwargs)  # type: ignore[arg-type]
+        dfd = kwargs["dst_dir_fd"]
+        os.unlink(dst, dir_fd=dfd)
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dfd)
+        os.write(fd, b"<script>alert(1)</script>")
+        os.close(fd)
+
+    monkeypatch.setattr(os, "replace", replace_then_swap)
+    ready = prepared_with(world, "p.html")
+    monkeypatch.undo()
+    assert b"alert(1)" in Path(ready.launch_path).read_bytes()
+    refused_with(launch(world, ready), "inode")
+    assert world.launched == []
 
 
 def test_a_copy_that_was_changed_after_prepare_is_not_opened(world: World) -> None:

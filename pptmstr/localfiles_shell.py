@@ -96,6 +96,7 @@ from .localfiles import (
     launch_path_refusal,
     make_context,
     mime_refusal,
+    page_refusal,
     parse,
     place,
     under_roots,
@@ -599,7 +600,13 @@ class _Copier:
             if created:
                 os.fchmod(fd, 0o700)
             st = os.fstat(fd)
-            if st.st_uid != self._ports.euid():
+            where = self._ports.fd_path(fd)
+            path = os.path.normpath(path)
+            if where != path:
+                refusal = (
+                    "the folder for copies is not at its own path: a parent is a symbolic link"
+                )
+            elif st.st_uid != self._ports.euid():
                 refusal = "the folder for copies is not owned by this user"
             elif stat.S_IMODE(st.st_mode) != 0o700:
                 refusal = "the folder for copies is not private (0700)"
@@ -625,18 +632,26 @@ class _Copier:
                 0o600,
                 dir_fd=dfd,
             )
+            renamed = False
             try:
                 os.fchmod(fd, 0o600)
                 view = memoryview(data)
                 while view:
                     view = view[os.write(fd, view) :]
+                os.replace(temporary, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                renamed = True
+                # The identity is of the file this descriptor holds, and not of whatever
+                # the name is now: a writer that swapped the name in between is seen at
+                # LAUNCH, because the name no longer holds this inode.
+                st = os.fstat(fd)
             except BaseException:
-                os.close(fd)
-                os.unlink(temporary, dir_fd=dfd)
+                try:
+                    os.unlink(name if renamed else temporary, dir_fd=dfd)
+                except OSError:
+                    pass
                 raise
-            os.close(fd)
-            os.replace(temporary, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            finally:
+                os.close(fd)
         except OSError as error:
             return Refused(f"the copy could not be written: {_one_line(str(error))}")
         finally:
@@ -787,6 +802,11 @@ def _stage(
         if len(data) > ports.copy_cap:
             return Refused(f"the file is larger than {_size(ports.copy_cap)}")
         if action.scripts_blocked:
+            # ``handoff_refusal`` saw only the head: a redirect or an ESC past it is
+            # found here, in every byte the copy is made of.
+            refusal = page_refusal(data)
+            if refusal is not None:
+                return Refused(refusal)
             data = with_csp(data)
         name = copy_name(kind, data)
         if name is None:
@@ -820,13 +840,19 @@ def _typed(
     if refusal is not None:
         return Refused(refusal)
     said = mime.split(";", 1)[0].strip().lower()
+    handler = _one_line(ports.xdg_default(said))
+    if not handler:
+        return Refused(
+            f"no handler is registered for {shown(said)}; xdg-open would fall back to a"
+            " program it cannot name"
+        )
     return Prepared(
         written=destination,
         resolved=opened.path,
         kind=kind,
         size=opened.stat.st_size,
         mime=said,
-        handler=_one_line(ports.xdg_default(said)),
+        handler=handler,
         mode=action.mode,
         launch_path=launch_path,
         identity=identity,
@@ -869,7 +895,26 @@ def _original_refusal(prepared: Prepared, ports: Ports) -> str | None:
             return action.reason
         if action.mode is not Mode.ORIGINAL:
             return "the file is now handed over as a copy"
-        return launch_path_refusal(opened.path)
+        refusal = launch_path_refusal(opened.path)
+        if refusal is not None:
+            return refusal
+    return _unchanged_since_asked(prepared, ports)
+
+
+def _unchanged_since_asked(prepared: Prepared, ports: Ports) -> str | None:
+    """
+    Why the file is not the one shown, asked once more, or None. ``xdg-mime`` takes tens
+    of milliseconds, and a file swapped while it ran passed every check before it: the
+    path is opened again, since the descriptor of the first open keeps the old file
+    whatever the name is now.
+    """
+    with _opened(prepared.resolved, prepared.context, ports, expected=prepared.resolved) as opened:
+        if isinstance(opened, Refused):
+            return opened.reason
+        changed = _changed(prepared.identity, opened.identity)
+        if changed:
+            return "the file changed while the system was asked about it: " + ", ".join(changed)
+    return None
 
 
 def _launch(prepared: Prepared, ports: Ports, copier: _Copier) -> Launched | Refused:
@@ -1232,6 +1277,9 @@ def shown(text: str) -> str:
     )
 
 
+_PAGE_BLOCKED = "scripts blocked in this copy; links in the page can still open other pages"
+
+
 def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
     """
     What the confirm modal says of a click, as (label, text) pairs, drawable as they are:
@@ -1253,7 +1301,7 @@ def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
         lines.append(("given", f"{prepared.mode.value}: edits go nowhere"))
         lines.append(("copy", shown(prepared.launch_path)))
     if prepared.kind is Kind.HTML:
-        lines.append(("page", "scripts blocked" if prepared.scripts_blocked else "runs scripts"))
+        lines.append(("page", _PAGE_BLOCKED if prepared.scripts_blocked else "runs scripts"))
     if prepared.unattended:
         lines.append(("from", "a session nobody was watching"))
     return tuple(lines)
