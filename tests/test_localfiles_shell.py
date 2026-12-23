@@ -203,7 +203,7 @@ def test_a_dotdot_after_a_symlink_is_resolved_physically_not_folded_away(world: 
 def test_a_symlink_out_of_the_root_is_refused(world: World) -> None:
     world.write(world.outside / "secret.md")
     os.symlink(world.outside / "secret.md", world.root / "link.md")
-    refused_with(prepare(world, "link.md"), "cannot be placed")
+    refused_with(prepare(world, "link.md"), "leaves every root through a symlink")
 
 
 def test_a_symlink_loop_is_refused_and_not_placed(world: World) -> None:
