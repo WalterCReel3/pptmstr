@@ -355,9 +355,9 @@ imgui-bundle==1.92.900 ; python_full_version < '3.15' and ((platform_machine == 
     #   pptmstr (pyproject.toml)
     #   imscribe
     #   imtypeset
-imscribe==0.3.0 ; python_full_version < '3.15' and ((platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')) \
-    --hash=sha256:13d67f270e8450e39cff2df2a107bd607ff2111532291a2d6b6cf90f4d49ce80 \
-    --hash=sha256:7afbd1bb5e0e6957c194b054e0f98af48849929e8d18b67f2d2790df22ba80c4
+imscribe==0.4.0 ; python_full_version < '3.15' and ((platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')) \
+    --hash=sha256:b60a562e8c437fbe31558a6bb989f15c538ed117be107212af88f571e0fcd137 \
+    --hash=sha256:f380b03440196a145307177376b20f23ba19c3f06ece4cf7b2c043fe28716366
     # via
     #   -c .lock-work/constraints.txt
     #   pptmstr (pyproject.toml)
