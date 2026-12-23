@@ -196,6 +196,40 @@ def test_the_real_spawner_refuses_an_argv_that_reads_as_an_option() -> None:
         links._spawn(["xdg-open", "--help"])
 
 
+@pytest.mark.parametrize("path", ["docs/guide.md", "./x.md", "../x.md", "x.md", "~/x.md"])
+def test_the_real_spawner_refuses_a_relative_path_the_opener_would_resolve_itself(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    started: list[object] = []
+
+    def fake_popen(*args: object, **kwargs: object) -> None:
+        started.append(args)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    with pytest.raises(ValueError, match="absolute"):
+        links._spawn(["xdg-open", path])
+    assert started == []
+
+
+def test_the_real_spawner_still_starts_an_absolute_path_and_a_uri(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeChild:
+        def wait(self) -> int:
+            return 0
+
+    seen: list[object] = []
+
+    def fake_popen(args: object, **kwargs: object) -> FakeChild:
+        seen.append(args)
+        return FakeChild()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    links._spawn(["xdg-open", "/home/w/a file.md"])
+    links._spawn(["xdg-open", "https://example.com"])
+    assert seen == [["xdg-open", "/home/w/a file.md"], ["xdg-open", "https://example.com"]]
+
+
 def test_the_real_spawner_uses_an_argv_list_no_shell_and_reaps_the_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

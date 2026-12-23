@@ -37,6 +37,9 @@ Policy, as it holds now:
   output. The names are checked as written and again percent-decoded, so an
   encoded `?`, `&` or `=` that a client decoding first would read as another field
   is refused too.
+- A destination that is not a URI is a path, and `_spawn` hands one to the opener only
+  when it is absolute. The local-file gate (`localfiles_shell`) is the one caller that
+  passes a path, and its argument is the resolved path pptmstr computed.
 - A destination can never begin with `-`, because a scheme begins with a letter,
   so it cannot be read as an option by the opener; `_spawn` checks that again at
   the point the argv is built.
@@ -67,6 +70,7 @@ opener for all three schemes keeps the behaviour the same whichever is clicked.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -175,6 +179,8 @@ def opener_argv(destination: str, platform: str) -> list[str] | None:
 def _spawn(argv: Sequence[str]) -> None:
     if len(argv) != 2 or argv[1].startswith("-"):
         raise ValueError("the destination could be read as an option")
+    if _SCHEME.match(argv[1]) is None and not os.path.isabs(argv[1]):
+        raise ValueError("a path to open must be absolute")
     child = subprocess.Popen(
         list(argv),
         stdin=subprocess.DEVNULL,

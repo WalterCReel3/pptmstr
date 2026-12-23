@@ -1,0 +1,1109 @@
+"""
+The shell of a link that names a local file: one worker thread that looks at the disk, a
+reader that opens a file once by descriptor, a private copier, a map of what is known,
+and the opener. The rules are ``localfiles``'s; this module calls them and holds none
+of its own. Written for ``planning/2026-12-23-a-link-can-name-a-local-file.md``; the
+section numbers are that record's.
+
+**Nothing here runs on the frame thread except bookkeeping.** ``peek`` reads a map,
+``request``, ``click`` and ``confirm`` put one job on a queue and return, ``drain`` takes
+what the worker has reported, and none of them touches a file, a process or a clock
+other than the injected ``now``. The one worker thread (``serialworker.SerialWorker``,
+whose ``settle`` must be total, so every job's body is guarded) does the rest. Every
+filesystem, process and clock call it makes is a field of ``Ports``, so a test supplies
+the desktop; only the copier's directory work calls ``os`` itself, on the directory
+``Ports.copy_dir`` names.
+
+A click is two jobs. PREPARE places the path, opens it once with ``O_NOFOLLOW`` and
+``O_NONBLOCK``, requires a regular file from ``fstat``, asks the descriptor where it is
+(``/proc/self/fd/N``, or ``F_GETPATH`` on macOS) and holds that path to the roots, reads
+at most ``HEAD_SIZE`` bytes to classify (``COPY_CAP`` for a copy, whatever ``st_size``
+says), applies the refusals, asks ``xdg-mime`` for the type of the exact path that would
+be launched, and asks ``xdg-mime query default`` for the handler. Its answer is a
+``Prepared``, which the confirm modal shows. LAUNCH runs when the operator confirms.
+For an ORIGINAL it opens the file again, requires the same path and the same identity
+(device, inode, mode, size and both times), repeats every refusal on the file as it is
+now, and starts ``[opener, resolved path]``. For a COPY it requires the copy made in
+PREPARE, from the descriptor's own bytes, to be the file it was. A copy's bytes come
+only from the one descriptor: nothing is read from the path a second time.
+
+**The identity includes the change time.** Modification time can be set back with
+``utime``; the change time cannot, and any write or ``chmod`` moves it.
+
+**What remains for an ORIGINAL hand-off.** The handler opens the path by name some time
+after the last check here, from milliseconds to seconds, and whatever can write that
+directory can replace the file in that window, including with a symlink to a program.
+The checks make a swap pay: the file has to pass the same refusals twice and keep its
+identity once, and a swap that is not made by the moment of LAUNCH's last read is
+refused. They do not close the window; only a COPY does, and a COPY is handed over
+where the directory's writer is least trusted: a session no one is watching, or a path
+under one's working directory (``localfiles.TEXT_COPY_WHEN_UNATTENDED``, planning
+record choice 4, provisional). What a handler then does with a file it did not expect
+was not measured: no handler was launched in these tests. A COPY is safe from a writer
+of the original, not from another process of the same user that can write the copies'
+directory, which is ``0700`` and ours but not hidden from the operator's own account;
+LAUNCH requires the copy's identity to be what PREPARE wrote, and that is all it does
+about them.
+
+The facts map answers a hover without the disk. An answer is kept for the life of the
+run when the file exists and for ``NEGATIVE_TTL`` seconds when it does not, at most
+``FACTS_MAX`` are held (least recently used out), at most ``SWEEP_LIMIT`` are asked
+for in one sweep, and ``version`` changes when a held answer changes, so a view reads
+again only then. A click that fails drops its answer.
+"""
+
+from __future__ import annotations
+
+import enum
+import errno
+import fcntl
+import itertools
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import links, tree
+from .localfiles import (
+    COPY_CAP,
+    HEAD_SIZE,
+    Action,
+    Handoff,
+    Kind,
+    LinkContext,
+    Mode,
+    Placed,
+    Realpath,
+    Refused,
+    classify,
+    containing_root,
+    copy_name,
+    decide,
+    handoff_refusal,
+    launch_path_refusal,
+    mime_refusal,
+    parse,
+    place,
+    under_roots,
+    with_csp,
+)
+from .log import LOG
+from .serialworker import CLOSE_TIMEOUT, SerialWorker
+
+__all__ = [
+    "FACTS_MAX",
+    "NEGATIVE_TTL",
+    "SWEEP_LIMIT",
+    "Fact",
+    "FactState",
+    "Identity",
+    "Launched",
+    "LaunchDone",
+    "LocalFiles",
+    "Outcome",
+    "Ports",
+    "Prepared",
+    "PrepareDone",
+    "resolve",
+]
+
+# How long a "not there" is believed: the commonest miss is a file named in a reply
+# before it is on disk.
+NEGATIVE_TTL = 10.0
+FACTS_MAX = 512
+SWEEP_LIMIT = 64
+
+# A copy this old is removed.
+COPY_MAX_AGE = 24 * 60 * 60
+
+_CHUNK = 64 * 1024
+_REASON_MAX = 200
+
+# The names the copier writes: `copy_name`'s, and the temporary name a copy has until
+# it is renamed into place. Nothing else in the directory is ever removed.
+_COPY_FILE = re.compile(r"[0-9a-f]{16}\.[a-z]{2,4}")
+_COPY_TEMP = re.compile(r"\.[0-9a-f]{16}\.tmp")
+
+_MIME_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+\-]*/[a-z0-9][a-z0-9!#$&^_.+\-]*")
+
+_OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+# ---------------------------------------------------------------------------
+# What touches the system, injected
+# ---------------------------------------------------------------------------
+
+
+def resolve(path: str) -> str | None:
+    """
+    ``path`` with its symlinks followed (``tree.placed``: a loop is None), as the core's
+    ``Realpath`` wants it.
+    """
+    found = tree.placed(Path(path))
+    return None if found is None else str(found)
+
+
+def _open_fd(path: str) -> int:
+    return os.open(path, _OPEN_FLAGS)
+
+
+def _fd_path(fd: int) -> str | None:
+    """
+    Where the kernel says the open descriptor is, or None. On Linux the target of
+    ``/proc/self/fd/N``; on macOS ``F_GETPATH``. Neither is run on macOS here.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            return os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            return None
+    getpath = getattr(fcntl, "F_GETPATH", None)
+    if getpath is None:
+        return None
+    try:
+        raw: bytes = fcntl.fcntl(fd, getpath, b"\0" * 1024)
+    except OSError:
+        return None
+    return os.fsdecode(raw.split(b"\0", 1)[0])
+
+
+def _one_line(text: str, limit: int = _REASON_MAX) -> str:
+    """
+    The first line of ``text``, with anything that is not printable made a space and cut
+    to ``limit``: a handler's name and a type are drawn in a modal.
+    """
+    first = text.strip().splitlines()[0] if text.strip() else ""
+    return "".join(ch if ch.isprintable() else " " for ch in first)[:limit].strip()
+
+
+def _query(argv: list[str]) -> str:
+    try:
+        done = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+            start_new_session=True,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""
+    return _one_line(done.stdout) if done.returncode == 0 else ""
+
+
+def _xdg_mime(path: str) -> str:
+    return _query(["xdg-mime", "query", "filetype", path])
+
+
+def _xdg_default(mime: str) -> str:
+    if _MIME_TYPE.fullmatch(mime) is None:
+        return ""
+    return _query(["xdg-mime", "query", "default", mime])
+
+
+def _copy_dir() -> str:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    cache = os.environ.get("XDG_CACHE_HOME", "")
+    if runtime.startswith("/"):
+        base = runtime
+    elif cache.startswith("/"):
+        base = cache
+    else:
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "pptmstr", "copies")
+
+
+@dataclass(frozen=True, slots=True)
+class Ports:
+    """
+    Every call the shell makes to the system, so a test needs no desktop. The defaults
+    are the real ones. ``head_size`` and ``copy_cap`` are the read bounds.
+    """
+
+    open_fd: Callable[[str], int] = _open_fd
+    fstat: Callable[[int], os.stat_result] = os.fstat
+    read: Callable[[int, int], bytes] = os.read
+    close: Callable[[int], None] = os.close
+    fd_path: Callable[[int], str | None] = _fd_path
+    stat_path: Callable[[str], os.stat_result] = os.stat
+    realpath: Realpath = resolve
+    xdg_mime: Callable[[str], str] = _xdg_mime
+    xdg_default: Callable[[str], str] = _xdg_default
+    launch: links.Launch = links._spawn
+    now: Callable[[], float] = time.monotonic
+    wall: Callable[[], float] = time.time
+    platform: str = sys.platform
+    copy_dir: Callable[[], str] = _copy_dir
+    euid: Callable[[], int] = os.geteuid
+    head_size: int = HEAD_SIZE
+    copy_cap: int = COPY_CAP
+
+
+# ---------------------------------------------------------------------------
+# What a click comes to
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """
+    What a file is to the kernel: if any of it differs between PREPARE and LAUNCH, it is
+    not the file the operator was shown.
+    """
+
+    dev: int
+    ino: int
+    mode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+def identity_of(st: os.stat_result) -> Identity:
+    return Identity(
+        dev=st.st_dev,
+        ino=st.st_ino,
+        mode=st.st_mode,
+        size=st.st_size,
+        mtime_ns=st.st_mtime_ns,
+        ctime_ns=st.st_ctime_ns,
+    )
+
+
+def _changed(before: Identity, after: Identity) -> tuple[str, ...]:
+    """
+    Which parts of the identity differ, named for a reason. Empty means the same file.
+    """
+    names = (
+        ("device", before.dev != after.dev),
+        ("inode", before.ino != after.ino),
+        ("mode", before.mode != after.mode),
+        ("size", before.size != after.size),
+        ("modification time", before.mtime_ns != after.mtime_ns),
+        ("change time", before.ctime_ns != after.ctime_ns),
+    )
+    return tuple(name for name, differs in names if differs)
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """
+    What the confirm modal shows, and what LAUNCH holds the file to. ``resolved`` is the
+    file's own path as the kernel gave it; ``launch_path`` is what the opener will be
+    given: the same path for an ORIGINAL, the private copy's for a COPY. ``identity`` is
+    of the file at ``launch_path``. ``size`` is the original's. ``written`` is the
+    destination as the writer wrote it.
+    """
+
+    written: str
+    resolved: str
+    kind: Kind
+    size: int
+    mime: str
+    handler: str
+    mode: Mode
+    launch_path: str
+    identity: Identity
+    scripts_blocked: bool
+    unattended: bool
+    context: LinkContext
+
+
+@dataclass(frozen=True, slots=True)
+class Launched:
+    """
+    The opener was started with ``path``.
+    """
+
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class PrepareDone:
+    ticket: int
+    destination: str
+    result: Prepared | Refused
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchDone:
+    ticket: int
+    result: Launched | Refused
+
+
+@dataclass(frozen=True, slots=True)
+class Gone:
+    """
+    A job that asked for nothing to be shown was given up. The frame ignores it.
+    """
+
+    ticket: int
+
+
+Outcome = PrepareDone | LaunchDone | Gone
+
+
+# ---------------------------------------------------------------------------
+# The reader
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Open:
+    fd: int
+    path: str
+    stat: os.stat_result
+
+    @property
+    def identity(self) -> Identity:
+        return identity_of(self.stat)
+
+
+def _not_a_file(mode: int) -> str:
+    for test, what in (
+        (stat.S_ISDIR, "a directory"),
+        (stat.S_ISFIFO, "a FIFO"),
+        (stat.S_ISSOCK, "a socket"),
+        (stat.S_ISCHR, "a character device"),
+        (stat.S_ISBLK, "a block device"),
+    ):
+        if test(mode):
+            return what
+    return "not a regular file"
+
+
+def _why_open(error: OSError) -> str:
+    if error.errno == errno.ELOOP:
+        return "the file is a symbolic link, which is not opened"
+    if error.errno == errno.ENOENT:
+        return "the file does not exist"
+    if error.errno == errno.ENXIO:
+        return "the path is a socket or device, not a regular file"
+    return f"the file could not be opened: {_one_line(os.strerror(error.errno or 0))}"
+
+
+def _fd_path_refusal(path: str | None, context: LinkContext, expected: str | None) -> str | None:
+    """
+    Why where the descriptor is does not pass, or None. It is the core's ``under_roots``
+    asked of the descriptor's own path, which closes what ``O_NOFOLLOW`` leaves open: a
+    parent directory swapped for a symlink after the path was placed. With ``expected``
+    the descriptor must be at that very path.
+    """
+    if path is None:
+        return "the system could not say where the opened file is"
+    refusal = under_roots(path, context)
+    if refusal is not None:
+        return refusal
+    if expected is not None and path != expected:
+        return "the file is no longer at the path it was shown at"
+    return None
+
+
+@contextmanager
+def _opened(
+    path: str, context: LinkContext, ports: Ports, expected: str | None = None
+) -> Iterator[_Open | Refused]:
+    """
+    ``path`` opened once and checked on the descriptor: a regular file, not deleted, at
+    a path under a root. A ``Refused`` instead when any of that fails. The descriptor is
+    closed on exit.
+    """
+    try:
+        fd = ports.open_fd(path)
+    except OSError as error:
+        yield Refused(_why_open(error))
+        return
+    try:
+        yield _inspect(fd, context, ports, expected)
+    finally:
+        try:
+            ports.close(fd)
+        except OSError:
+            pass
+
+
+def _inspect(fd: int, context: LinkContext, ports: Ports, expected: str | None) -> _Open | Refused:
+    try:
+        st = ports.fstat(fd)
+    except OSError as error:
+        return Refused(
+            f"the file could not be examined: {_one_line(os.strerror(error.errno or 0))}"
+        )
+    if not stat.S_ISREG(st.st_mode):
+        return Refused(f"the path is {_not_a_file(st.st_mode)}, not a regular file")
+    if st.st_nlink == 0:
+        return Refused("the file was deleted")
+    where = ports.fd_path(fd)
+    refusal = _fd_path_refusal(where, context, expected)
+    if refusal is not None or where is None:
+        return Refused(refusal or "the system could not say where the opened file is")
+    return _Open(fd=fd, path=where, stat=st)
+
+
+def _size(count: int) -> str:
+    mib = 1024 * 1024
+    return f"{count // mib} MiB" if count >= mib else f"{count} bytes"
+
+
+def _read(ports: Ports, fd: int, limit: int) -> bytes | Refused:
+    """
+    At most ``limit`` bytes from ``fd``, however large the file says it is or grows to be.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while total < limit:
+        try:
+            chunk = ports.read(fd, min(_CHUNK, limit - total))
+        except OSError as error:
+            return Refused(
+                f"the file could not be read: {_one_line(os.strerror(error.errno or 0))}"
+            )
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)[:limit]
+
+
+# ---------------------------------------------------------------------------
+# The copier
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Copy:
+    path: str
+    identity: Identity
+
+
+class _Copier:
+    """
+    Private copies in one directory that is ``0700``, ours and not a symlink, checked
+    each time it is used. A copy is written to a temporary name and renamed into place
+    through the directory's descriptor, ``0600``, with no execute bit.
+    """
+
+    def __init__(self, ports: Ports) -> None:
+        self._ports = ports
+        self._lock = threading.Lock()
+        self._made: set[str] = set()
+
+    def _directory(self) -> tuple[int, str] | Refused:
+        """
+        The directory opened by descriptor and its path, or why it is not ours.
+        """
+        path = self._ports.copy_dir()
+        created = False
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            try:
+                os.mkdir(path, 0o700)
+                created = True
+            except FileExistsError:
+                pass
+            fd = os.open(path, _DIR_FLAGS)
+        except OSError as error:
+            if error.errno == errno.ELOOP or error.errno == errno.ENOTDIR:
+                return Refused("the folder for copies is a symbolic link or not a folder")
+            return Refused(f"the folder for copies is not usable: {_one_line(str(error))}")
+        try:
+            if created:
+                os.fchmod(fd, 0o700)
+            st = os.fstat(fd)
+            if st.st_uid != self._ports.euid():
+                refusal = "the folder for copies is not owned by this user"
+            elif stat.S_IMODE(st.st_mode) != 0o700:
+                refusal = "the folder for copies is not private (0700)"
+            else:
+                return fd, path
+            os.close(fd)
+            return Refused(refusal)
+        except OSError as error:
+            os.close(fd)
+            return Refused(f"the folder for copies is not usable: {_one_line(str(error))}")
+
+    def write(self, name: str, data: bytes) -> _Copy | Refused:
+        opened = self._directory()
+        if isinstance(opened, Refused):
+            return opened
+        dfd, directory = opened
+        temporary = f".{secrets.token_hex(8)}.tmp"
+        try:
+            self._sweep(dfd)
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
+            try:
+                os.fchmod(fd, 0o600)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view) :]
+            except BaseException:
+                os.close(fd)
+                os.unlink(temporary, dir_fd=dfd)
+                raise
+            os.close(fd)
+            os.replace(temporary, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except OSError as error:
+            return Refused(f"the copy could not be written: {_one_line(str(error))}")
+        finally:
+            os.close(dfd)
+        with self._lock:
+            self._made.add(name)
+        return _Copy(path=os.path.join(directory, name), identity=identity_of(st))
+
+    def verify(self, path: str, identity: Identity) -> str | None:
+        """
+        Why the copy at ``path`` is not the one PREPARE wrote, or None.
+        """
+        opened = self._directory()
+        if isinstance(opened, Refused):
+            return opened.reason
+        dfd, directory = opened
+        try:
+            if os.path.dirname(path) != directory:
+                return "the copy is not in the folder for copies"
+            st = os.stat(os.path.basename(path), dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "the copy is gone"
+        except OSError as error:
+            return f"the copy could not be examined: {_one_line(str(error))}"
+        finally:
+            os.close(dfd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != self._ports.euid():
+            return "the copy is not a regular file of this user"
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            return "the copy is not 0600"
+        changed = _changed(identity, identity_of(st))
+        if changed:
+            return "the copy changed since it was made: " + ", ".join(changed)
+        return None
+
+    def discard(self, path: str) -> None:
+        """
+        Remove a copy that was made and not offered.
+        """
+        opened = self._directory()
+        if isinstance(opened, Refused):
+            return
+        dfd, _ = opened
+        try:
+            os.unlink(os.path.basename(path), dir_fd=dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+    def _sweep(self, dfd: int) -> None:
+        """
+        Remove what this module wrote and is a day old. Nothing else is touched.
+        """
+        cutoff = self._ports.wall() - COPY_MAX_AGE
+        try:
+            names = os.listdir(dfd)
+        except OSError:
+            return
+        for name in names:
+            if not (_COPY_FILE.fullmatch(name) or _COPY_TEMP.fullmatch(name)):
+                continue
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                    os.unlink(name, dir_fd=dfd)
+            except OSError:
+                continue
+
+    def remove_made(self) -> None:
+        """
+        Remove every copy this run made, and any that is a day old.
+        """
+        opened = self._directory()
+        if isinstance(opened, Refused):
+            return
+        dfd, _ = opened
+        try:
+            with self._lock:
+                names, self._made = self._made, set()
+            for name in names:
+                try:
+                    os.unlink(name, dir_fd=dfd)
+                except OSError:
+                    continue
+            self._sweep(dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+
+# ---------------------------------------------------------------------------
+# PREPARE and LAUNCH
+# ---------------------------------------------------------------------------
+
+
+def _prepare(
+    destination: str, context: LinkContext, ports: Ports, copier: _Copier
+) -> Prepared | Refused:
+    ref = parse(destination)
+    if ref is None:
+        return Refused("the destination does not name a local file")
+    if isinstance(ref, Refused):
+        return ref
+    placed = place(ref, context, ports.realpath)
+    if isinstance(placed, Refused):
+        return placed
+    with _opened(placed.resolved, context, ports) as opened:
+        if isinstance(opened, Refused):
+            return opened
+        head = _read(ports, opened.fd, ports.head_size)
+        if isinstance(head, Refused):
+            return head
+        kind = classify(opened.path, head)
+        refusal = handoff_refusal(kind, head, opened.stat.st_mode)
+        if refusal is not None:
+            return Refused(refusal)
+        root = containing_root(opened.path, context) or placed.root
+        action: Action = decide(Placed(ref, opened.path, root), kind, context)
+        if isinstance(action, Refused):
+            return action
+        return _stage(destination, context, ports, copier, opened, head, kind, action)
+
+
+def _stage(
+    destination: str,
+    context: LinkContext,
+    ports: Ports,
+    copier: _Copier,
+    opened: _Open,
+    head: bytes,
+    kind: Kind,
+    action: Handoff,
+) -> Prepared | Refused:
+    """
+    Make what is to be launched (a copy, from the descriptor's bytes, or nothing for an
+    original), then ask the system what type it is and what opens it.
+    """
+    launch_path = opened.path
+    identity = opened.identity
+    copied: _Copy | None = None
+    if action.mode is Mode.COPY:
+        rest = _read(ports, opened.fd, max(ports.copy_cap + 1 - len(head), 0))
+        if isinstance(rest, Refused):
+            return rest
+        data = head + rest
+        if len(data) > ports.copy_cap:
+            return Refused(f"the file is larger than {_size(ports.copy_cap)}")
+        if action.scripts_blocked:
+            data = with_csp(data)
+        name = copy_name(kind, data)
+        if name is None:
+            return Refused(f"the file looks like {kind.value}, which is not copied")
+        written = copier.write(name, data)
+        if isinstance(written, Refused):
+            return written
+        copied = written
+        launch_path, identity = written.path, written.identity
+    result = _typed(destination, context, ports, opened, kind, action, launch_path, identity)
+    if isinstance(result, Refused) and copied is not None:
+        copier.discard(copied.path)
+    return result
+
+
+def _typed(
+    destination: str,
+    context: LinkContext,
+    ports: Ports,
+    opened: _Open,
+    kind: Kind,
+    action: Handoff,
+    launch_path: str,
+    identity: Identity,
+) -> Prepared | Refused:
+    refusal = launch_path_refusal(launch_path)
+    if refusal is not None:
+        return Refused(refusal)
+    mime = ports.xdg_mime(launch_path)
+    refusal = mime_refusal(kind, mime)
+    if refusal is not None:
+        return Refused(refusal)
+    said = mime.split(";", 1)[0].strip().lower()
+    return Prepared(
+        written=destination,
+        resolved=opened.path,
+        kind=kind,
+        size=opened.stat.st_size,
+        mime=said,
+        handler=_one_line(ports.xdg_default(said)),
+        mode=action.mode,
+        launch_path=launch_path,
+        identity=identity,
+        scripts_blocked=action.scripts_blocked,
+        unattended=action.unattended,
+        context=context,
+    )
+
+
+def _original_refusal(prepared: Prepared, ports: Ports) -> str | None:
+    """
+    Why the original is no longer the file the operator was shown, or None. The file is
+    opened again and everything PREPARE asked is asked of it as it is now.
+    """
+    context = prepared.context
+    with _opened(prepared.resolved, context, ports, expected=prepared.resolved) as opened:
+        if isinstance(opened, Refused):
+            return opened.reason
+        changed = _changed(prepared.identity, opened.identity)
+        if changed:
+            return "the file changed since it was shown: " + ", ".join(changed)
+        head = _read(ports, opened.fd, ports.head_size)
+        if isinstance(head, Refused):
+            return head.reason
+        kind = classify(opened.path, head)
+        if kind is not prepared.kind:
+            return f"the file now looks like {kind.value}"
+        refusal = handoff_refusal(kind, head, opened.stat.st_mode)
+        if refusal is not None:
+            return refusal
+        refusal = mime_refusal(kind, ports.xdg_mime(opened.path))
+        if refusal is not None:
+            return refusal
+        root = containing_root(opened.path, context) or ""
+        ref = parse(prepared.written)
+        if ref is None or isinstance(ref, Refused):
+            return "the destination no longer names a local file"
+        action = decide(Placed(ref, opened.path, root), kind, context)
+        if isinstance(action, Refused):
+            return action.reason
+        if action.mode is not Mode.ORIGINAL:
+            return "the file is now handed over as a copy"
+        return launch_path_refusal(opened.path)
+
+
+def _launch(prepared: Prepared, ports: Ports, copier: _Copier) -> Launched | Refused:
+    if prepared.mode is Mode.ORIGINAL:
+        reason = _original_refusal(prepared, ports)
+    else:
+        reason = copier.verify(prepared.launch_path, prepared.identity)
+    if reason is None:
+        reason = launch_path_refusal(prepared.launch_path)
+    if reason is not None:
+        LOG.warn("localfile", f"not opened {prepared.launch_path!r}: {reason}")
+        return Refused(reason)
+    argv = links.opener_argv(prepared.launch_path, ports.platform)
+    if argv is None:
+        return Refused(f"no link opener is known on {ports.platform}")
+    try:
+        ports.launch(argv)
+    except FileNotFoundError:
+        return Refused(f"{argv[0]} was not found")
+    except Exception as exc:  # noqa: BLE001 -- settle must be total
+        return Refused(_failure("the file could not be opened", exc))
+    LOG.info("localfile", f"opened {prepared.launch_path!r}")
+    return Launched(prepared.launch_path)
+
+
+def _failure(what: str, exc: BaseException) -> str:
+    try:
+        said = str(exc)
+    except Exception:  # noqa: BLE001 -- an exception whose text cannot be made
+        said = ""
+    return _one_line(f"{what}: {type(exc).__name__}: {said}")
+
+
+# ---------------------------------------------------------------------------
+# What is known without asking the disk
+# ---------------------------------------------------------------------------
+
+
+class FactState(enum.Enum):
+    EXISTS = "a file"
+    MISSING = "not there"
+    NOT_A_FILE = "not a regular file"
+    REFUSED = "not opened"
+
+
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """
+    What the worker found out about one destination: whether it names a regular file,
+    where, and under which root, or why it will not be opened. ``checked_at`` is on
+    ``Ports.now``'s clock.
+    """
+
+    state: FactState
+    resolved: str
+    root: str
+    reason: str
+    checked_at: float
+
+    @property
+    def positive(self) -> bool:
+        return self.state is FactState.EXISTS
+
+
+FactKey = tuple[LinkContext, str]
+
+
+class _Facts:
+    def __init__(self, now: Callable[[], float]) -> None:
+        self._now = now
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[FactKey, Fact] = OrderedDict()
+        self._version = 0
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
+
+    def get(self, key: FactKey) -> Fact | None:
+        with self._lock:
+            fact = self._entries.get(key)
+            if fact is None:
+                return None
+            if not fact.positive and self._now() - fact.checked_at >= NEGATIVE_TTL:
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+            return fact
+
+    def put(self, key: FactKey, fact: Fact) -> None:
+        with self._lock:
+            before = self._entries.get(key)
+            if before is None or (before.state, before.resolved) != (fact.state, fact.resolved):
+                self._version += 1
+            self._entries[key] = fact
+            self._entries.move_to_end(key)
+            while len(self._entries) > FACTS_MAX:
+                self._entries.popitem(last=False)
+
+    def drop(self, key: FactKey) -> None:
+        with self._lock:
+            if self._entries.pop(key, None) is not None:
+                self._version += 1
+
+
+def _look(destination: str, context: LinkContext, ports: Ports) -> Fact:
+    """
+    What is true of ``destination`` for ``context``, from the disk. No content is read.
+    """
+    now = ports.now()
+
+    def fact(state: FactState, resolved: str = "", root: str = "", reason: str = "") -> Fact:
+        return Fact(state, resolved, root, reason, now)
+
+    ref = parse(destination)
+    if ref is None:
+        return fact(FactState.REFUSED, reason="the destination does not name a local file")
+    if isinstance(ref, Refused):
+        return fact(FactState.REFUSED, reason=ref.reason)
+    placed = place(ref, context, ports.realpath)
+    if isinstance(placed, Refused):
+        return fact(FactState.REFUSED, reason=placed.reason)
+    try:
+        st = ports.stat_path(placed.resolved)
+    except (FileNotFoundError, NotADirectoryError):
+        return fact(FactState.MISSING, placed.resolved, placed.root)
+    except OSError as error:
+        reason = f"the file could not be examined: {_one_line(os.strerror(error.errno or 0))}"
+        return fact(FactState.REFUSED, placed.resolved, placed.root, reason)
+    if not stat.S_ISREG(st.st_mode):
+        return fact(FactState.NOT_A_FILE, placed.resolved, placed.root, _not_a_file(st.st_mode))
+    return fact(FactState.EXISTS, placed.resolved, placed.root)
+
+
+# ---------------------------------------------------------------------------
+# The worker
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _FactJob:
+    destination: str
+    context: LinkContext
+
+
+@dataclass(frozen=True, slots=True)
+class _PrepareJob:
+    destination: str
+    context: LinkContext
+
+
+@dataclass(frozen=True, slots=True)
+class _LaunchJob:
+    prepared: Prepared
+
+
+@dataclass(frozen=True, slots=True)
+class _CleanupJob:
+    pass
+
+
+_Job = _FactJob | _PrepareJob | _LaunchJob | _CleanupJob
+
+
+class LocalFiles:
+    """
+    The frame's handle: ``peek`` and ``request`` for a hover, ``click`` and ``confirm``
+    for a click and its confirmation, ``drain`` for what the worker has settled, and
+    ``close`` once at exit. None of them touches the disk or starts a process.
+    """
+
+    def __init__(self, ports: Ports | None = None) -> None:
+        self._ports = Ports() if ports is None else ports
+        self._copier = _Copier(self._ports)
+        self._facts = _Facts(self._ports.now)
+        self._worker: SerialWorker[int, _Job, Outcome] = SerialWorker(
+            "localfiles", self._settle, self._given_up
+        )
+        self._tickets = itertools.count(1)
+        self._lock = threading.Lock()
+        self._asked: set[FactKey] = set()
+        self._swept = 0
+
+    # -- the frame's side ---------------------------------------------------
+
+    @property
+    def version(self) -> int:
+        """
+        Changes when a held answer changes: a view that read with another reads again.
+        """
+        return self._facts.version
+
+    def peek(self, destination: str, context: LinkContext) -> Fact | None:
+        """
+        What is known of ``destination`` now, or None. Reads memory and nothing else.
+        """
+        return self._facts.get((context, destination))
+
+    def new_sweep(self) -> None:
+        """
+        Start counting a new pass over a view's links: ``request`` asks for at most
+        ``SWEEP_LIMIT`` per pass, and what is left over is asked for on the next.
+        """
+        with self._lock:
+            self._swept = 0
+
+    def request(self, destination: str, context: LinkContext) -> bool:
+        """
+        Ask the worker to find out about ``destination``, unless it is known, already
+        asked, or the sweep is full. True when a job was queued.
+        """
+        key = (context, destination)
+        with self._lock:
+            if key in self._asked or self._facts.get(key) is not None:
+                return False
+            if self._swept >= SWEEP_LIMIT:
+                return False
+            self._swept += 1
+            self._asked.add(key)
+        self._worker.submit(next(self._tickets), _FactJob(destination, context))
+        return True
+
+    def click(self, destination: str, context: LinkContext) -> int:
+        """
+        Queue PREPARE for a click and return its ticket. Exactly one job.
+        """
+        ticket = next(self._tickets)
+        self._worker.submit(ticket, _PrepareJob(destination, context))
+        return ticket
+
+    def confirm(self, prepared: Prepared) -> int:
+        """
+        Queue LAUNCH for a confirmed ``Prepared`` and return its ticket. Exactly one job.
+        """
+        ticket = next(self._tickets)
+        self._worker.submit(ticket, _LaunchJob(prepared))
+        return ticket
+
+    def drain(self) -> tuple[Outcome, ...]:
+        """
+        What the worker has settled since the last call, oldest first. Never waits.
+        """
+        return self._worker.drain()
+
+    def close(self, timeout: float = CLOSE_TIMEOUT) -> tuple[Outcome, ...]:
+        """
+        Remove this run's copies on the worker, stop taking jobs, and return what is left.
+        """
+        self._worker.submit(next(self._tickets), _CleanupJob())
+        return self._worker.close(timeout)
+
+    # -- the worker's side --------------------------------------------------
+
+    def _settle(self, ticket: int, job: _Job) -> tuple[Outcome, ...]:
+        """
+        One job's reports. Total: whatever a job raises is a refusal of that job.
+        """
+        try:
+            return self._run(ticket, job)
+        except Exception as exc:  # noqa: BLE001 -- an exception here would end the worker
+            return self._failed(ticket, job, _failure("the check failed", exc))
+
+    def _run(self, ticket: int, job: _Job) -> tuple[Outcome, ...]:
+        ports = self._ports
+        match job:
+            case _FactJob():
+                key = (job.context, job.destination)
+                try:
+                    self._facts.put(key, _look(job.destination, job.context, ports))
+                finally:
+                    self._forget(key)
+                return ()
+            case _PrepareJob():
+                prepared = _prepare(job.destination, job.context, ports, self._copier)
+                if isinstance(prepared, Refused):
+                    self._facts.drop((job.context, job.destination))
+                return (PrepareDone(ticket, job.destination, prepared),)
+            case _LaunchJob():
+                launched = _launch(job.prepared, ports, self._copier)
+                if isinstance(launched, Refused):
+                    self._facts.drop((job.prepared.context, job.prepared.written))
+                return (LaunchDone(ticket, launched),)
+            case _CleanupJob():
+                self._copier.remove_made()
+                return ()
+
+    def _forget(self, key: FactKey) -> None:
+        with self._lock:
+            self._asked.discard(key)
+
+    def _failed(self, ticket: int, job: _Job, reason: str) -> tuple[Outcome, ...]:
+        match job:
+            case _FactJob():
+                self._forget((job.context, job.destination))
+                return ()
+            case _PrepareJob():
+                return (PrepareDone(ticket, job.destination, Refused(reason)),)
+            case _LaunchJob():
+                return (LaunchDone(ticket, Refused(reason)),)
+            case _CleanupJob():
+                return ()
+
+    def _given_up(self, ticket: int, job: _Job, reason: str) -> Outcome:
+        match job:
+            case _FactJob():
+                self._forget((job.context, job.destination))
+                return Gone(ticket)
+            case _PrepareJob():
+                return PrepareDone(ticket, job.destination, Refused(reason))
+            case _LaunchJob():
+                return LaunchDone(ticket, Refused(reason))
+            case _CleanupJob():
+                return Gone(ticket)

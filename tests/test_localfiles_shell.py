@@ -1,0 +1,1051 @@
+"""
+The shell of a link that names a local file, on a real temporary tree: what the reader
+refuses on the descriptor, what a swap between two moments does, what is copied and
+how, what a hover may touch, and what the opener is given.
+
+Each test is named for the hazard it stands against. Where a check is the only thing
+stopping a hazard, a second test removes the check and asserts the hazard goes through,
+so the first is shown to depend on it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import stat
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TypeVar, cast
+
+import pytest
+
+from pptmstr import localfiles_shell as shell_module
+from pptmstr.localfiles import LinkContext, Mode, Refused, make_context
+from pptmstr.localfiles_shell import (
+    FACTS_MAX,
+    NEGATIVE_TTL,
+    SWEEP_LIMIT,
+    Fact,
+    FactState,
+    LaunchDone,
+    Launched,
+    LocalFiles,
+    Outcome,
+    Ports,
+    Prepared,
+    PrepareDone,
+    resolve,
+)
+
+T = TypeVar("T")
+
+_MIMES = {
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".py": "text/x-python",
+    ".html": "text/html",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+}
+
+
+def _mime_by_suffix(path: str) -> str:
+    return _MIMES.get(Path(path).suffix.lower(), "text/plain")
+
+
+@dataclass
+class World:
+    base: Path
+    root: Path
+    outside: Path
+    copies: Path
+    launched: list[list[str]] = field(default_factory=list)
+    asked_default: list[str] = field(default_factory=list)
+
+    def ports(self, **over: object) -> Ports:
+        def default(mime: str) -> str:
+            self.asked_default.append(mime)
+            return "viewer.desktop"
+
+        ports = Ports(
+            launch=lambda argv: self.launched.append(list(argv)),
+            xdg_mime=_mime_by_suffix,
+            xdg_default=default,
+            copy_dir=lambda: str(self.copies),
+            platform="linux",
+        )
+        return replace(ports, **over)  # type: ignore[arg-type]
+
+    def context(self, **over: object) -> LinkContext:
+        args: dict[str, object] = {
+            "base": str(self.root),
+            "roots": [str(self.root)],
+            "home": str(self.root),
+        }
+        args.update(over)
+        return make_context(realpath=resolve, **args)  # type: ignore[arg-type]
+
+    def write(self, where: str | Path, text: str | bytes = "# hello\n", mode: int = 0o644) -> Path:
+        path = Path(where) if os.path.isabs(where) else self.root / where
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode() if isinstance(text, str) else text)
+        path.chmod(mode)
+        return path
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    base = Path(os.path.realpath(tmp_path))
+    root, outside = base / "root", base / "outside"
+    root.mkdir()
+    outside.mkdir()
+    return World(base=base, root=root, outside=outside, copies=base / "copies")
+
+
+def prepare(
+    world: World, destination: str, context: LinkContext | None = None, **over: object
+) -> Prepared | Refused:
+    ports = world.ports(**over)
+    return shell_module._prepare(
+        destination, context or world.context(), ports, shell_module._Copier(ports)
+    )
+
+
+def prepared(world: World, destination: str, context: LinkContext | None = None) -> Prepared:
+    result = prepare(world, destination, context)
+    assert isinstance(result, Prepared), result
+    return result
+
+
+def launch(world: World, ready: Prepared) -> Launched | Refused:
+    ports = world.ports()
+    return shell_module._launch(ready, ports, shell_module._Copier(ports))
+
+
+def within(seconds: float, call: Callable[[], T]) -> T:
+    """
+    ``call()``, failing the test if it has not returned in ``seconds``.
+    """
+    box: list[T] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            box.append(call())
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "the call hung"
+    if errors:
+        raise errors[0]
+    return box[0]
+
+
+def outcomes(files: LocalFiles, count: int = 1, timeout: float = 5.0) -> list[Outcome]:
+    got: list[Outcome] = []
+    deadline = time.monotonic() + timeout
+    while len(got) < count and time.monotonic() < deadline:
+        got.extend(files.drain())
+        time.sleep(0.002)
+    assert len(got) >= count, got
+    return got
+
+
+def refused_with(result: object, *words: str) -> None:
+    assert isinstance(result, Refused), result
+    for word in words:
+        assert word in result.reason, result.reason
+
+
+# ---------------------------------------------------------------------------
+# Where a link may point, asked of a real tree
+# ---------------------------------------------------------------------------
+
+
+def test_a_dotdot_out_of_the_base_is_outside_the_roots(world: World) -> None:
+    world.write(world.outside / "secret.md")
+    refused_with(prepare(world, "../outside/secret.md"), "outside the folders")
+
+
+def test_a_dotdot_after_a_symlink_is_resolved_physically_not_folded_away(world: World) -> None:
+    # `a` points two levels into the outside tree, so `a/../../secret.md` is
+    # outside/secret.md. Folded lexically it would be root/secret.md, a decoy inside.
+    (world.outside / "o1" / "o2").mkdir(parents=True)
+    os.symlink(world.outside / "o1" / "o2", world.root / "a")
+    world.write(world.outside / "secret.md", "the real one")
+    world.write("secret.md", "the decoy")
+    refused_with(prepare(world, "a/../../secret.md"), "outside the folders")
+
+
+def test_a_symlink_out_of_the_root_is_refused(world: World) -> None:
+    world.write(world.outside / "secret.md")
+    os.symlink(world.outside / "secret.md", world.root / "link.md")
+    refused_with(prepare(world, "link.md"), "outside the folders")
+
+
+def test_a_symlink_loop_is_refused_and_not_placed(world: World) -> None:
+    os.symlink(world.root / "b", world.root / "a")
+    os.symlink(world.root / "a", world.root / "b")
+    refused_with(prepare(world, "a"), "loop")
+
+
+def test_a_symlink_to_a_file_inside_the_root_is_followed_and_shown_resolved(world: World) -> None:
+    real = world.write("real.md")
+    os.symlink(real, world.root / "alias.md")
+    ready = prepared(world, "alias.md")
+    assert ready.resolved == str(real)
+    assert ready.launch_path == str(real)
+
+
+def test_a_root_that_is_a_symlink_is_resolved_before_it_is_compared(world: World) -> None:
+    os.symlink(world.root, world.base / "rootlink")
+    world.write("x.md")
+    link = str(world.base / "rootlink")
+    ready = prepared(world, "x.md", world.context(base=link, roots=[link]))
+    assert ready.resolved == str(world.root / "x.md")
+
+
+def test_a_credential_path_under_a_home_that_is_a_root_is_refused(world: World) -> None:
+    world.write(".ssh/id_ed25519", "key")
+    context = world.context(denied=[str(world.root / ".ssh")])
+    refused_with(prepare(world, ".ssh/id_ed25519", context), "credentials")
+
+
+@pytest.mark.parametrize("path", ["/proc/self/environ", "/dev/zero"])
+def test_the_kernels_files_are_never_opened_even_under_a_root_of_slash(
+    world: World, path: str
+) -> None:
+    context = world.context(base="/", roots=["/"])
+    refused_with(prepare(world, path, context), "is not opened")
+
+
+def test_a_fifo_is_refused_without_waiting_for_a_writer(world: World) -> None:
+    os.mkfifo(world.root / "pipe.md")
+    result = within(5, lambda: prepare(world, "pipe.md"))
+    refused_with(result, "FIFO")
+
+
+def test_a_directory_is_refused_on_what_was_opened(world: World) -> None:
+    (world.root / "sub").mkdir()
+    refused_with(prepare(world, "sub"), "directory")
+
+
+def test_a_socket_is_refused(world: World) -> None:
+    try:
+        sock = socket.socket(socket.AF_UNIX)
+    except OSError:
+        pytest.skip("this environment does not allow a socket")
+    try:
+        try:
+            sock.bind(str(world.root / "s"))
+        except OSError:
+            pytest.skip("the socket could not be bound here")
+        refused_with(prepare(world, "s"), "socket")
+    finally:
+        sock.close()
+
+
+def test_a_relative_path_with_no_base_is_refused(world: World) -> None:
+    world.write("x.md")
+    refused_with(prepare(world, "x.md", world.context(base=None)), "folder to start from")
+
+
+def test_a_missing_file_is_refused_with_a_reason(world: World) -> None:
+    refused_with(prepare(world, "nope.md"), "does not exist")
+
+
+def test_a_deleted_file_held_open_is_refused() -> None:
+    @dataclass
+    class Gone:
+        st_mode: int = stat.S_IFREG | 0o644
+        st_nlink: int = 0
+
+    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    ports = replace(
+        Ports(), fstat=lambda fd: cast(os.stat_result, Gone()), fd_path=lambda fd: "/r/x"
+    )
+    result = shell_module._inspect(0, context, ports, None)
+    refused_with(result, "deleted")
+
+
+# ---------------------------------------------------------------------------
+# The swap between place and open
+# ---------------------------------------------------------------------------
+
+
+def _swapping_a_parent(world: World) -> Callable[[str], int]:
+    parent = world.root / "d"
+    parent.mkdir()
+    world.write(parent / "x.md", "harmless")
+    world.write(world.outside / "x.md", "outside the roots")
+
+    def swapping_open(path: str) -> int:
+        # `place` has answered root/d/x.md; now `d` becomes a link out.
+        for child in parent.iterdir():
+            child.unlink()
+        parent.rmdir()
+        os.symlink(world.outside, parent)
+        return os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+    return swapping_open
+
+
+def test_a_parent_swapped_for_a_symlink_after_place_is_refused_by_the_descriptors_own_path(
+    world: World,
+) -> None:
+    result = prepare(world, "d/x.md", open_fd=_swapping_a_parent(world))
+    refused_with(result, "outside the folders")
+
+
+def test_without_the_descriptor_path_check_the_swapped_parent_opens_a_file_outside_the_roots(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shell_module, "_fd_path_refusal", lambda *args: None)
+    result = prepare(world, "d/x.md", open_fd=_swapping_a_parent(world))
+    assert isinstance(result, Prepared)
+    assert result.resolved == str(world.outside / "x.md")
+
+
+# ---------------------------------------------------------------------------
+# The swap between PREPARE and LAUNCH
+# ---------------------------------------------------------------------------
+
+
+def _attended_original(world: World) -> tuple[Prepared, Path]:
+    path = world.write("doc.md", "# the file the operator was shown\n")
+    ready = prepared(world, "doc.md")
+    assert ready.mode is Mode.ORIGINAL
+    assert ready.launch_path == str(path)
+    return ready, path
+
+
+def _replaced_by_another_file(world: World, path: Path) -> None:
+    other = world.write("other.md", "# another file of the same name\n")
+    os.replace(other, path)
+
+
+def _replaced_by_a_symlink_to_a_program(world: World, path: Path) -> None:
+    program = world.write(world.outside / "prog", "#!/bin/sh\necho hi\n", 0o755)
+    path.unlink()
+    os.symlink(program, path)
+
+
+def _given_an_execute_bit(world: World, path: Path) -> None:
+    path.chmod(0o755)
+
+
+def _rewritten_to_begin_with_a_shebang(world: World, path: Path) -> None:
+    path.write_text("#!/bin/sh\necho hi\n")
+
+
+SWAPS: list[tuple[str, Callable[[World, Path], None], str]] = [
+    ("another file of the same name", _replaced_by_another_file, "inode"),
+    ("a symlink to an executable", _replaced_by_a_symlink_to_a_program, "symbolic link"),
+    ("an execute bit added", _given_an_execute_bit, "mode"),
+    ("content that begins #!", _rewritten_to_begin_with_a_shebang, "size"),
+]
+
+
+@pytest.mark.parametrize(("name", "swap", "word"), SWAPS, ids=[s[0] for s in SWAPS])
+def test_a_file_swapped_between_prepare_and_launch_is_not_opened(
+    world: World, name: str, swap: Callable[[World, Path], None], word: str
+) -> None:
+    ready, path = _attended_original(world)
+    swap(world, path)
+    refused_with(launch(world, ready), word)
+    assert world.launched == []
+
+
+def test_an_in_place_rewrite_of_the_same_size_with_the_time_put_back_is_still_a_change(
+    world: World,
+) -> None:
+    ready, path = _attended_original(world)
+    before = path.stat()
+    time.sleep(0.05)  # the kernel stamps times on a coarse tick
+    path.write_text("# the file the operator was shoWn\n")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ino,
+    )
+    refused_with(launch(world, ready), "change time")
+    assert world.launched == []
+
+
+def test_without_the_identity_check_another_file_of_the_same_name_is_opened(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready, path = _attended_original(world)
+    _replaced_by_another_file(world, path)
+    monkeypatch.setattr(shell_module, "_changed", lambda before, after: ())
+    assert isinstance(launch(world, ready), Launched)
+    assert world.launched == [["xdg-open", str(path)]]
+
+
+@pytest.mark.parametrize(
+    ("swap", "word"),
+    [
+        (_replaced_by_a_symlink_to_a_program, "symbolic link"),
+        (_given_an_execute_bit, "executable"),
+        (_rewritten_to_begin_with_a_shebang, "#!"),
+    ],
+)
+def test_the_other_refusals_hold_a_swap_even_without_the_identity_check(
+    world: World, monkeypatch: pytest.MonkeyPatch, swap: Callable[[World, Path], None], word: str
+) -> None:
+    ready, path = _attended_original(world)
+    swap(world, path)
+    monkeypatch.setattr(shell_module, "_changed", lambda before, after: ())
+    refused_with(launch(world, ready), word)
+    assert world.launched == []
+
+
+def test_a_parent_renamed_and_replaced_by_a_link_to_it_is_a_different_path_at_launch(
+    world: World,
+) -> None:
+    # The same inode, so the identity is unchanged; only the descriptor's path differs.
+    world.write("d/x.md", "# same file\n")
+    ready = prepared(world, "d/x.md")
+    os.rename(world.root / "d", world.root / "d_old")
+    os.symlink(world.root / "d_old", world.root / "d")
+    refused_with(launch(world, ready), "no longer at the path")
+    assert world.launched == []
+
+
+def test_a_file_that_is_xdg_typed_as_a_program_at_launch_is_not_opened(world: World) -> None:
+    ready, path = _attended_original(world)
+    ports = world.ports(xdg_mime=lambda p: "application/x-executable")
+    result = shell_module._launch(ready, ports, shell_module._Copier(ports))
+    refused_with(result, "application/x-executable")
+    assert world.launched == []
+
+
+def test_an_unchanged_original_is_launched_with_exactly_the_opener_and_the_resolved_path(
+    world: World,
+) -> None:
+    ready, path = _attended_original(world)
+    assert launch(world, ready) == Launched(str(path))
+    assert world.launched == [["xdg-open", str(path)]]
+    assert os.path.isabs(world.launched[0][1])
+
+
+def test_an_original_whose_resolved_path_holds_a_newline_is_not_handed_over(
+    world: World,
+) -> None:
+    target = world.write("a\nb.md", "# fine\n")
+    os.symlink(target, world.root / "ok.md")
+    refused_with(prepare(world, "ok.md"), "resolved path")
+
+
+def test_an_original_with_a_space_in_its_path_is_one_argument(world: World) -> None:
+    path = world.write("my notes.md", "# fine\n")
+    ready = prepared(world, "my%20notes.md")
+    assert launch(world, ready) == Launched(str(path))
+    assert world.launched == [["xdg-open", str(path)]]
+
+
+def test_the_opener_on_macos_is_open(world: World) -> None:
+    ready, path = _attended_original(world)
+    ports = world.ports(platform="darwin")
+    shell_module._launch(ready, ports, shell_module._Copier(ports))
+    assert world.launched == [["open", str(path)]]
+
+
+def test_a_platform_with_no_opener_is_a_refusal_and_starts_nothing(world: World) -> None:
+    ready, _ = _attended_original(world)
+    ports = world.ports(platform="plan9")
+    refused_with(shell_module._launch(ready, ports, shell_module._Copier(ports)), "plan9")
+    assert world.launched == []
+
+
+def test_a_launcher_that_raises_is_a_one_line_refusal(world: World) -> None:
+    ready, _ = _attended_original(world)
+
+    def explode(argv: object) -> None:
+        raise RuntimeError("line one\nline two")
+
+    ports = world.ports(launch=explode)
+    result = shell_module._launch(ready, ports, shell_module._Copier(ports))
+    refused_with(result, "RuntimeError")
+    assert isinstance(result, Refused) and "\n" not in result.reason
+
+
+# ---------------------------------------------------------------------------
+# What is read, and how much
+# ---------------------------------------------------------------------------
+
+
+def test_a_large_text_file_is_read_only_to_the_head_for_an_original(world: World) -> None:
+    world.write("big.md", "x" * 200_000)
+    seen: list[int] = []
+
+    def counting_read(fd: int, count: int) -> bytes:
+        data = os.read(fd, count)
+        seen.append(len(data))
+        return data
+
+    ready = prepare(world, "big.md", read=counting_read, head_size=4096)
+    assert isinstance(ready, Prepared)
+    assert sum(seen) == 4096
+
+
+def test_a_file_larger_than_the_copy_cap_is_refused_having_read_one_byte_past_it(
+    world: World,
+) -> None:
+    world.write("big.html", "<p>" + "x" * 10_000)
+    seen: list[int] = []
+
+    def counting_read(fd: int, count: int) -> bytes:
+        data = os.read(fd, count)
+        seen.append(len(data))
+        return data
+
+    result = prepare(world, "big.html", read=counting_read, head_size=512, copy_cap=2048)
+    refused_with(result, "larger than 2048 bytes")
+    assert sum(seen) == 2049
+    assert not world.copies.exists() or list(world.copies.iterdir()) == []
+
+
+def test_a_file_that_says_it_is_empty_and_never_ends_is_read_only_to_the_cap(
+    world: World,
+) -> None:
+    world.write("liar.html", "<p>")
+    asked: list[int] = []
+
+    def endless(fd: int, count: int) -> bytes:
+        asked.append(count)
+        return b"<" * count
+
+    def says_zero(fd: int) -> os.stat_result:
+        real = os.fstat(fd)
+        fields = {n: getattr(real, n) for n in dir(real) if n.startswith("st_")}
+        fields["st_size"] = 0
+        return cast(os.stat_result, SimpleNamespace(**fields))
+
+    result = prepare(
+        world, "liar.html", read=endless, fstat=says_zero, head_size=256, copy_cap=1024
+    )
+    refused_with(result, "larger than 1024 bytes")
+    assert sum(asked) == 1025
+
+
+def test_a_read_that_fails_is_a_refusal_not_an_exception(world: World) -> None:
+    world.write("x.md")
+
+    def failing(fd: int, count: int) -> bytes:
+        raise OSError(5, "Input/output error")
+
+    refused_with(prepare(world, "x.md", read=failing), "could not be read")
+
+
+# ---------------------------------------------------------------------------
+# The copy
+# ---------------------------------------------------------------------------
+
+_COPY_NAME = re.compile(r"[0-9a-f]{16}\.(html|pdf|png|jpg|gif|webp|md|txt)")
+
+
+def _html_copy(world: World, name: str = "page.html") -> Prepared:
+    world.write(name, "<!doctype html><title>t</title><p>hello")
+    ready = prepared(world, name)
+    assert ready.mode is Mode.COPY
+    return ready
+
+
+def test_an_html_page_is_handed_over_as_a_private_0600_copy_in_a_0700_folder(
+    world: World,
+) -> None:
+    ready = _html_copy(world)
+    copy = Path(ready.launch_path)
+    assert copy.parent == world.copies
+    assert _COPY_NAME.fullmatch(copy.name)
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+    assert copy.stat().st_mode & 0o111 == 0
+    assert stat.S_IMODE(world.copies.stat().st_mode) == 0o700
+    assert b"Content-Security-Policy" in copy.read_bytes()
+    assert ready.scripts_blocked is True
+
+
+@pytest.mark.parametrize("hostile", ["-rf.html", "a\nb.html", "x‮y.html", "--help.html"])
+def test_a_copy_is_named_by_us_whatever_the_original_is_called(world: World, hostile: str) -> None:
+    target = world.write(hostile, "<p>hello")
+    os.symlink(target, world.root / "ok.html")
+    ready = prepared(world, "ok.html")
+    assert ready.mode is Mode.COPY
+    name = os.path.basename(ready.launch_path)
+    assert _COPY_NAME.fullmatch(name), name
+    assert hostile not in ready.launch_path
+    assert launch(world, ready) == Launched(ready.launch_path)
+    assert world.launched == [["xdg-open", ready.launch_path]]
+
+
+def test_a_pdf_is_handed_over_as_a_copy_of_the_bytes_read_from_the_descriptor(
+    world: World,
+) -> None:
+    world.write("d.pdf", b"%PDF-1.4\nbody")
+    ready = prepared(world, "d.pdf")
+    assert ready.mode is Mode.COPY
+    assert Path(ready.launch_path).read_bytes() == b"%PDF-1.4\nbody"
+
+
+def test_text_from_an_unattended_session_is_a_copy_and_the_original_is_never_given(
+    world: World,
+) -> None:
+    world.write("n.md", "# notes\n")
+    context = world.context(unattended=True, unattended_roots=[str(world.root)])
+    ready = prepared(world, "n.md", context)
+    assert ready.mode is Mode.COPY
+    assert ready.launch_path != str(world.root / "n.md")
+    assert ready.unattended is True
+
+
+def test_a_symlinked_copy_folder_is_refused(world: World) -> None:
+    os.symlink(world.outside, world.copies)
+    world.write("p.html", "<p>")
+    refused_with(prepare(world, "p.html"), "symbolic link")
+    assert list(world.outside.iterdir()) == []
+
+
+def test_a_copy_folder_that_another_user_owns_is_refused(world: World) -> None:
+    world.copies.mkdir(mode=0o700)
+    world.write("p.html", "<p>")
+    refused_with(prepare(world, "p.html", euid=lambda: os.geteuid() + 1), "not owned")
+
+
+def test_a_copy_folder_that_is_not_private_is_refused(world: World) -> None:
+    world.copies.mkdir()
+    world.copies.chmod(0o755)
+    world.write("p.html", "<p>")
+    refused_with(prepare(world, "p.html"), "not private")
+
+
+def test_a_copy_folder_whose_name_cannot_be_one_argument_is_refused_and_leaves_nothing(
+    world: World,
+) -> None:
+    odd = world.base / "co\npies"
+    world.write("p.html", "<p>")
+    result = prepare(world, "p.html", copy_dir=lambda: str(odd))
+    refused_with(result, "resolved path")
+    assert list(odd.iterdir()) == []
+
+
+def test_a_copy_that_was_changed_after_prepare_is_not_opened(world: World) -> None:
+    ready = _html_copy(world)
+    Path(ready.launch_path).write_text("<script>alert(1)</script>")
+    refused_with(launch(world, ready), "copy changed")
+    assert world.launched == []
+
+
+def test_a_copy_replaced_by_a_symlink_is_not_opened(world: World) -> None:
+    ready = _html_copy(world)
+    copy = Path(ready.launch_path)
+    copy.unlink()
+    os.symlink(world.write(world.outside / "x.html", "<p>"), copy)
+    refused_with(launch(world, ready), "not a regular file")
+    assert world.launched == []
+
+
+def test_a_copy_that_is_gone_is_not_opened(world: World) -> None:
+    ready = _html_copy(world)
+    Path(ready.launch_path).unlink()
+    refused_with(launch(world, ready), "gone")
+
+
+def test_a_copy_whose_type_xdg_disagrees_about_is_removed_and_refused(world: World) -> None:
+    world.write("p.html", "<p>")
+    result = prepare(world, "p.html", xdg_mime=lambda p: "application/x-executable")
+    refused_with(result, "application/x-executable")
+    assert list(world.copies.iterdir()) == []
+
+
+def test_an_unchanged_copy_is_launched_with_exactly_the_opener_and_the_copy(
+    world: World,
+) -> None:
+    ready = _html_copy(world)
+    assert launch(world, ready) == Launched(ready.launch_path)
+    assert world.launched == [["xdg-open", ready.launch_path]]
+
+
+def test_a_copy_a_day_old_is_removed_when_the_next_is_made_and_nothing_else_is(
+    world: World,
+) -> None:
+    world.copies.mkdir(mode=0o700)
+    stale = world.write(world.copies / "0123456789abcdef.html", "<p>old")
+    stranger = world.write(world.copies / "notes.txt", "not ours")
+    two_days = time.time() - 2 * 24 * 60 * 60
+    for path in (stale, stranger):
+        os.utime(path, (two_days, two_days))
+    _html_copy(world)
+    assert not stale.exists()
+    assert stranger.exists()
+
+
+def test_the_copies_a_run_made_are_removed_when_it_closes(world: World) -> None:
+    world.write("p.html", "<p>")
+    world.copies.mkdir(mode=0o700)
+    other = world.write(world.copies / "fedcba9876543210.html", "<p>another run")
+    files = LocalFiles(world.ports())
+    files.click("p.html", world.context())
+    done = outcomes(files)[0]
+    assert isinstance(done, PrepareDone) and isinstance(done.result, Prepared)
+    copy = Path(done.result.launch_path)
+    assert copy.exists()
+    files.close()
+    assert not copy.exists()
+    assert other.exists()
+
+
+# ---------------------------------------------------------------------------
+# The refusals that stand beside the type
+# ---------------------------------------------------------------------------
+
+
+def test_a_type_that_disagrees_with_the_kind_is_refused_before_the_handler_is_asked(
+    world: World,
+) -> None:
+    world.write("a.md", "# fine\n")
+    result = prepare(world, "a.md", xdg_mime=lambda p: "text/x-shellscript")
+    refused_with(result, "text/x-shellscript")
+    assert world.asked_default == []
+
+
+def test_an_unknown_type_is_refused(world: World) -> None:
+    world.write("a.md", "# fine\n")
+    refused_with(prepare(world, "a.md", xdg_mime=lambda p: "application/octet-stream"), "type")
+
+
+def test_no_answer_from_xdg_mime_is_a_refusal(world: World) -> None:
+    world.write("a.md", "# fine\n")
+    refused_with(prepare(world, "a.md", xdg_mime=lambda p: ""), "type")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("run.md", "#!/bin/sh\necho\n"),
+        ("entry.md", "[Desktop Entry]\nExec=x\n"),
+        ("x.desktop", "[Desktop Entry]\n"),
+        ("s.sh", "echo\n"),
+    ],
+)
+def test_a_script_or_launcher_is_refused_whatever_xdg_calls_it(
+    world: World, name: str, text: str
+) -> None:
+    world.write(name, text)
+    assert isinstance(prepare(world, name), Refused)
+
+
+def test_a_file_with_an_execute_bit_is_refused_even_when_it_reads_as_markdown(
+    world: World,
+) -> None:
+    world.write("x.md", "# fine\n", 0o755)
+    refused_with(prepare(world, "x.md"), "executable")
+
+
+def test_the_handler_and_type_are_what_the_modal_shows(world: World) -> None:
+    world.write("x.md", "# fine\n")
+    ready = prepared(world, "x.md")
+    assert (ready.mime, ready.handler, ready.kind.value, ready.size) == (
+        "text/markdown",
+        "viewer.desktop",
+        "Markdown",
+        len("# fine\n"),
+    )
+    assert world.asked_default == ["text/markdown"]
+
+
+# ---------------------------------------------------------------------------
+# The frame's side
+# ---------------------------------------------------------------------------
+
+
+class _Touched(AssertionError):
+    pass
+
+
+@contextmanager
+def forbidden_system(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """
+    Within the block every filesystem and process call the frame could make raises. It
+    ends before the test does, so the test runner can use the system again.
+    """
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise _Touched("the frame thread touched the system")
+
+    with monkeypatch.context() as patched:
+        for owner, name in [
+            (os, "stat"),
+            (os, "lstat"),
+            (os, "open"),
+            (os, "readlink"),
+            (os, "listdir"),
+            (os, "scandir"),
+            (os, "fstat"),
+            (os.path, "realpath"),
+            (os.path, "exists"),
+            (subprocess, "Popen"),
+            (subprocess, "run"),
+        ]:
+            patched.setattr(owner, name, refuse)
+        yield
+
+
+def test_peek_and_request_touch_neither_the_filesystem_nor_a_process(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = world.write("x.md")
+    st = os.stat(real)
+    context = world.context()
+    ports = Ports(realpath=lambda p: p, stat_path=lambda p: st, now=lambda: 0.0)
+    files = LocalFiles(ports)
+    fact = None
+    with forbidden_system(monkeypatch):
+        assert files.peek("x.md", context) is None
+        assert files.request("x.md", context) is True
+        deadline = time.monotonic() + 5
+        while fact is None and time.monotonic() < deadline:
+            fact = files.peek("x.md", context)
+            time.sleep(0.002)
+        assert files.drain() == ()
+    assert fact is not None and fact.state is FactState.EXISTS
+    assert fact.resolved == str(real)
+
+
+def test_a_click_returns_before_its_job_runs_and_queues_exactly_one(world: World) -> None:
+    world.write("x.md")
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_open(path: str) -> int:
+        started.set()
+        assert release.wait(5)
+        return shell_module._open_fd(path)
+
+    files = LocalFiles(world.ports(open_fd=blocking_open))
+    ticket = files.click("x.md", world.context())
+    try:
+        assert files._worker.outstanding == 1
+        assert files.drain() == ()
+        assert started.wait(5)
+        assert files._worker.outstanding == 1
+    finally:
+        release.set()
+    done = outcomes(files)
+    assert [type(d) for d in done] == [PrepareDone]
+    assert isinstance(done[0], PrepareDone) and done[0].ticket == ticket
+    assert isinstance(done[0].result, Prepared)
+    files.close()
+
+
+def test_a_confirm_returns_before_its_job_runs_and_queues_exactly_one(world: World) -> None:
+    world.write("x.md")
+    block = threading.Event()
+    calls: list[str] = []
+
+    def slow_launch(argv: object) -> None:
+        calls.append("launch")
+        assert block.wait(5)
+
+    files = LocalFiles(world.ports(launch=slow_launch))
+    files.click("x.md", world.context())
+    first = outcomes(files)[0]
+    assert isinstance(first, PrepareDone) and isinstance(first.result, Prepared)
+    ticket = files.confirm(first.result)
+    try:
+        assert files._worker.outstanding == 1
+    finally:
+        block.set()
+    done = outcomes(files)[0]
+    assert isinstance(done, LaunchDone) and done.ticket == ticket
+    assert done.result == Launched(str(world.root / "x.md"))
+    assert calls == ["launch"]
+    files.close()
+
+
+def test_a_job_that_raises_is_a_refusal_and_the_worker_goes_on(world: World) -> None:
+    world.write("x.md")
+    calls: list[int] = []
+
+    def failing_first(fd: int) -> os.stat_result:
+        calls.append(fd)
+        if len(calls) == 1:
+            raise RuntimeError("boom\nsecond line")
+        return os.fstat(fd)
+
+    files = LocalFiles(world.ports(fstat=failing_first))
+    files.click("x.md", world.context())
+    first = outcomes(files)[0]
+    assert isinstance(first, PrepareDone)
+    refused_with(first.result, "RuntimeError")
+    assert isinstance(first.result, Refused) and "\n" not in first.result.reason
+    files.click("x.md", world.context())
+    second = outcomes(files)[0]
+    assert isinstance(second, PrepareDone) and isinstance(second.result, Prepared)
+    files.close()
+
+
+def test_a_job_submitted_after_close_is_given_up_with_a_reason(world: World) -> None:
+    files = LocalFiles(world.ports())
+    files.close()
+    files.click("x.md", world.context())
+    done = files.drain()
+    assert len(done) == 1 and isinstance(done[0], PrepareDone)
+    refused_with(done[0].result, "closed")
+
+
+# ---------------------------------------------------------------------------
+# What is known without the disk
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _fact(state: FactState = FactState.EXISTS, at: float = 100.0, resolved: str = "/r/x") -> Fact:
+    return Fact(state, resolved, "/r", "", at)
+
+
+def test_a_positive_answer_is_kept_for_the_run() -> None:
+    clock = _Clock()
+    facts = shell_module._Facts(clock)
+    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    facts.put((context, "x"), _fact())
+    clock.now += 10**7
+    assert facts.get((context, "x")) is not None
+
+
+@pytest.mark.parametrize("state", [FactState.MISSING, FactState.REFUSED, FactState.NOT_A_FILE])
+def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
+    clock = _Clock()
+    facts = shell_module._Facts(clock)
+    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    facts.put((context, "x"), _fact(state, at=clock.now))
+    clock.now += NEGATIVE_TTL - 0.1
+    assert facts.get((context, "x")) is not None
+    clock.now += 0.1
+    assert facts.get((context, "x")) is None
+
+
+def test_the_map_holds_at_most_512_and_drops_the_least_recently_used() -> None:
+    clock = _Clock()
+    facts = shell_module._Facts(clock)
+    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    for n in range(FACTS_MAX):
+        facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
+    assert facts.get((context, "0")) is not None  # now the most recent
+    facts.put((context, "new"), _fact())
+    assert facts.get((context, "1")) is None
+    assert facts.get((context, "0")) is not None
+    assert facts.get((context, "new")) is not None
+    assert len(facts._entries) == FACTS_MAX
+
+
+def test_the_version_changes_only_when_an_answer_does() -> None:
+    facts = shell_module._Facts(_Clock())
+    context = make_context("/r", ["/r"], realpath=lambda p: p)
+    key = (context, "x")
+    start = facts.version
+    facts.put(key, _fact(FactState.MISSING))
+    assert facts.version == start + 1
+    facts.put(key, _fact(FactState.MISSING, at=105.0))
+    assert facts.version == start + 1
+    facts.put(key, _fact(FactState.EXISTS))
+    assert facts.version == start + 2
+    facts.drop(key)
+    assert facts.version == start + 3
+    facts.drop(key)
+    assert facts.version == start + 3
+
+
+def test_a_sweep_asks_for_at_most_sixty_four_and_the_next_sweep_asks_again(world: World) -> None:
+    files = LocalFiles(world.ports())
+    context = world.context()
+    first = [files.request(f"f{n}.md", context) for n in range(SWEEP_LIMIT + 6)]
+    assert first == [True] * SWEEP_LIMIT + [False] * 6
+    files.new_sweep()
+    assert files.request(f"f{SWEEP_LIMIT}.md", context) is True
+    files.close()
+
+
+def test_a_destination_already_asked_for_is_not_asked_twice(world: World) -> None:
+    files = LocalFiles(world.ports())
+    context = world.context()
+    assert files.request("f.md", context) is True
+    assert files.request("f.md", context) is False
+    files.close()
+
+
+def test_the_worker_finds_a_file_a_missing_one_and_a_refused_one(world: World) -> None:
+    world.write("here.md")
+    (world.root / "sub").mkdir()
+    files = LocalFiles(world.ports())
+    context = world.context()
+    wanted = ["here.md", "gone.md", "../outside/x.md", "sub"]
+    for destination in wanted:
+        files.request(destination, context)
+    deadline = time.monotonic() + 5
+    while any(files.peek(d, context) is None for d in wanted) and time.monotonic() < deadline:
+        time.sleep(0.002)
+    states = [(f.state if (f := files.peek(d, context)) else None) for d in wanted]
+    assert states == [
+        FactState.EXISTS,
+        FactState.MISSING,
+        FactState.REFUSED,
+        FactState.NOT_A_FILE,
+    ]
+    files.close()
+
+
+def test_a_click_that_fails_drops_the_positive_answer_it_was_made_from(world: World) -> None:
+    path = world.write("x.md")
+    files = LocalFiles(world.ports())
+    context = world.context()
+    files.request("x.md", context)
+    deadline = time.monotonic() + 5
+    while files.peek("x.md", context) is None and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert files.peek("x.md", context) is not None
+    before = files.version
+    path.unlink()
+    files.click("x.md", context)
+    done = outcomes(files)[0]
+    assert isinstance(done, PrepareDone) and isinstance(done.result, Refused)
+    assert files.peek("x.md", context) is None
+    assert files.version > before
+    files.close()
+
+
+def test_an_answer_for_one_context_is_not_an_answer_for_another(world: World) -> None:
+    world.write("x.md")
+    files = LocalFiles(world.ports())
+    attended = world.context()
+    unattended = world.context(unattended=True)
+    files.request("x.md", attended)
+    deadline = time.monotonic() + 5
+    while files.peek("x.md", attended) is None and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert files.peek("x.md", unattended) is None
+    files.close()
+
+
+def test_the_numbers_the_design_names_are_the_numbers_held() -> None:
+    assert (NEGATIVE_TTL, FACTS_MAX, SWEEP_LIMIT) == (10.0, 512, 64)
+    assert shell_module.COPY_MAX_AGE == 24 * 60 * 60
+    assert (Ports().head_size, Ports().copy_cap) == (64 * 1024, 64 * 1024 * 1024)
