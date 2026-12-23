@@ -1173,7 +1173,7 @@ def too_wide(
     which wrap, and does not call ``diff()``. Asked with the arguments the pane
     would hand ``diff()``, before it does. Raises nothing of the library's.
 
-    The library's view never breaks a row (imscribe 0.3.0, pinned, has no way
+    The library's view never breaks a row (the pinned imscribe has no way
     to), so a line wider than the view is reached only by its bar. The width
     is the view's own answer (``TypesetDiffView.content_width``): the gutter
     and the widest row in the cells the library sets them in, a letter from
