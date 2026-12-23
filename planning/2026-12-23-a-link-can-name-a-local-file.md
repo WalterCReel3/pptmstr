@@ -1,9 +1,10 @@
 # A link can name a local file, and a click on it never runs anything
 
 **Dated:** 2026-12-23 ·
-**Status:** design. Product choice 1 is answered; choices 5, 6 and 7 are settled by the session as
-conservative and reversible; choices 2, 3 and 4 are still open, each with a provisional
-recommendation (§7). The technical choices are decided here, with their reasons (§1 to §6). The
+**Status:** design. Product choice 1 is answered; choice 2 was delegated by the operator to the lead,
+who chose B (§7.2); choices 5, 6 and 7 are settled by the session as conservative and reversible;
+choices 3 and 4 are still open with the operator, each with a provisional recommendation (§7).
+The technical choices are decided here, with their reasons (§1 to §6). The
 risk that remains for a hand-off of the original file is stated in §3.8. ·
 **Origin:** the operator, 2026-12-23: "I need a pptmstr feature session for developing a way to
 hyperlink local files like markdown or HTML (as examples but not limited to those)." ·
@@ -380,9 +381,11 @@ descriptor we opened**:
    (`is_relative_to`, as `tree.py` does: `/work/proj-evil` is not under `/work/proj`). A root that is
    itself a symlink is resolved first.
 4. Refuse the credential paths (`DENIED_CREDENTIAL_FILES` expanded, `denied_records()`,
-   `denied_channels()`) **even inside a root**: a root of `$HOME` (choice 2, option C) must not make
-   `~/.ssh/id_ed25519` one click away on a screen that may be shared. `/proc`, `/sys` and `/dev` are
-   under no root by construction.
+   `denied_channels()`) **even inside a root**: a root that happens to contain `~/.ssh` (a project
+   kept under a directory that holds it, or a wider choice later, §3.4) must not make
+   `~/.ssh/id_ed25519` one click away on a screen that may be shared. This is the second fence, not
+   the first: under B the roots decide, and this list catches what a root holds by accident.
+   `/proc`, `/sys` and `/dev` are under no root by construction.
 5. Open the resolved path with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC`. `O_NONBLOCK`
    so a FIFO is not waited on; `O_NOFOLLOW` so a final component swapped to a symlink after step 2 fails.
 6. `fstat` the descriptor: it must be a regular file (`S_ISREG`). A device, FIFO, socket or directory
@@ -404,22 +407,55 @@ one descriptor, §2.3). It is **not closed for an ORIGINAL**: the handler opens 
 time after our check. That is narrowed in steps and stated in §3.8, and it is the price of
 decision 1.
 
-### 3.4 What each place gets: roots (choice 2)
+### 3.4 What each place gets: roots (choice 2, delegated to the lead; the lead chose B)
 
 The roots are a function of the session the link came from, never of the destination.
+
+**Attribution.** The operator was asked and answered, verbatim: "Tell the lead to self evaluate
+these." (the operator, in the coordinator session's conversation, 2026-12-23, relayed by the
+coordinator in c-591a78451484 [relayed]). The delegation covers this choice only: choices 3 and 4
+stay open with the operator. This choice is therefore **delegated to the lead; the lead chose B**,
+not the operator, and §7.2 gives the reasoning.
 
 | option | roots | what it changes |
 |---|---|---|
 | A | the session's `cwd` (resolved) only | safest; the operator's own example (an HTML guide in another session's worktree, `~/.pptmstr/worktrees/...`) is refused |
-| **B (recommended)** | A, plus the `cwd` of every session in this fleet (`snap`'s records), pptmstr's worktrees directory, the briefs directory, and any directory the operator adds in settings | covers `path:line` citations, the guides and briefs in sibling worktrees, and nothing else; a link cannot reach a place no session of the operator's works in |
+| **B (chosen)** | A, plus the resolved `cwd` of every session in this fleet (`snap`'s records), pptmstr's worktrees directory, the briefs directory, and `Settings.extra_link_roots`; minus the guard below | covers `path:line` citations, the guides and briefs in sibling worktrees, and nothing else; a link cannot reach a place no session of the operator's works in |
 | C | everything under `$HOME`, minus §3.3 step 4 | one click to any of the operator's files; the credential list is the only fence |
 | D | anywhere readable, minus step 4 | a reply can put `/etc/shadow`'s readable neighbours one confirm away |
+
+For an ATTENDED session's link (`STRICT`, `PERMISSIVE`) the roots are exactly:
+
+- the writing session's resolved `cwd`;
+- the resolved `cwd` of every session in the fleet;
+- pptmstr's worktrees directory;
+- the briefs directory;
+- `Settings.extra_link_roots`.
+
+Credential paths are refused inside any of them (§3.3 step 4). `/proc`, `/sys` and `/dev` are under
+none. The narrower set for an unattended session (§3.7) is choice 4's, and stays as it is and open.
+
+**The guard.** A `cwd` that is `/`, the user's home, or an ancestor of the home is **not admitted
+as a root**, whether for its own links or for any other session's. An `extra_link_roots` entry that
+is `/` or the home is refused with a log line, and never reaches the roots. This is the one way B
+silently becomes C or D (one session started in `~` would turn B into C for every session), so it
+is stated as a rule, with tests (§6.2). Widening to the whole home stays possible as the operator's
+explicit choice of a subdirectory, never by accident. The cost of the guard: a session started in
+`~` or `/` has no root of its own, so its relative links are refused unless the target lies under
+another root, with a reason that says the `cwd` is too wide. The guard is applied to the unattended
+set of §3.7 too, so a wide `cwd` is no root there either.
+
+**One function computes the set.** `localfiles_shell.roots_for(record, fleet, settings)` returns the
+roots, the guard included, and feeds `LinkContext.roots` (§6.1). The core only reads
+`context.roots`; it holds no list of its own and does not know there is a fleet.
 
 The operator-added list is a setting (`Settings.extra_link_roots`, a tuple of real paths) in the
 shape the folder-trust record chose for `trusted_folders`: kept in `settings.json`, which every write
 tool refuses (`gate.reach.settings_written`; the folder-trust record's claim, and the function is
 there [read], its coverage of every tool was not re-checked), so no session can add a root for itself. It is a new
-field, not a reuse, since `trusted_folders` is not built here.
+field, not a reuse, since `trusted_folders` is not built here. **A settings field is new behaviour,
+of a small kind, and it is part of B's reversibility** (§7.2): widening is a settings edit and not
+code.
 
 ### 3.5 Showing the resolved path before anything opens
 
@@ -461,7 +497,7 @@ write region). So a link from it is trusted less, with the same policy and a sma
 
 | | attended (`STRICT`, `PERMISSIVE`) | unattended (`AUTONOMOUS`) |
 |---|---|---|
-| roots | the table in §3.4 | its own `cwd` and the briefs directory only |
+| roots | the set in §3.4 (B, guard included) | its own `cwd` and the briefs directory only (provisional, choice 4; the guard of §3.4 applies) |
 | text, source, Markdown | ORIGINAL after the confirm, unless the path is in an unattended region (below) | a read-only COPY after the confirm, always (provisional, choice 4) |
 | images, PDF | COPY after the confirm | COPY after the confirm, with the file's first line shown |
 | HTML | per choice 3 (provisionally a COPY with CSP) | **refused** (provisional, choice 3) |
@@ -630,7 +666,8 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
   contract as `links.followable`. Total.
   - `parse(destination) -> LocalRef | Refused | None` (None: not ours, so `links` takes it).
   - `LinkContext` (frozen: base, roots, unattended, home, denied credential paths,
-    `unattended_regions`), `Kind`, `Placed`, `Action = Handoff | Refused`. A `Handoff` carries a
+    `unattended_regions`; `roots` is already computed and already guarded, and the core only reads
+    it), `Kind`, `Placed`, `Action = Handoff | Refused`. A `Handoff` carries a
     `mode`, ORIGINAL or COPY. A View variant is not built; `Action` can gain one.
   - `place(ref, context, realpath, home) -> Placed | Refused`, with `realpath` injected, as
     `grant.py` injects it (no `os` import in the core). `under_roots(resolved, context)` and
@@ -647,8 +684,13 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
     character in the resolved path (§3.6).
   - `decide(placed, kind, context) -> Action`, its defaults named, one place each to change.
   - `copy_name(kind, content)` and `with_csp(html: bytes) -> bytes` for choice 3's CSP copy.
-- **The shell, in the same file below the core or a sibling, `pptmstr/localfiles_shell.py`.** The
-  worker thread, the reader (`open`, `fstat`, fd path, capped read), PREPARE and LAUNCH (§2.3,
+- **The shell, in the same file below the core or a sibling, `pptmstr/localfiles_shell.py`.**
+  `roots_for(record, fleet, settings) -> tuple[Path, ...]` is the **one** place the root set is
+  computed (§3.4, choice 2 option B): the session's resolved `cwd`, every fleet session's resolved
+  `cwd`, the worktrees directory, the briefs directory and `Settings.extra_link_roots`, with the
+  guard (a `cwd` that is `/`, the home or an ancestor of it is dropped, and an `extra_link_roots`
+  entry that is `/` or the home is dropped with a log line) and the unattended narrowing of §3.7. It
+  feeds `LinkContext.roots`. The worker thread, the reader (`open`, `fstat`, fd path, capped read), PREPARE and LAUNCH (§2.3,
   §3.8) with the identity record, the copier, the facts map
   (`peek`, `request`, TTL, LRU), the opener (`links._spawn`), and the queue of outcomes. Every
   filesystem and process call here, injected (`open_fd`, `fd_path`, `launch`, `now`) so the tests need
@@ -658,6 +700,9 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
   changed fact. **`app.py`:** installs the shell and drains its outcomes beside `_draw_not_done`,
   and draws the confirm modal. **No viewer is built:** it is the likely later step, a modal in
   `charter_form._modal`'s pattern.
+- **`settings.py`:** one new field, `Settings.extra_link_roots` (a tuple of paths, default empty),
+  read from `settings.json` and written by no session (§3.4). It is the only new setting, and it is
+  what makes B reversible toward C without a code change.
 - `links.py` changes by one thing: `_spawn` also requires `os.path.isabs(argv[1])` when it is
   not a URI. Its policy tests do not change.
 
@@ -672,6 +717,21 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
 - `javascript:alert(1)` is not claimed and `links.followable` refuses it; `javascript:12` is a
   path. **`links.followable("file:///etc/passwd")` and `("a/b.md")` still refuse** (the backstop).
 - `a.py:12`, `a.py:12:3`, `a#L12`, `a#L12-L20`, `a#L12C3`, a line of 0, and a line of 10**9.
+
+**roots_for and the guard** (§3.4; a real temp tree for the paths, a stub fleet and settings)
+- The attended set is exactly the five sources of §3.4, with `Settings.extra_link_roots` last, and
+  a session's own `cwd` counts once when a sibling has the same one.
+- **A session `cwd` of `/`, of the home, and of an ancestor of the home** is not a root, neither for
+  its own links nor in another session's set. Its relative link is refused with a reason naming the
+  too-wide `cwd`. A `cwd` that is a subdirectory of the home is admitted.
+- **An `extra_link_roots` entry of `/` and of the home** is refused with a log line, the log line
+  asserted, and the other entries still apply. A subdirectory of the home is admitted.
+- The guard does not depend on spelling: `~`, a trailing slash, a symlink to the home and
+  `/home/x/.` are each the home after resolution.
+- **A path in `~/Source` is refused** when one fleet session's `cwd` is `~` and none is under
+  `~/Source`: B did not silently become C.
+- The unattended set (§3.7) drops a wide `cwd` the same way.
+- **Mutation:** with the guard removed from `roots_for`, the `~` cases fail.
 
 **place** (a real temp tree, since symlinks are the point)
 - `../` out of the base; `a/../../x` through a symlink `a`; a symlink in the root to outside;
@@ -730,10 +790,11 @@ handler runs a swapped symlink (§3.8); a real browser's treatment of the CSP me
 
 ## 7. The operator's choices, in the order that blocks the build
 
-Choice 1 is **decided**, by the operator. Choices 5, 6 and 7 are **settled by the session**, as the
-conservative and reversible reading, and the coordinator agreed (message c-c14bb8f95afa [relayed]).
-Choices 2, 3 and 4 are **still open**, each with a provisional recommendation that the code takes
-as a default: one named place to change each.
+Choice 1 is **decided**, by the operator. Choice 2 was **delegated by the operator to the lead, who
+chose B** (§7.2). Choices 5, 6 and 7 are **settled by the session**, as the conservative and
+reversible reading, and the coordinator agreed (message c-c14bb8f95afa [relayed]).
+Choices 3 and 4 are **still open** with the operator, each with a provisional recommendation that
+the code takes as a default: one named place to change each.
 
 ### 1. What a click on text, source and Markdown does: DECIDED, "(b) for now"
 
@@ -759,14 +820,48 @@ The options as they were put, for the reasoning:
   original by path, which is the race §2.3 describes and §3.8 narrows and states.
 - (c) Open it in the operator's editor at the line. Needs a configured editor command (choice 6).
 
-### 2. Where a link may point (§3.4): open
+### 2. Where a link may point (§3.4): delegated to the lead; the lead chose B
 
-- A: the session's own `cwd`. B (recommended): that plus every session's `cwd` in the fleet,
-  pptmstr's worktrees and briefs directories, and a setting for more. C: all of `$HOME` less
-  credentials. D: anywhere readable less credentials. B refuses the one thing you cannot
-  articulate a reason for (a model citing `/etc/hosts` from a project that never touches it) and
-  allows the thing you asked for (the guide in another session's worktree). The cost of B over C is
-  a roots setting to maintain.
+**Attribution, so the record is not misread.** The operator did not choose this. They were asked and
+answered, verbatim: "Tell the lead to self evaluate these." **Source:** the operator, in the
+coordinator session's conversation, 2026-12-23, relayed by the coordinator in c-591a78451484
+[relayed]. The delegation covers this choice only; choices 3 and 4 are still the operator's. The lead
+chose **option B**.
+
+The options as they were put: A, the session's own `cwd`. B: that plus every session's `cwd` in the
+fleet, pptmstr's worktrees and briefs directories, and a setting for more. C: all of `$HOME` less
+credentials. D: anywhere readable less credentials. The roots chosen, and the guard, are in §3.4.
+
+**The lead's reasoning**
+
+1. **Allow-list over deny-list, again.** §3.2 argued it for kinds, and the same argument decides
+   roots. C and D make the credential list (a deny-list) the only fence, and a deny-list holds only
+   what was known when it was written: browser profiles, keyrings, `~/.config/*` tokens,
+   `~/.local/share/*` and the rest of what is not on the sandbox's list. B is an allow-list derived
+   from where the operator's sessions actually work.
+2. **A fails the request.** It refuses the operator's own motivating example, an HTML guide in
+   another session's worktree.
+3. **Every root is a swap window.** Under choice 1 (b) an original is handed to a handler by path,
+   so every root is a place where §3.8's window applies. That argues for the smallest set that
+   serves the use, which is B and not C.
+4. **B is reversible toward C.** Widening is a settings change (`Settings.extra_link_roots`), not
+   code. The settings field is new behaviour of a small kind, and it is part of this choice's
+   reversibility. The root set is computed in one function (`localfiles_shell.roots_for`, §6.1), and
+   the core only reads `context.roots`.
+
+**The guard** (§3.4) is part of the choice and not an afterthought: a session `cwd` that is `/`, the
+home or an ancestor of it is not a root, and an `extra_link_roots` entry of `/` or the home is
+refused with a log line. Without it, one session started in `~` makes B into C for the whole fleet.
+Widening to the home stays an explicit choice of a subdirectory. Tests: §6.2.
+
+**What would make the lead change it**
+
+- The operator repeatedly meeting refusals for legitimate files outside B. That means extending
+  `extra_link_roots`, or revisiting toward C with a larger credential list.
+- Evidence that a fleet session's `cwd` is broader than its project, for example `~/Source`. Then the
+  cross-session roots would narrow to worktrees and repos only.
+- Decision 4's answer, which may narrow the unattended set further. Decision 4's provisional narrower
+  set (§3.7) stays as it is.
 
 ### 3. What a click on an HTML file does (§2.5): open
 
