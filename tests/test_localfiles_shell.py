@@ -60,6 +60,13 @@ def _mime_by_suffix(path: str) -> str:
     return _MIMES.get(Path(path).suffix.lower(), "text/plain")
 
 
+def path_as_is(path: str, roots: tuple[str, ...] | None = None) -> str | None:
+    """
+    A resolver that follows nothing.
+    """
+    return path
+
+
 @dataclass
 class World:
     base: Path
@@ -125,7 +132,7 @@ def prepared(world: World, destination: str, context: LinkContext | None = None)
 
 
 def prepared_with(world: World, destination: str, **over: object) -> Prepared:
-    result = prepare(world, destination, **over)
+    result = prepare(world, destination, None, **over)
     assert isinstance(result, Prepared), result
     return result
 
@@ -392,7 +399,7 @@ def test_a_deleted_file_held_open_is_refused() -> None:
         st_mode: int = stat.S_IFREG | 0o644
         st_nlink: int = 0
 
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     ports = replace(
         Ports(), fstat=lambda fd: cast(os.stat_result, Gone()), fd_path=lambda fd: "/r/x"
     )
@@ -1052,7 +1059,7 @@ def test_peek_and_request_touch_neither_the_filesystem_nor_a_process(
     real = world.write("x.md")
     st = os.stat(real)
     context = world.context()
-    ports = Ports(realpath=lambda p, roots=None: p, stat_path=lambda p: st, now=lambda: 0.0)
+    ports = Ports(realpath=path_as_is, stat_path=lambda p: st, now=lambda: 0.0)
     files = LocalFiles(ports)
     fact = None
     with forbidden_system(monkeypatch):
@@ -1168,7 +1175,7 @@ def _fact(state: FactState = FactState.EXISTS, at: float = 100.0, resolved: str 
 def test_a_positive_answer_is_kept_for_the_run() -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     facts.put((context, "x"), _fact())
     clock.now += 10**7
     assert facts.get((context, "x")) is not None
@@ -1178,7 +1185,7 @@ def test_a_positive_answer_is_kept_for_the_run() -> None:
 def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     facts.put((context, "x"), _fact(state, at=clock.now))
     clock.now += NEGATIVE_TTL - 0.1
     assert facts.get((context, "x")) is not None
@@ -1189,7 +1196,7 @@ def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
 def test_the_map_holds_at_most_512_and_drops_the_one_held_longest() -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     for n in range(FACTS_MAX):
         facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
     facts.put((context, "new"), _fact())
@@ -1205,7 +1212,7 @@ def test_looking_at_an_answer_does_not_make_it_the_last_to_go() -> None:
     ones would stay and the ones not drawn would go, for the next view to ask again.
     """
     facts = shell_module._Facts(_Clock())
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     for n in range(FACTS_MAX):
         facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
     for _ in range(3):
@@ -1216,7 +1223,7 @@ def test_looking_at_an_answer_does_not_make_it_the_last_to_go() -> None:
 
 def test_an_answer_pushed_out_to_make_room_does_not_move_the_version() -> None:
     facts = shell_module._Facts(_Clock())
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     for n in range(FACTS_MAX):
         facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
     version = facts.version
@@ -1231,7 +1238,7 @@ def test_an_answer_pushed_out_to_make_room_does_not_move_the_version() -> None:
 
 def test_the_version_changes_only_when_an_answer_does() -> None:
     facts = shell_module._Facts(_Clock())
-    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    context = make_context("/r", ["/r"], realpath=path_as_is)
     key = (context, "x")
     start = facts.version
     facts.put(key, _fact(FactState.MISSING))

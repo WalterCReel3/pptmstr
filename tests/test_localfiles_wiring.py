@@ -50,7 +50,7 @@ from pptmstr.store import Store
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.ui import transcript_pane, typeset
 from pptmstr.ui.typeset import Kind, Part, gate, themes, views
-from tests.test_localfiles_shell import forbidden_system
+from tests.test_localfiles_shell import forbidden_system, path_as_is
 from tests.test_transcript_pane import ROOT, session, typeset_state
 from tests.test_typeset_views import frame as _frame
 
@@ -637,6 +637,10 @@ def test_an_answer_pushed_out_of_the_map_is_not_a_reason_to_read_again(
         typeset.follow_local_links(None)
 
 
+def read_view(seam: Any, cache: typeset.ViewCache, text: str, context: LinkContext) -> None:
+    draw(seam, lambda: document(cache, text, context))
+
+
 def test_the_facts_a_frame_asks_for_are_bounded_across_every_view_it_reads(
     seam: Any, site: Site
 ) -> None:
@@ -657,7 +661,7 @@ def test_the_facts_a_frame_asks_for_are_bounded_across_every_view_it_reads(
         for view in range(3):
             cache = typeset.ViewCache()
             text = " ".join(f"d{view}/f{n}.md" for n in range(shell_module.SWEEP_LIMIT))
-            draw(seam, lambda: document(cache, text, context))
+            read_view(seam, cache, text, context)
         assert len(queued) == shell_module.SWEEP_LIMIT, "a frame is one sweep"
         files.new_sweep()
         draw(seam, lambda: document(typeset.ViewCache(), "one more x/y.md", context))
@@ -753,10 +757,10 @@ def test_the_hover_the_refusal_and_the_reader_rule_touch_no_file_and_no_process(
         held.wait(5)
         return real
 
-    ports = site.ports(realpath=lambda p, roots=None: p, stat_path=stat_path, now=lambda: 0.0)
+    ports = site.ports(realpath=path_as_is, stat_path=stat_path, now=lambda: 0.0)
     files = LocalFiles(ports, places=site.places)
     site.made.append(files)
-    context = localfiles.make_context(str(site.proj), [str(site.proj)], lambda p, roots=None: p)
+    context = localfiles.make_context(str(site.proj), [str(site.proj)], path_as_is)
     said: list[str] = []
     paths = " ".join(f"dir{n}/file{n}.md:{n} [x](lnk{n}.md)" for n in range(30))
     typeset.follow_links(Recorder(), refusal=links.followable)
@@ -1157,12 +1161,13 @@ def test_a_frame_notes_every_session_it_sees_unattended_and_forgets_none(site: S
     app._read_local_links(state)
     assert state.link_rungs.autonomous == frozenset({"b"})
     first = state.link_rungs
-    state.frame_snap = snapshot(record("b", str(site.sibling), Policy.STRICT))
+    braked = record("b", str(site.sibling), Policy.STRICT)
+    state.frame_snap = snapshot(braked)
     app._read_local_links(state)
     assert state.link_rungs is first, "nothing added, nothing changed"
-    assert app._link_context(state, state.frame_snap.nodes[("b", None)]) is None
-    context = until(lambda: app._link_context(state, state.frame_snap.nodes[("b", None)]))
-    assert context.unattended is True
+    assert app._link_context(state, braked) is None
+    context = until(lambda: app._link_context(state, braked))
+    assert context is not None and context.unattended is True
 
 
 def test_a_session_taken_off_autonomous_in_the_frame_that_drew_its_links_is_read_again(
@@ -1173,12 +1178,15 @@ def test_a_session_taken_off_autonomous_in_the_frame_that_drew_its_links_is_read
     state.local_files = site.files()
     state.frame_snap = snapshot(mine)
     attended = until(lambda: app._link_context(state, mine))
-    assert attended.unattended is False
+    assert attended is not None and attended.unattended is False
     state.link_rungs = state.link_rungs.having_run_autonomous("a")
-    after = until(
-        lambda: app._link_context(state, mine) is not attended and app._link_context(state, mine)
-    )
-    assert after.unattended is True
+
+    def another() -> LinkContext | None:
+        found = app._link_context(state, mine)
+        return None if found is attended else found
+
+    after = until(another)
+    assert after is not None and after.unattended is True
 
 
 def wide_cwds(site: Site) -> list[tuple[str, str]]:
@@ -1522,6 +1530,9 @@ class Prompt:
         io.display_size = imgui.ImVec2(1280.0, 900.0)
         io.delta_time = 1.0 / 60.0
         io.backend_flags |= imgui.BackendFlags_.renderer_has_textures
+        # What the app runs with: hello_imgui turns keyboard navigation on and ``main``
+        # does not turn it off.
+        io.config_flags |= imgui.ConfigFlags_.nav_enable_keyboard
         io.set_ini_filename("")
         io.add_focus_event(True)
         self.io = io
@@ -1596,6 +1607,8 @@ def test_a_prepared_file_waits_for_the_operator_and_nothing_is_launched_before_o
         assert resolved in prompt.said and "text/markdown" in prompt.said
         assert {"Open", "Copy path", "Cancel"} <= set(prompt.buttons)
         assert site.launched == [] and files._worker.outstanding == 0
+        state.frame_now += app._LINK_PROMPT_GRACE + 0.1
+        prompt.frame(lambda: app._draw_link_prompt(state), 2)
         prompt.click(lambda: app._draw_link_prompt(state), "Open")
         done = until(lambda: files.drain())
         assert [type(each).__name__ for each in done] == ["LaunchDone"]
@@ -1632,21 +1645,80 @@ def test_cancel_and_escape_launch_nothing(site: Site, monkeypatch: pytest.Monkey
         assert site.launched == [], how
 
 
-def test_enter_does_not_open_the_file(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("key_name", ["enter", "keypad_enter", "space"])
+def test_a_key_does_not_open_the_file_with_keyboard_navigation_on(
+    site: Site, monkeypatch: pytest.MonkeyPatch, key_name: str
+) -> None:
     from imgui_bundle import imgui
 
+    key = getattr(imgui.Key, key_name)
     state, files = app_state(site)
     context = context_of(files, site.inputs())
     app._click_local_link(state, "docs/guide.md", context)
     until(lambda: drained(state).link_prompts)
     with Prompt(monkeypatch) as prompt:
-        prompt.frame(lambda: app._draw_link_prompt(state), 3)
-        prompt.io.add_key_event(imgui.Key.enter, True)
-        prompt.frame(lambda: app._draw_link_prompt(state), 2)
-        prompt.io.add_key_event(imgui.Key.enter, False)
-        prompt.frame(lambda: app._draw_link_prompt(state), 2)
+        assert prompt.io.config_flags & imgui.ConfigFlags_.nav_enable_keyboard
+        draw = lambda: app._draw_link_prompt(state)  # noqa: E731
+        prompt.frame(draw, 3)
+        for press in (key, imgui.Key.down_arrow, imgui.Key.tab, key):
+            prompt.io.add_key_event(press, True)
+            prompt.frame(draw, 2)
+            prompt.io.add_key_event(press, False)
+            prompt.frame(draw, 2)
         assert len(state.link_prompts) == 1 and state.link_prompt_frames > 0
     assert site.launched == [] and files._worker.outstanding == 0
+    assert files.drain() == ()
+
+
+def test_a_click_on_open_in_the_first_moments_of_the_modal_answers_nothing(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The second click of a double-click on the link lands where Open is by the time the
+    worker has answered. It is not an answer to a question not yet read.
+    """
+    state, files = app_state(site)
+    context = context_of(files, site.inputs())
+    app._click_local_link(state, "docs/guide.md", context)
+    until(lambda: drained(state).link_prompts)
+    state.frame_now = 100.0
+    with Prompt(monkeypatch) as prompt:
+        draw = lambda: app._draw_link_prompt(state)  # noqa: E731
+        prompt.frame(draw, 3)
+        prompt.click(draw, "Open")
+        assert len(state.link_prompts) == 1 and files._worker.outstanding == 0
+        state.frame_now += app._LINK_PROMPT_GRACE - 0.05
+        prompt.click(draw, "Open")
+        assert len(state.link_prompts) == 1 and files._worker.outstanding == 0
+        assert site.launched == []
+        state.frame_now += 0.1
+        prompt.frame(draw, 2)
+        prompt.click(draw, "Open")
+        assert state.link_prompts == []
+        assert [type(each).__name__ for each in until(lambda: files.drain())] == ["LaunchDone"]
+
+
+def test_a_mouse_still_down_when_the_grace_ends_does_not_arm_open(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, files = app_state(site)
+    context = context_of(files, site.inputs())
+    app._click_local_link(state, "docs/guide.md", context)
+    until(lambda: drained(state).link_prompts)
+    state.frame_now = 100.0
+    with Prompt(monkeypatch) as prompt:
+        draw = lambda: app._draw_link_prompt(state)  # noqa: E731
+        prompt.frame(draw, 3)
+        state.frame_now += app._LINK_PROMPT_GRACE + 0.1
+        prompt.io.add_mouse_pos_event(*prompt.buttons["Open"])
+        prompt.io.add_mouse_button_event(0, True)
+        prompt.frame(draw, 2)
+        assert state.link_prompt_armed is False
+        prompt.io.add_mouse_button_event(0, False)
+        prompt.frame(draw, 2)
+        assert len(state.link_prompts) == 1, "a press that began before it was armed"
+        assert state.link_prompt_armed is True
+    assert files._worker.outstanding == 0 and site.launched == []
 
 
 def test_the_prompt_waits_for_another_modal_and_the_notice_waits_for_the_prompt(
