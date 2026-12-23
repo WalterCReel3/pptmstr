@@ -50,6 +50,7 @@ from pptmstr.store import Store
 from pptmstr.transcript import SegmentKind, Transcript
 from pptmstr.ui import transcript_pane, typeset
 from pptmstr.ui.typeset import Kind, Part, gate, themes, views
+from tests.conftest import draw_through
 from tests.test_localfiles_shell import forbidden_system, path_as_is
 from tests.test_transcript_pane import ROOT, session, typeset_state
 from tests.test_typeset_views import frame as _frame
@@ -1524,7 +1525,7 @@ class Prompt:
     def __enter__(self) -> Prompt:
         from imgui_bundle import imgui
 
-        self.imgui = imgui
+        self.library = imgui
         self.context = imgui.create_context()
         io = imgui.get_io()
         io.display_size = imgui.ImVec2(1280.0, 900.0)
@@ -1563,19 +1564,19 @@ class Prompt:
                 outer.buttons[label] = ((low.x + high.x) / 2.0, (low.y + high.y) / 2.0)
                 return bool(pressed)
 
-        self.monkeypatch.setattr(app, "imgui", Recording())
+        draw_through(self.monkeypatch, Recording())
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.imgui.destroy_context(self.context)
+        self.library.destroy_context(self.context)
 
     def frame(self, draw: Callable[[], object], count: int = 1) -> None:
         for _ in range(count):
             self.said.clear()
             self.buttons.clear()
-            self.imgui.new_frame()
+            self.library.new_frame()
             draw()
-            self.imgui.end_frame()
+            self.library.end_frame()
 
     def click(self, draw: Callable[[], object], label: str) -> None:
         self.io.add_mouse_pos_event(*self.buttons[label])

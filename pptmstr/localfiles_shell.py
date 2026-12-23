@@ -70,7 +70,6 @@ import fcntl
 import itertools
 import os
 import re
-import secrets
 import stat
 import subprocess
 import sys
@@ -84,7 +83,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import brief, links
+from . import brief, ids, links
 from .gate.policy import Policy
 from .gate.sandbox import DENIED_CREDENTIAL_FILES, denied_channels, denied_records
 from .localfiles import (
@@ -634,7 +633,7 @@ class _Copier:
         if isinstance(opened, Refused):
             return opened
         dfd, directory = opened
-        temporary = f".{secrets.token_hex(8)}.tmp"
+        temporary = f".{ids.scratch()}.tmp"
         try:
             self._sweep(dfd)
             fd = os.open(
