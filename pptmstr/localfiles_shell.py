@@ -71,10 +71,10 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import brief, links, tree
+from . import brief, links
 from .gate.policy import Policy
 from .gate.sandbox import DENIED_CREDENTIAL_FILES, denied_channels, denied_records
 from .localfiles import (
@@ -126,6 +126,7 @@ __all__ = [
     "Prepared",
     "PrepareDone",
     "Roots",
+    "Rungs",
     "confirm_lines",
     "default_places",
     "inputs_for",
@@ -1107,21 +1108,74 @@ def _directory(record: AgentRecord) -> str | None:
     return record.session_base or record.cwd or None
 
 
-def inputs_for(record: AgentRecord, fleet: Snapshot, settings: Settings) -> LinkInputs:
+@dataclass(frozen=True, slots=True)
+class Rungs:
     """
-    The inputs for a link in ``record``'s words. A session whose policy nothing says
-    (a recalled one with no recorded rung) is unattended: nothing says it was watched.
+    The sessions that have run with nobody watching in this window, by session id, as
+    the app has seen them: ``unattended`` ran under AUTONOMOUS or under no rung anyone
+    knew (a recalled session's), ``autonomous`` under AUTONOMOUS. A session's words and
+    files are made under the rung it runs at the time, and a record carries only the
+    rung it has now, so what a link is trusted for is what the least-watched rung it
+    has run under allows: the brake (a restart under STRICT) does not make what an
+    autonomous session wrote any more trustworthy than it was. Kept by the app, one fact
+    per session id, and never forgotten while the process runs.
+
+    Not known: a session that ran AUTONOMOUS in an earlier process and is recalled with a
+    session file that says STRICT. Its file does not say what it ran under before.
+    """
+
+    unattended: frozenset[str] = frozenset()
+    autonomous: frozenset[str] = frozenset()
+
+    def after(self, fleet: Snapshot) -> Rungs:
+        """
+        These, and every session ``fleet`` shows running unattended now. The same object
+        when nothing is added.
+        """
+        unattended, autonomous = set(self.unattended), set(self.autonomous)
+        for record in fleet.nodes.values():
+            granted = record.granted_policy
+            if granted is None or granted is Policy.AUTONOMOUS:
+                unattended.add(record.node_id[0])
+            if granted is Policy.AUTONOMOUS:
+                autonomous.add(record.node_id[0])
+        if len(unattended) == len(self.unattended) and len(autonomous) == len(self.autonomous):
+            return self
+        return Rungs(frozenset(unattended), frozenset(autonomous))
+
+    def having_run_autonomous(self, session_id: str) -> Rungs:
+        """
+        These with ``session_id`` added: called as a session is taken off AUTONOMOUS, so
+        that no frame has to have drawn it there first.
+        """
+        if session_id in self.autonomous:
+            return self
+        return Rungs(self.unattended | {session_id}, self.autonomous | {session_id})
+
+
+def inputs_for(
+    record: AgentRecord, fleet: Snapshot, settings: Settings, seen: Rungs = Rungs()
+) -> LinkInputs:
+    """
+    The inputs for a link in ``record``'s words. A session counts as unattended if it
+    runs AUTONOMOUS now or has run so in this window (``seen``), and a recalled one with
+    no recorded rung is unattended too: nothing says it was watched. The directories of
+    the sessions that run or have run AUTONOMOUS are the unattended regions.
     """
     nodes = tuple(fleet.nodes.values())
     return LinkInputs(
         base=_directory(record),
-        unattended=record.granted_policy in (None, Policy.AUTONOMOUS),
+        unattended=(
+            record.granted_policy in (None, Policy.AUTONOMOUS)
+            or record.node_id[0] in seen.unattended
+        ),
         fleet=tuple(dict.fromkeys(each for r in nodes if (each := _directory(r)))),
         autonomous=tuple(
             dict.fromkeys(
                 each
                 for r in nodes
-                if r.granted_policy is Policy.AUTONOMOUS and (each := _directory(r))
+                if (r.granted_policy is Policy.AUTONOMOUS or r.node_id[0] in seen.autonomous)
+                and (each := _directory(r))
             )
         ),
         extra=settings.extra_link_roots,
@@ -1215,6 +1269,7 @@ def roots_for(
     *,
     places: Places | None = None,
     realpath: Realpath = resolve,
+    seen: Rungs = Rungs(),
 ) -> Roots:
     """
     Where ``record``'s links may open files: the one place the root set is made
@@ -1235,7 +1290,7 @@ def roots_for(
     This reads the filesystem (``realpath``): it is the worker's to call, never the
     frame's. The frame holds ``inputs_for`` and asks ``LocalFiles.context``.
     """
-    return _roots(inputs_for(record, fleet, settings), places or default_places(), realpath)
+    return _roots(inputs_for(record, fleet, settings, seen), places or default_places(), realpath)
 
 
 def _context_of(inputs: LinkInputs, places: Places, realpath: Realpath) -> LinkContext:

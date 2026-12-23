@@ -1357,9 +1357,14 @@ class AppState:
     link_prompt_frames: int = 0
     # The inputs of each session's link context, last made from which snapshot
     # (``_link_context``), so the frame does not read the whole fleet every frame.
-    link_inputs: dict[NodeId, tuple[Snapshot, tuple[str, ...], localfiles_shell.LinkInputs]] = (
-        field(default_factory=dict)
-    )
+    link_inputs: dict[
+        NodeId,
+        tuple[Snapshot, tuple[str, ...], localfiles_shell.Rungs, localfiles_shell.LinkInputs],
+    ] = field(default_factory=dict)
+    # The sessions that have run with nobody watching in this window (``Rungs``). A
+    # record holds the rung a session runs at now, and the brake narrows it, so the
+    # trust a session's earlier words had is kept here, per session id, and only grows.
+    link_rungs: localfiles_shell.Rungs = field(default_factory=localfiles_shell.Rungs)
     # Held across "read or move a session's gate, then queue what the file is
     # to say of it". Two threads do that: the draw thread moves a gate and
     # queues the move, and the asyncio thread reads the gate a run started
@@ -6146,6 +6151,10 @@ def _restart_locked(state: AppState, node: NodeId, level: Policy) -> None:
         return
     sid = node[0]
     before = session.policy
+    if before is Policy.AUTONOMOUS:
+        # What it wrote while nobody watched stays unwatched work, whatever it runs at
+        # next (``localfiles_shell.Rungs``).
+        state.link_rungs = state.link_rungs.having_run_autonomous(sid)
     pending = state.pending_restarts.get(sid)
     if level is (before if pending is None else pending.level):
         return
@@ -6957,13 +6966,13 @@ def _link_context(state: AppState, record: AgentRecord) -> LinkContext | None:
     if files is None or snap is None:
         return None
     held = state.link_inputs.get(record.node_id)
-    extra = state.settings.extra_link_roots
-    if held is None or held[0] is not snap or held[1] != extra:
+    extra, seen = state.settings.extra_link_roots, state.link_rungs
+    if held is None or held[0] is not snap or held[1] != extra or held[2] is not seen:
         if len(state.link_inputs) >= _LINK_INPUTS_KEPT:
             state.link_inputs.clear()
-        inputs = localfiles_shell.inputs_for(record, snap, state.settings)
-        state.link_inputs[record.node_id] = held = (snap, extra, inputs)
-    return files.context(held[2])
+        inputs = localfiles_shell.inputs_for(record, snap, state.settings, seen)
+        state.link_inputs[record.node_id] = held = (snap, extra, seen, inputs)
+    return files.context(held[3])
 
 
 _LINK_INPUTS_KEPT = 16
@@ -6989,6 +6998,8 @@ def _read_local_links(state: AppState) -> None:
     files = state.local_files
     if files is None:
         return
+    if state.frame_snap is not None:
+        state.link_rungs = state.link_rungs.after(state.frame_snap)
     files.new_sweep()
     for outcome in files.drain():
         match outcome:
