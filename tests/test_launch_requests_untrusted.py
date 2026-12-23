@@ -10,6 +10,7 @@ no untrusted git.
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -116,6 +117,31 @@ def test_a_new_task_spec_does_not_take_the_untrusted_path_under_any_origin(
 ) -> None:
     _, seen = _started(bridge, _new_task_spec(), origin, monkeypatch)
     assert seen == [False]
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+def test_the_worktree_maker_is_chosen_by_from_request_under_any_origin(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    from pptmstr import app
+
+    requested, new_task = _requested_spec(), _new_task_spec()
+    chosen = app._worktree_maker(requested)
+    assert isinstance(chosen, functools.partial) and chosen.func is app._make_requested
+    assert app._worktree_maker(new_task) is launcher.make_worktree
+
+    # and ``_go`` makes each spec's worktree with that maker, whatever it logs the launch as
+    made: list[str] = []
+    monkeypatch.setattr(launcher, "make_worktree", lambda plan: made.append("new task"))
+    monkeypatch.setattr(
+        app, "_make_requested", lambda plan, past_unread=False: made.append("request")
+    )
+    state = _app(bridge)
+    for spec, maker in ((requested, "request"), (new_task, "new task")):
+        outcome = bridge.submit(app._go(state, spec, templates.SOLO, origin)).result(timeout=5.0)
+        assert isinstance(outcome, app.LaunchStarted), outcome
+        assert made == [maker]
+        made.clear()
 
 
 def _gated(bridge: Bridge, session: Any) -> str:

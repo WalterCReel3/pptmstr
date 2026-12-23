@@ -23,6 +23,7 @@ import pytest
 from pptmstr import app, launchrequest, templates, worktree
 from pptmstr.bridge import Bridge
 from pptmstr.bridge import Decision as GateDecision
+from pptmstr.commandtext import visible
 from pptmstr.gate.policy import Policy
 from pptmstr.launchrequest import Requester
 from pptmstr.model import (
@@ -437,6 +438,53 @@ def test_the_default_branch_is_origin_head_then_main_then_master(repo: Path) -> 
     assert worktree.claude_changes(str(repo), head) == ()
 
 
+def test_a_base_whose_claude_cannot_be_listed_is_a_reason_and_never_empty(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # an empty answer reads as "nothing under .claude/", which the row would not warn of
+    missing = worktree.claude_changes(str(repo), "0" * 40)
+    assert isinstance(missing, str) and missing.startswith("git ls-tree failed")
+
+    commit_unseen(repo, {".claude/x.md": ("100644", "x")})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(
+        worktree, "tree_entries", lambda *a, **k: worktree.GitFailed("ls-tree", 128, "no tree")
+    )
+    assert worktree.claude_changes(str(repo), head) == "git ls-tree failed: no tree"
+
+
+NAMED_TO_MISLEAD = "a\x1b[2J\u202eb.md"  # an escape sequence and a right-to-left override
+
+
+def _said_with_the_name_drawn_escaped(read: Any, args: dict[str, Any]) -> None:
+    said = inbox.request_said(_pending(read, args))
+    shown = visible(f".claude/{NAMED_TO_MISLEAD}")
+    assert shown != f".claude/{NAMED_TO_MISLEAD}"
+    warned = [text for who, text in said if who == inbox.WARN and shown in text]
+    assert warned == [visible(read.warning)]
+    assert not any("\x1b" in text or "\u202e" in text for _, text in said)
+
+
+def test_a_claude_name_with_control_characters_is_drawn_escaped_on_the_row(repo: Path) -> None:
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / NAMED_TO_MISLEAD).write_text("x\n")
+    args = {"directory": str(repo), "task": TASK, "reason": "r"}
+    read = _measure(_state(), "/elsewhere", args, confirmed=True)
+    assert isinstance(read, RequestedInPlace), read
+    assert NAMED_TO_MISLEAD in read.warning  # the reading holds the name as the disk spells it
+    _said_with_the_name_drawn_escaped(read, args)
+
+
+def test_a_committed_claude_name_with_control_characters_is_drawn_escaped_on_the_row(
+    repo: Path,
+) -> None:
+    commit_unseen(repo, {f".claude/{NAMED_TO_MISLEAD}": ("100644", "x\n")})
+    read = _measure(_state(), "/lead", {**ARGS, "repo": str(repo)}, confirmed=True)
+    assert isinstance(read, RequestedWorktree), read
+    assert NAMED_TO_MISLEAD in read.warning
+    _said_with_the_name_drawn_escaped(read, {**ARGS, "repo": str(repo)})
+
+
 def test_in_place_lists_a_link_at_claude_and_does_not_follow_it(repo: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     (outside / "hooks").mkdir(parents=True)
@@ -673,6 +721,43 @@ def test_an_autonomous_request_from_pptmstrs_own_repository_warns_and_a_second_p
         text for _, text in inbox.request_said(_pending(reading, AUTONOMOUS), None, desk.review)
     )
     assert f"{repo}/.git" in said  # the row that comes back names the resolved repository
+
+
+def test_an_edit_raising_the_rung_to_autonomous_in_pptmstrs_own_repository_warns_before_any_approve(
+    desk: _Desk, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher, "OWN_CHECKOUT", str(repo))
+    pending = desk.row(str(repo), ARGS)  # parked as the strict request it was written as
+    desk.review.edits[pending.id] = review.pretty_args(
+        dataclasses.replace(pending, raw_args=AUTONOMOUS)
+    )
+    # the first press only parks the edited call again: an edit of the rung confirms nothing
+    assert not desk.press(pending)
+    assert not desk.frame(pending)
+    assert isinstance(review.request_reading(desk.review, pending, note=False), RequestUnread)
+    desk.clock.now += 1.0
+    assert not desk.press(pending)  # this press reads the edited request
+    assert not desk.frame(pending)  # and what it read warns: nothing is sent
+    assert pending.id not in desk.sink.decided
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree)
+    assert f"{repo} is pptmstr's own repository" in reading.warning
+    assert not review.approve_held(desk.review, pending)
+
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    sent = desk.sink.decided[pending.id]
+    assert sent.approved and sent.edited_args is not None
+    assert sent.edited_args["policy"] == "autonomous"
+
+
+def test_an_autonomous_worktree_request_launches_on_one_press_when_pptmstr_is_in_no_repository(
+    desk: _Desk, repo: Path
+) -> None:
+    # ``_hermetic`` puts pptmstr's checkout in a scratch directory that is in no repository
+    _one_press(desk, "/lead", {**AUTONOMOUS, "repo": str(repo)})
+    # and that answer is not kept: code later put in a repository would be read again
+    assert not app._OWN_REPOSITORIES
 
 
 def test_a_linked_worktree_of_pptmstrs_own_repository_counts_as_its_own(
@@ -1391,6 +1476,22 @@ def test_a_repo_that_is_a_link_takes_a_second_press_that_launches(
     assert f"as written, repo {link} resolves to the checkout {repo}" in reading.warning
     said = " ".join(text for _, text in inbox.request_said(pending, None, desk.review))
     assert str(link) in said and str(repo) in said
+    assert not review.approve_held(desk.review, pending)
+
+    desk.clock.now += 1.0
+    assert desk.press(pending)
+    assert desk.sink.decided[pending.id].approved
+
+
+def test_a_repo_below_its_checkouts_top_level_takes_a_second_press(desk: _Desk, repo: Path) -> None:
+    (repo / "sub").mkdir()
+    pending = desk.row("/lead", {**ARGS, "repo": str(repo / "sub")})
+    assert not desk.press(pending)
+    assert not desk.frame(pending)  # the row comes back; nothing is sent on this press
+    assert pending.id not in desk.sink.decided
+    reading = review.request_reading(desk.review, pending, note=False)
+    assert isinstance(reading, RequestedWorktree) and reading.run_in == str(repo)
+    assert f"as written, repo {repo / 'sub'} resolves to the checkout {repo}" in reading.warning
     assert not review.approve_held(desk.review, pending)
 
     desk.clock.now += 1.0
