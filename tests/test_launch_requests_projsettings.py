@@ -137,6 +137,18 @@ def test_the_tree_listing_parses_and_refuses_what_is_not_its_shape() -> None:
 # --- the read on the row, against real repositories: warned, never held -------------
 
 
+def _claude_part(warning: str) -> str:
+    """
+    What the warning says of ``.claude/`` in the base, without the checkout's
+    uncommitted changes: ``commit_unseen`` leaves its files off the disk, so ``status``
+    lists each as deleted (`` D <path>``), which would name the path whatever the
+    ``.claude`` comparison found.
+    """
+    marker = "under .claude/ in the base"
+    assert marker in warning, warning
+    return warning[warning.index(marker) :]
+
+
 def test_settings_committed_without_touching_the_disk_are_warned_not_held(repo: Path) -> None:
     """The row names the file, and approve stays open."""
     _with_default(repo)
@@ -144,7 +156,7 @@ def test_settings_committed_without_touching_the_disk_are_warned_not_held(repo: 
     state = _state()
     read = _warned(state, str(repo))
     assert isinstance(read, RequestedWorktree), read
-    assert ".claude/settings.json" in read.warning
+    assert ".claude/settings.json" in _claude_part(read.warning)
     assert "local refs" in read.warning and "contained session can rewrite" in read.warning
     assert state.request_reads["ask"].directory == str(repo)
 
@@ -172,7 +184,7 @@ def test_each_shape_that_was_held_is_now_named_in_the_warning(
     commit_unseen(repo, files)
     read = _warned(_state(), str(repo))
     assert isinstance(read, RequestedWorktree), read
-    assert named in read.warning, read.warning
+    assert named in _claude_part(read.warning), read.warning
 
 
 def test_a_named_repo_is_read_and_warned_in_that_checkout(repo: Path, tmp_path: Path) -> None:
@@ -190,7 +202,7 @@ def test_a_named_repo_is_read_and_warned_in_that_checkout(repo: Path, tmp_path: 
     )
     assert isinstance(read, RequestedWorktree), read
     assert read.run_in == str(repo)
-    assert ".claude/settings.json" in read.warning
+    assert ".claude/settings.json" in _claude_part(read.warning)
 
 
 def test_what_the_default_branch_already_has_is_not_warned(repo: Path) -> None:
