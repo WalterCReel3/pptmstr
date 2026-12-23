@@ -202,14 +202,15 @@ does not compare it either). It is not a separate answer from the operator. (Rea
   requester names; the `request_session` tool description says that an edit of `repo` or
   `directory` reads it.
 - **The row no longer lists the project's `permissions.ask` and `permissions.deny` rules.**
-  The operator removed that listing in `d44747e`, and New Task never showed it. Under
-  `dontAsk` an `ask` rule acts as a `deny`, so the operator first learns of one at the
-  session's first refusal. Main read the listing with `ls-tree` and `cat-file` in the
-  requester's checkout at park, before any press, so dropping it also serves #36. The
-  coordinator accepted the drop under D1 as the operator's own removal; it is not a separate
-  answer from the operator. (The practice text in `templates.py` already tells a requesting lead that the row lists
-  none of the rules, and no other text in `pptmstr/`, `README.md` or `orchestrator-design.md`
-  promises the listing.)
+  The operator removed the listing code in `f6c621e` (the WIP commit) and deleted its test
+  file in `d44747e`, and New Task never showed it. Under `dontAsk` an `ask` rule acts as a
+  `deny`, so the operator first learns of one at the session's first refusal. Main read the
+  listing with `ls-tree` and `cat-file` in the requester's checkout at park, before any
+  press, so dropping it also serves #36. The coordinator accepted the drop under D1 as
+  the operator's own removal; it is not a separate answer from the operator. (The practice
+  text in `templates.py` already tells a requesting lead that the row lists none of the
+  rules, and no other text in `pptmstr/`, `README.md` or `orchestrator-design.md` promises
+  the listing.)
 - **Not established, and left for follow-up:** whether the CLI snapshots project hooks at
   session start under the SDK (unknown; leaning towards re-reading them mid-session), and
   pinning the approved project settings into the launch.
