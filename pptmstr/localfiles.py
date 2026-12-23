@@ -1021,8 +1021,9 @@ _REFUSED_TEXT_TYPES = frozenset(
 # safe to open merely for its shape, since any package may register a handler that acts
 # on one (a registry importer for ``text/x-ms-regedit``). The names are the ones the
 # shared MIME database gives (``/usr/share/mime``): ``text/rust`` and ``text/x-python3``
-# are real names. ``application/x-perl``, ``-ruby`` and ``-php`` are not listed: they are
-# the types an interpreter registers for, so a click on one could run it. ``text/x-sql``,
+# are real names. Perl, Ruby and PHP are not listed under any spelling
+# (``application/x-perl``, ``-ruby``, ``-php`` and ``text/x-perl``, ``-ruby``, ``-php``):
+# they are the types an interpreter registers for, so a click on one could run it. ``text/x-sql``,
 # ``text/x-diff``, ``text/x-yaml``, ``text/javascript`` and ``application/x-javascript``
 # are aliases of ones named here. Names the database does not have are kept, for a
 # database that does.
@@ -1061,9 +1062,6 @@ _TEXT_TYPES = frozenset(
         "text/x-rust",
         "text/rust",
         "text/x-go",
-        "text/x-ruby",
-        "text/x-perl",
-        "text/x-php",
         "text/x-lua",
         "text/x-csharp",
         "text/x-kotlin",
