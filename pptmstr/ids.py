@@ -124,6 +124,14 @@ def pending(session_id: str, tool_use_id: str) -> str:
     return f"{session_id[:8]}-{tool_use_id or uuid.uuid4().hex[:8]}"
 
 
+def scratch() -> str:
+    """
+    A name for a file that is written and renamed away within one call: sixteen
+    lower-case hex digits, matched by the pattern its owner sweeps leftovers by.
+    """
+    return uuid.uuid4().hex[:16]
+
+
 def call_key(call_id: str) -> str:
     """
     The key a sub-agent's call holds its veto under: its tool_use_id, or an
