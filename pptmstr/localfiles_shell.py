@@ -47,9 +47,16 @@ about them.
 
 The facts map answers a hover without the disk. An answer is kept for the life of the
 run when the file exists and for ``NEGATIVE_TTL`` seconds when it does not, at most
-``FACTS_MAX`` are held (least recently used out), at most ``SWEEP_LIMIT`` are asked
-for in one sweep, and ``version`` changes when a held answer changes, so a view reads
-again only then. A click that fails drops its answer.
+``FACTS_MAX`` are held (the one held longest goes first: a look from the frame moves
+nothing), at most ``SWEEP_LIMIT`` are asked for in a sweep, and the app starts one a
+frame. ``version`` changes when a held answer changes what a view would show, and an
+eviction changes nothing, so a view reads again only then. A click that fails drops its
+answer.
+
+**Two workers.** Looking at files for a reply's facts is on one thread and everything a
+click needs is on another: PREPARE, LAUNCH, the contexts they are made under and the
+exit cleanup. A click is never queued behind a reply's hundreds of paths, and a path
+that hangs a look (a dead mount under a root) stalls the facts and not the click.
 """
 
 from __future__ import annotations
@@ -996,6 +1003,11 @@ class _Facts:
             return self._version
 
     def get(self, key: FactKey) -> Fact | None:
+        """
+        The held answer, or None. Moves nothing: the frame asks every frame for what it
+        draws, and an order made by looking would hold what is drawn and push out what
+        is not, for another view to ask again.
+        """
         with self._lock:
             fact = self._entries.get(key)
             if fact is None:
@@ -1003,13 +1015,23 @@ class _Facts:
             if not fact.positive and self._now() - fact.checked_at >= NEGATIVE_TTL:
                 del self._entries[key]
                 return None
-            self._entries.move_to_end(key)
             return fact
 
     def put(self, key: FactKey, fact: Fact) -> None:
+        """
+        Hold ``fact``. The version moves when a view that read with another answer, or
+        with none, would show something else: a changed answer, or a first one that says
+        a file is there or is not. A first answer that says only that it will not be
+        opened, or is not a file, shows what no answer showed. Pushing one out to make
+        room moves nothing.
+        """
         with self._lock:
             before = self._entries.get(key)
-            if before is None or (before.state, before.resolved) != (fact.state, fact.resolved):
+            if before is None:
+                seen = fact.state in (FactState.EXISTS, FactState.MISSING)
+            else:
+                seen = (before.state, before.resolved) != (fact.state, fact.resolved)
+            if seen:
                 self._version += 1
             self._entries[key] = fact
             self._entries.move_to_end(key)
@@ -1411,8 +1433,13 @@ class LocalFiles:
         self._places = default_places() if places is None else places
         self._copier = _Copier(self._ports)
         self._facts = _Facts(self._ports.now)
+        # A click's own jobs, and the contexts they are made under.
         self._worker: SerialWorker[int, _Job, Outcome] = SerialWorker(
             "localfiles", self._settle, self._given_up
+        )
+        # The looks a reply's links ask for, which may be hundreds.
+        self._looker: SerialWorker[int, _Job, Outcome] = SerialWorker(
+            "localfiles-facts", self._settle, self._given_up
         )
         self._tickets = itertools.count(1)
         self._lock = threading.Lock()
@@ -1484,8 +1511,10 @@ class LocalFiles:
 
     def new_sweep(self) -> None:
         """
-        Start counting a new pass over a view's links: ``request`` asks for at most
-        ``SWEEP_LIMIT`` per pass, and what is left over is asked for on the next.
+        Start counting a new pass over the views' links: ``request`` asks for at most
+        ``SWEEP_LIMIT`` per pass, and what is left over is asked for on the next. The
+        app calls it once a frame, so the bound is per frame whatever number of views
+        read in it.
         """
         with self._lock:
             self._swept = 0
@@ -1503,7 +1532,7 @@ class LocalFiles:
                 return False
             self._swept += 1
             self._asked.add(key)
-        self._worker.submit(next(self._tickets), _FactJob(destination, context))
+        self._looker.submit(next(self._tickets), _FactJob(destination, context))
         return True
 
     def click(self, destination: str, context: LinkContext) -> int:
@@ -1526,14 +1555,17 @@ class LocalFiles:
         """
         What the worker has settled since the last call, oldest first. Never waits.
         """
-        return self._worker.drain()
+        return self._worker.drain() + self._looker.drain()
 
     def close(self, timeout: float = CLOSE_TIMEOUT) -> tuple[Outcome, ...]:
         """
         Remove this run's copies on the worker, stop taking jobs, and return what is left.
         """
         self._worker.submit(next(self._tickets), _CleanupJob())
-        return self._worker.close(timeout)
+        settled = self._worker.close(timeout)
+        # What is still being looked at is given up and not waited for: nothing in it
+        # is owed to anyone, and a look held by a dead mount must not hold the exit.
+        return settled + self._looker.close(0.0)
 
     # -- the worker's side --------------------------------------------------
 

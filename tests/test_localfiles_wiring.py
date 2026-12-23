@@ -605,6 +605,89 @@ def test_a_view_is_read_again_when_a_missing_file_appears_and_not_otherwise(
         typeset.follow_local_links(None)
 
 
+def test_an_answer_pushed_out_of_the_map_is_not_a_reason_to_read_again(
+    seam: Any, site: Site, reads: list[bool]
+) -> None:
+    """
+    Past ``FACTS_MAX`` the map pushes answers out. A view that read with one keeps what it
+    showed and asks again; it does not read, which is what made a long reply flicker and
+    the worker churn for ever.
+    """
+    files = site.files()
+    typeset.follow_links(Recorder(), refusal=links.followable)
+    typeset.follow_local_links(files, click=Clicks())
+    try:
+        context = context_of(files, site.inputs())
+        cache = typeset.ViewCache()
+        source = "see docs/guide.md and [gone](docs/gone.md)"
+        draw(seam, lambda: document(cache, source, context))
+        until(lambda: files.peek("docs/guide.md", context) and files.peek("docs/gone.md", context))
+        for _ in range(3):
+            draw(seam, lambda: document(cache, source, context))
+        settled = len(reads)
+        assert targets(only_view(cache, "k")) == ["docs/guide.md", "docs/gone.md"]
+        for destination in ("docs/guide.md", "docs/gone.md"):
+            files._facts._entries.pop((context, destination))
+        for _ in range(3):
+            draw(seam, lambda: document(cache, source, context))
+        assert len(reads) == settled, "nothing was read again"
+        assert targets(only_view(cache, "k")) == ["docs/guide.md", "docs/gone.md"]
+        until(lambda: files.peek("docs/guide.md", context), timeout=5.0)
+    finally:
+        typeset.follow_local_links(None)
+
+
+def test_the_facts_a_frame_asks_for_are_bounded_across_every_view_it_reads(
+    seam: Any, site: Site
+) -> None:
+    files = site.files()
+    typeset.follow_links(Recorder(), refusal=links.followable)
+    typeset.follow_local_links(files, click=Clicks())
+    queued: list[object] = []
+    real = files._looker.submit
+
+    def submit(key: Any, item: Any) -> None:
+        queued.append(item)
+        real(key, item)
+
+    files._looker.submit = submit  # type: ignore[method-assign]
+    try:
+        context = context_of(files, site.inputs())
+        files.new_sweep()
+        for view in range(3):
+            cache = typeset.ViewCache()
+            text = " ".join(f"d{view}/f{n}.md" for n in range(shell_module.SWEEP_LIMIT))
+            draw(seam, lambda: document(cache, text, context))
+        assert len(queued) == shell_module.SWEEP_LIMIT, "a frame is one sweep"
+        files.new_sweep()
+        draw(seam, lambda: document(typeset.ViewCache(), "one more x/y.md", context))
+        assert len(queued) == shell_module.SWEEP_LIMIT + 1
+    finally:
+        typeset.follow_local_links(None)
+
+
+def test_what_a_frames_bound_left_unasked_is_asked_on_the_next_frames_not_after_the_timer(
+    seam: Any, site: Site
+) -> None:
+    files = site.files()
+    typeset.follow_links(Recorder(), refusal=links.followable)
+    typeset.follow_local_links(files, click=Clicks())
+    try:
+        context = context_of(files, site.inputs())
+        count = shell_module.SWEEP_LIMIT + 40
+        text = " ".join(f"d/f{n}.md" for n in range(count))
+        cache = typeset.ViewCache()
+
+        def every_one_asked() -> bool:
+            files.new_sweep()
+            draw(seam, lambda: document(cache, text, context))
+            return all(files.peek(f"d/f{n}.md", context) is not None for n in range(count))
+
+        until(every_one_asked, timeout=3.0)
+    finally:
+        typeset.follow_local_links(None)
+
+
 def test_a_bare_token_that_stays_missing_is_never_a_reason_to_read_again(
     seam: Any, site: Site, reads: list[bool]
 ) -> None:

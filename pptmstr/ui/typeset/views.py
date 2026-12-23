@@ -341,8 +341,6 @@ class LocalSeam(Protocol):
 
     def request(self, destination: str, context: LinkContext) -> bool: ...
 
-    def new_sweep(self) -> None: ...
-
     def hover(self, destination: str, context: LinkContext) -> str | None: ...
 
 
@@ -1293,12 +1291,12 @@ def _reading(entry: _Entry) -> gate.LocalReading | None:
     """
     What a read of ``entry``'s markdown is given to link local files with, or None for
     a view with no context or no shell installed: the read is then what it always was.
-    A read is one sweep of the facts (``LocalSeam.new_sweep``).
+    What it asks for is bounded for the frame, not for the read (``new_sweep``, which
+    the app calls once a frame).
     """
     local = _LOCAL
     if entry.links is None or local is None:
         return None
-    local.files.new_sweep()
     entry.facts_at = local.files.version
     entry.facts_due = time.monotonic() + _FACTS_EVERY
     return gate.LocalReading(entry.links, local.files.peek, local.files.request, entry.wanted)
@@ -1317,24 +1315,33 @@ def _facts_changed(entry: _Entry) -> bool:
     """
     Whether what a read of ``entry`` made of a destination would differ now: a file it
     left as text is there, or one it marked is not. Only when the facts' version moved,
-    or every ``_FACTS_EVERY`` seconds, and then asking again for what has expired. Not a
-    filesystem call: ``peek`` is a map and ``request`` a queue.
+    or every ``_FACTS_EVERY`` seconds. Not a filesystem call: ``peek`` is a map and
+    ``request`` a queue.
+
+    **An answer that is gone is not an answer that changed.** A held answer is pushed out
+    to make room, or expires, and then says nothing; a view that read with it keeps what
+    it showed until an answer says otherwise, or it would read again for every one
+    pushed out. What has no answer and was read as "not that" is asked for at once; what
+    was read with one is asked for again when the timer is due, which is what lets a
+    "not there" that has expired find the file that has since appeared.
     """
     local = _LOCAL
     if entry.links is None or local is None or not entry.wanted:
         return False
     now = time.monotonic()
     version = local.files.version
-    if version == entry.facts_at and now < entry.facts_due:
+    due = now >= entry.facts_due
+    if version == entry.facts_at and not due:
         return False
     entry.facts_at = version
     entry.facts_due = now + _FACTS_EVERY
-    local.files.new_sweep()
     reading = gate.LocalReading(entry.links, local.files.peek, local.files.request, {})
     changed = False
     for (bare, destination), decided in entry.wanted.items():
         if local.files.peek(destination, entry.links) is None:
-            local.files.request(destination, entry.links)
+            if due or not decided:
+                local.files.request(destination, entry.links)
+            continue
         if reading.current(bare, destination) != decided:
             changed = True
     return changed

@@ -1186,18 +1186,47 @@ def test_a_negative_answer_expires_after_ten_seconds(state: FactState) -> None:
     assert facts.get((context, "x")) is None
 
 
-def test_the_map_holds_at_most_512_and_drops_the_least_recently_used() -> None:
+def test_the_map_holds_at_most_512_and_drops_the_one_held_longest() -> None:
     clock = _Clock()
     facts = shell_module._Facts(clock)
     context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
     for n in range(FACTS_MAX):
         facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
-    assert facts.get((context, "0")) is not None  # now the most recent
     facts.put((context, "new"), _fact())
-    assert facts.get((context, "1")) is None
-    assert facts.get((context, "0")) is not None
+    assert facts.get((context, "0")) is None
+    assert facts.get((context, "1")) is not None
     assert facts.get((context, "new")) is not None
     assert len(facts._entries) == FACTS_MAX
+
+
+def test_looking_at_an_answer_does_not_make_it_the_last_to_go() -> None:
+    """
+    The frame peeks at what it draws every frame. If that kept an answer, the drawn
+    ones would stay and the ones not drawn would go, for the next view to ask again.
+    """
+    facts = shell_module._Facts(_Clock())
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    for n in range(FACTS_MAX):
+        facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
+    for _ in range(3):
+        assert facts.get((context, "0")) is not None
+    facts.put((context, "new"), _fact())
+    assert facts.get((context, "0")) is None, "peeking did not move it"
+
+
+def test_an_answer_pushed_out_to_make_room_does_not_move_the_version() -> None:
+    facts = shell_module._Facts(_Clock())
+    context = make_context("/r", ["/r"], realpath=lambda p, roots=None: p)
+    for n in range(FACTS_MAX):
+        facts.put((context, str(n)), _fact(resolved=f"/r/{n}"))
+    version = facts.version
+    facts.put((context, "refused"), _fact(FactState.REFUSED))
+    assert facts.get((context, "0")) is None, "one was pushed out"
+    assert facts.version == version, "pushing it out, and a first answer that shows nothing"
+    facts.put((context, "not a file"), _fact(FactState.NOT_A_FILE))
+    assert facts.version == version
+    facts.put((context, "there"), _fact(FactState.EXISTS))
+    assert facts.version == version + 1, "a first answer that says a file is there is news"
 
 
 def test_the_version_changes_only_when_an_answer_does() -> None:
@@ -1215,6 +1244,73 @@ def test_the_version_changes_only_when_an_answer_does() -> None:
     assert facts.version == start + 3
     facts.drop(key)
     assert facts.version == start + 3
+
+
+def test_a_click_is_served_before_five_hundred_queued_facts(world: World) -> None:
+    world.write("x.md")
+    for n in range(500):
+        world.write(f"f{n}.md")
+    held, release = threading.Event(), threading.Event()
+    looked: list[str] = []
+
+    def slow_stat(path: str) -> os.stat_result:
+        looked.append(path)
+        held.set()
+        assert release.wait(10)
+        return os.stat(path)
+
+    files = LocalFiles(world.ports(stat_path=slow_stat))
+    context = world.context()
+    try:
+        for n in range(500):
+            files.new_sweep()
+            files.request(f"f{n}.md", context)
+        assert held.wait(5), "the looks have begun and are held"
+        files.click("x.md", context)
+        done = outcomes(files, timeout=5.0)
+        assert isinstance(done[0], PrepareDone) and isinstance(done[0].result, Prepared)
+        assert len(looked) == 1, "the click did not wait for one of the others"
+        confirmed = files.confirm(done[0].result)
+        assert [o.ticket for o in outcomes(files, timeout=5.0)] == [confirmed]
+        assert world.launched == [["xdg-open", str(world.root / "x.md")]]
+    finally:
+        release.set()
+        files.close()
+
+
+def test_a_look_that_never_returns_does_not_hold_the_exit(world: World) -> None:
+    world.write("x.md")
+    held, release = threading.Event(), threading.Event()
+
+    def hung(path: str) -> os.stat_result:
+        held.set()
+        release.wait(30)
+        return os.stat(path)
+
+    files = LocalFiles(world.ports(stat_path=hung))
+    files.request("x.md", world.context())
+    assert held.wait(5)
+    started = time.monotonic()
+    try:
+        files.close(timeout=0.5)
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+
+
+def test_the_requests_of_a_frame_are_bounded_across_every_view_that_reads_in_it(
+    world: World,
+) -> None:
+    files = LocalFiles(world.ports())
+    context = world.context()
+    asked = 0
+    for view in range(4):
+        for n in range(SWEEP_LIMIT):
+            asked += files.request(f"v{view}-{n}.md", context)
+    assert asked == SWEEP_LIMIT
+    files.new_sweep()
+    assert files.request("another.md", context) is True
+    files.close()
 
 
 def test_a_sweep_asks_for_at_most_sixty_four_and_the_next_sweep_asks_again(world: World) -> None:
