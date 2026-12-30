@@ -26,6 +26,7 @@ from typing import TypeVar, cast
 
 import pytest
 
+from pptmstr import localfiles
 from pptmstr import localfiles_shell as shell_module
 from pptmstr.localfiles import LinkContext, Mode, Refused, make_context
 from pptmstr.localfiles_shell import (
@@ -114,6 +115,16 @@ def world(tmp_path: Path) -> World:
     root.mkdir()
     outside.mkdir()
     return World(base=base, root=root, outside=outside, copies=base / "copies")
+
+
+@pytest.fixture
+def html_as_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An attended session's page as a copy with scripts blocked, the route that
+    ``HTML_ATTENDED`` can be set back to. These tests are about what a copy is, and a page
+    is the one kind a copy is made differently for.
+    """
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
 
 
 def prepare(
@@ -672,6 +683,7 @@ def test_a_large_text_file_is_read_only_to_the_head_for_an_original(world: World
     assert sum(seen) == 4096
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_file_larger_than_the_copy_cap_is_refused_having_read_one_byte_past_it(
     world: World,
 ) -> None:
@@ -689,6 +701,7 @@ def test_a_file_larger_than_the_copy_cap_is_refused_having_read_one_byte_past_it
     assert not world.copies.exists() or list(world.copies.iterdir()) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_file_that_says_it_is_empty_and_never_ends_is_read_only_to_the_cap(
     world: World,
 ) -> None:
@@ -735,6 +748,7 @@ def _html_copy(world: World, name: str = "page.html") -> Prepared:
     return ready
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_an_html_page_is_handed_over_as_a_private_0600_copy_in_a_0700_folder(
     world: World,
 ) -> None:
@@ -760,6 +774,7 @@ _PAST_THE_HEAD = "<p>" + "x" * (70 * 1024)
     ],
     ids=["a meta refresh", "an escape byte"],
 )
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_page_whose_redirect_or_escape_lies_past_the_head_is_not_copied(
     world: World, tail: str, word: str
 ) -> None:
@@ -768,12 +783,14 @@ def test_a_page_whose_redirect_or_escape_lies_past_the_head_is_not_copied(
     assert not world.copies.exists() or list(world.copies.iterdir()) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_large_page_with_neither_is_copied_whole(world: World) -> None:
     world.write("big.html", _PAST_THE_HEAD)
     ready = prepared(world, "big.html")
     assert Path(ready.launch_path).read_bytes().endswith(_PAST_THE_HEAD.encode())
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_without_the_check_on_every_byte_a_redirect_past_the_head_is_copied(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -782,7 +799,177 @@ def test_without_the_check_on_every_byte_a_redirect_past_the_head_is_copied(
     assert isinstance(prepare(world, "late.html"), Prepared)
 
 
+# ---------------------------------------------------------------------------
+# An attended session's page: the original, its scripts running
+# ---------------------------------------------------------------------------
+
+_SCRIPTED = '<!doctype html><title>t</title><script>document.title = "x"</script><p>hi'
+
+
+def _attended_page(world: World, name: str = "page.html", text: str = _SCRIPTED) -> Prepared:
+    world.write(name, text)
+    ready = prepared(world, name)
+    assert ready.mode is Mode.ORIGINAL and ready.kind.name == "HTML"
+    return ready
+
+
+def test_an_attended_page_is_prepared_as_the_original_and_nothing_is_launched_by_it(
+    world: World,
+) -> None:
+    ready = _attended_page(world)
+    path = str(world.root / "page.html")
+    assert (ready.resolved, ready.launch_path, ready.scripts_blocked) == (path, path, False)
+    assert ready.mime == "text/html" and ready.handler == "viewer.desktop"
+    assert world.launched == [], "a click prepares; only a confirm launches"
+    assert not world.copies.exists(), "no copy is made of an original"
+
+
+def test_an_attended_page_is_launched_with_exactly_the_opener_and_the_original(
+    world: World,
+) -> None:
+    ready = _attended_page(world)
+    assert launch(world, ready) == Launched(str(world.root / "page.html"))
+    assert world.launched == [["xdg-open", str(world.root / "page.html")]]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        '<meta http-equiv="refresh" content="0;url=file:///etc/hostname"><p>x',
+        "<p>\x1b$B</p>",
+        "<p>x</p>" + "y" * (70 * 1024) + '<meta http-equiv="refresh" content="0">',
+    ],
+    ids=["a meta refresh", "an escape byte", "a refresh past the head"],
+)
+def test_the_page_policy_refusals_do_not_apply_to_an_original(world: World, page: str) -> None:
+    ready = _attended_page(world, text=page)
+    assert isinstance(launch(world, ready), Launched)
+
+
+@pytest.mark.parametrize(
+    "page",
+    ['<meta http-equiv="refresh" content="0">', "<p>\x1b$B</p>"],
+    ids=["a meta refresh", "an escape byte"],
+)
+@pytest.mark.usefixtures("html_as_copy")
+def test_the_page_policy_refusals_still_apply_to_a_copy_found_in_the_head(
+    world: World, page: str
+) -> None:
+    world.write("p.html", "<!doctype html>" + page)
+    refused_with(prepare(world, "p.html"), "redirects itself" if "refresh" in page else "escape")
+    assert not world.copies.exists() or list(world.copies.iterdir()) == []
+
+
+@pytest.mark.parametrize("mime", ["text/plain", "text/markdown", "application/xhtml+xml", ""])
+def test_an_original_page_must_be_typed_text_html_by_the_system(world: World, mime: str) -> None:
+    world.write("p.html", _SCRIPTED)
+    refused_with(prepare(world, "p.html", xdg_mime=lambda p: mime))
+    ready = _attended_page(world, "q.html")
+    refused_with(launch(world, ready, xdg_mime=lambda p: mime))
+    assert world.launched == []
+
+
+def test_an_original_page_with_no_registered_handler_is_refused(world: World) -> None:
+    world.write("p.html", _SCRIPTED)
+    refused_with(prepare(world, "p.html", xdg_default=lambda mime: ""), "no handler")
+
+
+@pytest.mark.parametrize(
+    ("swap", "word"),
+    [
+        (lambda w, p: p.write_text("<p>rewritten and longer than before\n"), "size"),
+        (lambda w, p: os.chmod(p, 0o755), "mode"),
+        (lambda w, p: p.write_text("#!/bin/sh\n" + _SCRIPTED), "size"),
+        (lambda w, p: _replaced_by_another_file(w, p), "inode"),
+        (lambda w, p: (p.unlink(), os.symlink(w.outside / "x.html", p)), "symbolic link"),
+    ],
+    ids=["rewritten", "chmod", "shebang", "replaced", "symlink"],
+)
+def test_a_page_swapped_between_prepare_and_launch_is_not_opened(
+    world: World, swap: Callable[[World, Path], None], word: str
+) -> None:
+    world.write(world.outside / "x.html", "<p>")
+    ready = _attended_page(world)
+    swap(world, world.root / "page.html")
+    refused_with(launch(world, ready), word)
+    assert world.launched == []
+
+
+@pytest.mark.parametrize(
+    ("swap", "word"),
+    [
+        (lambda w, p: os.chmod(p, 0o755), "executable"),
+        (lambda w, p: p.write_text("#!/bin/sh\n" + _SCRIPTED), "now looks like text"),
+        (lambda w, p: (p.unlink(), os.symlink(w.outside / "x.html", p)), "symbolic link"),
+    ],
+    ids=["chmod", "shebang", "symlink"],
+)
+def test_the_other_refusals_hold_a_swapped_page_even_without_the_identity_check(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    swap: Callable[[World, Path], None],
+    word: str,
+) -> None:
+    world.write(world.outside / "x.html", "<p>")
+    ready = _attended_page(world)
+    swap(world, world.root / "page.html")
+    monkeypatch.setattr(shell_module, "_changed", lambda before, after: ())
+    refused_with(launch(world, ready), word)
+    assert world.launched == []
+
+
+def test_a_page_in_a_directory_an_autonomous_session_writes_is_the_copy_with_scripts_blocked(
+    world: World,
+) -> None:
+    world.write("auto/p.html", _SCRIPTED)
+    context = world.context(unattended_regions=[str(world.root / "auto")])
+    ready = prepared(world, "auto/p.html", context)
+    assert ready.mode is Mode.COPY and ready.scripts_blocked is True
+    assert b"Content-Security-Policy" in Path(ready.launch_path).read_bytes()
+    assert ready.launch_path != str(world.root / "auto" / "p.html")
+    assert launch(world, ready) == Launched(ready.launch_path)
+    assert world.launched == [["xdg-open", ready.launch_path]]
+
+
+def test_a_page_from_an_unattended_session_is_still_refused(world: World) -> None:
+    world.write("p.html", _SCRIPTED)
+    context = world.context(
+        unattended=True, unattended_roots=[str(world.root)], base=str(world.root)
+    )
+    refused_with(prepare(world, "p.html", context), "not opened in a browser")
+    assert world.launched == []
+
+
+def test_a_page_that_is_an_original_at_prepare_and_a_copy_by_launch_is_not_opened(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = _attended_page(world)
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
+    refused_with(launch(world, ready), "now handed over as a copy")
+    assert world.launched == []
+
+
+def test_the_modal_for_an_original_page_says_its_scripts_will_run(world: World) -> None:
+    lines = dict(shell_module.confirm_lines(_attended_page(world)))
+    assert lines["page"] == (
+        "opens the original; its scripts will run in your browser, with your network"
+    )
+    assert lines["opens"] == str(world.root / "page.html")
+    assert (lines["type"], lines["opened by"]) == ("text/html", "viewer.desktop")
+    assert lines["given"].startswith(Mode.ORIGINAL.value) and "copy" not in lines
+
+
+@pytest.mark.usefixtures("html_as_copy")
+def test_the_modal_for_a_copy_keeps_its_wording(world: World) -> None:
+    lines = dict(shell_module.confirm_lines(_html_copy(world)))
+    assert lines["page"] == (
+        "scripts blocked in this copy; links in the page can still open other pages"
+    )
+    assert lines["given"].startswith(Mode.COPY.value) and "copy" in lines
+
+
 @pytest.mark.parametrize("hostile", ["-rf.html", "a\nb.html", "x‮y.html", "--help.html"])
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_is_named_by_us_whatever_the_original_is_called(world: World, hostile: str) -> None:
     target = world.write(hostile, "<p>hello")
     os.symlink(target, world.root / "ok.html")
@@ -815,6 +1002,7 @@ def test_text_from_an_unattended_session_is_a_copy_and_the_original_is_never_giv
     assert ready.unattended is True
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_symlinked_copy_folder_is_refused(world: World) -> None:
     os.symlink(world.outside, world.copies)
     world.write("p.html", "<p>")
@@ -822,6 +1010,7 @@ def test_a_symlinked_copy_folder_is_refused(world: World) -> None:
     assert list(world.outside.iterdir()) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_folder_under_a_symlinked_parent_is_refused_and_nothing_is_written(
     world: World,
 ) -> None:
@@ -834,6 +1023,7 @@ def test_a_copy_folder_under_a_symlinked_parent_is_refused_and_nothing_is_writte
     assert list(world.outside.rglob("*.tmp")) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_folder_named_with_dots_is_used_at_its_normal_path(world: World) -> None:
     world.write("p.html", "<p>")
     (world.base / "x").mkdir()
@@ -842,12 +1032,14 @@ def test_a_copy_folder_named_with_dots_is_used_at_its_normal_path(world: World) 
     assert Path(ready.launch_path).parent == world.copies
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_folder_that_another_user_owns_is_refused(world: World) -> None:
     world.copies.mkdir(mode=0o700)
     world.write("p.html", "<p>")
     refused_with(prepare(world, "p.html", euid=lambda: os.geteuid() + 1), "not owned")
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_folder_that_is_not_private_is_refused(world: World) -> None:
     world.copies.mkdir()
     world.copies.chmod(0o755)
@@ -855,6 +1047,7 @@ def test_a_copy_folder_that_is_not_private_is_refused(world: World) -> None:
     refused_with(prepare(world, "p.html"), "not private")
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_folder_whose_name_cannot_be_one_argument_is_refused_and_leaves_nothing(
     world: World,
 ) -> None:
@@ -865,6 +1058,7 @@ def test_a_copy_folder_whose_name_cannot_be_one_argument_is_refused_and_leaves_n
     assert list(odd.iterdir()) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_the_identity_of_a_copy_is_the_one_its_own_descriptor_has_not_the_names(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -891,6 +1085,7 @@ def test_the_identity_of_a_copy_is_the_one_its_own_descriptor_has_not_the_names(
     assert world.launched == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_that_was_changed_after_prepare_is_not_opened(world: World) -> None:
     ready = _html_copy(world)
     Path(ready.launch_path).write_text("<script>alert(1)</script>")
@@ -898,6 +1093,7 @@ def test_a_copy_that_was_changed_after_prepare_is_not_opened(world: World) -> No
     assert world.launched == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_replaced_by_a_symlink_is_not_opened(world: World) -> None:
     ready = _html_copy(world)
     copy = Path(ready.launch_path)
@@ -907,12 +1103,14 @@ def test_a_copy_replaced_by_a_symlink_is_not_opened(world: World) -> None:
     assert world.launched == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_that_is_gone_is_not_opened(world: World) -> None:
     ready = _html_copy(world)
     Path(ready.launch_path).unlink()
     refused_with(launch(world, ready), "gone")
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_whose_type_xdg_disagrees_about_is_removed_and_refused(world: World) -> None:
     world.write("p.html", "<p>")
     result = prepare(world, "p.html", xdg_mime=lambda p: "application/x-executable")
@@ -920,6 +1118,7 @@ def test_a_copy_whose_type_xdg_disagrees_about_is_removed_and_refused(world: Wor
     assert list(world.copies.iterdir()) == []
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_an_unchanged_copy_is_launched_with_exactly_the_opener_and_the_copy(
     world: World,
 ) -> None:
@@ -928,6 +1127,7 @@ def test_an_unchanged_copy_is_launched_with_exactly_the_opener_and_the_copy(
     assert world.launched == [["xdg-open", ready.launch_path]]
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_copy_a_day_old_is_removed_when_the_next_is_made_and_nothing_else_is(
     world: World,
 ) -> None:
@@ -942,6 +1142,7 @@ def test_a_copy_a_day_old_is_removed_when_the_next_is_made_and_nothing_else_is(
     assert stranger.exists()
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_the_copies_a_run_made_are_removed_when_it_closes(world: World) -> None:
     world.write("p.html", "<p>")
     world.copies.mkdir(mode=0o700)

@@ -1290,10 +1290,58 @@ def test_svg_is_refused_by_both_because_it_can_carry_script_and_nothing_shows_so
     assert "SVG" in refusal(decide(shown(), Kind.SVG, who))
 
 
-def test_html_for_an_attended_session_is_a_copy_with_scripts_blocked() -> None:
+def test_html_for_an_attended_session_is_the_original_with_its_scripts_running() -> None:
+    assert decide(shown(), Kind.HTML, ATTENDED) == Handoff(
+        Kind.HTML, Mode.ORIGINAL, WATCHED_PATH, scripts_blocked=False, unattended=False
+    )
+
+
+def test_an_html_original_is_held_to_the_path_rule_an_original_text_is() -> None:
+    assert "U+000A" in refusal(decide(shown("/work/proj/a\nb.html"), Kind.HTML, ATTENDED))
+
+
+def test_html_in_an_autonomous_sessions_directory_is_the_copy_with_scripts_blocked() -> None:
+    in_region = shown(f"{REGION}/notes/a.html")
+    outside = shown("/work/auto-not/a.html")
+    assert decide(in_region, Kind.HTML, IN_REGION) == Handoff(
+        Kind.HTML, Mode.COPY, in_region.resolved, scripts_blocked=True, unattended=False
+    )
+    result = decide(outside, Kind.HTML, IN_REGION)
+    assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL, "components, not text"
+    assert decide(shown(), Kind.HTML, IN_REGION) == decide(shown(), Kind.HTML, ATTENDED)
+
+
+def test_the_region_fallback_for_html_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", False)
+    result = decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION)
+    assert result == Handoff(
+        Kind.HTML, Mode.ORIGINAL, f"{REGION}/a.html", scripts_blocked=False, unattended=False
+    )
+
+
+def test_an_unattended_route_that_is_the_original_still_falls_back_to_the_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS)
+    assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
+        Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
+    )
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", False)
+    result = decide(shown(), Kind.HTML, UNATTENDED)
+    assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+
+
+def test_html_with_the_copy_route_is_a_copy_with_scripts_blocked_in_a_watched_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
     assert decide(shown(), Kind.HTML, ATTENDED) == Handoff(
         Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=False
     )
+    assert decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION) == Handoff(
+        Kind.HTML, Mode.COPY, f"{REGION}/a.html", scripts_blocked=True, unattended=False
+    )
+    assert with_csp(b"<p>").startswith(BOM + META)
 
 
 def test_html_for_an_unattended_session_is_never_given_to_a_browser() -> None:
@@ -1339,9 +1387,10 @@ def test_only_an_original_carries_a_path_that_will_be_an_argument_and_decide_che
     assert launch_path_refusal(original.resolved) is None
 
 
-def test_the_defaults_that_hang_on_the_operators_choices_are_the_provisional_ones() -> None:
-    assert localfiles.HTML_ATTENDED is localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY
+def test_the_defaults_that_hang_on_the_operators_choices_are_the_decided_and_provisional() -> None:
+    assert localfiles.HTML_ATTENDED is localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS
     assert localfiles.HTML_UNATTENDED is localfiles.HtmlRoute.REFUSED
+    assert localfiles.HTML_COPY_WHEN_UNATTENDED is True
     assert localfiles.TEXT_COPY_WHEN_UNATTENDED is True
 
 
@@ -1598,6 +1647,22 @@ def test_html_that_redirects_itself_is_refused_at_every_stage_that_asks(page: by
 def test_html_that_does_not_redirect_itself_is_not_refused_for_it(page: bytes) -> None:
     assert handoff_refusal(Kind.HTML, page, 0o644) is None
     assert localfiles.page_refusal(page) is None
+
+
+@pytest.mark.parametrize("page", [*REFRESHES, b"<p>\x1b$B"])
+def test_the_page_refusals_are_the_copy_routes_and_an_original_is_not_held_to_them(
+    page: bytes,
+) -> None:
+    assert handoff_refusal(Kind.HTML, page, 0o644) is not None, "stricter unless told"
+    assert handoff_refusal(Kind.HTML, page, 0o644, page_policy=False) is None
+
+
+def test_the_other_refusals_hold_an_html_original_whatever_the_page_policy() -> None:
+    off = {"page_policy": False}
+    assert "executable" in str(handoff_refusal(Kind.HTML, b"<p>", 0o755, **off))
+    assert "#!" in str(handoff_refusal(Kind.HTML, b"#!/bin/sh\n<p>", 0o644, **off))
+    assert "desktop entry" in str(handoff_refusal(Kind.HTML, b"[Desktop Entry]\n", 0o644, **off))
+    assert "SVG" in str(handoff_refusal(Kind.SVG, b"<svg/>", 0o644, **off))
 
 
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])

@@ -60,23 +60,29 @@ Policy, as it holds now:
   run it. An executable's magic is named, so a refusal says what the file looked like.
 - There is no viewer, so every click that is not refused is a hand-off to the system's
   handler, and ``Action`` is ``Handoff | Refused``. ``decide`` allows by kind and fails
-  closed. A Handoff is one of two modes. ORIGINAL (text, source and Markdown) hands over
-  our own resolved absolute path, which ``launch_path_refusal`` checks again for refused
-  characters, because it descends from names in the file system and not only from what
-  the model wrote. COPY (images, PDFs, HTML, and text from an unattended session or
-  region) hands over a private copy that pptmstr names itself (``copy_name``): a hash of
-  the content and an extension from our own table. HTML is handed over only with a
-  policy meta element injected (``with_csp``) and only for an attended session; SVG is
-  refused. The race an ORIGINAL leaves open is the shell's to narrow and the planning
-  record's section 3.8 states what is left.
+  closed. A Handoff is one of two modes. ORIGINAL (text, source and Markdown, and an
+  attended session's HTML) hands over our own resolved absolute path, which
+  ``launch_path_refusal`` checks again for refused characters, because it descends from
+  names in the file system and not only from what the model wrote. COPY (images, PDFs,
+  and text from an unattended session or region) hands over a private copy that pptmstr
+  names itself (``copy_name``): a hash of the content and an extension from our own
+  table. HTML has three routes (``HtmlRoute``). An attended session's click on a page in
+  a watched directory hands over the original, and its scripts run in the operator's
+  browser, with the operator's network, once the operator has confirmed: the modal says
+  so. A page in an unattended region is handed over as a copy with a policy meta element
+  injected (``with_csp``) that blocks its scripts, as text there is. An unattended
+  session's click on a page is refused. SVG is refused. The race an ORIGINAL leaves open
+  is the shell's to narrow and the planning record's section 3.8 states what is left.
 - ``handoff_refusal`` and ``mime_refusal`` apply to either mode and to the file as the
   shell finds it when it launches: an execute bit, a ``#!`` head, a ``[Desktop Entry]``
   head and a kind outside the allow-list are refused whatever the name says, and the
   type ``xdg-mime`` reports for the exact path to be launched must be one the kind
-  allows. An unknown type is refused.
+  allows. An unknown type is refused. A page's meta refresh and ESC byte are refused
+  only where they would defeat the injected policy, which is the copy route (``page_refusal``):
+  an original runs its own scripts, and a script can navigate.
 - The defaults that stand for the operator's choices are named once each:
-  ``HTML_ATTENDED``, ``HTML_UNATTENDED`` and ``TEXT_COPY_WHEN_UNATTENDED`` (planning
-  record section 7, choices 3 and 4, both provisional). That a click on text hands over
+  ``HTML_ATTENDED`` (choice 3, decided), ``HTML_UNATTENDED``, ``HTML_COPY_WHEN_UNATTENDED``
+  and ``TEXT_COPY_WHEN_UNATTENDED`` (choice 4, provisional). That a click on text hands over
   the original (choice 1) is the ORIGINAL branch of ``decide``, and that every hand-off
   asks first (choice 5) is not a parameter: a Handoff has no way to say it need not.
 """
@@ -99,6 +105,7 @@ __all__ = [
     "COPY_CAP",
     "HEAD_SIZE",
     "HTML_ATTENDED",
+    "HTML_COPY_WHEN_UNATTENDED",
     "HTML_UNATTENDED",
     "MAX_LENGTH",
     "TEXT_COPY_WHEN_UNATTENDED",
@@ -883,13 +890,21 @@ class HtmlRoute(enum.Enum):
 
     REFUSED = "refused"
     SCRIPTS_BLOCKED_COPY = "opened in the browser as a copy with scripts blocked"
+    ORIGINAL_WITH_SCRIPTS = "opened in the browser as the original, its scripts running"
 
 
-# Planning record section 7, choice 3 (provisional): a copy with scripts blocked for an
-# attended session, nothing for an unattended one. No route here runs the page's
-# scripts.
-HTML_ATTENDED = HtmlRoute.SCRIPTS_BLOCKED_COPY
+# Planning record section 7, choice 3 (decided: "Open original with scripts"): an
+# attended session's page opens as the original and its scripts run, after the confirm.
+# Choice 4 (provisional): nothing for an unattended session. Setting HTML_ATTENDED to
+# SCRIPTS_BLOCKED_COPY is the whole of going back to the copy with scripts blocked, which
+# ``with_csp`` and ``page_refusal`` still serve.
+HTML_ATTENDED = HtmlRoute.ORIGINAL_WITH_SCRIPTS
 HTML_UNATTENDED = HtmlRoute.REFUSED
+
+# Choice 4 (provisional): a page from an unattended session, or in a directory an
+# autonomous session writes, is never handed over as the original with its scripts
+# running: it is the copy with scripts blocked. Off, it is the original.
+HTML_COPY_WHEN_UNATTENDED = True
 
 # Choice 4 (provisional): text from an unattended session, or text in a directory an
 # autonomous session writes, is handed over as a copy, which closes the swap that an
@@ -941,6 +956,14 @@ def decide(placed: Placed, kind: Kind, context: LinkContext) -> Action:
         route = HTML_UNATTENDED if unattended else HTML_ATTENDED
         if route is HtmlRoute.REFUSED:
             return Refused("an HTML page from here is not opened in a browser")
+        watched = not (unattended or in_unattended_region(resolved, context))
+        if route is HtmlRoute.ORIGINAL_WITH_SCRIPTS and (watched or not HTML_COPY_WHEN_UNATTENDED):
+            unlaunchable = launch_path_refusal(resolved)
+            if unlaunchable is not None:
+                return Refused(unlaunchable)
+            return Handoff(
+                kind, Mode.ORIGINAL, resolved, scripts_blocked=False, unattended=unattended
+            )
         return Handoff(kind, Mode.COPY, resolved, scripts_blocked=True, unattended=unattended)
     mode = Mode.COPY
     if kind in _TEXT_KINDS:
@@ -971,7 +994,9 @@ def _first_line(head: bytes) -> str:
     return ""
 
 
-def handoff_refusal(kind: Kind, head: bytes, mode_bits: int) -> str | None:
+def handoff_refusal(
+    kind: Kind, head: bytes, mode_bits: int, *, page_policy: bool = True
+) -> str | None:
     """
     Why the file may not be handed to a handler in either mode, or None.
 
@@ -979,7 +1004,11 @@ def handoff_refusal(kind: Kind, head: bytes, mode_bits: int) -> str | None:
     asked again at the launch. A kind outside the allow-list, an execute bit, a ``#!``
     head and a ``[Desktop Entry]`` head are each refused whatever the name says: a
     ``.md`` that is a script types as ``text/markdown``. An HTML head is also held to
-    ``page_refusal``; the bytes past the head are for the caller that has them.
+    ``page_refusal`` unless ``page_policy`` is off; the bytes past the head are for the
+    caller that has them. ``page_policy`` is on when the page is to be given a policy
+    (the copy route), and off for an original, whose scripts run whatever it holds. It is
+    on unless a caller says otherwise, so a caller that does not know the route is held
+    to the stricter rule.
     """
     refusal = _kind_refusal(kind)
     if refusal is not None:
@@ -991,7 +1020,7 @@ def handoff_refusal(kind: Kind, head: bytes, mode_bits: int) -> str | None:
         return "the file begins #!, which makes it a script"
     if _first_line(head).startswith(_DESKTOP_ENTRIES):
         return "the file is a desktop entry, which the system's opener may run"
-    if kind is Kind.HTML:
+    if kind is Kind.HTML and page_policy:
         return page_refusal(head)
     return None
 
@@ -1177,12 +1206,13 @@ _ESCAPE = b"\x1b"
 
 def page_refusal(html: bytes) -> str | None:
     """
-    Why the page ``html`` may not be handed to a browser even with a policy in it, or
-    None. A policy cannot stop a navigation, and a page that holds a meta refresh
-    leaves the copy for its original on its own, with no click: the original runs its
-    scripts. A page that holds an ESC byte can switch an ISO-2022 decoding, and with it
-    read the policy as something else. Both are searched over every byte, so a caller
-    that has only the head of a file should ask again of all of it.
+    Why the page ``html`` may not be handed to a browser as a copy with a policy in it,
+    or None. It is asked of the copy route only: an original is not given a policy, and
+    its own scripts can navigate. A policy cannot stop a navigation, and a page that holds
+    a meta refresh leaves the copy for its original on its own, with no click: the
+    original runs its scripts. A page that holds an ESC byte can switch an ISO-2022
+    decoding, and with it read the policy as something else. Both are searched over every
+    byte, so a caller that has only the head of a file should ask again of all of it.
     """
     if _ESCAPE in html:
         return "the page holds an escape byte, which can switch its character set"
