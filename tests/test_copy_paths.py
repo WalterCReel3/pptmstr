@@ -330,3 +330,71 @@ def test_a_nul_and_a_surrogate_reach_the_clipboard_sanitised_by_the_menu(
     held = SimpleNamespace(run_bounds=lambda run: (0, 1), lines=[line], run_text=lambda run: DIRTY)
     menu(seam, monkeypatch, "copy agent text (1 line)", feed, held, typeset_target=(0, ""))
     assert clipboard == [CLEAN]
+
+
+# -- a real view that holds a lone surrogate -------------------------------------------
+
+ROWS = ("first", "mid \udc80 row", "", "last")
+"""
+Rows as a tool block hands them over. ``literal_unfit`` admits the lone surrogate
+(``diffs._hides`` flags neither it nor the empty row), so the library sets this
+row, and a copy of it is ``_rows_copy``'s: pptmstr's own text, which the library
+never settles.
+"""
+ROWS_CLEAN = "first\nmid � row\n\nlast"
+
+
+def selected_rows(seam: Any) -> tuple[typeset.ViewCache, Any]:
+    """
+    A real ``views.rows`` view of ``ROWS``, drawn, with every row selected, and
+    nothing stubbed between it and ``ViewCache.selected``.
+    """
+    cache = typeset.ViewCache()
+    given = tuple((text, ()) for text in ROWS)
+    drew: list[bool] = []
+    for _ in range(2):
+        rig.frame(seam, lambda: drew.append(views.rows(cache, KEY, given)))
+    assert drew[-1] is True, "the library set the rows, lone surrogate and all"
+    view = cache._entries[KEY].segments[0].view
+    view.select_all()
+    return cache, view
+
+
+def test_a_row_the_library_sets_with_a_lone_surrogate_reaches_the_clipboard_sanitised(
+    columns_hold: Any, monkeypatch: pytest.MonkeyPatch, clipboard: list[str]
+) -> None:
+    """
+    No stub of ``ViewCache.selected``: the selection is the real view's, and it
+    holds the lone surrogate as written, so the guard is all that stands between
+    it and ``set_clipboard_text``, which refuses one.
+    """
+    seam = columns_hold
+    cache, view = selected_rows(seam)
+    assert cache.selected(KEY) == "\n".join(ROWS) == views.copy_of(view)
+
+    state = transcript_pane.TranscriptState()
+    state.block_views = cache
+    feed: Any = SimpleNamespace(views=typeset.ViewCache(), visible_text=lambda reasoning: "")
+    nothing: Any = SimpleNamespace(heights=SimpleNamespace(keys=[]), drawn=[])
+    with_ctrl_c(seam, lambda: transcript_pane._copy_undrawn(state, feed, nothing))
+    assert clipboard == [ROWS_CLEAN], "Ctrl+C on a block that was not drawn"
+    clipboard.clear()
+
+    menu(seam, monkeypatch, "copy selection", feed, block_views=cache)
+    assert clipboard == [ROWS_CLEAN], "the menu's copy selection"
+    clipboard.clear()
+
+    # The same view held as a generation's own, which the window did not draw.
+    state, feed, rows = undrawn(cache)
+    with_ctrl_c(seam, lambda: transcript_pane._copy_undrawn(state, feed, rows))
+    assert clipboard == [ROWS_CLEAN], "Ctrl+C on a generation that was not drawn"
+
+
+def test_a_row_with_a_nul_is_not_set_by_the_library_so_it_is_never_a_selection(
+    columns_hold: Any,
+) -> None:
+    cache = typeset.ViewCache()
+    drew: list[bool] = []
+    rig.frame(columns_hold, lambda: drew.append(views.rows(cache, KEY, (("a\0b", ()),))))
+    assert drew == [False]
+    assert views.literal_unfit(views.Part("a\0b", views.Kind.LITERAL)) is not None
