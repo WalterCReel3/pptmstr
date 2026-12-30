@@ -21,6 +21,7 @@ import pytest
 
 from pptmstr import links, localfiles
 from pptmstr.localfiles import (
+    Action,
     Handoff,
     Kind,
     LinkContext,
@@ -1150,6 +1151,21 @@ def test_html_pdf_and_images_allow_only_their_own_type(kind: Kind, own: str) -> 
         assert mime_refusal(kind, other) is not None, other
 
 
+def test_html_allows_text_html_and_xhtml_and_says_both_when_it_refuses() -> None:
+    assert mime_refusal(Kind.HTML, "application/xhtml+xml") is None
+    assert mime_refusal(Kind.HTML, "Application/XHTML+xml; charset=utf-8") is None
+    why = str(mime_refusal(Kind.HTML, "application/xml"))
+    assert "text/html" in why and "application/xhtml+xml" in why
+    assert mime_refusal(Kind.HTML, "image/svg+xml") is not None
+
+
+def test_an_xhtml_name_is_a_page_and_its_copy_is_named_html() -> None:
+    head = b"<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'/>"
+    assert classify("a.xhtml", head) is Kind.HTML
+    name = copy_name(Kind.HTML, head)
+    assert name is not None and name.endswith(".html")
+
+
 def test_a_type_that_could_not_be_read_says_so() -> None:
     assert "could not be read" in str(mime_refusal(Kind.TEXT, ""))
     assert "could not be read" in str(mime_refusal(Kind.PDF, " ; charset=x"))
@@ -1234,11 +1250,13 @@ def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     What choice 4 provisionally set before the operator answered "Same as attended": a
     page refused for an unattended session, a copy of a page or of text from an unattended
-    session or region, and narrower roots. Each is a constant, and this puts each back.
+    session, a copy of either in a region (``REGION_COPY``), and narrower roots. Each is a
+    constant, and this puts each back.
     """
     monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
     monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
     monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
     monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
 
 
@@ -1284,16 +1302,101 @@ def test_text_in_a_directory_an_autonomous_session_writes_is_a_copy_when_narrowe
     outside = shown("/work/auto-not/a.md")
     result = decide(in_region, kind, IN_REGION)
     assert isinstance(result, Handoff) and result.mode is Mode.COPY and not result.unattended
+    assert result.in_region
     result = decide(outside, kind, IN_REGION)
     assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL, "components, not text"
     assert decide(shown(), kind, IN_REGION) == decide(shown(), kind, ATTENDED)
 
 
-def test_the_copy_for_text_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_copy_for_text_from_an_unattended_writer_is_its_own_parameter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
-    for who in (UNATTENDED, IN_REGION):
-        result = decide(shown(f"{REGION}/a.md"), Kind.MARKDOWN, who)
-        assert isinstance(result, Handoff) and result.mode is Mode.COPY
+    result = decide(shown(), Kind.MARKDOWN, UNATTENDED)
+    assert isinstance(result, Handoff) and result.mode is Mode.COPY
+    result = decide(shown(f"{REGION}/a.md"), Kind.MARKDOWN, IN_REGION)
+    assert (
+        isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+    ), "the place is not the writer"
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN, Kind.HTML])
+def test_the_region_copy_is_its_own_parameter_and_is_off(
+    kind: Kind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert localfiles.REGION_COPY is False
+    in_region = shown(f"{REGION}/a.md")
+    outside = shown("/work/auto-not/a.md")
+    for who in (IN_REGION, context(unattended=True, unattended_regions=(REGION,))):
+        result = decide(in_region, kind, who)
+        assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+        assert result.in_region
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
+    for who in (IN_REGION, context(unattended=True, unattended_regions=(REGION,))):
+        result = decide(in_region, kind, who)
+        assert isinstance(result, Handoff) and result.mode is Mode.COPY, "either writer"
+        assert result.in_region and result.scripts_blocked is (kind is Kind.HTML)
+    result = decide(outside, kind, IN_REGION)
+    assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL and not result.in_region
+    assert decide(shown(), kind, IN_REGION) == decide(shown(), kind, ATTENDED)
+
+
+def test_the_writer_constants_leave_a_file_in_a_region_alone_for_an_attended_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    for kind, path in ((Kind.HTML, f"{REGION}/a.html"), (Kind.TEXT, f"{REGION}/a.txt")):
+        result = decide(shown(path), kind, IN_REGION)
+        assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+
+
+def _rank(action: Action) -> int:
+    if isinstance(action, Refused):
+        return 0
+    return 1 if action.mode is Mode.COPY else 2
+
+
+@pytest.mark.parametrize("html_unattended", list(localfiles.HtmlRoute))
+@pytest.mark.parametrize("html_attended", list(localfiles.HtmlRoute))
+@pytest.mark.parametrize("flags", range(8))
+def test_no_setting_makes_an_unattended_context_more_permissive_than_an_attended_one(
+    monkeypatch: pytest.MonkeyPatch,
+    html_attended: localfiles.HtmlRoute,
+    html_unattended: localfiles.HtmlRoute,
+    flags: int,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", html_attended)
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", html_unattended)
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", bool(flags & 1))
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", bool(flags & 2))
+    monkeypatch.setattr(localfiles, "REGION_COPY", bool(flags & 4))
+    for kind, name in ((Kind.HTML, "a.html"), (Kind.TEXT, "a.txt")):
+        for path in (f"{REGION}/{name}", f"/work/proj/{name}"):
+            attended = decide(shown(path), kind, context(unattended_regions=(REGION,)))
+            unattended = decide(
+                shown(path), kind, context(unattended=True, unattended_regions=(REGION,))
+            )
+            assert _rank(unattended) <= _rank(attended), (kind, path)
+
+
+def test_an_unattended_page_takes_the_less_permissive_of_the_two_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
+    assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
+        Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
+    )
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.REFUSED)
+    assert "browser" in refusal(decide(shown(), Kind.HTML, UNATTENDED))
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS)
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
+    assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
+        Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
+    )
+    assert decide(shown(), Kind.HTML, ATTENDED) == Handoff(
+        Kind.HTML, Mode.ORIGINAL, WATCHED_PATH, scripts_blocked=False, unattended=False
+    )
 
 
 def test_in_unattended_region_is_component_wise_and_needs_a_resolved_context() -> None:
@@ -1332,7 +1435,12 @@ def test_an_html_original_is_held_to_the_path_rule_an_original_text_is() -> None
 def test_html_in_a_directory_an_autonomous_session_writes_is_the_original() -> None:
     in_region = shown(f"{REGION}/notes/a.html")
     assert decide(in_region, Kind.HTML, IN_REGION) == Handoff(
-        Kind.HTML, Mode.ORIGINAL, in_region.resolved, scripts_blocked=False, unattended=False
+        Kind.HTML,
+        Mode.ORIGINAL,
+        in_region.resolved,
+        scripts_blocked=False,
+        unattended=False,
+        in_region=True,
     )
     assert decide(shown(), Kind.HTML, IN_REGION) == decide(shown(), Kind.HTML, ATTENDED)
 
@@ -1342,18 +1450,26 @@ def test_html_in_an_autonomous_sessions_directory_is_the_blocked_copy_when_narro
     in_region = shown(f"{REGION}/notes/a.html")
     outside = shown("/work/auto-not/a.html")
     assert decide(in_region, Kind.HTML, IN_REGION) == Handoff(
-        Kind.HTML, Mode.COPY, in_region.resolved, scripts_blocked=True, unattended=False
+        Kind.HTML,
+        Mode.COPY,
+        in_region.resolved,
+        scripts_blocked=True,
+        unattended=False,
+        in_region=True,
     )
     result = decide(outside, Kind.HTML, IN_REGION)
     assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL, "components, not text"
     assert decide(shown(), Kind.HTML, IN_REGION) == decide(shown(), Kind.HTML, ATTENDED)
 
 
-def test_the_copy_for_html_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_copy_for_html_from_an_unattended_writer_is_its_own_parameter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
-    assert decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION) == Handoff(
-        Kind.HTML, Mode.COPY, f"{REGION}/a.html", scripts_blocked=True, unattended=False
-    )
+    result = decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION)
+    assert (
+        isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+    ), "the place is not the writer"
     assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
         Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
     )
@@ -1384,8 +1500,14 @@ def test_html_with_the_copy_route_is_a_copy_with_scripts_blocked_in_a_watched_di
     assert decide(shown(), Kind.HTML, ATTENDED) == Handoff(
         Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=False
     )
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
     assert decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION) == Handoff(
-        Kind.HTML, Mode.COPY, f"{REGION}/a.html", scripts_blocked=True, unattended=False
+        Kind.HTML,
+        Mode.COPY,
+        f"{REGION}/a.html",
+        scripts_blocked=True,
+        unattended=False,
+        in_region=True,
     )
     assert with_csp(b"<p>").startswith(BOM + META)
 

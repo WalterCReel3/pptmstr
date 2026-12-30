@@ -72,7 +72,11 @@ Policy, as it holds now:
   record section 7, choice 4, decided "Same as attended"). The narrower treatment is
   still here behind the constants below: a page may be refused (``HtmlRoute.REFUSED``) or
   handed over as a copy with a policy meta element injected (``with_csp``) that blocks its
-  scripts, and text from an unattended session or region may be a copy. SVG is refused.
+  scripts, and text may be a copy. Who wrote the link and where the file lies are two
+  constants each (the writer: ``HTML_UNATTENDED``, ``HTML_COPY_WHEN_UNATTENDED``,
+  ``TEXT_COPY_WHEN_UNATTENDED``; the place: ``REGION_COPY``). An unattended context takes
+  the less permissive of ``HTML_ATTENDED`` and ``HTML_UNATTENDED``, and a copy whenever an
+  attended one would get a copy, so no setting makes it more permissive. SVG is refused.
   The race an ORIGINAL leaves open is the shell's to narrow and the planning record's
   section 3.8 states what is left.
 - ``handoff_refusal`` and ``mime_refusal`` apply to either mode and to the file as the
@@ -84,11 +88,13 @@ Policy, as it holds now:
   an original runs its own scripts, and a script can navigate.
 - The defaults that stand for the operator's choices are named once each:
   ``HTML_ATTENDED`` (choice 3), ``HTML_UNATTENDED``, ``HTML_COPY_WHEN_UNATTENDED``,
-  ``TEXT_COPY_WHEN_UNATTENDED`` and ``UNATTENDED_ROOTS_NARROWER`` (choice 4), all decided.
-  Setting them back (``SCRIPTS_BLOCKED_COPY``, ``REFUSED``, ``True``, ``True``, ``True``) is
-  the narrower treatment and nothing else to change. That a click on text hands over
-  the original (choice 1) is the ORIGINAL branch of ``decide``, and that every hand-off
-  asks first (choice 5) is not a parameter: a Handoff has no way to say it need not.
+  ``TEXT_COPY_WHEN_UNATTENDED`` and ``UNATTENDED_ROOTS_NARROWER`` (choice 4), all decided,
+  and ``REGION_COPY``. Setting them back (``SCRIPTS_BLOCKED_COPY``, ``REFUSED``, ``True``,
+  ``True``, ``True``, ``True``) is the narrower treatment and nothing else to change;
+  ``HTML_ATTENDED`` alone set to ``SCRIPTS_BLOCKED_COPY`` gives every context the copy.
+  That a click on text hands over the original (choice 1) is the ORIGINAL branch of
+  ``decide``, and that every hand-off asks first (choice 5) is not a parameter: a Handoff
+  has no way to say it need not.
 """
 
 from __future__ import annotations
@@ -112,6 +118,7 @@ __all__ = [
     "HTML_COPY_WHEN_UNATTENDED",
     "HTML_UNATTENDED",
     "MAX_LENGTH",
+    "REGION_COPY",
     "TEXT_COPY_WHEN_UNATTENDED",
     "UNATTENDED_ROOTS_NARROWER",
     "Action",
@@ -516,6 +523,7 @@ def make_context(
     denied: Iterable[str] = (),
     unattended_regions: Iterable[str] = (),
     home: str | None = None,
+    guarded: bool = False,
 ) -> LinkContext:
     """
     A context with every path resolved through ``realpath`` (unbounded: these are the
@@ -524,11 +532,23 @@ def make_context(
     A root that cannot be resolved is left out, so the answer to it is a refusal. A
     denied path is kept as written and resolved, so a symlink to a credential file and
     the file are both refused.
+
+    ``guarded`` says ``roots``, ``unattended_roots`` and ``unattended_regions`` are
+    already resolved, and were checked by the caller (the shell's too-wide guard) on
+    that resolution. They are kept as they are and ``realpath`` is not asked about them
+    again: a second answer is not the one that was checked, and a root swapped to a
+    symlink to ``/`` between the two would become one. A path that is not absolute is
+    still dropped.
     """
 
     def resolved(paths: Iterable[str]) -> tuple[str, ...]:
         done = (_resolve(realpath, p) for p in paths)
         return tuple(dict.fromkeys(p for p in done if p is not None))
+
+    def places(paths: Iterable[str]) -> tuple[str, ...]:
+        if not guarded:
+            return resolved(paths)
+        return tuple(dict.fromkeys(p for p in paths if p.startswith("/")))
 
     def written(paths: Iterable[str]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(_collapsed(p) for p in paths if p.startswith("/")))
@@ -540,11 +560,11 @@ def make_context(
     kept = tuple(dict.fromkeys([*secrets, *resolved(secrets)]))
     return LinkContext(
         base=None if base is None else _resolve(realpath, base),
-        roots=resolved(roots),
+        roots=places(roots),
         unattended=unattended,
-        unattended_roots=resolved(narrow),
+        unattended_roots=places(narrow),
         denied=kept,
-        unattended_regions=resolved(unattended_regions),
+        unattended_regions=places(unattended_regions),
         home=None if home is None else _resolve(realpath, home),
         written_roots=written(roots),
         written_unattended_roots=written(narrow),
@@ -870,7 +890,7 @@ _COPY_EXTENSION: dict[Kind, str] = {
 
 # The types `xdg-mime` may say a file is, for the kinds that are not text.
 _MIME: dict[Kind, frozenset[str]] = {
-    Kind.HTML: frozenset({"text/html"}),
+    Kind.HTML: frozenset({"text/html", "application/xhtml+xml"}),
     Kind.PDF: frozenset({"application/pdf"}),
     Kind.PNG: frozenset({"image/png"}),
     Kind.JPEG: frozenset({"image/jpeg"}),
@@ -898,31 +918,54 @@ class HtmlRoute(enum.Enum):
     ORIGINAL_WITH_SCRIPTS = "opened in the browser as the original, its scripts running"
 
 
+# How much a route lets through, least first. An unattended context takes the least
+# permissive of ``HTML_ATTENDED`` and ``HTML_UNATTENDED``, so no setting of the two makes
+# an unattended session's page more open than an attended one's.
+_PERMISSIVENESS = {
+    HtmlRoute.REFUSED: 0,
+    HtmlRoute.SCRIPTS_BLOCKED_COPY: 1,
+    HtmlRoute.ORIGINAL_WITH_SCRIPTS: 2,
+}
+
 # Planning record section 7, choice 3 (decided: "Open original with scripts"): a page
 # opens as the original and its scripts run, after the confirm. Setting HTML_ATTENDED to
-# SCRIPTS_BLOCKED_COPY is the whole of going back to the copy with scripts blocked, which
-# ``with_csp`` and ``page_refusal`` still serve.
+# SCRIPTS_BLOCKED_COPY goes back to the copy with scripts blocked, which ``with_csp`` and
+# ``page_refusal`` still serve, for an attended session and, because an unattended one
+# takes the less permissive of the two, for an unattended one as well.
 HTML_ATTENDED = HtmlRoute.ORIGINAL_WITH_SCRIPTS
 
 # Choice 4 (decided: "Same as attended"): an unattended session's page is the same. Set to
-# REFUSED, it is refused; set to SCRIPTS_BLOCKED_COPY, it is that copy.
+# REFUSED, it is refused; set to SCRIPTS_BLOCKED_COPY, it is that copy. It can only
+# narrow what ``HTML_ATTENDED`` gives, never widen it.
 HTML_UNATTENDED = HtmlRoute.ORIGINAL_WITH_SCRIPTS
 
-# Choice 4: a page from an unattended session, or in a directory an autonomous session
-# writes, is the original with its scripts running, as for any other session. On, it is
-# the copy with scripts blocked instead, which closes the swap that an original leaves
-# open.
+# Choice 4: a page from an unattended session is the original with its scripts running, as
+# for any other session. On, it is the copy with scripts blocked instead, which closes the
+# swap that an original leaves open. It governs the writer of the link only: where the
+# file lies is ``REGION_COPY``'s.
 HTML_COPY_WHEN_UNATTENDED = False
 
-# Choice 4: text from an unattended session, or in a directory an autonomous session
-# writes, is the original. On, it is handed over as a copy, which closes the swap that an
-# original leaves open.
+# Choice 4: text from an unattended session is the original. On, it is handed over as a
+# copy, which closes the swap that an original leaves open. The writer of the link only,
+# as ``HTML_COPY_WHEN_UNATTENDED`` is for a page.
 TEXT_COPY_WHEN_UNATTENDED = False
+
+# Text or a page that lies in a directory an autonomous session can write is the original,
+# whoever wrote the link. On, it is a copy (the read-only copy for text, the scripts-blocked
+# copy for a page), for an attended writer as much as an unattended one: the race belongs to
+# the directory's writer and not to the link's.
+REGION_COPY = False
 
 # Choice 4: an unattended session's links may open under the same roots as an attended
 # session's. On, they open under its own directory and the briefs directory only. Read
 # where the roots are made (``localfiles_shell.roots_for``).
 UNATTENDED_ROOTS_NARROWER = False
+
+
+def _html_route(unattended: bool) -> HtmlRoute:
+    if not unattended:
+        return HTML_ATTENDED
+    return min(HTML_ATTENDED, HTML_UNATTENDED, key=_PERMISSIVENESS.__getitem__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -934,7 +977,8 @@ class Handoff:
     what the shell launches once ``launch_path_refusal`` has passed it, and nothing the
     model wrote is anywhere else in the argv. For ``Mode.COPY`` it is for display: the
     argv holds ``copy_name``'s path. ``scripts_blocked`` says the bytes copied are
-    ``with_csp``'s. ``unattended`` says the writer was not watched.
+    ``with_csp``'s. ``unattended`` says the writer was not watched. ``in_region`` says the
+    file lies in a directory an autonomous session can write.
     """
 
     kind: Kind
@@ -942,6 +986,7 @@ class Handoff:
     resolved: str
     scripts_blocked: bool
     unattended: bool
+    in_region: bool = False
 
 
 Action = Handoff | Refused
@@ -965,29 +1010,44 @@ def decide(placed: Placed, kind: Kind, context: LinkContext) -> Action:
         return Refused(refusal)
     resolved = placed.resolved
     unattended = context.unattended
+    in_region = in_unattended_region(resolved, context)
     if kind is Kind.HTML:
-        route = HTML_UNATTENDED if unattended else HTML_ATTENDED
+        route = _html_route(unattended)
         if route is HtmlRoute.REFUSED:
             return Refused("an HTML page from here is not opened in a browser")
-        watched = not (unattended or in_unattended_region(resolved, context))
-        if route is HtmlRoute.ORIGINAL_WITH_SCRIPTS and (watched or not HTML_COPY_WHEN_UNATTENDED):
+        as_copy = (unattended and HTML_COPY_WHEN_UNATTENDED) or (in_region and REGION_COPY)
+        if route is HtmlRoute.ORIGINAL_WITH_SCRIPTS and not as_copy:
             unlaunchable = launch_path_refusal(resolved)
             if unlaunchable is not None:
                 return Refused(unlaunchable)
             return Handoff(
-                kind, Mode.ORIGINAL, resolved, scripts_blocked=False, unattended=unattended
+                kind,
+                Mode.ORIGINAL,
+                resolved,
+                scripts_blocked=False,
+                unattended=unattended,
+                in_region=in_region,
             )
-        return Handoff(kind, Mode.COPY, resolved, scripts_blocked=True, unattended=unattended)
+        return Handoff(
+            kind,
+            Mode.COPY,
+            resolved,
+            scripts_blocked=True,
+            unattended=unattended,
+            in_region=in_region,
+        )
     mode = Mode.COPY
     if kind in _TEXT_KINDS:
-        watched = not (unattended or in_unattended_region(resolved, context))
-        if watched or not TEXT_COPY_WHEN_UNATTENDED:
+        as_copy = (unattended and TEXT_COPY_WHEN_UNATTENDED) or (in_region and REGION_COPY)
+        if not as_copy:
             mode = Mode.ORIGINAL
     if mode is Mode.ORIGINAL:
         unlaunchable = launch_path_refusal(resolved)
         if unlaunchable is not None:
             return Refused(unlaunchable)
-    return Handoff(kind, mode, resolved, scripts_blocked=False, unattended=unattended)
+    return Handoff(
+        kind, mode, resolved, scripts_blocked=False, unattended=unattended, in_region=in_region
+    )
 
 
 _EXECUTE_BITS = 0o111
@@ -1017,11 +1077,11 @@ def handoff_refusal(
     asked again at the launch. A kind outside the allow-list, an execute bit, a ``#!``
     head and a ``[Desktop Entry]`` head are each refused whatever the name says: a
     ``.md`` that is a script types as ``text/markdown``. An HTML head is also held to
-    ``page_refusal`` unless ``page_policy`` is off; the bytes past the head are for the
-    caller that has them. ``page_policy`` is on when the page is to be given a policy
-    (the copy route), and off for an original, whose scripts run whatever it holds. It is
-    on unless a caller says otherwise, so a caller that does not know the route is held
-    to the stricter rule.
+    ``page_refusal`` unless ``page_policy`` is off, and that sees the head only. The shell
+    passes ``page_policy=False`` at PREPARE and at LAUNCH on both routes: an original is
+    not given a policy, and a copy's one page check is ``page_refusal`` over every byte of
+    what it copies, made where the copy is staged. The default is on, so a caller that
+    does not say is held to the stricter rule.
     """
     refusal = _kind_refusal(kind)
     if refusal is not None:
@@ -1160,7 +1220,7 @@ def mime_refusal(kind: Kind, mime: str) -> str | None:
         return f"the file's type is {said}, which is not a text type that is opened"
     if said in _MIME[kind]:
         return None
-    return f"the file's type is {said}, and {kind.value} is {sorted(_MIME[kind])[0]}"
+    return f"the file's type is {said}, and {kind.value} is {' or '.join(sorted(_MIME[kind]))}"
 
 
 def launch_path_refusal(resolved: str) -> str | None:

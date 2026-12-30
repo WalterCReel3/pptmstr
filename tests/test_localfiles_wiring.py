@@ -1327,6 +1327,37 @@ def test_a_session_started_in_the_home_or_above_it_is_no_root_for_anyone(site: S
         assert "/" not in narrow.unattended_roots, what
 
 
+def test_a_root_swapped_to_a_symlink_to_slash_between_the_guard_and_the_context_is_no_root(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ``_admitted`` guards a root's first resolution; the context keeps that resolution and
+    does not ask the resolver again, whose second answer for the root is ``/``.
+    """
+    mine = record("a", str(site.proj), Policy.AUTONOMOUS)
+    inputs = inputs_for(mine, snapshot(mine), Settings())
+    guarded = shell_module._roots
+    swapped = False
+
+    def guard_then_swap(*args: Any) -> Any:
+        nonlocal swapped
+        found = guarded(*args)
+        swapped = True
+        return found
+
+    def realpath(path: str, within: tuple[str, ...] | None = None) -> str | None:
+        return (
+            "/" if swapped and path.startswith(str(site.proj.resolve())) else resolve(path, within)
+        )
+
+    monkeypatch.setattr(shell_module, "_roots", guard_then_swap)
+    made = shell_module._context_of(inputs, site.places, realpath)
+    assert swapped
+    assert made.roots[0] == str(site.proj.resolve())
+    assert "/" not in made.roots and "/" not in made.unattended_roots
+    assert made.unattended_regions == (str(site.proj.resolve()),)
+
+
 def test_a_directory_under_the_home_is_a_root(site: Site) -> None:
     found = roots(site, record("a", str(site.proj / "docs")))
     assert str((site.proj / "docs").resolve()) in found.roots
@@ -1564,11 +1595,13 @@ def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     What choice 4 provisionally set before the operator answered "Same as attended": a
     page refused for an unattended session, a copy of a page or of text from an unattended
-    session or region, and narrower roots. Each is a constant, and this puts each back.
+    session, a copy of either in a region (``REGION_COPY``), and narrower roots. Each is a
+    constant, and this puts each back.
     """
     monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
     monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
     monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
     monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
 
 
