@@ -1118,11 +1118,69 @@ def test_the_roots_of_an_attended_session_are_exactly_the_five_sources_in_order(
         str((site.top / "config" / "briefs").resolve()),
         str(extra.resolve()),
     )
+    assert found.unattended_roots == found.roots, "choice 4: same as attended"
+    assert found.unattended_regions == ()
+
+
+@pytest.mark.usefixtures("narrower_treatment")
+def test_an_unattended_sessions_roots_are_its_directory_and_the_briefs_when_narrower(
+    site: Site,
+) -> None:
+    mine = record("a", str(site.proj))
+    sibling = record("b", str(site.sibling))
+    found = roots(site, mine, sibling)
     assert found.unattended_roots == (
         str(site.proj.resolve()),
         str((site.top / "config" / "briefs").resolve()),
     )
-    assert found.unattended_regions == ()
+    assert found.roots != found.unattended_roots
+
+
+def test_an_autonomous_sessions_links_open_under_the_attended_roots_as_originals(
+    site: Site,
+) -> None:
+    loose = record("a", str(site.proj), Policy.AUTONOMOUS)
+    watched = record("b", str(site.sibling))
+    inputs = inputs_for(loose, snapshot(loose, watched), Settings())
+    assert inputs.unattended is True and inputs.autonomous == (str(site.proj),)
+    files = site.files()
+    context = context_of(files, inputs)
+    assert context.unattended is True and context.unattended_roots == context.roots
+    assert str(site.sibling.resolve()) in context.unattended_roots
+    site.write(site.proj, "docs/page.html", "<script>1</script>")
+    for destination, resolved in (
+        ("../sibling/notes.md", site.sibling / "notes.md"),
+        ("docs/guide.md", site.proj / "docs" / "guide.md"),
+        ("docs/page.html", site.proj / "docs" / "page.html"),
+    ):
+        files.click(destination, context)
+        done = until(lambda: files.drain())
+        assert isinstance(done[0], PrepareDone) and isinstance(done[0].result, Prepared)
+        assert done[0].result.mode is Mode.ORIGINAL, destination
+        assert done[0].result.launch_path == str(resolved.resolve())
+        assert done[0].result.unattended is True
+
+
+@pytest.mark.usefixtures("narrower_treatment")
+def test_an_autonomous_sessions_links_are_narrower_when_the_constants_say_so(site: Site) -> None:
+    loose = record("a", str(site.proj), Policy.AUTONOMOUS)
+    watched = record("b", str(site.sibling))
+    inputs = inputs_for(loose, snapshot(loose, watched), Settings())
+    files = site.files()
+    context = context_of(files, inputs)
+    site.write(site.proj, "docs/page.html", "<script>1</script>")
+    for destination, why in (
+        ("../sibling/notes.md", "outside"),
+        ("docs/page.html", "not opened in a browser"),
+    ):
+        files.click(destination, context)
+        done = until(lambda: files.drain())
+        assert isinstance(done[0], PrepareDone) and isinstance(done[0].result, Refused)
+        assert why in done[0].result.reason, destination
+    files.click("docs/guide.md", context)
+    done = until(lambda: files.drain())
+    assert isinstance(done[0], PrepareDone) and isinstance(done[0].result, Prepared)
+    assert done[0].result.mode is Mode.COPY
 
 
 def test_the_session_base_is_the_directory_when_it_is_recorded(site: Site) -> None:
@@ -1264,7 +1322,9 @@ def test_a_session_started_in_the_home_or_above_it_is_no_root_for_anyone(site: S
             Settings(),
             places=site.places,
         )
-        assert narrow.unattended_roots == (str((site.top / "config" / "briefs").resolve()),), what
+        assert narrow.unattended_roots == narrow.roots, what
+        assert str(site.home.resolve()) not in narrow.unattended_roots, what
+        assert "/" not in narrow.unattended_roots, what
 
 
 def test_a_directory_under_the_home_is_a_root(site: Site) -> None:
@@ -1497,6 +1557,19 @@ def test_the_modal_says_where_it_opens_what_it_is_and_what_opens_it(site: Site) 
     )
     assert lines["given"].startswith(Mode.ORIGINAL.value)
     assert "page" not in lines and "copy" not in lines
+
+
+@pytest.fixture
+def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    What choice 4 provisionally set before the operator answered "Same as attended": a
+    page refused for an unattended session, a copy of a page or of text from an unattended
+    session or region, and narrower roots. Each is a constant, and this puts each back.
+    """
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
 
 
 @pytest.fixture

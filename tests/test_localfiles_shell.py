@@ -118,6 +118,19 @@ def world(tmp_path: Path) -> World:
 
 
 @pytest.fixture
+def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    What choice 4 provisionally set before the operator answered "Same as attended": a
+    page refused for an unattended session, a copy of a page or of text from an unattended
+    session or region, and narrower roots. Each is a constant, and this puts each back.
+    """
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
+
+
+@pytest.fixture
 def html_as_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     An attended session's page as a copy with scripts blocked, the route that
@@ -918,7 +931,35 @@ def test_the_other_refusals_hold_a_swapped_page_even_without_the_identity_check(
     assert world.launched == []
 
 
-def test_a_page_in_a_directory_an_autonomous_session_writes_is_the_copy_with_scripts_blocked(
+def test_a_page_in_a_directory_an_autonomous_session_writes_is_the_original(
+    world: World,
+) -> None:
+    path = world.write("auto/p.html", _SCRIPTED)
+    context = world.context(unattended_regions=[str(world.root / "auto")])
+    ready = prepared(world, "auto/p.html", context)
+    assert ready.mode is Mode.ORIGINAL and ready.scripts_blocked is False
+    assert launch(world, ready) == Launched(str(path))
+    assert world.launched == [["xdg-open", str(path)]]
+
+
+def test_a_page_from_an_unattended_session_is_the_original_and_the_modal_says_so(
+    world: World,
+) -> None:
+    path = world.write("p.html", _SCRIPTED)
+    context = world.context(unattended=True, unattended_roots=[str(world.root)])
+    ready = prepared(world, "p.html", context)
+    assert ready.mode is Mode.ORIGINAL and ready.scripts_blocked is False
+    assert ready.unattended is True
+    lines = dict(shell_module.confirm_lines(ready))
+    assert lines["page"].startswith("opens the original; its scripts will run")
+    assert lines["from"] == "a session nobody was watching"
+    assert world.launched == []
+    assert launch(world, ready) == Launched(str(path))
+    assert world.launched == [["xdg-open", str(path)]]
+
+
+@pytest.mark.usefixtures("narrower_treatment")
+def test_a_page_in_an_autonomous_sessions_directory_is_the_blocked_copy_when_narrower(
     world: World,
 ) -> None:
     world.write("auto/p.html", _SCRIPTED)
@@ -931,7 +972,8 @@ def test_a_page_in_a_directory_an_autonomous_session_writes_is_the_copy_with_scr
     assert world.launched == [["xdg-open", ready.launch_path]]
 
 
-def test_a_page_from_an_unattended_session_is_still_refused(world: World) -> None:
+@pytest.mark.usefixtures("narrower_treatment")
+def test_a_page_from_an_unattended_session_is_refused_when_narrower(world: World) -> None:
     world.write("p.html", _SCRIPTED)
     context = world.context(
         unattended=True, unattended_roots=[str(world.root)], base=str(world.root)
@@ -991,7 +1033,17 @@ def test_a_pdf_is_handed_over_as_a_copy_of_the_bytes_read_from_the_descriptor(
     assert Path(ready.launch_path).read_bytes() == b"%PDF-1.4\nbody"
 
 
-def test_text_from_an_unattended_session_is_a_copy_and_the_original_is_never_given(
+def test_text_from_an_unattended_session_is_the_original(world: World) -> None:
+    path = world.write("n.md", "# notes\n")
+    context = world.context(unattended=True, unattended_roots=[str(world.root)])
+    ready = prepared(world, "n.md", context)
+    assert ready.mode is Mode.ORIGINAL and ready.launch_path == str(path)
+    assert ready.unattended is True
+    assert launch(world, ready) == Launched(str(path))
+
+
+@pytest.mark.usefixtures("narrower_treatment")
+def test_text_from_an_unattended_session_is_a_copy_and_the_original_is_never_given_when_narrower(
     world: World,
 ) -> None:
     world.write("n.md", "# notes\n")
