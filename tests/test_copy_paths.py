@@ -208,6 +208,72 @@ def test_a_view_with_no_copy_of_its_own_copies_markdown_when_it_is_asked_to(seam
     assert cache.selected(KEY) == view.selected_text()
 
 
+def test_the_markdown_branch_is_what_the_librarys_own_ctrl_c_writes(
+    seam: Any, clipboard: list[str]
+) -> None:
+    """
+    A real view with no ``copy_as`` and ``copy_format`` ``"markdown"``: the
+    library's own Ctrl+C (draw, ``_handle_keys``, ``_copied``) is the oracle, and
+    ``copy_of`` and ``ViewCache.selected`` are held to what it wrote. The source is
+    one whose Markdown and text differ, so a rule that read the wrong one fails.
+    """
+    import imscribe
+
+    view = imscribe.TypesetView(
+        "A [link](https://example.com/x) and\n\n- first\n- second\n", copy_format="markdown"
+    )
+
+    def draw() -> object:
+        return view.draw(palette=typeset.palette(), width_px=500.0)
+
+    rig.frame(seam, draw)
+    view.select_all()
+    assert view.copy_as is None and view.copy_format == "markdown"
+    assert view.selected_markdown() != view.selected_text()
+
+    with_ctrl_c(seam, draw)
+    (written,) = clipboard
+    assert written == view.selected_markdown() != view.selected_text()
+    assert views.copy_of(view) == written
+
+    cache = typeset.ViewCache()
+    cache._held(KEY, "markdown").segments = [views._Segment((0,), view, (0,))]
+    assert cache.selected(KEY) == written
+
+
+def test_a_diff_view_copies_what_its_own_ctrl_c_copies_and_the_library_keeps_running(
+    seam: Any, clipboard: list[str]
+) -> None:
+    """
+    ``TypesetDiffView`` has no ``copy_format``, and pptmstr makes it with no
+    ``copy_as``: its Ctrl+C writes ``selected_text()``. ``copy_of`` must not raise
+    on it, and ``ViewCache.selected``, which turns a raise into a stopped library,
+    must answer and leave the gate running.
+    """
+    from pptmstr.gate.diff import DiffText
+    from pptmstr.ui.typeset import diffs, gate, themes
+
+    model = diffs.diff_model((DiffText("a\nb\n", "a\nc\n", "/tmp/x.py"),))
+    view = gate.diff_view(model, themes.diff_theme())
+    assert not hasattr(view, "copy_format") and view.copy_as is None
+
+    def draw() -> object:
+        return view.draw(width_px=500.0)
+
+    rig.frame(seam, draw)
+    view.select_all()
+    assert view.owns_selection and view.selected_text() != ""
+
+    with_ctrl_c(seam, draw)
+    assert clipboard == [view.selected_text()]
+    assert views.copy_of(view) == view.selected_text()
+
+    cache = typeset.ViewCache()
+    cache._held(KEY, "markdown").segments = [views._Segment((0,), view, (0,))]
+    assert cache.selected(KEY) == view.selected_text()
+    assert gate._GATE.stopping is None
+
+
 # -- the clipboard's guard -------------------------------------------------------------
 
 
