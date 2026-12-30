@@ -2800,14 +2800,14 @@ def _copy_undrawn(state: TranscriptState, feed: TypesetFeed, rows: LogRows) -> N
         return
     for key in rows.heights.keys:
         if key not in rows.drawn and (selected := feed.views.selected(key)):
-            imgui.set_clipboard_text(selected)
+            imgui.set_clipboard_text(typeset.clipboard(selected))
             return
     frame = imgui.get_frame_count()
     views = state.block_views
     for key in views.keys():
         block = key[0] if isinstance(key, tuple) else key
         if state.block_frames.get(block) != frame and (selected := views.selected(key)):
-            imgui.set_clipboard_text(selected)
+            imgui.set_clipboard_text(typeset.clipboard(selected))
             return
 
 
@@ -2826,21 +2826,25 @@ def _draw_typeset_menu(state: TranscriptState, feed: TypesetFeed, cache: NodeTra
     for views in (feed.views, state.block_views):
         for key in views.keys():
             if (selected := views.selected(key)) and imgui.menu_item_simple("copy selection"):
-                imgui.set_clipboard_text(selected)
+                imgui.set_clipboard_text(typeset.clipboard(selected))
     if state.typeset_target is not None:
         run, block = state.typeset_target
         if block and imgui.menu_item_simple("copy block"):
-            imgui.set_clipboard_text(block)
+            imgui.set_clipboard_text(typeset.clipboard(block))
         if run is not None:
-            _copy_run_item(cache, run)
+            _copy_run_item(cache, run, typeset.clipboard)
     if imgui.menu_item_simple("copy visible"):
-        imgui.set_clipboard_text(feed.visible_text(state.show_reasoning))
+        imgui.set_clipboard_text(typeset.clipboard(feed.visible_text(state.show_reasoning)))
     imgui.end_popup()
 
 
-def _copy_run_item(cache: NodeTranscript, run: int) -> None:
+def _copy_run_item(cache: NodeTranscript, run: int, through: Callable[[str], str] = str) -> None:
     """
     The menu item that copies one run whole, named for its kind and length.
+
+    ``through`` is what the text passes on its way to the clipboard: the typeset
+    menu hands the library's guard (``typeset.clipboard``); the line modes' menu,
+    which may run with no library, leaves it as it is.
     """
     start, end = cache.run_bounds(run)
     # The range can be empty if the selection moved between latching and opening.
@@ -2850,7 +2854,7 @@ def _copy_run_item(cache: NodeTranscript, run: int) -> None:
     count = end - start
     plural = "" if count == 1 else "s"
     if imgui.menu_item_simple(f"copy {label} ({count} line{plural})"):
-        imgui.set_clipboard_text(cache.run_text(run))
+        imgui.set_clipboard_text(through(cache.run_text(run)))
 
 
 def _draw_context_menu(state: TranscriptState, cache: NodeTranscript, visible: list[Line]) -> None:

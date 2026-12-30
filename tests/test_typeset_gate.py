@@ -50,6 +50,7 @@ BEHIND_THE_FACADE = {
     ("imscribe.typeset_find", "marks_for"),
     ("imscribe.description", "KIND_CODE"),
     ("imscribe.description", "KIND_PARAGRAPH"),
+    ("imscribe.ui.ownership", "clipboard_text"),
 }
 """
 What the seam imports from a module of ``imscribe`` other than the facade, and why.
@@ -69,6 +70,11 @@ What the seam imports from a module of ``imscribe`` other than the facade, and w
   ``FindIndex.of`` (facade) reads to tell code, where a line break is not a
   space, from prose. The facade's ``BlockKind`` is the theme's enum and not a
   description's kind.
+- ``clipboard_text``, in ``views.clipboard``: what the library's own Ctrl+C does to
+  a text on its way to the clipboard (NUL, surrogates), on its module's
+  ``__all__`` and documented there as what a host's own copy goes through. The
+  facade does not re-export it, and the alternative is a copy of its rules here
+  that stops matching the library's.
 """
 
 
