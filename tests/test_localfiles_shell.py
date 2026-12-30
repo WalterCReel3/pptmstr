@@ -496,6 +496,11 @@ def _replaced_by_a_symlink_to_a_program(world: World, path: Path) -> None:
     os.symlink(program, path)
 
 
+def _replaced_by_a_symlink_to_the_outside_page(world: World, path: Path) -> None:
+    path.unlink()
+    os.symlink(world.outside / "x.html", path)
+
+
 def _given_an_execute_bit(world: World, path: Path) -> None:
     path.chmod(0o755)
 
@@ -897,7 +902,7 @@ def test_an_original_page_with_no_registered_handler_is_refused(world: World) ->
         (lambda w, p: os.chmod(p, 0o755), "mode"),
         (lambda w, p: p.write_text("#!/bin/sh\n" + _SCRIPTED), "size"),
         (lambda w, p: _replaced_by_another_file(w, p), "inode"),
-        (lambda w, p: (p.unlink(), os.symlink(w.outside / "x.html", p)), "symbolic link"),
+        (_replaced_by_a_symlink_to_the_outside_page, "symbolic link"),
     ],
     ids=["rewritten", "chmod", "shebang", "replaced", "symlink"],
 )
@@ -916,7 +921,7 @@ def test_a_page_swapped_between_prepare_and_launch_is_not_opened(
     [
         (lambda w, p: os.chmod(p, 0o755), "executable"),
         (lambda w, p: p.write_text("#!/bin/sh\n" + _SCRIPTED), "now looks like text"),
-        (lambda w, p: (p.unlink(), os.symlink(w.outside / "x.html", p)), "symbolic link"),
+        (_replaced_by_a_symlink_to_the_outside_page, "symbolic link"),
     ],
     ids=["chmod", "shebang", "symlink"],
 )
