@@ -288,9 +288,12 @@ def test_a_nul_and_a_surrogate_reach_the_clipboard_sanitised_by_the_undrawn_path
     seam: Any, monkeypatch: pytest.MonkeyPatch, clipboard: list[str]
 ) -> None:
     """
-    A view's own text cannot hold either (the library replaces them as it reads),
-    so the selection is the answer of a stand-in; what is asserted is what
-    ``_copy_undrawn`` does with it.
+    The stand-in for ``ViewCache.selected`` stands in for the source of the text.
+    A view whose text the library reads replaces a NUL and a surrogate as it
+    reads; a rows view's copy (``_rows_copy``) can carry a lone surrogate (see the
+    real-view test below), but a NUL is refused before rows are set, so it reaches
+    ``_copy_undrawn`` only through the stand-in. What is asserted is what
+    ``_copy_undrawn`` does with the text.
     """
     cache = typeset.ViewCache()
     monkeypatch.setattr(typeset.ViewCache, "selected", lambda self, key: DIRTY)
