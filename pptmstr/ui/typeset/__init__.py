@@ -158,6 +158,8 @@ from .themes import build_palette, palette
 from .views import (
     Stream,
     ViewCache,
+    clipboard,
+    copy_of,
     document,
     figure_fonts,
     follow_links,
@@ -208,7 +210,9 @@ __all__ = [
     "can_draw",
     "checked",
     "chosen",
+    "clipboard",
     "configure",
+    "copy_of",
     "diff",
     "diff_adopted",
     "diff_draws",

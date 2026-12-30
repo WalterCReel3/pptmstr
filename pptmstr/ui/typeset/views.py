@@ -767,9 +767,10 @@ class ViewCache:
     def selected(self, key: Hashable) -> str:
         """
         The text selected under a key if the selection is the one in force, or
-        ``""``, as the view's own Ctrl+C copies it (``rows`` gives a view a copy
-        of its own). A selection is inside one of the library's views: it does
-        not cross a part ImGui draws.
+        ``""``, as the view's own Ctrl+C copies it (``copy_of``; ``rows`` gives a
+        view a copy of its own). A selection is inside one of the library's
+        views: it does not cross a part ImGui draws. It is the text before the
+        clipboard's guard (``clipboard``), which a caller that writes it applies.
 
         Reading a selection is a call into the library, made outside any draw
         (a pane asks from inside a popup). A library that has stopped is caught
@@ -780,12 +781,7 @@ class ViewCache:
         try:
             for view in self.views(key):
                 with _ASKING:
-                    if not view.owns_selection:
-                        text = ""
-                    elif view.copy_as is not None:
-                        text = view.copy_as(view)
-                    else:
-                        text = view.selected_text()
+                    text = copy_of(view) if view.owns_selection else ""
                 if text:
                     return str(text)
         except TypesetUnavailable as stopped:
@@ -1877,6 +1873,38 @@ def _sized(block: Any, measure: float | None) -> Any:
     while len(_SIZED) > _SIZED_KEPT:
         del _SIZED[next(iter(_SIZED))]
     return sized
+
+
+def copy_of(view: Any) -> str:
+    """
+    What a view's selection is copied as: its ``copy_as`` if it has one, else its
+    Markdown when ``copy_format`` is ``"markdown"``, else its text.
+
+    This is the rule of the library's own Ctrl+C (``TypesetView._copied``, which
+    is private), kept here once so the chord a view reads in its draw and every
+    copy pptmstr writes for itself (``ViewCache.selected``) write the same text.
+    Each read of the view is a call into the library: the caller catches
+    ``TypesetUnavailable`` and holds ``_ASKING`` as ``ViewCache.selected`` does.
+    The text is not guarded for the clipboard (``clipboard``).
+    """
+    if view.copy_as is not None:
+        return str(view.copy_as(view))
+    return str(view.selected_markdown() if view.copy_format == "markdown" else view.selected_text())
+
+
+def clipboard(text: str) -> str:
+    """
+    ``text`` as the clipboard can hold it: each NUL as U+2400 and each surrogate as
+    U+FFFD, which is what the library does to the text of its own Ctrl+C. Every
+    selection pptmstr hands to ``set_clipboard_text`` goes through here: a NUL ends
+    the clipboard's C string, and the binding refuses a surrogate whole.
+
+    Reached only where the library drew or was asked for a selection, so it is
+    installed; the import is the library's own function, not a copy of it.
+    """
+    from imscribe.ui.ownership import clipboard_text
+
+    return str(clipboard_text(text))
 
 
 def _formula_copy(view: Any) -> str:
