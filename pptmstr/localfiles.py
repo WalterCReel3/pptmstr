@@ -60,19 +60,21 @@ Policy, as it holds now:
   run it. An executable's magic is named, so a refusal says what the file looked like.
 - There is no viewer, so every click that is not refused is a hand-off to the system's
   handler, and ``Action`` is ``Handoff | Refused``. ``decide`` allows by kind and fails
-  closed. A Handoff is one of two modes. ORIGINAL (text, source and Markdown, and an
-  attended session's HTML) hands over our own resolved absolute path, which
-  ``launch_path_refusal`` checks again for refused characters, because it descends from
-  names in the file system and not only from what the model wrote. COPY (images, PDFs,
-  and text from an unattended session or region) hands over a private copy that pptmstr
+  closed. A Handoff is one of two modes. ORIGINAL (text, source, Markdown and HTML) hands
+  over our own resolved absolute path, which ``launch_path_refusal`` checks again for
+  refused characters, because it descends from names in the file system and not only from
+  what the model wrote. COPY (images and PDFs) hands over a private copy that pptmstr
   names itself (``copy_name``): a hash of the content and an extension from our own
-  table. HTML has three routes (``HtmlRoute``). An attended session's click on a page in
-  a watched directory hands over the original, and its scripts run in the operator's
+  table. A click on a page hands over the original, and its scripts run in the operator's
   browser, with the operator's network, once the operator has confirmed: the modal says
-  so. A page in an unattended region is handed over as a copy with a policy meta element
-  injected (``with_csp``) that blocks its scripts, as text there is. An unattended
-  session's click on a page is refused. SVG is refused. The race an ORIGINAL leaves open
-  is the shell's to narrow and the planning record's section 3.8 states what is left.
+  so. Who wrote the link does not change this: an unattended session's link, and a file in
+  a directory an autonomous session writes, are handed over as the original too (planning
+  record section 7, choice 4, decided "Same as attended"). The narrower treatment is
+  still here behind the constants below: a page may be refused (``HtmlRoute.REFUSED``) or
+  handed over as a copy with a policy meta element injected (``with_csp``) that blocks its
+  scripts, and text from an unattended session or region may be a copy. SVG is refused.
+  The race an ORIGINAL leaves open is the shell's to narrow and the planning record's
+  section 3.8 states what is left.
 - ``handoff_refusal`` and ``mime_refusal`` apply to either mode and to the file as the
   shell finds it when it launches: an execute bit, a ``#!`` head, a ``[Desktop Entry]``
   head and a kind outside the allow-list are refused whatever the name says, and the
@@ -81,8 +83,10 @@ Policy, as it holds now:
   only where they would defeat the injected policy, which is the copy route (``page_refusal``):
   an original runs its own scripts, and a script can navigate.
 - The defaults that stand for the operator's choices are named once each:
-  ``HTML_ATTENDED`` (choice 3, decided), ``HTML_UNATTENDED``, ``HTML_COPY_WHEN_UNATTENDED``
-  and ``TEXT_COPY_WHEN_UNATTENDED`` (choice 4, provisional). That a click on text hands over
+  ``HTML_ATTENDED`` (choice 3), ``HTML_UNATTENDED``, ``HTML_COPY_WHEN_UNATTENDED``,
+  ``TEXT_COPY_WHEN_UNATTENDED`` and ``UNATTENDED_ROOTS_NARROWER`` (choice 4), all decided.
+  Setting them back (``SCRIPTS_BLOCKED_COPY``, ``REFUSED``, ``True``, ``True``, ``True``) is
+  the narrower treatment and nothing else to change. That a click on text hands over
   the original (choice 1) is the ORIGINAL branch of ``decide``, and that every hand-off
   asks first (choice 5) is not a parameter: a Handoff has no way to say it need not.
 """
@@ -109,6 +113,7 @@ __all__ = [
     "HTML_UNATTENDED",
     "MAX_LENGTH",
     "TEXT_COPY_WHEN_UNATTENDED",
+    "UNATTENDED_ROOTS_NARROWER",
     "Action",
     "Bare",
     "Handoff",
@@ -893,23 +898,31 @@ class HtmlRoute(enum.Enum):
     ORIGINAL_WITH_SCRIPTS = "opened in the browser as the original, its scripts running"
 
 
-# Planning record section 7, choice 3 (decided: "Open original with scripts"): an
-# attended session's page opens as the original and its scripts run, after the confirm.
-# Choice 4 (provisional): nothing for an unattended session. Setting HTML_ATTENDED to
+# Planning record section 7, choice 3 (decided: "Open original with scripts"): a page
+# opens as the original and its scripts run, after the confirm. Setting HTML_ATTENDED to
 # SCRIPTS_BLOCKED_COPY is the whole of going back to the copy with scripts blocked, which
 # ``with_csp`` and ``page_refusal`` still serve.
 HTML_ATTENDED = HtmlRoute.ORIGINAL_WITH_SCRIPTS
-HTML_UNATTENDED = HtmlRoute.REFUSED
 
-# Choice 4 (provisional): a page from an unattended session, or in a directory an
-# autonomous session writes, is never handed over as the original with its scripts
-# running: it is the copy with scripts blocked. Off, it is the original.
-HTML_COPY_WHEN_UNATTENDED = True
+# Choice 4 (decided: "Same as attended"): an unattended session's page is the same. Set to
+# REFUSED, it is refused; set to SCRIPTS_BLOCKED_COPY, it is that copy.
+HTML_UNATTENDED = HtmlRoute.ORIGINAL_WITH_SCRIPTS
 
-# Choice 4 (provisional): text from an unattended session, or text in a directory an
-# autonomous session writes, is handed over as a copy, which closes the swap that an
-# original leaves open. Off, it is the original.
-TEXT_COPY_WHEN_UNATTENDED = True
+# Choice 4: a page from an unattended session, or in a directory an autonomous session
+# writes, is the original with its scripts running, as for any other session. On, it is
+# the copy with scripts blocked instead, which closes the swap that an original leaves
+# open.
+HTML_COPY_WHEN_UNATTENDED = False
+
+# Choice 4: text from an unattended session, or in a directory an autonomous session
+# writes, is the original. On, it is handed over as a copy, which closes the swap that an
+# original leaves open.
+TEXT_COPY_WHEN_UNATTENDED = False
+
+# Choice 4: an unattended session's links may open under the same roots as an attended
+# session's. On, they open under its own directory and the briefs directory only. Read
+# where the roots are made (``localfiles_shell.roots_for``).
+UNATTENDED_ROOTS_NARROWER = False
 
 
 @dataclass(frozen=True, slots=True)

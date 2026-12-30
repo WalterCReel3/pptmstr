@@ -4,7 +4,7 @@
 **Status:** design, built, and reviewed by a non-writer. Product choice 1 is answered; choice 2
 was delegated by the operator to the lead, who chose B (§7.2); choices 5, 6 and 7 are settled by
 the session as conservative and reversible; choice 3 is answered ("Open original with scripts",
-§7.3); choice 4 is still open with the operator, with a provisional recommendation (§7). The technical choices are decided here, with their reasons
+§7.3) and so is choice 4 ("Same as attended", §7.4). The technical choices are decided here, with their reasons
 (§1 to §6). The risk that remains for a hand-off of the original file is stated in §3.8. What the
 review found, the rule that holds for each finding, and what was left, with the reason, are §8;
 a claim of safety in this record is of what the tests in §6.2 and §8.1 pin, and §8.3 lists what no
@@ -31,8 +31,9 @@ system's handler, or refused with a reason. Text, source and Markdown are handed
 ORIGINAL file, by the resolved absolute path pptmstr itself computed and re-checked (product
 decision 1, answered "(b) for now": §7.1), and so is an attended session's HTML page (decision 3,
 answered "Open original with scripts": §7.3), whose scripts then run in the operator's browser;
-images and PDFs, and a page in a directory an autonomous session writes, are handed over as a
-private COPY that pptmstr chose the name and type of, the page with its scripts blocked. There is no viewer in pptmstr in this first build; it is
+images and PDFs are handed over as a private COPY that pptmstr chose the name and type of. A
+session nobody was watching is treated as one that was (decision 4, "Same as attended", §7.4); the
+narrower treatment it was first given is still in the code behind named constants (§3.7). There is no viewer in pptmstr in this first build; it is
 the likely later step, and the gate keeps a place for a View action. No text a model wrote is ever
 an argument to a launcher: an original hand-off puts our resolved absolute path in the argv, and
 a click starts nothing but the system opener, only after a confirm that shows the path, the type
@@ -264,9 +265,9 @@ Every row ends in a hand-off or a refusal. There is no viewer in the first build
 
 | kind | candidate by name | confirmed by head | click does |
 |---|---|---|---|
-| Markdown | `.md`, `.markdown` | valid UTF-8, no NUL | **hand-off of the ORIGINAL** to the system handler (choice 1, decided); a COPY instead when the file is in an unattended region or the link came from an unattended session (choice 4, provisional) |
+| Markdown | `.md`, `.markdown` | valid UTF-8, no NUL | **hand-off of the ORIGINAL** to the system handler (choice 1, decided), whoever wrote the link and wherever the file is (choice 4, decided); a COPY instead when the file is in an unattended region or the link came from an unattended session only with `TEXT_COPY_WHEN_UNATTENDED` on (§3.7) |
 | Text, source, config, logs | a table of common suffixes and names (`Makefile`, `LICENSE`, `Dockerfile`), and **any** unlisted name | valid UTF-8, no NUL | as Markdown |
-| HTML, XHTML | `.html`, `.htm`, `.xhtml` | decodes as text, and its first non-space byte after any BOM is `<` | **hand-off of the ORIGINAL, its scripts running,** after the confirm (choice 3, decided); a COPY with a CSP and scripts blocked when the file is in an unattended region (choice 4, provisional); refused for an unattended session (choice 4, provisional) |
+| HTML, XHTML | `.html`, `.htm`, `.xhtml` | decodes as text, and its first non-space byte after any BOM is `<` | **hand-off of the ORIGINAL, its scripts running,** after the confirm (choice 3, decided), for an unattended session's link and for a file in an unattended region too (choice 4, decided); refused for an unattended session with `HTML_UNATTENDED` set to `REFUSED`, and a COPY with a CSP and scripts blocked for one with `SCRIPTS_BLOCKED_COPY` or with `HTML_COPY_WHEN_UNATTENDED` on (§3.7) |
 | SVG | `.svg` | as HTML | **refused.** There is no viewer to show it as source, and an SVG can carry script |
 | Image | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` | the format's signature | hand-off of a COPY (§2.3) |
 | PDF | `.pdf` | begins `%PDF-` | hand-off of a COPY (§2.3) |
@@ -304,8 +305,8 @@ refused rather than handed over.
 
 A hand-off is a launch of the system opener with one argument. Its mode is one of two:
 
-- **ORIGINAL.** Text, source and Markdown (choice 1, decided), and an attended session's HTML
-  page (choice 3, decided; §2.5). The argument is the file's
+- **ORIGINAL.** Text, source and Markdown (choice 1, decided), and HTML
+  (choice 3, decided; §2.5), whoever wrote the link (choice 4, decided). The argument is the file's
   resolved absolute path, which pptmstr computed and re-checked (§3.8), never the model's text.
   It is the right mode for text because the operator may want to edit it, and an edit of a copy
   goes nowhere. Its cost is a race the handler leaves open, which is stated in §3.8 and not closed.
@@ -330,7 +331,9 @@ A hand-off is a launch of the system opener with one argument. Its mode is one o
   - The copy is removed at exit and when it is a day old.
   - A copy of text is read-only in effect: **edits go nowhere**, and the confirm modal says so.
   - The HTML copy, and `with_csp` and the staging check, are the route `HTML_ATTENDED =
-    HtmlRoute.SCRIPTS_BLOCKED_COPY` takes, and the one a page in an unattended region takes today.
+    HtmlRoute.SCRIPTS_BLOCKED_COPY` takes, and the one a page takes for an unattended session or
+    region with `HTML_UNATTENDED = SCRIPTS_BLOCKED_COPY` or `HTML_COPY_WHEN_UNATTENDED = True`. No
+    default takes it.
 
 Both modes run in two phases off the frame thread. **PREPARE** (on the click) places the path,
 opens it, classifies, applies the refusals, asks `xdg-mime` for the type of **the exact path that
@@ -377,7 +380,7 @@ which is the viewer that does not exist yet. There is no editor action (choice 6
 ### 2.5 Local HTML
 
 An HTML file opened in a browser runs its scripts, may load other `file:` resources, and may fetch
-the network. **A click on a page from an attended session opens the original, its scripts running**
+the network. **A click on a page opens the original, its scripts running**
 (choice 3, decided, §7.3): the confirm says "opens the original; its scripts will run in your
 browser, with your network". How far a script can read other local files differs by browser and version, and was
 not checked here [unverified]; what is certain from the page's own point of view is that it runs
@@ -386,8 +389,10 @@ nothing is opened in a browser without the confirm (§3.5), which says of a page
 its scripts will run in your browser, with your network", or, for a copy, "scripts blocked in this
 copy; links in the page can still open other pages" (a click on a link in the page navigates,
 which no policy stops). A page that redirects itself or holds an ESC byte is refused only on the
-copy route (§2.2). A page from an unattended session is refused, and a page in an unattended region
-is the copy with scripts blocked, not the original (§3.7: the original is the model's to swap there).
+copy route (§2.2). A page from an unattended session, or in an unattended region, is the same: the
+original, scripts running (choice 4, "Same as attended"). With the narrower constants on (§3.7) the
+session's page is refused or is the copy with scripts blocked, and a page in a region is that copy:
+the original there is the model's to swap.
 What a PDF viewer does with a PDF's active content (JavaScript, launch actions, embedded files)
 is left to the viewer and is unmeasured (§8.2).
 
@@ -506,7 +511,7 @@ The roots are a function of the session the link came from, never of the destina
 **Attribution.** The operator was asked and answered, verbatim: "Tell the lead to self evaluate
 these." (the operator, in the coordinator session's conversation, 2026-12-23, relayed by the
 coordinator in c-591a78451484 [relayed]). The delegation covers this choice only: choices 3 and 4
-stay open with the operator. This choice is therefore **delegated to the lead; the lead chose B**,
+were the operator's, and are answered (§7.3, §7.4). This choice is therefore **delegated to the lead; the lead chose B**,
 not the operator, and §7.2 gives the reasoning.
 
 | option | roots | what it changes |
@@ -525,7 +530,9 @@ For an ATTENDED session's link (`STRICT`, `PERMISSIVE`) the roots are exactly:
 - `Settings.extra_link_roots`.
 
 Credential paths are refused inside any of them (§3.3 step 4). `/proc`, `/sys` and `/dev` are under
-none. The narrower set for an unattended session (§3.7) is choice 4's, and stays as it is and open.
+none. **An unattended session's roots are these same roots** (choice 4, decided "Same as attended",
+§7.4). The narrower set, its own `cwd` and the briefs directory, is still computed, and
+`localfiles.UNATTENDED_ROOTS_NARROWER = True` makes `roots_for` give it (§3.7).
 
 **The guard.** A `cwd` that is `/`, the user's home, or an ancestor of the home is **not admitted
 as a root**, whether for its own links or for any other session's. An `extra_link_roots` entry that
@@ -600,18 +607,20 @@ code.
 
 ### 3.7 Attended and unattended sessions (choice 4)
 
-A click is always the operator's act, in both. What differs is **how much the writer was watched**:
-an unattended session's reply, its link and its files were produced with nobody reading its tool
-calls, possibly steered by text it read, and it can write anywhere in its `cwd` (the autonomous
-write region). So a link from it is trusted less, with the same policy and a smaller grant:
+A click is always the operator's act, in both. What could differ is **how much the writer was
+watched**: an unattended session's reply, its link and its files were produced with nobody reading
+its tool calls, possibly steered by text it read, and it can write anywhere in its `cwd` (the
+autonomous write region). **The operator decided, 2026-12-30 (§7.4, "Same as attended"), that it
+does not differ.** What the table holds is the rule as it stands, with the narrower treatment each
+row had before that answer, still in the code and reached by one constant each:
 
-| | attended (`STRICT`, `PERMISSIVE`) | unattended (`AUTONOMOUS`) |
-|---|---|---|
-| roots | the set in §3.4 (B, guard included) | its own `cwd` and the briefs directory only (provisional, choice 4; the guard of §3.4 applies) |
-| text, source, Markdown | ORIGINAL after the confirm, unless the path is in an unattended region (below) | a read-only COPY after the confirm, always (provisional, choice 4) |
-| images, PDF | COPY after the confirm | COPY after the confirm, with the file's first line shown |
-| HTML | ORIGINAL, scripts running, after the confirm (choice 3, decided); a COPY with CSP and scripts blocked when the path is in an unattended region (below; provisional, choice 4) | **refused** (provisional, choice 4) |
-| SVG | refused | refused |
+| | attended (`STRICT`, `PERMISSIVE`) | unattended (`AUTONOMOUS`), as it stands | unattended, narrower: the constant that turns it on |
+|---|---|---|---|
+| roots | the set in §3.4 (B, guard included) | the same set | its own `cwd` and the briefs directory only (the guard of §3.4 applies): `UNATTENDED_ROOTS_NARROWER = True` |
+| text, source, Markdown | ORIGINAL after the confirm | ORIGINAL after the confirm, in a directory an autonomous session writes as well | a read-only COPY, always, and for a path in an unattended region whoever wrote the link: `TEXT_COPY_WHEN_UNATTENDED = True` |
+| images, PDF | COPY after the confirm | COPY after the confirm | no difference |
+| HTML | ORIGINAL, scripts running, after the confirm (choice 3, decided) | ORIGINAL, scripts running, after the confirm, in an unattended region as well | refused: `HTML_UNATTENDED = HtmlRoute.REFUSED`; or the copy with CSP and scripts blocked: `HTML_UNATTENDED = SCRIPTS_BLOCKED_COPY`, and for a page in an unattended region from any session `HTML_COPY_WHEN_UNATTENDED = True` |
+| SVG | refused | refused | refused |
 
 Only `policy is AUTONOMOUS` is known at render time (§0). A session "with no operator attached"
 (`interactive` false) is not told apart on the record; it is treated as attended, which is the
@@ -628,23 +637,25 @@ wrote while nobody watched, the app keeps one fact per session id outside `Agent
 `AUTONOMOUS` or under no rung anyone knew (`unattended`) and those that have run `AUTONOMOUS`
 (`autonomous`). It is added to from the snapshot every frame (`_read_local_links`) and when a
 restart moves an AUTONOMOUS session off the rung (`_restart_locked`), and never forgotten while
-the process runs. `inputs_for` makes such a session's links unattended, so the roots narrow, HTML
-is refused and text is a COPY, and makes its `cwd` an unattended region once it has run
-AUTONOMOUS, so other sessions' links into it are COPIES too. The transcript survives the restart
+the process runs. `inputs_for` makes such a session's links unattended and its `cwd` an unattended
+region once it has run AUTONOMOUS. **With the defaults that changes nothing a click does** (§7.4):
+the flag is carried, drawn in the modal as "from a session nobody was watching", and read by the
+narrower constants; that is why `Rungs` is kept as it is. With them on, the roots narrow, HTML is
+refused or the blocked copy and text is a COPY, and other sessions' links into the region are
+COPIES too. The transcript survives the restart
 (`_carried_transcript`), which is why its earlier words are still on screen to be judged. **What
 `Rungs` cannot know** is a rung from before this process: a session recalled from a session file
 that says STRICT, after an AUTONOMOUS run in an earlier process, is treated as attended (§8.2).
 
 **An unattended region** is a resolved directory an AUTONOMOUS session can write: the `cwd` of
 every session that runs AUTONOMOUS or has run so in this process. The context carries them (`unattended_regions`) and the core answers
-`in_unattended_region(resolved, context)`. The provisional fallback of choice 4 is that a text hand-off
-is a COPY when the link came from an unattended session **or** the resolved path lies in an
-unattended region, whoever wrote the link. The reason is §3.8's: the race belongs to the writer of
-the directory, not to the writer of the reply. That is one parameter in `decide`, and still open.
-The same rule holds for an HTML page, with the copy being the one with scripts blocked: a page in
-an unattended region is never handed over as the original with its scripts running, whoever wrote
-the link (`HTML_COPY_WHEN_UNATTENDED`, one parameter, provisional with decision 4 and not yet put
-to the operator; set off, the page is the original there).
+`in_unattended_region(resolved, context)`. **There is no fallback by region** (§7.4): a text file or
+a page in one is the original, whoever wrote the link. The narrower rule is a parameter each in
+`decide`, off: with `TEXT_COPY_WHEN_UNATTENDED` on, a text hand-off is a COPY when the link came from
+an unattended session **or** the resolved path lies in an unattended region, whoever wrote the
+link, and with `HTML_COPY_WHEN_UNATTENDED` on the same holds for a page, the copy being the one with
+scripts blocked. The reason for it is §3.8's: the race belongs to the writer of the directory, not
+to the writer of the reply. The cost of leaving it off is the one §7.4 states and §8.2 keeps.
 
 ### 3.8 The risk that remains for an ORIGINAL hand-off, and how it is narrowed
 
@@ -974,7 +985,7 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
 - **`launch_path_refusal`:** a resolved path holding a newline or a bidi override, and one that
   starts with `-`, refused.
 - **`decide`:** ORIGINAL against COPY across attended and unattended, and inside and outside an
-  unattended region.
+  unattended region, with the defaults and with each narrower constant put back.
 - **The swap at LAUNCH** (a real temp tree): between PREPARE and LAUNCH the file is replaced by
   another file of the same name, a symlink to an executable, a file with the exec bit added, and
   content beginning `#!`. Each is refused. With the identity check removed, at least the first
@@ -987,9 +998,10 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
 - `with_csp`: a document with a BOM, with a doctype, with none, with a `<head>`, and one that
   already holds a CSP meta; the policy is the first element after the doctype.
 
-**policy matrix:** `AUTONOMOUS` against every row of §3.7 (roots narrower, text as a COPY, HTML
-refused, confirm always; an attended session's page the original, and the copy with scripts blocked
-in an unattended region); `STRICT` and `PERMISSIVE` against the same; `Recalled`.
+**policy matrix:** `AUTONOMOUS` against every row of §3.7, with the defaults (the attended roots,
+text and HTML the original, in a region too, confirm always) and with each narrower constant put
+back by the `narrower_treatment` fixture (narrower roots, text as a COPY, HTML refused, the copy
+with scripts blocked in a region); `STRICT` and `PERMISSIVE` against the same; `Recalled`.
 
 **the frame thread** (the wiring tests of `test_link_wiring.py`, extended, per STYLE.md "test the
 wiring, not only the unit")
@@ -1045,8 +1057,7 @@ hello_imgui window. §8.3 lists them.
 Choice 1 is **decided**, by the operator. Choice 2 was **delegated by the operator to the lead, who
 chose B** (§7.2). Choices 5, 6 and 7 are **settled by the session**, as the conservative and
 reversible reading, and the coordinator agreed (message c-c14bb8f95afa [relayed]).
-Choice 3 is **decided**, by the operator (§7.3). Choice 4 is **still open** with the operator, with
-a provisional recommendation that the code takes as a default: one named place to change each.
+Choices 3 and 4 are **decided**, by the operator (§7.3, §7.4): one named place to change each.
 
 ### 1. What a click on text, source and Markdown does: DECIDED, "(b) for now"
 
@@ -1077,7 +1088,7 @@ The options as they were put, for the reasoning:
 **Attribution, so the record is not misread.** The operator did not choose this. They were asked and
 answered, verbatim: "Tell the lead to self evaluate these." **Source:** the operator, in the
 coordinator session's conversation, 2026-12-23, relayed by the coordinator in c-591a78451484
-[relayed]. The delegation covers this choice only; choices 3 and 4 are still the operator's. The lead
+[relayed]. The delegation covers this choice only; choices 3 and 4 were the operator's, and are answered (§7.3, §7.4). The lead
 chose **option B**.
 
 The options as they were put: A, the session's own `cwd`. B: that plus every session's `cwd` in the
@@ -1114,8 +1125,8 @@ Widening to the home stays an explicit choice of a subdirectory. Tests: §6.2.
   cross-session roots would narrow to worktrees and repos only.
 - A session started in a directory the guard does not cover: `~/.config`, `~/.local`, `/tmp`, `/etc`
   and the like are admitted as a `cwd`, and become a root for the whole fleet (§3.4, §8.2).
-- Decision 4's answer, which may narrow the unattended set further. Decision 4's provisional narrower
-  set (§3.7) stays as it is.
+- Decision 4 was answered "Same as attended" (§7.4), so an unattended session's roots are this set
+  (`UNATTENDED_ROOTS_NARROWER` is off). The narrower set stays in the code, behind that constant.
 
 ### 3. What a click on an HTML file does (§2.5): DECIDED, "Open original with scripts"
 
@@ -1124,16 +1135,13 @@ links: when you click a link to a local HTML file, what should happen?". **Sourc
 decision dq-d465d387acf1, raised in the coordinator's session and relayed to this session in the
 coordinator's message c-bc56ba29aa67, dated 2026-12-30 UTC [relayed].
 
-Meaning: an attended session's click on a link to a local HTML file, after the confirm, hands the
-browser the **original** resolved path, and the page's scripts run. `HTML_ATTENDED` is
+Meaning: a click on a link to a local HTML file, after the confirm, hands the browser the **original** resolved path, and the page's scripts run. `HTML_ATTENDED` is
 `HtmlRoute.ORIGINAL_WITH_SCRIPTS`; the copy route (`SCRIPTS_BLOCKED_COPY`, `with_csp`,
 `page_refusal`) stays in the code behind the same constant, so going back is a one-line change.
 Everything that stops an original of text stops an original page: roots, credentials, the exec bit,
 `#!`, `.desktop`, the type from `xdg-mime` (which must be `text/html`), the handler, and the
-identity re-check at LAUNCH. Not changed by this answer: an unattended session's page is refused
-(§7.4), and the confirm is always asked. Also decided here, as part of the same build and not put
-to the operator: a page in an unattended region from an attended session is the copy with scripts
-blocked, mirroring text (§3.7, §7.4).
+identity re-check at LAUNCH. The confirm is always asked. Who wrote the link does not change the
+route (§7.4).
 
 The options as they were put, for the reasoning:
 
@@ -1156,22 +1164,43 @@ build**. The options are three:
   directive stops a navigation. The copy begins with a UTF-8 BOM (§2.3).
 - **The original, scripts running**, after the confirm. **Chosen** (for an attended session). The page works as its author meant; a
   model-written script runs in the operator's browser with the operator's network, and the original
-  is opened by name (§3.8). Never for an unattended session in any option.
+  is opened by name (§3.8). The first draft held it back from an unattended session in every
+  option; choice 4 did not (§7.4).
 
 The first draft's provisional recommendation was the CSP copy for an attended session and refusal
-for an unattended one. The operator chose the third option for an attended session; refusal for an
-unattended one is unchanged and is choice 4's (§7.4).
+for an unattended one. The operator chose the third option; whether it holds for an unattended
+session's link was choice 4's, and was answered the same way (§7.4).
 
-### 4. Whether an unattended session's links are treated differently (§3.7): open
+### 4. Whether an unattended session's links are treated differently (§3.7): DECIDED, "Same as attended"
 
-**What stands pending this answer, for HTML:** `HTML_UNATTENDED = HtmlRoute.REFUSED` is unchanged,
-and so is the fallback of a page in an unattended region from an attended session to the copy with
-scripts blocked (`HTML_COPY_WHEN_UNATTENDED = True`). Decision 3 did not reach either.
+**The operator's words, verbatim:** "Same as attended", to the question "pptmstr local-file links:
+should links written by autonomous (unattended) sessions get the same treatment as attended ones,
+or a narrower one?", whose options were "Middle ground", "Narrower for autonomous" and "Same as
+attended". **Source:** the operator, decision dq-9426f58c1ffa, raised in the coordinator's session
+and relayed to this session in the coordinator's message c-dd61fb2da96b, dated 2026-12-30 UTC
+[relayed].
 
-- **Yes: narrower roots, no HTML, always confirm. Recommended.** The click is the operator's either
-  way; the reason is that nobody read what that session did. Costs: an autonomous session's guide in
-  a sibling worktree is not openable until the operator opens it attended.
-- No: one policy. Simpler, and it spends the autonomous rung's difference for nothing.
+Meaning: there is **no autonomous-specific treatment**. An unattended session's links open under
+the attended roots (`UNATTENDED_ROOTS_NARROWER = False`); its text is the ORIGINAL
+(`TEXT_COPY_WHEN_UNATTENDED = False`); its pages are the ORIGINAL with scripts running
+(`HTML_UNATTENDED = ORIGINAL_WITH_SCRIPTS`); and text and pages in a directory an AUTONOMOUS session
+writes are the original too (`HTML_COPY_WHEN_UNATTENDED = False`, the one switch for the region and
+the session on the HTML side). The confirm is asked, and says "from a session nobody was watching".
+Kept, behind those constants and not removed: `HtmlRoute.REFUSED` and `SCRIPTS_BLOCKED_COPY`,
+`with_csp`, the copy route, `LinkContext.unattended`, `unattended_regions`, `in_unattended_region`,
+`Rungs` (it feeds the `unattended` flag, which now changes no decision), and the narrower root set
+in `roots_for`. Turning the narrower treatment on is flipping the constants and nothing else, and
+the tests put each of them back (`narrower_treatment`).
+
+The options as they were put, for the reasoning (the first draft recommended the first):
+
+- **Narrower for autonomous: narrower roots, no HTML, always confirm.** The click is the operator's
+  either way; the reason is that nobody read what that session did. Costs: an autonomous session's
+  guide in a sibling worktree is not openable until the operator opens it attended.
+- Middle ground: the coordinator relayed the name of this option and not its terms; they are not
+  reproduced here.
+- **Same as attended: one policy. Chosen.** Simpler, and it spends the autonomous rung's difference
+  for nothing.
 
 **The question the coordinator asked to be named here, which decision 1 made necessary:** how does
 an AUTONOMOUS session's write access to the target's directory bear on an ORIGINAL hand-off? An
@@ -1179,12 +1208,12 @@ original is opened by name some time after our check (§3.8), and an autonomous 
 any directory under its `cwd`, whoever wrote the link. The race belongs to the writer of the
 directory, not to the writer of the reply.
 
-**Provisional recommendation, still open:** hand over a read-only **COPY**, where edits go nowhere
+**The first draft's recommendation, not taken:** hand over a read-only **COPY**, where edits go nowhere
 and the confirm modal says so, when the link came from an unattended session **or** the resolved
 path lies under any AUTONOMOUS session's `cwd` (its write region), whoever wrote the link. The
 cost: an operator who clicks a path in an autonomous session's worktree cannot edit what opens, and
-a fleet with many autonomous sessions turns more clicks into copies. The core's `decide` takes this
-as the default, in one place. Whichever way it is answered, "unattended" means the least-watched
+a fleet with many autonomous sessions turns more clicks into copies. The core's `decide` still has
+it, in one place each for text and for HTML, off. Whichever way it was answered, "unattended" means the least-watched
 rung the session has run under in this process, not only the one it runs at (§3.7).
 
 ### 5. Whether a hand-off asks first (§3.5): settled by the session
@@ -1247,7 +1276,9 @@ The numbers are the review's, most severe first.
    an ancestor of one (§3.3 steps 1 and 2). Looks run on their own thread, so a look that hangs
    stalls the facts and not a click or the exit (§4.2). What is not covered is §8.2.
 4. **The rung a session ran under.** A session is judged by the least-watched rung it has run
-   under in this process (`Rungs`, §3.7). What is not covered is §8.2.
+   under in this process (`Rungs`, §3.7). Under decision 4 ("Same as attended") this is moot: the
+   rung feeds a flag that changes no click. It applies only with the narrower constants on.
+   What is not covered is §8.2.
 5. **The `text/x-*` wildcard.** The types a text file may be are an explicit list, and
    Perl, Ruby and PHP are refused under every spelling (§2.3). The listed names are the residual
    of §8.2.
@@ -1266,7 +1297,9 @@ The numbers are the review's, most severe first.
     identity once more (§3.8 step 5). What is left is the window after that last open.
 12. **The guard is narrow.** Stated as a limit of the rule in §3.4. §8.2.
 13. **Unattended regions.** A region is the `cwd` of a session that runs AUTONOMOUS or has run so in
-    this process (§3.7). What a region misses is §8.2.
+    this process (§3.7). Under decision 4 this is moot: a file in a region is the original, as
+    anywhere. It applies only with `TEXT_COPY_WHEN_UNATTENDED` or `HTML_COPY_WHEN_UNATTENDED` on.
+    What a region misses is §8.2.
 14. **A test name that overclaimed.** What the code does is the rule: a session whose rung is not
     known reads as unattended, and its directory is **not** a region, because nothing says it can be
     written unwatched; a session that has run AUTONOMOUS is both. The tests say each.
@@ -1293,23 +1326,32 @@ Each is a thing the code does not stop, or stops only by failing closed, and why
   known when it was written (§3.2). A session started in `~/.config` makes it a root for the fleet,
   and the credential list is then the only fence for tokens under it that the list does not name.
   This is the reason to revisit choice 2 (§7.2).
-- **Regions miss a shared `.git` and processes outside the snapshot** (finding 13). An AUTONOMOUS
+- **Regions miss a shared `.git` and processes outside the snapshot** (finding 13; only with the
+  narrower constants on, since by default no region changes a click). An AUTONOMOUS
   session in a linked worktree can write the main repository's `.git`; if a fleet session works in
   the main checkout, files under that `.git` are in an attended root and outside every region, so a
   text file there is handed over as the original. And `~/.pptmstr/worktrees` is a root as a whole,
   so a worktree of an autonomous process that is not in this snapshot (another pptmstr instance)
   is also handed over as the original. A region is built from the sessions pptmstr can see; a
   writer it cannot see has no region, and the alternative (every root is a region) turns every
-  text click into a copy, which choice 4 has not been asked to accept.
-- **A script in an opened page runs with the operator's browser profile and network** (decision 3).
-  A model-written page that an attended session links to, and the operator confirms, runs its
-  scripts as the operator's browser: with its cookies and sign-ins, its network and whatever a
+  text click into a copy, which choice 4 did not ask for.
+- **A script in an opened page runs with the operator's browser profile and network** (decisions 3
+  and 4). A model-written page that any session links to, an AUTONOMOUS one included, and the
+  operator confirms, runs its scripts as the operator's browser: with its cookies and sign-ins, its network and whatever a
   `file:` page may read. The confirm says so in one line; nothing here limits it, and which
   browsers let a local page read other local files was not measured. The copy route and its policy
   are the way back, one constant (§7.3).
-- **The swap window of §3.8 applies to HTML too.** A page opened as the original is opened by name
-  after the last check, and a swap in that window is a swap to a page that then runs. The writer of
-  the directory is the attacker; a page in an unattended region is the copy for that reason (§3.7).
+- **The swap window of §3.8 applies to HTML too, and to files in directories an autonomous session
+  writes.** A page opened as the original is opened by name after the last check, and a swap in that
+  window is a swap to a page that then runs. Text and pages in a directory an autonomous session
+  writes are now handed over as originals (decision 4), where the first draft made them copies for
+  this reason: the writer of the directory, which an autonomous session can be, is the attacker of
+  that window, and the operator accepted it. `TEXT_COPY_WHEN_UNATTENDED` and
+  `HTML_COPY_WHEN_UNATTENDED` close it for the files in a region, and no more than the sessions
+  pptmstr can see.
+- **An unattended session's links reach every attended root** (decision 4). The narrower set was
+  its own `cwd` and the briefs directory. Under the same set the guard of §3.4 and the credential
+  list are the only fence for what the roots hold. `UNATTENDED_ROOTS_NARROWER` narrows it.
 - **The refresh and ESC refusals apply to the copy route only.** An original page is not refused
   for either: the scripts of an original can navigate and re-decode as a meta element can, so the
   refusals would protect a policy that is not there. Nothing else is relaxed for an original.

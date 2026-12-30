@@ -38,13 +38,16 @@ after the last check here, from milliseconds to seconds, and whatever can write 
 directory can replace the file in that window, including with a symlink to a program.
 The checks make a swap pay: the file has to pass the same refusals twice and keep its
 identity once, and a swap that is not made by the moment of LAUNCH's last read is
-refused. They do not close the window; only a COPY does, and a COPY is handed over
-where the directory's writer is least trusted: a session no one is watching, or a path
-under one's working directory (``localfiles.TEXT_COPY_WHEN_UNATTENDED``, planning
-record choice 4, provisional). An attended session's HTML page is an ORIGINAL too, so
-the window applies to it, and what the browser then does with the page is the page's: its
-scripts run (``localfiles.HTML_ATTENDED``, choice 3, decided). What a handler then does
-with a file it did not expect was not measured: no handler was launched in these tests.
+refused. They do not close the window; only a COPY does. A COPY is what a hand-off of
+images and PDFs is, and what text and a page become where the directory's writer is
+least trusted, if ``localfiles.TEXT_COPY_WHEN_UNATTENDED`` or
+``localfiles.HTML_COPY_WHEN_UNATTENDED`` is set (planning record choice 4, decided "Same
+as attended": both are off, so a file from an unwatched session, or in a directory an
+autonomous session writes, is an ORIGINAL like any other). An HTML page is an ORIGINAL
+too, so the window applies to it, and what the browser then does with the page is the
+page's: its scripts run (``localfiles.HTML_ATTENDED``, choice 3, decided). What a handler
+then does with a file it did not expect was not measured: no handler was launched in
+these tests.
 A COPY is safe from a writer of the original, not from another process of the same user
 that can write the copies' directory, which is ``0700`` and ours but not hidden from the
 operator's own account; LAUNCH requires the copy's identity to be what PREPARE wrote,
@@ -85,7 +88,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import brief, ids, links
+from . import brief, ids, links, localfiles
 from .gate.policy import Policy
 from .gate.sandbox import DENIED_CREDENTIAL_FILES, denied_channels, denied_records
 from .localfiles import (
@@ -1214,8 +1217,9 @@ def inputs_for(
 class Roots:
     """
     ``roots`` are where an attended session's links may open files; ``unattended_roots``
-    where an unattended one's may; ``unattended_regions`` the directories an
-    autonomous session can write. All resolved, and none of them too wide.
+    where an unattended one's may (the same, unless ``localfiles.UNATTENDED_ROOTS_NARROWER``
+    is on); ``unattended_regions`` the directories an autonomous session can write. All
+    resolved, and none of them too wide.
     """
 
     roots: tuple[str, ...]
@@ -1275,17 +1279,20 @@ def _roots(inputs: LinkInputs, places: Places, realpath: Realpath) -> Roots:
 
     mine = None if inputs.base is None else session(inputs.base)
     briefs = own(places.briefs)
+    attended = kept(
+        [
+            mine,
+            *(session(each) for each in inputs.fleet),
+            own(places.worktrees),
+            briefs,
+            *(extra(each) for each in inputs.extra),
+        ]
+    )
     return Roots(
-        roots=kept(
-            [
-                mine,
-                *(session(each) for each in inputs.fleet),
-                own(places.worktrees),
-                briefs,
-                *(extra(each) for each in inputs.extra),
-            ]
+        roots=attended,
+        unattended_roots=(
+            kept([mine, briefs]) if localfiles.UNATTENDED_ROOTS_NARROWER else attended
         ),
-        unattended_roots=kept([mine, briefs]),
         unattended_regions=kept([session(each) for each in inputs.autonomous]),
     )
 
@@ -1305,9 +1312,10 @@ def roots_for(
 
     An attended session's roots are, once each and in this order, its own directory,
     every session's directory in the fleet, pptmstr's worktrees directory, the briefs
-    directory and ``Settings.extra_link_roots``. An unattended session's are its own
-    directory and the briefs directory (choice 4, provisional), and
-    ``unattended_regions`` are the directories of the AUTONOMOUS sessions.
+    directory and ``Settings.extra_link_roots``. An unattended session's are the same
+    (choice 4, decided "Same as attended"); with ``localfiles.UNATTENDED_ROOTS_NARROWER``
+    on they are its own directory and the briefs directory. ``unattended_regions`` are the
+    directories of the AUTONOMOUS sessions.
 
     **The guard.** A directory that is ``/``, the home directory or an ancestor of it is
     in none of them, whoever's it is, and an ``extra_link_roots`` entry refused so is

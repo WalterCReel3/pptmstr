@@ -1229,6 +1229,19 @@ REGION = "/work/auto"
 IN_REGION = context(unattended_regions=(REGION,), roots=("/work/proj", REGION))
 
 
+@pytest.fixture
+def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    What choice 4 provisionally set before the operator answered "Same as attended": a
+    page refused for an unattended session, a copy of a page or of text from an unattended
+    session or region, and narrower roots. Each is a constant, and this puts each back.
+    """
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
+
+
 def shown(path: str = WATCHED_PATH) -> Placed:
     return Placed(LocalRef(path, 12, 20, 3), path, "/work/proj")
 
@@ -1241,14 +1254,30 @@ def test_text_from_an_attended_session_is_handed_over_as_the_original(kind: Kind
 
 
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
-def test_text_from_an_unattended_session_is_handed_over_as_a_copy(kind: Kind) -> None:
+def test_text_from_an_unattended_session_is_handed_over_as_the_original(kind: Kind) -> None:
+    assert decide(shown(), kind, UNATTENDED) == Handoff(
+        kind, Mode.ORIGINAL, WATCHED_PATH, scripts_blocked=False, unattended=True
+    )
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.usefixtures("narrower_treatment")
+def test_text_from_an_unattended_session_is_handed_over_as_a_copy_when_narrower(kind: Kind) -> None:
     assert decide(shown(), kind, UNATTENDED) == Handoff(
         kind, Mode.COPY, WATCHED_PATH, scripts_blocked=False, unattended=True
     )
 
 
 @pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
-def test_text_in_a_directory_an_autonomous_session_writes_is_a_copy_for_an_attended_link(
+def test_text_in_a_directory_an_autonomous_session_writes_is_the_original(kind: Kind) -> None:
+    for who in (IN_REGION, context(unattended=True, unattended_regions=(REGION,))):
+        result = decide(shown(f"{REGION}/notes/a.md"), kind, who)
+        assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+
+
+@pytest.mark.parametrize("kind", [Kind.TEXT, Kind.MARKDOWN])
+@pytest.mark.usefixtures("narrower_treatment")
+def test_text_in_a_directory_an_autonomous_session_writes_is_a_copy_when_narrower(
     kind: Kind,
 ) -> None:
     in_region = shown(f"{REGION}/notes/a.md")
@@ -1260,11 +1289,11 @@ def test_text_in_a_directory_an_autonomous_session_writes_is_a_copy_for_an_atten
     assert decide(shown(), kind, IN_REGION) == decide(shown(), kind, ATTENDED)
 
 
-def test_the_region_fallback_for_text_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", False)
+def test_the_copy_for_text_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
     for who in (UNATTENDED, IN_REGION):
         result = decide(shown(f"{REGION}/a.md"), Kind.MARKDOWN, who)
-        assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+        assert isinstance(result, Handoff) and result.mode is Mode.COPY
 
 
 def test_in_unattended_region_is_component_wise_and_needs_a_resolved_context() -> None:
@@ -1300,7 +1329,16 @@ def test_an_html_original_is_held_to_the_path_rule_an_original_text_is() -> None
     assert "U+000A" in refusal(decide(shown("/work/proj/a\nb.html"), Kind.HTML, ATTENDED))
 
 
-def test_html_in_an_autonomous_sessions_directory_is_the_copy_with_scripts_blocked() -> None:
+def test_html_in_a_directory_an_autonomous_session_writes_is_the_original() -> None:
+    in_region = shown(f"{REGION}/notes/a.html")
+    assert decide(in_region, Kind.HTML, IN_REGION) == Handoff(
+        Kind.HTML, Mode.ORIGINAL, in_region.resolved, scripts_blocked=False, unattended=False
+    )
+    assert decide(shown(), Kind.HTML, IN_REGION) == decide(shown(), Kind.HTML, ATTENDED)
+
+
+@pytest.mark.usefixtures("narrower_treatment")
+def test_html_in_an_autonomous_sessions_directory_is_the_blocked_copy_when_narrower() -> None:
     in_region = shown(f"{REGION}/notes/a.html")
     outside = shown("/work/auto-not/a.html")
     assert decide(in_region, Kind.HTML, IN_REGION) == Handoff(
@@ -1311,24 +1349,32 @@ def test_html_in_an_autonomous_sessions_directory_is_the_copy_with_scripts_block
     assert decide(shown(), Kind.HTML, IN_REGION) == decide(shown(), Kind.HTML, ATTENDED)
 
 
-def test_the_region_fallback_for_html_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", False)
-    result = decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION)
-    assert result == Handoff(
-        Kind.HTML, Mode.ORIGINAL, f"{REGION}/a.html", scripts_blocked=False, unattended=False
+def test_the_copy_for_html_is_one_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
+    assert decide(shown(f"{REGION}/a.html"), Kind.HTML, IN_REGION) == Handoff(
+        Kind.HTML, Mode.COPY, f"{REGION}/a.html", scripts_blocked=True, unattended=False
     )
-
-
-def test_an_unattended_route_that_is_the_original_still_falls_back_to_the_copy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS)
     assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
         Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
     )
-    monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", False)
-    result = decide(shown(), Kind.HTML, UNATTENDED)
-    assert isinstance(result, Handoff) and result.mode is Mode.ORIGINAL
+
+
+def test_html_for_an_unattended_session_is_the_original_with_its_scripts_running() -> None:
+    assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
+        Kind.HTML, Mode.ORIGINAL, WATCHED_PATH, scripts_blocked=False, unattended=True
+    )
+
+
+def test_html_for_an_unattended_session_is_one_route_and_can_be_refused_or_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
+    assert "browser" in refusal(decide(shown(), Kind.HTML, UNATTENDED))
+    assert isinstance(decide(shown(), Kind.HTML, ATTENDED), Handoff), "attended is its own route"
+    monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
+    assert decide(shown(), Kind.HTML, UNATTENDED) == Handoff(
+        Kind.HTML, Mode.COPY, WATCHED_PATH, scripts_blocked=True, unattended=True
+    )
 
 
 def test_html_with_the_copy_route_is_a_copy_with_scripts_blocked_in_a_watched_directory(
@@ -1342,10 +1388,6 @@ def test_html_with_the_copy_route_is_a_copy_with_scripts_blocked_in_a_watched_di
         Kind.HTML, Mode.COPY, f"{REGION}/a.html", scripts_blocked=True, unattended=False
     )
     assert with_csp(b"<p>").startswith(BOM + META)
-
-
-def test_html_for_an_unattended_session_is_never_given_to_a_browser() -> None:
-    assert "browser" in refusal(decide(shown(), Kind.HTML, UNATTENDED))
 
 
 @pytest.mark.parametrize("who", [ATTENDED, UNATTENDED], ids=["attended", "unattended"])
@@ -1387,11 +1429,12 @@ def test_only_an_original_carries_a_path_that_will_be_an_argument_and_decide_che
     assert launch_path_refusal(original.resolved) is None
 
 
-def test_the_defaults_that_hang_on_the_operators_choices_are_the_decided_and_provisional() -> None:
+def test_the_defaults_that_hang_on_the_operators_choices_are_the_decided_ones() -> None:
     assert localfiles.HTML_ATTENDED is localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS
-    assert localfiles.HTML_UNATTENDED is localfiles.HtmlRoute.REFUSED
-    assert localfiles.HTML_COPY_WHEN_UNATTENDED is True
-    assert localfiles.TEXT_COPY_WHEN_UNATTENDED is True
+    assert localfiles.HTML_UNATTENDED is localfiles.HtmlRoute.ORIGINAL_WITH_SCRIPTS
+    assert localfiles.HTML_COPY_WHEN_UNATTENDED is False
+    assert localfiles.TEXT_COPY_WHEN_UNATTENDED is False
+    assert localfiles.UNATTENDED_ROOTS_NARROWER is False
 
 
 def test_html_route_for_an_attended_session_can_be_changed_in_one_place(
