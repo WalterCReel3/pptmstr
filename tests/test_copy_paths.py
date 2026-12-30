@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from pptmstr.ui import transcript_pane, typeset, widgets
-from pptmstr.ui.typeset import views
+from pptmstr.ui.typeset import Kind, Part, views
 from tests import test_typeset_views as rig
 
 SUM = r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}"
@@ -400,4 +400,4 @@ def test_a_row_with_a_nul_is_not_set_by_the_library_so_it_is_never_a_selection(
     drew: list[bool] = []
     rig.frame(columns_hold, lambda: drew.append(views.rows(cache, KEY, (("a\0b", ()),))))
     assert drew == [False]
-    assert views.literal_unfit(views.Part("a\0b", views.Kind.LITERAL)) is not None
+    assert views.literal_unfit(Part("a\0b", Kind.LITERAL)) is not None
