@@ -412,6 +412,7 @@ class Prepared:
     scripts_blocked: bool
     unattended: bool
     context: LinkContext
+    in_region: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,8 +820,9 @@ def _stage(
         if len(data) > ports.copy_cap:
             return Refused(f"the file is larger than {_size(ports.copy_cap)}")
         if action.scripts_blocked:
-            # ``handoff_refusal`` saw only the head: a redirect or an ESC past it is
-            # found here, in every byte the copy is made of.
+            # PREPARE and LAUNCH pass ``page_policy=False``, so this is the copy's one
+            # page check, over every byte it is made of: a redirect or an ESC anywhere
+            # is found here.
             refusal = page_refusal(data)
             if refusal is not None:
                 return Refused(refusal)
@@ -876,6 +878,7 @@ def _typed(
         scripts_blocked=action.scripts_blocked,
         unattended=action.unattended,
         context=context,
+        in_region=action.in_region,
     )
 
 
@@ -1340,6 +1343,7 @@ def _context_of(inputs: LinkInputs, places: Places, realpath: Realpath) -> LinkC
         denied=places.denied,
         unattended_regions=roots.unattended_regions,
         home=places.home,
+        guarded=True,
     )
 
 
@@ -1369,6 +1373,7 @@ def shown(text: str) -> str:
 
 
 _PAGE_BLOCKED = "scripts blocked in this copy; links in the page can still open other pages"
+_REGION = "in a folder an autonomous session can write: the file could be swapped before it opens"
 _PAGE_SCRIPTS = "opens the original; its scripts will run in your browser, with your network"
 
 
@@ -1394,6 +1399,8 @@ def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
         lines.append(("copy", shown(prepared.launch_path)))
     if prepared.kind is Kind.HTML:
         lines.append(("page", _PAGE_BLOCKED if prepared.scripts_blocked else _PAGE_SCRIPTS))
+    if prepared.in_region:
+        lines.append(("where", _REGION))
     if prepared.unattended:
         lines.append(("from", "a session nobody was watching"))
     return tuple(lines)

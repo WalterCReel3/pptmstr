@@ -52,6 +52,7 @@ _MIMES = {
     ".txt": "text/plain",
     ".py": "text/x-python",
     ".html": "text/html",
+    ".xhtml": "application/xhtml+xml",
     ".pdf": "application/pdf",
     ".png": "image/png",
 }
@@ -122,11 +123,13 @@ def narrower_treatment(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     What choice 4 provisionally set before the operator answered "Same as attended": a
     page refused for an unattended session, a copy of a page or of text from an unattended
-    session or region, and narrower roots. Each is a constant, and this puts each back.
+    session, a copy of either in a region (``REGION_COPY``), and narrower roots. Each is a
+    constant, and this puts each back.
     """
     monkeypatch.setattr(localfiles, "HTML_UNATTENDED", localfiles.HtmlRoute.REFUSED)
     monkeypatch.setattr(localfiles, "HTML_COPY_WHEN_UNATTENDED", True)
     monkeypatch.setattr(localfiles, "TEXT_COPY_WHEN_UNATTENDED", True)
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
     monkeypatch.setattr(localfiles, "UNATTENDED_ROOTS_NARROWER", True)
 
 
@@ -873,7 +876,7 @@ def test_the_page_policy_refusals_still_apply_to_a_copy_found_in_the_head(
     assert not world.copies.exists() or list(world.copies.iterdir()) == []
 
 
-@pytest.mark.parametrize("mime", ["text/plain", "text/markdown", "application/xhtml+xml", ""])
+@pytest.mark.parametrize("mime", ["text/plain", "text/markdown", "application/xml", ""])
 def test_an_original_page_must_be_typed_text_html_by_the_system(world: World, mime: str) -> None:
     world.write("p.html", _SCRIPTED)
     refused_with(prepare(world, "p.html", xdg_mime=lambda p: mime))
@@ -938,8 +941,48 @@ def test_a_page_in_a_directory_an_autonomous_session_writes_is_the_original(
     context = world.context(unattended_regions=[str(world.root / "auto")])
     ready = prepared(world, "auto/p.html", context)
     assert ready.mode is Mode.ORIGINAL and ready.scripts_blocked is False
+    assert ready.in_region is True
     assert launch(world, ready) == Launched(str(path))
     assert world.launched == [["xdg-open", str(path)]]
+
+
+def test_the_modal_says_a_file_lies_where_an_autonomous_session_can_write_whatever_the_route(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.write("auto/p.html", _SCRIPTED)
+    world.write("auto/n.md")
+    world.write("n.md")
+    context = world.context(unattended_regions=[str(world.root / "auto")])
+    said = "in a folder an autonomous session can write"
+    for destination in ("auto/p.html", "auto/n.md"):
+        lines = dict(shell_module.confirm_lines(prepared(world, destination, context)))
+        assert lines["where"].startswith(said), destination
+    assert "where" not in dict(shell_module.confirm_lines(prepared(world, "n.md", context)))
+    monkeypatch.setattr(localfiles, "REGION_COPY", True)
+    for destination in ("auto/p.html", "auto/n.md"):
+        ready = prepared(world, destination, context)
+        assert ready.mode is Mode.COPY, "an attended writer's link gets the copy"
+        assert dict(shell_module.confirm_lines(ready))["where"].startswith(said)
+    assert "where" not in dict(shell_module.confirm_lines(prepared(world, "n.md", context)))
+
+
+def test_an_xhtml_page_is_the_original_when_the_system_types_it_so(world: World) -> None:
+    path = world.write("p.xhtml", _SCRIPTED)
+    ready = prepared(world, "p.xhtml")
+    assert ready.mode is Mode.ORIGINAL and ready.mime == "application/xhtml+xml"
+    assert launch(world, ready) == Launched(str(path))
+    assert world.launched == [["xdg-open", str(path)]]
+
+
+@pytest.mark.usefixtures("html_as_copy")
+def test_an_xhtml_page_is_a_copy_named_html_that_the_system_types_text_html(world: World) -> None:
+    world.write("p.xhtml", _SCRIPTED)
+    ready = prepared(world, "p.xhtml")
+    assert ready.mode is Mode.COPY and ready.scripts_blocked is True
+    assert Path(ready.launch_path).suffix == ".html" and ready.mime == "text/html"
+    assert b"Content-Security-Policy" in Path(ready.launch_path).read_bytes()
+    assert launch(world, ready) == Launched(ready.launch_path)
+    assert world.launched == [["xdg-open", ready.launch_path]]
 
 
 def test_a_page_from_an_unattended_session_is_the_original_and_the_modal_says_so(
