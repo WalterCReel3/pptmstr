@@ -616,8 +616,9 @@ code.
 A click is always the operator's act, in both. What could differ is **how much the writer was
 watched**: an unattended session's reply, its link and its files were produced with nobody reading
 its tool calls, possibly steered by text it read, and it can write anywhere in its `cwd` (the
-autonomous write region). **The operator decided, 2026-12-30 (§7.4, "Same as attended"), that it
-does not differ.** What the table holds is the rule as it stands, with the narrower treatment each
+autonomous write region). **The operator decided, 2026-12-30 (§7.4, "Same as attended"), that the
+writer's rung does not differ; the place rule, `REGION_COPY`, is the coordinator's settlement of
+the same answer (§7.4).** What the table holds is the rule as it stands, with the narrower treatment each
 row had before that answer, still in the code and reached by the constants it names. Two things
 can narrow a click, and each has its own constants: **who wrote the link** (an unattended session:
 `HTML_UNATTENDED`, `HTML_COPY_WHEN_UNATTENDED`, `TEXT_COPY_WHEN_UNATTENDED`,
@@ -1225,14 +1226,19 @@ Kept, behind those constants and not removed: `HtmlRoute.REFUSED` and `SCRIPTS_B
 in `roots_for`. Turning the narrower treatment on is flipping the constants and nothing else, and
 the tests put each of them back (`narrower_treatment`).
 
-**The region rule is its own constant, defaulted off on the coordinator's relay.** `REGION_COPY`
-alone decides whether text or a page in a directory an autonomous session writes is a copy, for any
-writer; the `*_WHEN_UNATTENDED` constants govern the writer only. The default is off because the
-coordinator instructed it in c-dd61fb2da96b ("The same goes for text in such directories"). **Pending:**
-whether the operator's decision dq-9426f58c1ffa ("Same as attended") covered the region case, that
-is, a click from an attended session on a file in an autonomous session's directory, is an open
-question put to the coordinator; if it did not, the operator may want `REGION_COPY` on, and turning
-it on is the constant and nothing else.
+**The region rule is its own constant, and the coordinator settled it off.** `REGION_COPY` alone
+decides whether text or a page in a directory an autonomous session writes is a copy, for any
+writer; the `*_WHEN_UNATTENDED` constants govern the writer only. **Settled by the coordinator,
+not ruled on by the operator** (source: c-fd1faf94c5f7, reading the operator's decision
+dq-9426f58c1ffa): the case "an attended session's link to a file in a directory an autonomous
+session writes" was not put to the operator by name. The copy rule appeared in the decision only
+under "For links from an autonomous session", and the chosen option, "Same as attended", was
+described as "Every link opens the same way whoever wrote it: HTML originals with scripts,
+originals of text files, all session folders". The coordinator took `REGION_COPY = False` to be
+consistent with that answer: an autonomous session's links nearly always point into its own
+directory, so they carry the same file and the same race the operator accepted, and turning
+`REGION_COPY` on would make nearly every such link a copy again. Flipping it is the constant and
+nothing else.
 
 The options as they were put, for the reasoning (the first draft recommended the first):
 
