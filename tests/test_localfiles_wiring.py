@@ -1499,6 +1499,17 @@ def test_the_modal_says_where_it_opens_what_it_is_and_what_opens_it(site: Site) 
     assert "page" not in lines and "copy" not in lines
 
 
+@pytest.fixture
+def html_as_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An attended session's page as a copy with scripts blocked, the route that
+    ``HTML_ATTENDED`` can be set back to. These tests are about what a copy is, and a page
+    is the one kind a copy is made differently for.
+    """
+    monkeypatch.setattr(localfiles, "HTML_ATTENDED", localfiles.HtmlRoute.SCRIPTS_BLOCKED_COPY)
+
+
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_page_is_a_copy_whose_scripts_are_blocked_and_the_modal_says_so(site: Site) -> None:
     site.write(site.proj, "docs/page.html", "<p>hi</p>")
     _, ready = prepared_for(site, "docs/page.html")
@@ -1510,6 +1521,51 @@ def test_a_page_is_a_copy_whose_scripts_are_blocked_and_the_modal_says_so(site: 
     assert lines["given"] == f"{Mode.COPY.value}: edits go nowhere"
     assert lines["copy"] == ready.launch_path
     assert lines["opens"] == str((site.proj / "docs" / "page.html").resolve())
+
+
+def test_a_page_is_the_original_and_the_modal_says_its_scripts_will_run(site: Site) -> None:
+    site.write(site.proj, "docs/page.html", "<script>1</script><p>hi</p>")
+    _, ready = prepared_for(site, "docs/page.html")
+    lines = dict(confirm_lines(ready))
+    resolved = str((site.proj / "docs" / "page.html").resolve())
+    assert ready.mode is Mode.ORIGINAL and ready.scripts_blocked is False
+    assert lines["page"] == (
+        "opens the original; its scripts will run in your browser, with your network"
+    )
+    assert lines["opens"] == resolved and "copy" not in lines
+    assert lines["given"].startswith(Mode.ORIGINAL.value)
+
+
+def test_a_page_is_opened_by_open_only_and_cancel_launches_nothing(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.write(site.proj, "docs/page.html", "<script>1</script><p>hi</p>")
+    resolved = str((site.proj / "docs" / "page.html").resolve())
+    state, files = app_state(site)
+    context = context_of(files, site.inputs())
+    draw = lambda: app._draw_link_prompt(state)  # noqa: E731
+    app._click_local_link(state, "docs/page.html", context)
+    until(lambda: drained(state).link_prompts)
+    with Prompt(monkeypatch) as prompt:
+        prompt.frame(draw, 3)
+        assert "opens the original; its scripts will run in your browser, with your network" in (
+            prompt.said
+        )
+        assert resolved in prompt.said
+        assert site.launched == []
+        prompt.click(draw, "Cancel")
+    assert state.link_prompts == [] and files._worker.outstanding == 0
+    assert files.drain() == () and site.launched == []
+    app._click_local_link(state, "docs/page.html", context)
+    until(lambda: drained(state).link_prompts)
+    with Prompt(monkeypatch) as prompt:
+        prompt.frame(draw, 3)
+        state.frame_now += app._LINK_PROMPT_GRACE + 0.1
+        prompt.frame(draw, 2)
+        assert site.launched == []
+        prompt.click(draw, "Open")
+        until(lambda: files.drain())
+    assert site.launched == [["xdg-open", resolved]]
 
 
 def test_a_type_with_no_registered_handler_is_refused_before_the_modal(site: Site) -> None:
@@ -1530,6 +1586,7 @@ def test_the_modal_still_says_so_when_it_is_handed_a_handler_that_is_not_named(s
     assert dict(confirm_lines(unnamed))["opened by"] == "an unknown handler"
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_a_resolved_path_the_file_system_made_is_never_drawn_as_it_is(site: Site) -> None:
     """
     A symlink's target can hold a newline or an override the written text did not; the
@@ -1808,6 +1865,7 @@ def test_the_prompt_is_not_up_when_a_form_is_up(
         assert state.link_prompt_frames > 0
 
 
+@pytest.mark.usefixtures("html_as_copy")
 def test_copy_path_puts_the_escaped_path_on_the_clipboard_and_leaves_the_prompt_up(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:

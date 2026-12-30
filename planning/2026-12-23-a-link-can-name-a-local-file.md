@@ -3,8 +3,8 @@
 **Dated:** 2026-12-23 ·
 **Status:** design, built, and reviewed by a non-writer. Product choice 1 is answered; choice 2
 was delegated by the operator to the lead, who chose B (§7.2); choices 5, 6 and 7 are settled by
-the session as conservative and reversible; choices 3 and 4 are still open with the operator, each
-with a provisional recommendation (§7). The technical choices are decided here, with their reasons
+the session as conservative and reversible; choice 3 is answered ("Open original with scripts",
+§7.3); choice 4 is still open with the operator, with a provisional recommendation (§7). The technical choices are decided here, with their reasons
 (§1 to §6). The risk that remains for a hand-off of the original file is stated in §3.8. What the
 review found, the rule that holds for each finding, and what was left, with the reason, are §8;
 a claim of safety in this record is of what the tests in §6.2 and §8.1 pin, and §8.3 lists what no
@@ -29,8 +29,10 @@ a root, opens it once by file descriptor, and decides what it is from the bytes 
 its name or from what `xdg-open` would make of it. The result is one of two things: handed to the
 system's handler, or refused with a reason. Text, source and Markdown are handed over as the
 ORIGINAL file, by the resolved absolute path pptmstr itself computed and re-checked (product
-decision 1, answered "(b) for now": §7.1); images, PDFs and HTML are handed over as a private COPY
-that pptmstr chose the name and type of. There is no viewer in pptmstr in this first build; it is
+decision 1, answered "(b) for now": §7.1), and so is an attended session's HTML page (decision 3,
+answered "Open original with scripts": §7.3), whose scripts then run in the operator's browser;
+images and PDFs, and a page in a directory an autonomous session writes, are handed over as a
+private COPY that pptmstr chose the name and type of, the page with its scripts blocked. There is no viewer in pptmstr in this first build; it is
 the likely later step, and the gate keeps a place for a View action. No text a model wrote is ever
 an argument to a launcher: an original hand-off puts our resolved absolute path in the argv, and
 a click starts nothing but the system opener, only after a confirm that shows the path, the type
@@ -264,7 +266,7 @@ Every row ends in a hand-off or a refusal. There is no viewer in the first build
 |---|---|---|---|
 | Markdown | `.md`, `.markdown` | valid UTF-8, no NUL | **hand-off of the ORIGINAL** to the system handler (choice 1, decided); a COPY instead when the file is in an unattended region or the link came from an unattended session (choice 4, provisional) |
 | Text, source, config, logs | a table of common suffixes and names (`Makefile`, `LICENSE`, `Dockerfile`), and **any** unlisted name | valid UTF-8, no NUL | as Markdown |
-| HTML, XHTML | `.html`, `.htm`, `.xhtml` | decodes as text, and its first non-space byte after any BOM is `<` | choice 3, still open; provisionally a COPY with a CSP for attended and refused for unattended |
+| HTML, XHTML | `.html`, `.htm`, `.xhtml` | decodes as text, and its first non-space byte after any BOM is `<` | **hand-off of the ORIGINAL, its scripts running,** after the confirm (choice 3, decided); a COPY with a CSP and scripts blocked when the file is in an unattended region (choice 4, provisional); refused for an unattended session (choice 4, provisional) |
 | SVG | `.svg` | as HTML | **refused.** There is no viewer to show it as source, and an SVG can carry script |
 | Image | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` | the format's signature | hand-off of a COPY (§2.3) |
 | PDF | `.pdf` | begins `%PDF-` | hand-off of a COPY (§2.3) |
@@ -278,7 +280,11 @@ above. A name is refused outright, even when the bytes are text, if it is `.desk
 `.command`, `.jar`, `.AppImage`, `.lnk`, `.url`, `.app`, `.docm`, `.deb` or similar: with no viewer,
 nothing is "viewable as text" any more, so a script that is text has no safe route and is refused.
 
-**HTML is refused if the page redirects itself or can change its own decoding** (`page_refusal`).
+**An HTML copy is refused if the page redirects itself or can change its own decoding** (`page_refusal`).
+It is asked of the copy route only: an original is not given a policy, its scripts run, and a
+script can navigate and change a decoding as well as a meta element can. `handoff_refusal` takes
+`page_policy`, on unless the caller says otherwise, and the shell turns it off at PREPARE and at
+the LAUNCH of an original and leaves the check to the copy's staging, which covers the head too.
 Searched over every byte of the page, comments and strings included, because failing closed is
 cheaper than parsing: an `http-equiv` of `refresh` in any case, spacing or quoting (and an
 `http-equiv` value that begins a character reference, which a browser decodes, such as
@@ -286,9 +292,8 @@ cheaper than parsing: an `http-equiv` of `refresh` in any case, spacing or quoti
 middle of a token. A redirect matters because no policy stops a navigation: a page that refreshes
 to its original leaves the copy on its own, with no click, and the original runs its scripts. An
 ESC matters because a page that selects ISO-2022-JP can read the policy element that `with_csp`
-inserts as other characters. `handoff_refusal` applies the check to the head it is given, so
-PREPARE and the LAUNCH of an original both do; the copy's staging applies it again to every byte
-the copy is made of (§2.3), since a redirect can sit after the first 64 KiB.
+inserts as other characters. The copy's staging applies it to every byte the copy is made of (§2.3), since a redirect can sit
+after the first 64 KiB. With `HTML_ATTENDED` set back to the copy route these are what hold.
 
 **Two consequences worth stating.** A `.md` that is a `#!/bin/sh` script (§0's `a.md`) or a
 `[Desktop Entry]` (`b.md`) is refused by its head, though `xdg-mime` calls it `text/markdown`. And a
@@ -299,11 +304,12 @@ refused rather than handed over.
 
 A hand-off is a launch of the system opener with one argument. Its mode is one of two:
 
-- **ORIGINAL.** Text, source and Markdown (choice 1, decided). The argument is the file's
+- **ORIGINAL.** Text, source and Markdown (choice 1, decided), and an attended session's HTML
+  page (choice 3, decided; §2.5). The argument is the file's
   resolved absolute path, which pptmstr computed and re-checked (§3.8), never the model's text.
   It is the right mode for text because the operator may want to edit it, and an edit of a copy
   goes nowhere. Its cost is a race the handler leaves open, which is stated in §3.8 and not closed.
-- **COPY.** HTML (by choice 3), images and PDFs, and the fallback for text described in §3.7. The
+- **COPY.** Images and PDFs, and the fallback for text and for HTML described in §3.7. The
   worker **copies the bytes it already read** (from the descriptor, up to a cap) **into a directory
   pptmstr owns** and opens the copy:
   - The directory is `0700`, under the user's runtime or cache directory, made by pptmstr and
@@ -323,6 +329,8 @@ A hand-off is a launch of the system opener with one argument. Its mode is one o
     the look would otherwise be the identity recorded. LAUNCH holds the name to that identity.
   - The copy is removed at exit and when it is a day old.
   - A copy of text is read-only in effect: **edits go nowhere**, and the confirm modal says so.
+  - The HTML copy, and `with_csp` and the staging check, are the route `HTML_ATTENDED =
+    HtmlRoute.SCRIPTS_BLOCKED_COPY` takes, and the one a page in an unattended region takes today.
 
 Both modes run in two phases off the frame thread. **PREPARE** (on the click) places the path,
 opens it, classifies, applies the refusals, asks `xdg-mime` for the type of **the exact path that
@@ -369,14 +377,17 @@ which is the viewer that does not exist yet. There is no editor action (choice 6
 ### 2.5 Local HTML
 
 An HTML file opened in a browser runs its scripts, may load other `file:` resources, and may fetch
-the network. How far a script can read other local files differs by browser and version, and was
+the network. **A click on a page from an attended session opens the original, its scripts running**
+(choice 3, decided, §7.3): the confirm says "opens the original; its scripts will run in your
+browser, with your network". How far a script can read other local files differs by browser and version, and was
 not checked here [unverified]; what is certain from the page's own point of view is that it runs
-code the model wrote with the operator's browser profile and network. Options for what a click does
-are choice 3. What is decided regardless: nothing is opened in a browser without the confirm (§3.5),
-which says of a page "runs scripts", or "scripts blocked in this copy; links in the page can still
-open other pages" (a click on a link in the page navigates, which no policy stops); a page that
-redirects itself or holds an ESC byte is refused (§2.2); and, unless the operator picks choice 3's
-option C, a browser is given the copy and never the original path (it is the model's to swap).
+code the model wrote with the operator's browser profile and network. What holds whichever route:
+nothing is opened in a browser without the confirm (§3.5), which says of a page "opens the original;
+its scripts will run in your browser, with your network", or, for a copy, "scripts blocked in this
+copy; links in the page can still open other pages" (a click on a link in the page navigates,
+which no policy stops). A page that redirects itself or holds an ESC byte is refused only on the
+copy route (§2.2). A page from an unattended session is refused, and a page in an unattended region
+is the copy with scripts blocked, not the original (§3.7: the original is the model's to swap there).
 What a PDF viewer does with a PDF's active content (JavaScript, launch actions, embedded files)
 is left to the viewer and is unmeasured (§8.2).
 
@@ -555,8 +566,8 @@ code.
   with the resolved path, the destination as written, the kind, the size, the type `xdg-mime`
   reports for the path to be launched, "opened by" the handler's desktop entry from `xdg-mime
   query default`, the mode (the original, or a read-only copy where "edits go nowhere", with the
-  copy's path), "runs scripts", or "scripts blocked in this copy; links in the page can still
-  open other pages", for HTML, and "from a session nobody was watching" for an unattended one;
+  copy's path), "opens the original; its scripts will run in your browser, with your network", or
+  "scripts blocked in this copy; links in the page can still open other pages", for HTML, and "from a session nobody was watching" for an unattended one;
   and Open, Copy path, Cancel (`localfiles_shell.confirm_lines` makes the lines). The entry name
   is said because the operator is the one who knows what that handler is. The facts come from
   PREPARE (§2.3). Open starts LAUNCH (§3.8).
@@ -599,7 +610,7 @@ write region). So a link from it is trusted less, with the same policy and a sma
 | roots | the set in §3.4 (B, guard included) | its own `cwd` and the briefs directory only (provisional, choice 4; the guard of §3.4 applies) |
 | text, source, Markdown | ORIGINAL after the confirm, unless the path is in an unattended region (below) | a read-only COPY after the confirm, always (provisional, choice 4) |
 | images, PDF | COPY after the confirm | COPY after the confirm, with the file's first line shown |
-| HTML | per choice 3 (provisionally a COPY with CSP) | **refused** (provisional, choice 3) |
+| HTML | ORIGINAL, scripts running, after the confirm (choice 3, decided); a COPY with CSP and scripts blocked when the path is in an unattended region (below; provisional, choice 4) | **refused** (provisional, choice 4) |
 | SVG | refused | refused |
 
 Only `policy is AUTONOMOUS` is known at render time (§0). A session "with no operator attached"
@@ -630,6 +641,10 @@ every session that runs AUTONOMOUS or has run so in this process. The context ca
 is a COPY when the link came from an unattended session **or** the resolved path lies in an
 unattended region, whoever wrote the link. The reason is §3.8's: the race belongs to the writer of
 the directory, not to the writer of the reply. That is one parameter in `decide`, and still open.
+The same rule holds for an HTML page, with the copy being the one with scripts blocked: a page in
+an unattended region is never handed over as the original with its scripts running, whoever wrote
+the link (`HTML_COPY_WHEN_UNATTENDED`, one parameter, provisional with decision 4 and not yet put
+to the operator; set off, the page is the original there).
 
 ### 3.8 The risk that remains for an ORIGINAL hand-off, and how it is narrowed
 
@@ -667,7 +682,9 @@ usefulness (the file must pass the same refusals twice and keep its identity acr
 not the window. Only a COPY closes it, which is why a COPY is the fallback where the directory's writer is least
 trusted (§3.7, choice 4). An original in an attended session, in a directory no autonomous session
 writes, is a click the operator confirmed on a path they were shown, and the remaining attacker is
-whatever else the operator's account runs.
+whatever else the operator's account runs. **An HTML original is in the same window** (choice 3,
+decided): the browser opens the path by name after step 5, and what it then runs is the page's
+scripts, so a swap there is a swap to a page the operator did not see.
 
 **A COPY is safe from the writer of the original, not from another process of the same user.** The
 copies folder is `0700` and ours, and not hidden from the operator's own account. LAUNCH holds the
@@ -850,9 +867,9 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
     `in_unattended_region(resolved, context)` are exposed, so the shell's descriptor re-check
     shares the rule.
   - `classify(name, head) -> Kind`, and the table.
-  - `handoff_refusal(kind, head, mode_bits)`: the exec bit, `#!`, a `[Desktop Entry]`, a kind
-    outside the allow-list, a refused name, and for HTML `page_refusal` of the head (§2.2). It
-    applies to either mode. `page_refusal(html)`: a meta refresh or an ESC byte anywhere in the
+  - `handoff_refusal(kind, head, mode_bits, *, page_policy=True)`: the exec bit, `#!`, a
+    `[Desktop Entry]`, a kind outside the allow-list, a refused name, and for HTML, with
+    `page_policy`, `page_refusal` of the head (§2.2). It applies to either mode. `page_refusal(html)`: a meta refresh or an ESC byte anywhere in the
     bytes; the shell calls it on the whole of a page it copies.
   - `mime_refusal(kind, mime)`: the type `xdg-mime` reports for the exact path to be launched;
     for text, only the explicit `_TEXT_TYPES` pass, and the executable, shell-script and
@@ -860,8 +877,9 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
   - `launch_path_refusal(resolved)`: for an ORIGINAL, absolute, no leading `-`, no refused
     character in the resolved path (§3.6).
   - `decide(placed, kind, context) -> Action`, its defaults named (`HTML_ATTENDED`,
-    `HTML_UNATTENDED`, `TEXT_COPY_WHEN_UNATTENDED`), one place each to change.
-  - `copy_name(kind, content)` and `with_csp(html: bytes) -> bytes` for choice 3's CSP copy (it
+    `HTML_UNATTENDED`, `HTML_COPY_WHEN_UNATTENDED`, `TEXT_COPY_WHEN_UNATTENDED`), one place each to
+    change.
+  - `copy_name(kind, content)` and `with_csp(html: bytes) -> bytes` for the CSP copy (the route of §2.3; it
     begins with a UTF-8 BOM, §2.3).
 - **`pptmstr/localfiles_shell.py`, the shell.** Every filesystem and process call is a field of
   `Ports` (`open_fd`, `fstat`, `read`, `fd_path`, `stat_path`, `realpath`, `xdg_mime`,
@@ -970,7 +988,8 @@ policy claims **never falls through to `links.follow`**: a claimed refusal is fi
   already holds a CSP meta; the policy is the first element after the doctype.
 
 **policy matrix:** `AUTONOMOUS` against every row of §3.7 (roots narrower, text as a COPY, HTML
-refused, confirm always); `STRICT` and `PERMISSIVE` against the same; `Recalled`.
+refused, confirm always; an attended session's page the original, and the copy with scripts blocked
+in an unattended region); `STRICT` and `PERMISSIVE` against the same; `Recalled`.
 
 **the frame thread** (the wiring tests of `test_link_wiring.py`, extended, per STYLE.md "test the
 wiring, not only the unit")
@@ -1026,8 +1045,8 @@ hello_imgui window. §8.3 lists them.
 Choice 1 is **decided**, by the operator. Choice 2 was **delegated by the operator to the lead, who
 chose B** (§7.2). Choices 5, 6 and 7 are **settled by the session**, as the conservative and
 reversible reading, and the coordinator agreed (message c-c14bb8f95afa [relayed]).
-Choices 3 and 4 are **still open** with the operator, each with a provisional recommendation that
-the code takes as a default: one named place to change each.
+Choice 3 is **decided**, by the operator (§7.3). Choice 4 is **still open** with the operator, with
+a provisional recommendation that the code takes as a default: one named place to change each.
 
 ### 1. What a click on text, source and Markdown does: DECIDED, "(b) for now"
 
@@ -1098,7 +1117,25 @@ Widening to the home stays an explicit choice of a subdirectory. Tests: §6.2.
 - Decision 4's answer, which may narrow the unattended set further. Decision 4's provisional narrower
   set (§3.7) stays as it is.
 
-### 3. What a click on an HTML file does (§2.5): open
+### 3. What a click on an HTML file does (§2.5): DECIDED, "Open original with scripts"
+
+**The operator's words, verbatim:** "Open original with scripts", to the question "pptmstr local-file
+links: when you click a link to a local HTML file, what should happen?". **Source:** the operator,
+decision dq-d465d387acf1, raised in the coordinator's session and relayed to this session in the
+coordinator's message c-bc56ba29aa67, dated 2026-12-30 UTC [relayed].
+
+Meaning: an attended session's click on a link to a local HTML file, after the confirm, hands the
+browser the **original** resolved path, and the page's scripts run. `HTML_ATTENDED` is
+`HtmlRoute.ORIGINAL_WITH_SCRIPTS`; the copy route (`SCRIPTS_BLOCKED_COPY`, `with_csp`,
+`page_refusal`) stays in the code behind the same constant, so going back is a one-line change.
+Everything that stops an original of text stops an original page: roots, credentials, the exec bit,
+`#!`, `.desktop`, the type from `xdg-mime` (which must be `text/html`), the handler, and the
+identity re-check at LAUNCH. Not changed by this answer: an unattended session's page is refused
+(§7.4), and the confirm is always asked. Also decided here, as part of the same build and not put
+to the operator: a page in an unattended region from an attended session is the copy with scripts
+blocked, mirroring text (§3.7, §7.4).
+
+The options as they were put, for the reasoning:
 
 With no viewer, the first draft's option A (show it as source) **no longer exists in this first
 build**. The options are three:
@@ -1117,14 +1154,19 @@ build**. The options are three:
   holds an ESC byte, is not copied at all (§2.2): a refresh navigates with no click, to the
   original (which runs its scripts) or to a `https:` address (which carries data out), and no
   directive stops a navigation. The copy begins with a UTF-8 BOM (§2.3).
-- **The original, scripts running**, after the confirm. The page works as its author meant; a
+- **The original, scripts running**, after the confirm. **Chosen** (for an attended session). The page works as its author meant; a
   model-written script runs in the operator's browser with the operator's network, and the original
   is opened by name (§3.8). Never for an unattended session in any option.
 
-**Provisional recommendation, still open: the CSP copy for an attended session, and refusal for an
-unattended one.** The core's `decide` takes it as the default, in one place.
+The first draft's provisional recommendation was the CSP copy for an attended session and refusal
+for an unattended one. The operator chose the third option for an attended session; refusal for an
+unattended one is unchanged and is choice 4's (§7.4).
 
 ### 4. Whether an unattended session's links are treated differently (§3.7): open
+
+**What stands pending this answer, for HTML:** `HTML_UNATTENDED = HtmlRoute.REFUSED` is unchanged,
+and so is the fallback of a page in an unattended region from an attended session to the copy with
+scripts blocked (`HTML_COPY_WHEN_UNATTENDED = True`). Decision 3 did not reach either.
 
 - **Yes: narrower roots, no HTML, always confirm. Recommended.** The click is the operator's either
   way; the reason is that nobody read what that session did. Costs: an autonomous session's guide in
@@ -1191,9 +1233,9 @@ this record's editor did not re-run; the rest is [read] in the tree at the tip.
 
 The numbers are the review's, most severe first.
 
-1. **A page that redirects itself.** The HTML hand-off is refused when the page holds a meta
-   refresh, anywhere, comments included (`page_refusal`, §2.2), at PREPARE, at the staging of the
-   copy over every byte, and at the LAUNCH of an original. The modal says what a click in the page
+1. **A page that redirects itself.** The HTML hand-off as a copy is refused when the page holds a
+   meta refresh, anywhere, comments included (`page_refusal`, §2.2), at the staging of the copy over
+   every byte. An original is not asked: its scripts run (§7.3), and a script can navigate. The modal says what a click in the page
    can still do: "scripts blocked in this copy; links in the page can still open other pages"
    (§3.5). What remains is a link the operator clicks in the page, and it belongs to open decision 3.
 2. **A charset that swallows the policy.** An HTML copy always begins with a UTF-8 BOM and then the
@@ -1237,7 +1279,8 @@ The numbers are the review's, most severe first.
   when the symlink points into a root (§3.3 step 1).
 - A bare run over `BARE_MAX` is never a candidate, even if trimming would bring it under (§1.3).
 - The text types are an explicit list; Perl, Ruby and PHP are refused under every spelling (§2.3).
-- HTML with a refresh, or with an ESC byte, is refused anywhere in the file (§2.2).
+- HTML with a refresh, or with an ESC byte, is refused anywhere in the file when it is to be a copy
+  (§2.2); an original is not asked (§7.3).
 - Every HTML copy starts with a UTF-8 BOM (§2.3).
 
 ### 8.2 Residuals, each with its reason
@@ -1258,6 +1301,18 @@ Each is a thing the code does not stop, or stops only by failing closed, and why
   is also handed over as the original. A region is built from the sessions pptmstr can see; a
   writer it cannot see has no region, and the alternative (every root is a region) turns every
   text click into a copy, which choice 4 has not been asked to accept.
+- **A script in an opened page runs with the operator's browser profile and network** (decision 3).
+  A model-written page that an attended session links to, and the operator confirms, runs its
+  scripts as the operator's browser: with its cookies and sign-ins, its network and whatever a
+  `file:` page may read. The confirm says so in one line; nothing here limits it, and which
+  browsers let a local page read other local files was not measured. The copy route and its policy
+  are the way back, one constant (§7.3).
+- **The swap window of §3.8 applies to HTML too.** A page opened as the original is opened by name
+  after the last check, and a swap in that window is a swap to a page that then runs. The writer of
+  the directory is the attacker; a page in an unattended region is the copy for that reason (§3.7).
+- **The refresh and ESC refusals apply to the copy route only.** An original page is not refused
+  for either: the scripts of an original can navigate and re-decode as a meta element can, so the
+  refusals would protect a policy that is not there. Nothing else is relaxed for an original.
 - **PDF active content is left to the PDF viewer, and is unmeasured** (finding 15). JavaScript, launch
   actions and embedded files in a PDF are the viewer's to refuse. The design treats a PDF as a
   COPY with the bytes checked for the `%PDF-` signature and nothing more; scanning a PDF for active

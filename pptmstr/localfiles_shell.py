@@ -41,12 +41,14 @@ identity once, and a swap that is not made by the moment of LAUNCH's last read i
 refused. They do not close the window; only a COPY does, and a COPY is handed over
 where the directory's writer is least trusted: a session no one is watching, or a path
 under one's working directory (``localfiles.TEXT_COPY_WHEN_UNATTENDED``, planning
-record choice 4, provisional). What a handler then does with a file it did not expect
-was not measured: no handler was launched in these tests. A COPY is safe from a writer
-of the original, not from another process of the same user that can write the copies'
-directory, which is ``0700`` and ours but not hidden from the operator's own account;
-LAUNCH requires the copy's identity to be what PREPARE wrote, and that is all it does
-about them.
+record choice 4, provisional). An attended session's HTML page is an ORIGINAL too, so
+the window applies to it, and what the browser then does with the page is the page's: its
+scripts run (``localfiles.HTML_ATTENDED``, choice 3, decided). What a handler then does
+with a file it did not expect was not measured: no handler was launched in these tests.
+A COPY is safe from a writer of the original, not from another process of the same user
+that can write the copies' directory, which is ``0700`` and ours but not hidden from the
+operator's own account; LAUNCH requires the copy's identity to be what PREPARE wrote,
+and that is all it does about them.
 
 The facts map answers a hover without the disk. An answer is kept for the life of the
 run when the file exists and for ``NEGATIVE_TTL`` seconds when it does not, at most
@@ -777,7 +779,9 @@ def _prepare(
         if isinstance(head, Refused):
             return head
         kind = classify(opened.path, head)
-        refusal = handoff_refusal(kind, head, opened.stat.st_mode)
+        # The route is not known until ``decide``; a page's refresh and ESC are asked of
+        # every byte of a copy in ``_stage``, and are not asked of an original.
+        refusal = handoff_refusal(kind, head, opened.stat.st_mode, page_policy=False)
         if refusal is not None:
             return Refused(refusal)
         root = containing_root(opened.path, context) or placed.root
@@ -890,7 +894,7 @@ def _original_refusal(prepared: Prepared, ports: Ports) -> str | None:
         kind = classify(opened.path, head)
         if kind is not prepared.kind:
             return f"the file now looks like {kind.value}"
-        refusal = handoff_refusal(kind, head, opened.stat.st_mode)
+        refusal = handoff_refusal(kind, head, opened.stat.st_mode, page_policy=False)
         if refusal is not None:
             return refusal
         refusal = mime_refusal(kind, ports.xdg_mime(opened.path))
@@ -1357,6 +1361,7 @@ def shown(text: str) -> str:
 
 
 _PAGE_BLOCKED = "scripts blocked in this copy; links in the page can still open other pages"
+_PAGE_SCRIPTS = "opens the original; its scripts will run in your browser, with your network"
 
 
 def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
@@ -1380,7 +1385,7 @@ def confirm_lines(prepared: Prepared) -> tuple[tuple[str, str], ...]:
         lines.append(("given", f"{prepared.mode.value}: edits go nowhere"))
         lines.append(("copy", shown(prepared.launch_path)))
     if prepared.kind is Kind.HTML:
-        lines.append(("page", _PAGE_BLOCKED if prepared.scripts_blocked else "runs scripts"))
+        lines.append(("page", _PAGE_BLOCKED if prepared.scripts_blocked else _PAGE_SCRIPTS))
     if prepared.unattended:
         lines.append(("from", "a session nobody was watching"))
     return tuple(lines)
