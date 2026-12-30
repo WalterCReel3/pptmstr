@@ -1886,10 +1886,18 @@ def copy_of(view: Any) -> str:
     Each read of the view is a call into the library: the caller catches
     ``TypesetUnavailable`` and holds ``_ASKING`` as ``ViewCache.selected`` does.
     The text is not guarded for the clipboard (``clipboard``).
+
+    **A view with no ``copy_format`` copies its text.** ``TypesetView`` has the
+    attribute; ``TypesetDiffView`` (what ``gate.diff_view`` makes, and every
+    fenced diff in a settled document) does not, and its own Ctrl+C is ``copy_as``
+    else ``selected_text()``. Reading the attribute there would raise, and inside
+    ``ViewCache.selected`` that stops the library for the process.
     """
     if view.copy_as is not None:
         return str(view.copy_as(view))
-    return str(view.selected_markdown() if view.copy_format == "markdown" else view.selected_text())
+    if getattr(view, "copy_format", "text") == "markdown":
+        return str(view.selected_markdown())
+    return str(view.selected_text())
 
 
 def clipboard(text: str) -> str:
