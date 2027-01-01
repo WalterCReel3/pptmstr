@@ -877,6 +877,11 @@ What replaced the card, as task `build` landed it (the plan is task `scope`'s re
   question and brings DETAIL forward. It shows with DETAIL open too: its height is reserved
   and it is a count, not a second drawing. No key reaches the question, so the line says
   "click"; a key would be new behaviour and is the operator's.
+- DETAIL's body for a node that owes nothing itself (a pinned session node, or a departed
+  command's spot) no longer says "nothing waiting on you from" while the session has an open
+  question. It says "N questions open from" the session, counting every agent's as the banner
+  does, and points at the banner line; with none open the words are unchanged. No control is
+  added.
 - Agent text no longer says the question is pinned above the operator's input. It says one
   question is in front of the operator at a time, with a count of those behind it, and that a
   report does not repeat it. `tests/test_bus.py::_ANNOUNCED_DIGEST` was recomputed for the
