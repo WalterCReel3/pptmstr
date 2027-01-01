@@ -7,6 +7,7 @@ skill, and the git it tells a lead to run does what it says from a linked worktr
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -169,6 +170,52 @@ def test_the_exclude_steps_work_from_a_linked_worktree(
     _git(git_env, session, "worktree", "remove", ".worktrees/feat-a")
     _git(git_env, session, "branch", "-d", "feat-a")
     assert not (session / ".worktrees" / "feat-a").exists()
+
+
+def test_the_clone_fallback_commits_in_the_clone_and_fetches_the_branch_back(
+    git_env: dict[str, str], tmp_path: Path
+) -> None:
+    """
+    When ``git worktree add`` is refused the skill has the lead clone into
+    ``.worktrees/<slug>``, commit there and fetch the branch back. The clone is
+    hidden by the same exclude file, and the fetch leaves the checked-out tree alone.
+    """
+    text = _skill(SLUG).read_text()
+    _, _, tail = text.partition("## When `git worktree add` is refused")
+    section, _, _ = tail.partition("\n## ")
+    for step in (
+        "`git clone . .worktrees/<slug>`",
+        "`git -C .worktrees/<slug> switch -c <branch>`",
+        "`git fetch .worktrees/<slug> <branch>:<branch>`",
+        "`rm -r .worktrees/<slug>`",
+    ):
+        assert step in section
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(git_env, repo, "init", "-q", "-b", "trunk")
+    (repo / "f").write_text("x\n")
+    _git(git_env, repo, "add", "f")
+    _git(git_env, repo, "commit", "-q", "-m", "f")
+    exclude = repo / _git(git_env, repo, "rev-parse", "--git-path", "info/exclude")
+    with exclude.open("a") as handle:
+        handle.write(".worktrees/\n")
+
+    _git(git_env, repo, "clone", "-q", ".", ".worktrees/feat-a")
+    clone = repo / ".worktrees" / "feat-a"
+    _git(git_env, repo, "-C", ".worktrees/feat-a", "switch", "-q", "-c", "feat-a")
+    (clone / "g").write_text("y\n")
+    _git(git_env, clone, "add", "g")
+    _git(git_env, clone, "commit", "-q", "-m", "g")
+    assert _git(git_env, repo, "status", "--porcelain") == ""
+
+    _git(git_env, repo, "fetch", "-q", ".worktrees/feat-a", "feat-a:feat-a")
+    assert _git(git_env, repo, "rev-parse", "feat-a") == _git(git_env, clone, "rev-parse", "HEAD")
+    assert _git(git_env, repo, "branch", "--show-current") == "trunk"
+    assert not (repo / "g").exists()
+
+    shutil.rmtree(clone)
+    _git(git_env, repo, "branch", "-D", "feat-a")
 
 
 def test_the_fallback_check_names_an_ignored_directory_before_it_exists(
