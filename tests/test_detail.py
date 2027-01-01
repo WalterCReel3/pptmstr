@@ -5741,3 +5741,10 @@ def test_what_a_session_request_starts_is_proportional_but_a_link_keeps_its_arro
     drawn.clear()
     rig.frame(snap, bridge=_Sent())
     assert prose not in {_face_of(drawn, text)[0] for text in [*said, *links]}
+
+
+def test_a_pin_chip_label_is_one_line_cut_short_and_cannot_end_at_a_double_hash() -> None:
+    assert detail._pin_label("Keep\nit  ") == "Keep it"
+    assert "##" not in detail._pin_label("a ### b ## c")
+    long = detail._pin_label("x" * 200)
+    assert len(long) == detail._PIN_LABEL_CHARS and long.endswith("…")
