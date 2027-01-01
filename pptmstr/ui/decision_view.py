@@ -52,10 +52,10 @@ Sources stated as none (``()``) are the asker's claim and are drawn as that.
 
 **The options are the presses.** Where the decision is answered -- the inbox
 row, and DETAIL where it acts -- a press on an option's card puts its label in
-the answer box and arms the box's send (``pick``), as the question card's
-buttons do; the second press is the box's, never where the first was, so a
-double click picks and does not send. While the box holds text a press is
-greyed (``CLEAR_TO_PICK``). Elsewhere the cards are drawn and press nothing.
+the answer box and arms the box's send (``pick``); the second press is the box's,
+never where the first was, so a double click picks and does not send. While the
+box holds text a press is greyed (``CLEAR_TO_PICK``). Elsewhere the cards are drawn
+and press nothing.
 
 **The recommendation of the older shape is its own block, after the evidence.**
 The record holds it apart from the evidence so that what is known can be read
@@ -67,8 +67,8 @@ one.
 **A decision raised on a channel says so among its facts and in every heading.**
 Its answer may be read by the lead across the link as well as by its asker, so
 the channel, the lead that raised it and who reads the answer are among the
-facts (``channel_facts``), and the queue row, DETAIL's heading and the question
-card carry the short form (``channel_marker``), in view before an answer is
+facts (``channel_facts``), and the queue row and DETAIL's heading carry the
+short form (``channel_marker``), in view before an answer is
 written. A decision with no channel draws neither.
 
 **A raise held at the gate is drawn as the decision it would be**
@@ -180,12 +180,11 @@ class Surface(enum.Enum):
     not to the decision: an act waiting for its second press.
 
     ``ROW`` is the inbox row and DETAIL, which follow one cursor and are attended by
-    the one call (``inbox.attend``). ``CARD`` is the pinned question above the
-    composer (``question_card``), which is not under that cursor.
+    the one call (``inbox.attend``). A surface not under that cursor would need a
+    member of its own, since ``attend`` disarms only its own.
     """
 
     ROW = "row"
-    CARD = "card"
 
 
 @dataclass
@@ -200,8 +199,9 @@ class DecisionState:
 
     drafts: dict[DecisionId, str] = field(default_factory=dict)
     # The act waiting for its second press, and the decision it is on, per surface:
-    # the inbox attends every frame with the row under its cursor, and one armed
-    # press shared with the card would be disarmed by it before it could be pressed.
+    # the inbox attends every frame with the row under its cursor, and an armed
+    # press shared with a surface not under that cursor would be disarmed by it
+    # before it could be pressed.
     confirming: dict[Surface, tuple[DecisionId, Act]] = field(default_factory=dict)
 
     def attend(
@@ -761,7 +761,7 @@ def reading(snap: Snapshot, owed: DecisionOwed) -> tuple[Line | Section, ...]:
     how, whose it is and which fields it predates, its sources, the channel it
     was raised on and who reads the answer (``channel_facts``), and what an
     answer will meet (``fate_line``). The channel is short in every heading the
-    decision has -- the queue row's, DETAIL's and the card's -- so who else
+    decision has -- the queue row's and DETAIL's -- so who else
     reads the answer is in view before the answer is written.
     """
     decision = owed.decision
@@ -838,6 +838,25 @@ def delivery_label(decision: Decision, role: str, now: float) -> Line | None:
 def closed_label(decision: Decision, role: str, now: float) -> str:
     """The line a closed decision is listed under."""
     return f"{board_pane.one_line(decision.id)} from {role}: {outcome_label(decision, now)}"
+
+
+def open_questions(snap: Snapshot, session_id: str) -> tuple[DecisionOwed, ...]:
+    """
+    The session's open decisions, oldest first (``raised_at``, then id).
+
+    The lead's and every sub-agent's of the session. ``needs_you`` holds a
+    decision only while it is open (``store.owing``), so nothing else is filtered.
+    """
+    return tuple(
+        sorted(
+            (
+                owed
+                for owed in snap.needs_you
+                if isinstance(owed, DecisionOwed) and owed.decision.session_id == session_id
+            ),
+            key=lambda owed: (owed.decision.raised_at, owed.decision.id),
+        )
+    )
 
 
 def closed(snap: Snapshot, session_id: str) -> tuple[Decision, ...]:

@@ -154,7 +154,6 @@ from . import (
     decision_view,
     fleet_find,
     inbox,
-    question_card,
     review,
     rich_pane,
     typeset,
@@ -204,6 +203,8 @@ _NARRATION_STEP = 200
 # The narrowest content region in which two columns of a diff each hold a line of
 # code: below it side-by-side is two columns of horizontal scrolling.
 _SIDE_BY_SIDE_PX = 1000.0
+# Characters of a pin's words kept on its chip before the chip's own clip.
+_PIN_LABEL_CHARS = 48
 # The longest single line set broken at its spaces; a longer one is one run of
 # characters and is cut at the pane's edge.
 _SENTENCE_CHARS = 2000
@@ -675,6 +676,19 @@ def _tip(text: str) -> None:
         imgui.set_tooltip(text)
 
 
+def _pin_label(text: str) -> str:
+    """
+    A pin's words as a button's text: one line, cut at ``_PIN_LABEL_CHARS``, and with
+    no ``##`` in it, which ImGui would take as the end of the label.
+    """
+    shown = widgets.one_line(text).strip()
+    while "##" in shown:
+        shown = shown.replace("##", "# #")
+    if len(shown) > _PIN_LABEL_CHARS:
+        shown = shown[: _PIN_LABEL_CHARS - 1].rstrip() + "…"
+    return shown
+
+
 def _history_bar(snap: Snapshot, focus: FocusState) -> None:
     """Back, forward and pin, then one line of pin chips; what does not fit is in a tooltip."""
     for icon, tip, trail, step in (
@@ -694,7 +708,7 @@ def _history_bar(snap: Snapshot, focus: FocusState) -> None:
     gap = imgui.get_style().item_spacing.x
     hidden: list[str] = []
     for i, pin in enumerate(list(focus.pins)):
-        label = clip(question_card.option_label(target_label(snap, pin)), 24)[0]
+        label = clip(_pin_label(target_label(snap, pin)), 24)[0]
         width = widgets.small_button_width(label + fa.ICON_FA_XMARK) + 3 * gap
         if hidden or width > room:
             hidden.append(target_label(snap, pin))
