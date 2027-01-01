@@ -879,8 +879,8 @@ What replaced the card, as task `build` landed it (the plan is task `scope`'s re
   "click"; a key would be new behaviour and is the operator's.
 - DETAIL's body for a node that owes nothing itself (a pinned session node, or a departed
   command's spot) no longer says "nothing waiting on you from" while the session has an open
-  question. It says "N questions open from" the session, counting every agent's as the banner
-  does, and points at the banner line; with none open the words are unchanged. No control is
+  question. It says "N questions open in" the session (named by its root node's task, not the
+  cursor's node), counting every agent's as the banner does, and points at the banner line; with none open the words are unchanged. No control is
   added.
 - Agent text no longer says the question is pinned above the operator's input. It says one
   question is in front of the operator at a time, with a count of those behind it, and that a

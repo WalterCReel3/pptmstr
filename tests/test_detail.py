@@ -726,32 +726,39 @@ def test_a_pinned_node_is_not_said_to_owe_nothing_while_its_session_has_a_questi
     _without_the_faces(monkeypatch)
     draw_through(monkeypatch, MagicMock())
     monkeypatch.setattr(detail, "_header", MagicMock())
-    monkeypatch.setattr(detail, "_title_line", MagicMock())
+    monkeypatch.setattr(detail, "_title_line", lambda _c, t: said.append(f"title:{t}"))
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
     monkeypatch.setattr(detail, "_narration", MagicMock())
     monkeypatch.setattr(detail.imgui, "text_colored", lambda _c, t: said.append(t))
     monkeypatch.setattr(detail.imgui, "text_disabled", lambda t: said.append(t))
+    lead = record(("s1", None), task="the session's lead task")
 
     def drawn(*owed: Any) -> list[str]:
         said.clear()
-        snap = snapshot(rec, needs_you=owed)
+        snap = snapshot(lead, rec, needs_you=owed)
         focus_state = FocusState()
         focus_state.to_node(snap, rec.node_id, scope=Scope.AGENT)
         detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 10.0)
         return list(said)
 
     # The question is the lead's; the cursor sits on a sibling agent of the session.
-    assert "nothing waiting on you from" in drawn()
+    none_open = drawn()
+    assert "nothing waiting on you from" in none_open
+    assert f"title:{rec.task}" in none_open
     with_one = drawn(_decision_owed())
-    assert "1 question open from" in with_one
+    # The count is the session's, so it is stated of the session and not of the
+    # sub-agent under the cursor.
+    assert "1 question open in" in with_one
+    assert "title:the session's lead task" in with_one
+    assert f"title:{rec.task}" not in with_one
     assert detail.QUESTIONS_REACH in with_one
     assert "nothing waiting on you from" not in with_one
 
 
 def test_the_unselected_heading_counts_questions_and_denies_only_none() -> None:
     assert detail.unselected_heading(0) == "nothing waiting on you from"
-    assert detail.unselected_heading(1) == "1 question open from"
-    assert detail.unselected_heading(3) == "3 questions open from"
+    assert detail.unselected_heading(1) == "1 question open in"
+    assert detail.unselected_heading(3) == "3 questions open in"
 
 
 # -- typeset: the rules that need no frame ---------------------------------------

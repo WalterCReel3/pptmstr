@@ -1445,11 +1445,12 @@ def unselected_heading(asked: int) -> str:
 
     The session's open questions are its own, whichever of its agents asked them, and
     DETAIL is the one place they are drawn -- so this line may say nothing waits only
-    when none is open.
+    when none is open. The count is stated *in* the session, never *from* the node
+    under the cursor, which may be a sub-agent that asked nothing.
     """
     if asked == 0:
         return "nothing waiting on you from"
-    return f"{asked} question{'' if asked == 1 else 's'} open from"
+    return f"{asked} question{'' if asked == 1 else 's'} open in"
 
 
 def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> None:
@@ -1472,9 +1473,16 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
 
     asked = len(decision_view.open_questions(snap, node[0]))
     imgui.text_colored(P.text_dim.vec4, unselected_heading(asked))
-    _title_line(P.text, record.task or "this session")
     if asked:
+        # The count is the session's, so the name after it is the session's too: its
+        # root node's task, or the cursor's own when the root has none to give.
+        root = snap.nodes.get((node[0], None))
+        _title_line(
+            P.text, (root.task if root is not None else "") or record.task or "this session"
+        )
         imgui.text_disabled(QUESTIONS_REACH)
+    else:
+        _title_line(P.text, record.task or "this session")
     effort = effort_line(record)
     if effort is not None:
         imgui.text_disabled(effort)
