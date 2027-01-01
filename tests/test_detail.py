@@ -718,6 +718,42 @@ def test_a_node_that_delivered_nothing_narrates(monkeypatch: pytest.MonkeyPatch)
     assert _drive_unselected(monkeypatch, _settled(None)) == ["section:what it said", "narration"]
 
 
+def test_a_pinned_node_is_not_said_to_owe_nothing_while_its_session_has_a_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec = _settled(None, state=AgentState.THINKING)
+    said: list[str] = []
+    _without_the_faces(monkeypatch)
+    draw_through(monkeypatch, MagicMock())
+    monkeypatch.setattr(detail, "_header", MagicMock())
+    monkeypatch.setattr(detail, "_title_line", MagicMock())
+    monkeypatch.setattr(detail.widgets, "section", MagicMock())
+    monkeypatch.setattr(detail, "_narration", MagicMock())
+    monkeypatch.setattr(detail.imgui, "text_colored", lambda _c, t: said.append(t))
+    monkeypatch.setattr(detail.imgui, "text_disabled", lambda t: said.append(t))
+
+    def drawn(*owed: Any) -> list[str]:
+        said.clear()
+        snap = snapshot(rec, needs_you=owed)
+        focus_state = FocusState()
+        focus_state.to_node(snap, rec.node_id, scope=Scope.AGENT)
+        detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 10.0)
+        return list(said)
+
+    # The question is the lead's; the cursor sits on a sibling agent of the session.
+    assert "nothing waiting on you from" in drawn()
+    with_one = drawn(_decision_owed())
+    assert "1 question open from" in with_one
+    assert detail.QUESTIONS_REACH in with_one
+    assert "nothing waiting on you from" not in with_one
+
+
+def test_the_unselected_heading_counts_questions_and_denies_only_none() -> None:
+    assert detail.unselected_heading(0) == "nothing waiting on you from"
+    assert detail.unselected_heading(1) == "1 question open from"
+    assert detail.unselected_heading(3) == "3 questions open from"
+
+
 # -- typeset: the rules that need no frame ---------------------------------------
 #
 # ``typeset.enabled()`` is false in every test above that draws -- each holds the

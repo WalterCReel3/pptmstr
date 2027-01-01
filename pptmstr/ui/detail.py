@@ -1436,6 +1436,22 @@ def _begin_body(label: str, typeset_on: bool, foot: float = 0.0) -> bool:
     return bool(imgui.begin_child(label, size, 0, flags))
 
 
+QUESTIONS_REACH = "click the line under the session's log to answer here"
+
+
+def unselected_heading(asked: int) -> str:
+    """
+    What the cursor's session owes the operator, for a node that owes nothing itself.
+
+    The session's open questions are its own, whichever of its agents asked them, and
+    DETAIL is the one place they are drawn -- so this line may say nothing waits only
+    when none is open.
+    """
+    if asked == 0:
+        return "nothing waiting on you from"
+    return f"{asked} question{'' if asked == 1 else 's'} open from"
+
+
 def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> None:
     """
     No obligation under the cursor. Say which session it *is* on rather than going
@@ -1454,8 +1470,11 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
         return
     assert node is not None
 
-    imgui.text_colored(P.text_dim.vec4, "nothing waiting on you from")
+    asked = len(decision_view.open_questions(snap, node[0]))
+    imgui.text_colored(P.text_dim.vec4, unselected_heading(asked))
     _title_line(P.text, record.task or "this session")
+    if asked:
+        imgui.text_disabled(QUESTIONS_REACH)
     effort = effort_line(record)
     if effort is not None:
         imgui.text_disabled(effort)
