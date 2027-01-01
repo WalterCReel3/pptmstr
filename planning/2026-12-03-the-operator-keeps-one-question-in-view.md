@@ -1,7 +1,8 @@
 # The operator keeps one question in view, and what agents write is readable
 
 **Dated:** 2026-12-03 · **Status:** built on `feat/operator-communication` except what
-"Remaining" below lists; not yet seen in a live window · **Board task:** `plan` (this
+"Remaining" below lists; not yet seen in a live window; the pinned card of Part 1 was withdrawn on 2027-01-01,
+see the last section · **Board task:** `plan` (this
 record); it governs `wrap`, `composer`, `body`, `decview`, `card`, `authors`, `banner`,
 `guidance` and `gate` · **Requested by:** the operator, 2026-12-03, in four statements quoted
 under "The problem" · **Source of the requirements:**
@@ -845,3 +846,43 @@ guidance does the limiting, and a cap would turn into a refusal an agent retries
 window; the heights in Part 1.6 are not measured; the card, the banner and every typeset draw
 have only the faked-`imgui` tests this record names. `gate`'s manual check is the first time
 any of it is seen.
+
+## 2027-01-01: the question leaves SESSION (decision dq-3dc3e9ed77a8)
+
+This record's premise, "a question is never buried", assumed SESSION is the one pane the
+operator watches, so the card was pinned there. The operator's words, when the card met
+their layout:
+
+> I _hate_ how a question is pinned _inside_ the "session" pane transcript. I usually run
+> the "detail" pane along site the "session" anyway so it disrupts and causes duplicates.
+
+They were asked to choose among a slim line in SESSION while DETAIL is open, detail pane
+only, and a setting. The option as put: "The session pane never shows the card. Simplest,
+but with the detail pane closed you'd only see a count (in the rail or banner) to tell you
+a question is waiting." Their answer, verbatim: **"Detail pane only"**.
+
+What replaced the card, as task `build` landed it (the plan is task `scope`'s result):
+
+- `ui/question_card.py` is gone and SESSION draws no question. The question is read and
+  answered in DETAIL, which draws the cursor's decision with the same `draw_answer_box`,
+  `pick` and second-press send the card used; `Surface.CARD` is removed and the row's
+  surface serves both.
+- The pin is the cursor: DETAIL shows `focus.obligation`, which `FocusState.settle` keeps
+  while it still resolves, so a restored older decision does not displace the question being
+  read. `CardState` is gone. What it remembered per session while the cursor was on another
+  session is not kept; a click on the line then opens the oldest open question, and drafts
+  are per decision id, so nothing typed is lost.
+- The attention banner's line leads with the focused session's open questions ("N questions
+  open, oldest 4m12s: click to answer them in DETAIL") and a click points the cursor at the
+  question and brings DETAIL forward. It shows with DETAIL open too: its height is reserved
+  and it is a count, not a second drawing. No key reaches the question, so the line says
+  "click"; a key would be new behaviour and is the operator's.
+- Agent text no longer says the question is pinned above the operator's input. It says one
+  question is in front of the operator at a time, with a count of those behind it, and that a
+  report does not repeat it. `tests/test_bus.py::_ANNOUNCED_DIGEST` was recomputed for the
+  `raise_decision` description, the `question` field and its refusal.
+
+What this reverses: Part 1 (1.1 to 1.6), including "Not offered: collapsing the card"; Part
+6's "excluding the card's own question" and the banner's deviation from it; and the guidance
+lines that named the card. The rest of the note stands, and its history above is kept as
+written.

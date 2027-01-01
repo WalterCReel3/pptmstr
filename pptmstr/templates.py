@@ -853,8 +853,9 @@ def _asking_lines() -> list[str]:
     (planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7).
 
     It says only what is built. A question raised with ``raise_decision`` is
-    pinned in the session's pane above the composer with a count of those behind
-    it (``ui.question_card``), so a report need not carry it; a question asked in
+    read and answered in the operator's DETAIL pane, and SESSION's line under
+    the log says how many are open and how to reach them
+    (``ui.attention_banner``), so a report need not carry it; a question asked in
     a reply is the transcript's, which scrolls, so it is the asker's to keep in
     front of the operator. The going-ahead skill's one-bullet form of this is
     the part a lead re-reads before each raise.
@@ -873,8 +874,8 @@ def _asking_lines() -> list[str]:
             "the conversation, ask in your reply, in Markdown they can read without "
             "having seen your work, in their terms, with ids and internal names kept "
             "to the evidence. `raise_decision` is for when nobody is in the "
-            "conversation or the ask must outlive it: it is pinned above the "
-            "operator's input until answered. Ask one question at a time, and not "
+            "conversation or the ask must outlive it: it stays in front of the "
+            "operator, in their own pane, until answered. Ask one question at a time, and not "
             "what you can settle yourself within the going-ahead rule. End every "
             "reply, in one line, with `Open with you:` and the question you asked in "
             "a reply that is still open, or `nothing`; do not stack another on it, "
@@ -1208,7 +1209,7 @@ def lead_briefing(
         "  from it at the end of a round, not at each worker's return, and pass on",
         "  its UNVERIFIED and INCIDENTS slots in full. What waits on the operator",
         "  it counts and does not describe: they see each item in their own pane,",
-        "  the open question pinned above their input, so a report names no",
+        "  a raised question stays there until it is answered, so a report names no",
         "  question's text and does not re-list what is open.",
         "- `release_task(task_id)` gives back a task you hold. You can also release a",
         "  task whose holder is an agent of an earlier run of this session — from",
