@@ -6,9 +6,10 @@ the operator's terms, and keep it in front of them until it is answered. The
 text lives in three places, the going-ahead skill, the role text and two tool
 descriptions, and each is held to the same clauses here.
 
-Every clause is a behaviour that is built: the card pins a raised decision above
-the composer (``ui.question_card``), and ``raise_decision`` takes one Markdown
-body. The guidance never tells an agent to withhold what its gate asks.
+Every clause is a behaviour that is built: a raised decision is read and answered in
+DETAIL and counted on SESSION's line under the log (``ui.attention_banner``), and
+``raise_decision`` takes one Markdown body. The guidance never tells an agent to
+withhold what its gate asks.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ def test_the_skill_says_where_to_ask_and_how_much() -> None:
         "never what you can settle yourself under the rule above",
         "every reply ends with it in one line",
         "re-list no queue",
-        "A raised decision is pinned above the operator's input, so no report repeats it",
+        "A raised decision stays in front of the operator until answered, so no report repeats it",
         "gets one line, not a recap",
     ):
         assert said in told, said
@@ -128,7 +129,7 @@ def test_a_lead_is_told_the_digest_counts_what_waits_and_describes_none_of_it() 
     assert "what is waiting on them" not in told
     for said in (
         "What waits on the operator it counts and does not describe",
-        "the open question pinned above their input",
+        "a raised question stays there until it is answered",
         "so a report names no question's text and does not re-list what is open",
     ):
         assert said in told, said
@@ -172,7 +173,7 @@ def test_raise_decision_says_when_it_is_the_channel_and_carries_an_example() -> 
         "when nobody is in the conversation or the ask must outlive it",
         "While the operator is writing to you, ask in your reply instead",
         "do not ask what you can settle yourself",
-        "one question at a time, pinned above their input with a count of those behind it",
+        "one question at a time, with a count of those behind it",
         "raise the next only when the open one is answered or withdrawn",
         "write for them in their terms with ids and internal names kept to the evidence",
         "Every problem with a call is reported in one refusal",

@@ -3596,8 +3596,8 @@ async def raise_decision(session: Team, bridge: Bridge, me: NodeId, args: dict[s
                 problems.append(too_long)
         if len(texts["question"].strip().splitlines()) > 1:
             problems.append(
-                "question is more than one line. It is the heading of the operator's card "
-                "and the line every list shows; put the rest in body."
+                "question is more than one line. It is the heading the operator reads the "
+                "decision under and the line every list shows; put the rest in body."
             )
     blocks, unlisted = _stated_blocks(args.get("blocks"))
     if unlisted is not None:
@@ -3768,7 +3768,7 @@ RAISE_DECISION = Tool(
     "writing to you, ask in your reply instead. For something "
     "another agent can answer, post a concern instead, and do not ask what you "
     "can settle yourself. The operator's attention is the scarce thing: they see "
-    "one question at a time, pinned above their input with a count of those "
+    "one question at a time, with a count of those "
     "behind it, so raise the next only when the open one is answered or "
     "withdrawn, write for them in their terms with ids and internal names kept "
     "to the evidence, and do not repeat it in a report. The answer is handed to "
@@ -3804,8 +3804,8 @@ RAISE_DECISION = Tool(
                 "description": (
                     "What you are asking the operator to decide, as one line "
                     f"of at most {MAX_DECISION_QUESTION_CHARS} characters. It is "
-                    "the heading of the operator's card and the line every list "
-                    "shows."
+                    "the heading the operator reads the decision under and the "
+                    "line every list shows."
                 ),
             },
             "body": {
