@@ -1167,8 +1167,10 @@ def lead_briefing(
         "  declaration would do: each dependency the board would add and the files",
         "  behind it, marked when they are all test files, the chain the task would",
         "  wait on, whether it could be claimed at once, or why it would be refused.",
-        "  Dry-run a task whose `touches` may overlap others, and narrow them or",
-        "  split the task while it does not exist yet.",
+        "  Dry-run every task that writes before you declare it. If the dry run adds",
+        "  a dependency you did not intend, narrow the `touches` or split the task",
+        "  until it can be claimed at once; keep a dependency where a task truly",
+        "  needs another's output, and nowhere else.",
         '- `depends_on=["all-writers"]` makes a task wait on every unfinished task',
         "  on its board that has `touches`, declared before or after it, so a gate",
         "  such as a final review or a full test run never has its dependency list",
@@ -1312,8 +1314,12 @@ def lead_briefing(
         "",
         *(
             [
-                "Break the work into tasks and put them on the board, then start the workers",
-                "the board needs — one per independent task, not one per role. Then **wait**",
+                "Break the work into tasks, dry-run each task that writes before you declare",
+                "it, and put them on the board. Read `ready()` once they are declared: if it",
+                "shows fewer claimable tasks than the work allows, re-split them or say in",
+                "one line why they cannot be split; then start the workers the board needs",
+                "— one per independent task, not one per role — all in the same message, up",
+                "to the cap. Then **wait**",
                 "— read your inbox, answer concerns, and let the workers work. Do not implement",
                 "the task yourself while a worker is doing it, and do not put two agents on work",
                 "that touches the same file; two agents editing the same file is the failure this",
@@ -1323,9 +1329,10 @@ def lead_briefing(
             ]
             if spawns
             else [
-                "Break the work into tasks and put them on the board, naming `touches` on",
-                "every task, then claim them and do them yourself, one at a time: this",
-                "session may not start agents. `ready()` says which can be claimed now.",
+                "Break the work into tasks, dry-run each task that writes before you declare",
+                "it, and put them on the board, naming `touches` on every task, then claim",
+                "them and do them yourself, one at a time: this session may not start",
+                "agents. `ready()` says which can be claimed now.",
             ]
         ),
         "",
