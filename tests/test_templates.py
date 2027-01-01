@@ -527,6 +527,8 @@ _ALLOWED_COUNTS = (
     # status nudge is: they count questions and lines, and say nothing of agents.
     "one question at a time",
     "in one line",
+    # The gate's one command for the operator, which counts a command and no agent.
+    "final gate includes one reviewed `request_command`",
 )
 
 
@@ -4352,3 +4354,48 @@ def test_a_research_lead_states_the_decision_and_its_skeptic_attacks_the_framing
         "Attack the framing as well as the citations: does the question investigated bear on "
         "the decision the lead stated, or answer one nobody asked?"
     ) in _told(skeptic.prompt)
+
+
+_GATE_COMMAND = "The sandbox is not CI, so the final gate includes one reviewed request_command."
+
+
+@pytest.mark.parametrize("cap", [None, 0, 8])
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_a_contained_lead_is_told_the_final_gate_includes_one_reviewed_command(
+    template: WorkTemplate, policy: Policy, cap: int | None
+) -> None:
+    """
+    The terminal gate task and ``request_command`` are briefed apart; a contained
+    lead is told how they meet (dq-b7f672b26cd2): one reviewed command, asked before
+    "ready", for what the sandbox cannot run, its results and what was skipped in
+    the handover. It follows the final-check paragraph it extends.
+    """
+    told = _told(lead_briefing(template, policy, contained=True, subagent_cap=cap))
+    assert _GATE_COMMAND in told
+    for said in (
+        "a fresh install with network access on a clean copy of the final tip",
+        "the display tests under a virtual display",
+        "It writes nothing but logs under the worktree or $TMPDIR, and states its undo.",
+        'the handover says "not run" plainly',
+        "compare the versions it installed with the local environment line by line",
+        'Never write "ruled out" without the version',
+    ):
+        assert said in told
+    assert told.index(_PER_WORKTREE) < told.index(_GATE_COMMAND)
+
+
+@pytest.mark.parametrize("policy", list(Policy))
+@pytest.mark.parametrize("template", [FEATURE, RESEARCH])
+def test_an_uncontained_lead_is_told_nothing_of_the_gate_command(
+    template: WorkTemplate, policy: Policy
+) -> None:
+    """
+    Its prompt never names ``request_command``, so it is not told the gate
+    includes one; the paragraph is the only difference containment makes here.
+    """
+    told = _told(lead_briefing(template, policy))
+    assert "The sandbox is not CI" not in told
+    assert "ruled out" not in told
+    contained = lead_briefing(template, policy, contained=True)
+    assert "The sandbox is not CI" in _told(contained)

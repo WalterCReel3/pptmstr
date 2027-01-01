@@ -920,6 +920,49 @@ def _final_check_lines(spawns: bool) -> list[str]:
     )
 
 
+def _gate_command_lines(contained: bool) -> list[str]:
+    """
+    What the final gate leaves to the operator, told to a contained lead and to
+    no other: the sandbox is not CI, so the terminal task that greens the gate
+    cannot be the whole of it.
+
+    Keyed on containment because the tool is (``_command_lines``): an uncontained
+    session has no ``request_command`` to be told to use, and its briefing stays
+    byte for byte what it was. It connects two things the briefing otherwise
+    says apart, the terminal gate task and asking the operator for a step the
+    sandbox denies. The rules are the coordinator's gate rules, in this
+    briefing's own words and not a copy of that file: one request, asked before
+    the work is reported ready and reviewed like any command that runs the
+    repository's code; what was not run said plainly; and the two rules for a
+    CI failure, compare versions and never "ruled out" without one.
+    """
+    if not contained:
+        return []
+    return [
+        "",
+        *_wrapped(
+            "**The sandbox is not CI, so the final gate includes one reviewed "
+            "`request_command`.** Ask it before anything is reported ready, for what "
+            "the sandbox cannot run: a fresh install with network access on a clean "
+            "copy of the final tip, then the project's full check; the display tests "
+            "under a virtual display; a container build where the shippable build "
+            "requires it. It writes nothing but logs under the worktree or `$TMPDIR`, and "
+            "states its undo. Have an agent that wrote nothing in what it runs read "
+            "it first, as for any command that runs the repository's code. Its "
+            "results go in the handover. If the operator declines it or it never "
+            'runs, the handover says "not run" plainly, and it lists every test '
+            "group the sandbox skipped and whether that command covered them."
+        ),
+        "",
+        *_wrapped(
+            "When CI goes red, compare the versions it installed with the local "
+            "environment line by line before naming a cause, and look for steps it "
+            'never reached. Never write "ruled out" without the version: "X 4.3.0 '
+            'fine, 4.4.0 not tried", not "newer X ruled out".'
+        ),
+    ]
+
+
 def restart_lines(was: Policy, now: Policy) -> tuple[str, ...]:
     """
     What a session restarted under another mode is told happened, ahead of
@@ -1303,6 +1346,7 @@ def lead_briefing(
         "every write has stopped, and never per commit or on an intermediate state.",
         "",
         *_final_check_lines(spawns),
+        *_gate_command_lines(contained),
         "",
         "**Call `read_inbox()` before you write your final answer**, every time. A",
         "worker's concern is not the same thing as its result: the result is what it",
