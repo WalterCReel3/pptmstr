@@ -1001,7 +1001,10 @@ def _detail(
             ("ended", command.id, kw["role"], kw["now"], kw["log_path"])
         ),
     )
-    detail.draw(snap, focus, review.ReviewState(), detail.DetailState(), 10.0, None, given)
+    pane = detail.DetailState()
+    detail.draw(snap, focus, review.ReviewState(), pane, 10.0, None, given)
+    # ``detail._history`` contains a raise from the history and only records it here.
+    assert pane.history_error is None
     reached.append(("text", [str(c.args[-1]) for c in fake.text_colored.call_args_list]))
     reached.append(("labels", [str(c.args[0]) for c in fake.tree_node_ex.call_args_list]))
     return reached
