@@ -434,9 +434,9 @@ imgui-bundle==1.92.900 ; python_full_version < '3.15' and ((platform_machine == 
     #   pptmstr (pyproject.toml)
     #   imscribe
     #   imtypeset
-imscribe==0.4.0 ; python_full_version < '3.15' and ((platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')) \
-    --hash=sha256:b60a562e8c437fbe31558a6bb989f15c538ed117be107212af88f571e0fcd137 \
-    --hash=sha256:f380b03440196a145307177376b20f23ba19c3f06ece4cf7b2c043fe28716366
+imscribe==0.5.1 ; python_full_version < '3.15' and ((platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')) \
+    --hash=sha256:2cf3b6482ffa16931dc5b1b927456d3fc7b44bf2d72c207f4dabb387e0afa924 \
+    --hash=sha256:37b97fa32ca026d2e6f71f39c81a244594c8393dccb2c774a8121be82c5d579d
     # via pptmstr (pyproject.toml)
 imtypeset==0.4.3.192900 ; python_full_version < '3.15' and ((platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')) \
     --hash=sha256:0ddf21a1eaee61479cc4728caff16369df6cbadb2bdeb1e86c69d855f480f819 \
