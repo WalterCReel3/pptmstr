@@ -850,7 +850,9 @@ def _asking_lines() -> list[str]:
     """
     How a session spends the operator's attention, told to every lead after the
     going-ahead paragraph and to a worker in ``_raise_when_lines``
-    (planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7).
+    (planning/2027-01-01-every-operator-question-is-a-decision.md governs it;
+    planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7, is
+    the earlier record it supersedes).
 
     It says only what is built. Every question goes through ``raise_decision``,
     whether or not the operator is in the conversation: a raised decision is

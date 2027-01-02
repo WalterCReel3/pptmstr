@@ -36,6 +36,13 @@ is the tool's job and not the lead's.
 
 ## What is left in place
 
-The OPEN WITH YOU pane (`pptmstr/ui/open_pane.py`) and its tests are unchanged. It still reads an
-`Open with you:` line from a reply, but a lead following this prompt no longer writes one, so it
-is fed only by sessions that do not. Removing it is a separate decision.
+The OPEN WITH YOU pane (`pptmstr/ui/open_pane.py`) and its tests are unchanged. Its module
+docstring lists four sources: open decisions, asked commands, the `Open with you:` line of a
+lead's latest finished reply (`open_ask`), and a linked lead's wait.
+
+- The pane keeps listing every ask, because every ask is now a decision, and open decisions are
+  its first source.
+- Its reply-line source goes idle for a lead following this prompt, which no longer writes an
+  `Open with you:` line. A session that does not follow it still feeds that source.
+- The parser and its tests stay. Removing that source is a possible follow-up, and it is the
+  operator's to decide.
