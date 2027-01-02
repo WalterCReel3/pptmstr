@@ -153,6 +153,7 @@ from . import (
     command_view,
     decision_view,
     fleet_find,
+    history,
     inbox,
     review,
     rich_pane,
@@ -363,6 +364,9 @@ class DetailState:
     # How far the controls at the pane's foot took the cursor down in the last
     # frame that drew them; 0.0 in one that drew none. See ``_foot_height``.
     foot_drawn: float = 0.0
+    # How tall the session's history child was in the last frame; 0.0 where it
+    # had nothing to draw. See ``_history_foot``.
+    history_drawn: float = 0.0
 
     def thread_parts(self, key: Hashable, text: str) -> tuple[typeset.Part, ...]:
         """``thread_body_parts`` of ``text``, read again only when it changes."""
@@ -540,9 +544,13 @@ def draw(
     None is a caller with nothing to act through, and this pane then never
     acts.
 
-    A session's closed decisions and ended commands are not drawn here: they
-    have left the queue and are nothing in front of the operator, so they are
-    OPEN WITH YOU's (``open_pane.draw_history``).
+    **The session's history is the lower section** (``history.draw``): its closed
+    decisions and ended commands, each behind a triangle that starts closed,
+    below whatever is drawn for the session under the cursor (an obligation, or
+    what the session is saying). They have left the queue, but no other pane
+    holds them, so this is where they are read again and copied, and where a
+    closed item chosen in the fleet search is revealed (``fleet_find.choose``).
+    A link's thread has none.
     """
     typeset_on = typeset.enabled(typeset.Pane.DETAIL)
     subjects = live_subjects(snap, focus)
@@ -580,7 +588,9 @@ def draw(
 
     obligation = focus.obligation(snap)
     if obligation is None:
-        _nothing_selected(snap, pane, focus)
+        room = float(imgui.get_content_region_avail().y)
+        _nothing_selected(snap, pane, focus, _history_foot(pane, room))
+        _history(pane, snap, focus, now, decisions, commands, typeset_on, room)
         return
 
     _header(snap, obligation, now, frozenset() if commands is None else commands.restored)
@@ -597,9 +607,10 @@ def draw(
         controls = _controls(snap, state, pane, obligation, decisions, commands, bridge, wrap=wrap)
     if controls is None:
         pane.foot_drawn = 0.0
-    foot = (
-        0.0 if controls is None else _foot_height(pane, float(imgui.get_content_region_avail().y))
-    )
+    room = float(imgui.get_content_region_avail().y)
+    controls_foot = 0.0 if controls is None else _foot_height(pane, room)
+    room -= controls_foot
+    foot = controls_foot + _history_foot(pane, room)
     unset = 0
     drew = _begin_body("##detail", typeset_on, foot)
     if drew:
@@ -647,10 +658,76 @@ def draw(
                 assert_never(obligation)
         imgui.pop_text_wrap_pos()
     imgui.end_child()
+    _history(pane, snap, focus, now, decisions, commands, typeset_on, room)
     # A frame that did not draw the body has no reading of it to answer an
     # approve from, so it draws no controls under it either.
     if controls is not None and drew:
         _foot(pane, lambda: controls(unset))
+
+
+# The most of the pane that the history keeps under what a session is saying;
+# past it the history scrolls in its child.
+_HISTORY_SHARE = 0.4
+
+
+def _history_foot(pane: DetailState, room: float) -> float:
+    """
+    How much of the ``room`` in the pane the history keeps under what is drawn
+    above it, which is what the body child leaves out of its height: what the
+    history took in the last frame (``DetailState.history_drawn``), up to
+    ``_HISTORY_SHARE`` of the room, and the gap the item before it leaves. A
+    session with no history keeps none.
+
+    What is said fills the room it is given, so without this the history would
+    sit below a pane-height child, reached only by scrolling the dock window.
+    The reserve is a frame behind the history, which is harmless: where the
+    history is drawn does not depend on it (``_history``).
+    """
+    kept = min(pane.history_drawn, _HISTORY_SHARE * room)
+    if kept <= 0.0:
+        return 0.0
+    return kept + float(imgui.get_style().item_spacing.y)
+
+
+def _history(
+    pane: DetailState,
+    snap: Snapshot,
+    focus: FocusState,
+    now: float,
+    decisions: decision_view.DecisionState | None,
+    commands: inbox.CommandRows | None,
+    typeset_on: bool,
+    room: float,
+) -> None:
+    """
+    The lower section: the history of the session under the cursor, if there is
+    one, in a child of the pane's window as tall as it is, up to ``_HISTORY_SHARE``
+    of the ``room`` and scrolling past that. How tall it was is kept for
+    ``_history_foot``.
+
+    **One child, with one ID, wherever the cursor is.** ImGui keeps a tree node's
+    open state in the window it is drawn in, and a child is a window: a triangle
+    the operator opened, or a reveal opened, would be closed again if the
+    history were drawn in one window for an obligation and another for a session
+    that owes nothing, or in one the frame its height was known and another
+    before. So it is always this child of the pane's own window, and a session
+    with no history costs it at zero height.
+    """
+    node = focus.node(snap)
+    imgui.set_next_window_size_constraints(
+        imgui.ImVec2(0.0, 0.0), imgui.ImVec2(imgui.FLT_MAX, max(0.0, _HISTORY_SHARE * room))
+    )
+    imgui.begin_child("##history", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.auto_resize_y.value)
+    history.draw(
+        snap,
+        None if node is None else node[0],
+        now,
+        decisions,
+        commands,
+        views=pane.views if typeset_on else None,
+    )
+    imgui.end_child()
+    pane.history_drawn = float(imgui.get_item_rect_size().y)
 
 
 def target_label(snap: Snapshot, target: focus_mod.Target) -> str:
@@ -1453,7 +1530,9 @@ def unselected_heading(asked: int) -> str:
     return f"{asked} question{'' if asked == 1 else 's'} open in"
 
 
-def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> None:
+def _nothing_selected(
+    snap: Snapshot, pane: DetailState, focus: FocusState, foot: float = 0.0
+) -> None:
     """
     No obligation under the cursor. Say which session it *is* on rather than going
     blank, so an empty pane is never confused with a broken one -- and then show
@@ -1463,6 +1542,9 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
     to stop after two lines. Under the rule the pane is built on -- the row is where
     you act, DETAIL is what informs the act -- mid-turn prose belongs here, because
     the act it informs is the one you are deciding whether to interrupt.
+
+    What it says is the room left less ``foot``, which is kept under it for the
+    session's history (``_history_foot``).
     """
     node = focus.node(snap)
     record = snap.nodes.get(node) if node is not None else None
@@ -1497,14 +1579,14 @@ def _nothing_selected(snap: Snapshot, pane: DetailState, focus: FocusState) -> N
         # twice -- and the point of a whole, settled render is that it reads
         # differently from a running tail. Two registers in one pane is one too many.
         _section("what it delivered")
-        _deliverable(pane, node, record.deliverable)
+        _deliverable(pane, node, record.deliverable, foot)
         return
 
     _section("what it is saying" if live else "what it said")
-    _narration(pane, node, record.transcript, live=live)
+    _narration(pane, node, record.transcript, live=live, foot=foot)
 
 
-def _deliverable(pane: DetailState, node: NodeId, text: str) -> None:
+def _deliverable(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) -> None:
     """
     A sub-agent's answer, whole and fully rendered.
 
@@ -1520,7 +1602,7 @@ def _deliverable(pane: DetailState, node: NodeId, text: str) -> None:
             return
         # A child, although the dock window scrolls: a view culls to the window it
         # is in, and this one is as tall as the pane rather than as the answer.
-        if _begin_body("##deliverable", True):
+        if _begin_body("##deliverable", True, foot):
             _settled_markdown(pane, (node, "deliverable"), text)
         imgui.end_child()
         return
@@ -1534,7 +1616,9 @@ def _deliverable(pane: DetailState, node: NodeId, text: str) -> None:
     rich_pane.draw(pane.rich, blocks, None)
 
 
-def _narration(pane: DetailState, node: NodeId, transcript: Transcript, *, live: bool) -> None:
+def _narration(
+    pane: DetailState, node: NodeId, transcript: Transcript, *, live: bool, foot: float = 0.0
+) -> None:
     """
     What the node has said this turn: watched while it arrives, read once it has.
 
@@ -1555,7 +1639,7 @@ def _narration(pane: DetailState, node: NodeId, transcript: Transcript, *, live:
     layouts of one text, and each pays for its own.
     """
     if typeset.enabled(typeset.Pane.DETAIL) and live:
-        _live_markdown(pane, node, pane.turn_text(node, transcript))
+        _live_markdown(pane, node, pane.turn_text(node, transcript), foot)
         return
     if typeset.enabled(typeset.Pane.DETAIL):
         pane.views.drop((node, "saying"))
@@ -1564,7 +1648,7 @@ def _narration(pane: DetailState, node: NodeId, transcript: Transcript, *, live:
         if not text.strip():
             imgui.text_disabled("nothing said yet this turn")
             return
-        if _begin_body("##narration", True):
+        if _begin_body("##narration", True, foot):
             _settled_markdown(pane, (node, "narration"), text)
         imgui.end_child()
         return
@@ -1576,7 +1660,7 @@ def _narration(pane: DetailState, node: NodeId, transcript: Transcript, *, live:
     if dropped:
         imgui.text_colored(P.warn.vec4, f"… {dropped:,} earlier lines not shown")
 
-    if imgui.begin_child("##narration"):
+    if _begin_body("##narration", False, foot):
         imgui.push_text_wrap_pos(0.0)
         imgui.text_colored(P.text.vec4, prose)
         imgui.pop_text_wrap_pos()
@@ -1588,7 +1672,7 @@ def _narration(pane: DetailState, node: NodeId, transcript: Transcript, *, live:
     imgui.end_child()
 
 
-def _live_markdown(pane: DetailState, node: NodeId, text: str) -> None:
+def _live_markdown(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) -> None:
     """
     A turn still arriving, as markdown, pinned to its newest line until the
     operator scrolls up.
@@ -1612,7 +1696,7 @@ def _live_markdown(pane: DetailState, node: NodeId, text: str) -> None:
     if pane._saying_text is not text or not stream.text:
         stream.set_text(shown)
         pane._saying_text = text
-    if _begin_body("##narration", True):
+    if _begin_body("##narration", True, foot):
         stream.draw()
         pane.narration_follow = widgets.follow_tail(pane.narration_follow)
     imgui.end_child()

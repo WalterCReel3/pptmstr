@@ -8,7 +8,7 @@ the operator's terms, and stays in front of them until it is answered. The text
 lives in three places, the going-ahead skill, the role text and two tool descriptions, and each
 is held to the same clauses here.
 
-Every clause is a behaviour that is built: a raised decision is listed in OPEN WITH YOU
+Every clause is a behaviour that is built: a raised decision is a NEEDS YOU row
 until it is answered, dismissed or withdrawn, is read and answered in DETAIL, and is
 counted on SESSION's line under the log (``ui.attention_banner``) where a session is
 under the cursor, and ``raise_decision`` takes one Markdown body. The guidance never

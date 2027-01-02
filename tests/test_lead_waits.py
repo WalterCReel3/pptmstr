@@ -13,7 +13,6 @@ from pptmstr.intents import ChannelLinked, LinkPaused, LinkWaitDue, PeerMailHand
 from pptmstr.model import AgentState, Snapshot
 from pptmstr.settings import Settings
 from pptmstr.store import Store
-from pptmstr.ui import open_pane
 from tests.test_peer_wakes import (
     LEAD,
     Z_LEAD,
@@ -159,13 +158,3 @@ def test_the_store_arm_marks_a_current_message_once_and_names_it_in_the_wake() -
     line = waketext.wake_line(marked, woken)
     assert "of session s" in line and "has waited on you 2 min on #brand" in line
     assert step(marked, LinkWaitDue("k1", S, current))[1] == []
-
-
-def test_open_with_you_shows_the_wait_while_the_mark_is_current() -> None:
-    snap, current = waiting()
-    marked, _ = step(snap, LinkWaitDue("k1", S, current))
-    assert open_pane.OpenRows().items(snap) == ()
-    (item,) = open_pane.OpenRows().items(marked)
-    assert (item.session, item.since, item.said, item.opens) == (S, 20.0, "brand", None)
-    assert "waited on" in item.who
-    assert open_pane.OpenRows().items(step(marked, sent(by=Z_LEAD))[0]) == ()

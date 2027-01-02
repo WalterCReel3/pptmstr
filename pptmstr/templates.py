@@ -856,7 +856,7 @@ def _asking_lines() -> list[str]:
 
     It says only what is built. Every question goes through ``raise_decision``,
     whether or not the operator is in the conversation: a raised decision stays
-    listed in OPEN WITH YOU until it is answered, dismissed or withdrawn, and is
+    a NEEDS YOU row until it is answered, dismissed or withdrawn, and is
     read and answered in the DETAIL pane when the cursor is on it. Where a
     session is under the cursor, SESSION's line under the log counts the open
     ones and says how to reach them (``ui.attention_banner``), so a report need

@@ -1844,7 +1844,7 @@ def draw_closed(snap: Snapshot, state: DecisionState | None, session_id: str, no
     revealed here once (``fleet_find.to_reveal``): the list and its own
     "everything its asker wrote" are opened and it is scrolled to. One older
     than the ``_MAX_CLOSED`` the list draws is drawn after them. Only when it is
-    one of this session's; otherwise it is left to ``open_pane.draw_history``,
+    one of this session's; otherwise it is left to ``history.draw``,
     which settles a reveal its lists did not draw.
     """
     ended = closed(snap, session_id)

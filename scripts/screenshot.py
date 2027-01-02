@@ -705,11 +705,7 @@ def _team(state: Any) -> Any:
 def _board(state: Any, fixtures: Path) -> Steps:
     """
     The board pane over finished rows in every standing a result and a not-run list
-    can have and an incident, and the OPEN WITH YOU pane docked with it, with the lead's
-    mark part-way down it.
-
-    OPEN WITH YOU leads with the decisions open with the operator: the fake
-    fleet's open one is filed here, so its line is drawn above the history.
+    can have and an incident, with the lead's mark part-way down it.
 
     Everything on the board gets there as an intent on the bridge.
     """
@@ -848,13 +844,6 @@ def _board(state: Any, fixtures: Path) -> Steps:
     def show_board() -> Steps:
         yield from show("BOARD")
 
-    def open_with_you(name: str) -> Steps:
-        # A tab of its own in BOARD's space: brought to the front, shot, and the
-        # board put back in front for the shots after it.
-        yield from show("OPEN WITH YOU")
-        yield from _pages(_window("OPEN WITH YOU/##open"), name)
-        yield from show_board()
-
     def opened(*labels: str) -> Steps:
         pane = _window("BOARD/##board")
         for label in ("t1", "t2", "t5", "t6", "t7", "t8", "t10", "t11", "t12", "t13", "t14"):
@@ -863,8 +852,6 @@ def _board(state: Any, fixtures: Path) -> Steps:
 
     yield from show_board()
     yield from _pages(_window("BOARD/##board"), "40-board-triage-every-row-closed")
-    yield from open_with_you("41-open-with-you-triage")
-    yield from _click_taken(state, show)
     yield from opened("t1", "t12")
     yield from _pages(_window("BOARD/##board"), "42-board-triage-t1-t12-open")
     yield from opened("t13", "t14", "t10")
@@ -883,36 +870,6 @@ def _board(state: Any, fixtures: Path) -> Steps:
     yield from _pages(_window("BOARD/##board"), "46-board-focus-every-row-closed")
     yield from opened("t12", "t13")
     yield from _pages(_window("BOARD/##board"), "47-board-focus-t12-t13-open")
-    yield from open_with_you("48-open-with-you-focus")
-
-
-def _click_taken(state: Any, show: Callable[[str], Steps]) -> Steps:
-    """
-    A real click, through ImGui's input queue, on the first line under the
-    first session's heading -- its oldest open item -- and the NEEDS YOU row it
-    opens. Fails the run if the cursor did not land on it. Leaves BOARD in
-    front, as ``open_with_you`` does.
-    """
-    from imgui_bundle import imgui
-
-    yield from show("OPEN WITH YOU")
-    pane = _window("OPEN WITH YOU/##open")
-    io = imgui.get_io()
-    x = pane.inner_rect.min.x + 40.0
-    y = pane.inner_rect.min.y + imgui.get_text_line_height_with_spacing() * 1.5
-    io.add_mouse_pos_event(x, y)
-    yield None
-    io.add_mouse_button_event(0, True)
-    yield None
-    io.add_mouse_button_event(0, False)
-    yield from _frames()
-    owed = state.focus.obligation(state.frame_snap)
-    if owed is None or owed.key != "decision:shot-d3":
-        raise RuntimeError(f"the click on the taken decision left the cursor on {owed!r}")
-    yield "41-open-with-you-triage-clicked"
-    io.add_mouse_pos_event(-1.0, -1.0)
-    # The board back in front, for the shots after this one.
-    yield from show("BOARD")
 
 
 def _spend(state: Any, fixtures: Path) -> Steps:
