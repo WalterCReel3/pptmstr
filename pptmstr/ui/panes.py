@@ -38,7 +38,6 @@ NEEDS_YOU = Dock("NEEDS YOU", "inbox")
 CONTEXT = Dock("CONTEXT", "transcript_pane")
 DETAIL = Dock("DETAIL", "detail")
 BOARD = Dock("BOARD", "board_pane")
-OPEN = Dock("OPEN WITH YOU", "open_pane")
 BRIEF = Dock("BRIEF", "brief_pane")
 SESSION = Dock("SESSION", "transcript_pane")
 HEALTH = Dock("HEALTH", "health")
@@ -49,7 +48,6 @@ DOCKS: tuple[Dock, ...] = (
     CONTEXT,
     DETAIL,
     BOARD,
-    OPEN,
     BRIEF,
     SESSION,
     HEALTH,

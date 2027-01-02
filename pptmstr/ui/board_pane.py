@@ -64,9 +64,7 @@ counts the whole board whatever is hidden, and a line says how many rows the
 filter left when it left fewer than all of them.
 
 **Tasks and concerns, and nothing that is a reading of them.** What is open
-with the operator across the fleet is the OPEN WITH YOU pane's (``open_pane``),
-which borrows ``Tone`` and ``tone_colour`` from here so that a quoted text looks the
-same in both.
+with the operator across the fleet is NEEDS YOU's.
 
 **A note's ids are glossed** (R6, A.3 of
 ``planning/2026-11-30-decisions-reach-the-operator.md``): under a concern's

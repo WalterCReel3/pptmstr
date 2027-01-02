@@ -135,6 +135,9 @@ def test_settings_entries_become_role_styles_and_unknown_ones_are_left_out() -> 
         Pane.BOARD: False,
         Pane.BRIEF: True,
     }
+    # A switch saved for the pane OPEN WITH YOU, under either name it has had, is
+    # left out like any other pane this build does not have.
+    assert typeset.panes_from([("open", True), ("digest", False)]) == {}
 
 
 def test_a_pane_is_switched_off_alone_and_the_master_switch_is_over_all(seam: Any) -> None:
@@ -175,11 +178,6 @@ def test_each_pane_asks_whether_it_is_switched_on_for_itself(pane: Pane) -> None
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Call) and ast.unparse(node.func) == "typeset.enabled"
     ]
-    if pane is Pane.OPEN:
-        # Its one typeset text is a command body, which ``command_view`` asks about
-        # for the pane it is handed.
-        assert "pane=typeset.Pane.OPEN" in source
-        return
     assert asked, module
     assert set(asked) == {f"typeset.enabled(typeset.Pane.{pane.name})"}, module
 
@@ -308,5 +306,4 @@ def test_each_typeset_switch_is_labelled_with_its_panes_title() -> None:
         "context": "CONTEXT",
         "board": "BOARD",
         "brief": "BRIEF",
-        "open": "OPEN WITH YOU",
     }

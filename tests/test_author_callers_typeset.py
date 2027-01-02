@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from pptmstr import command as c
-from pptmstr.ui import board_pane, command_view, open_pane, typeset, widgets
+from pptmstr.ui import board_pane, command_view, history, typeset, widgets
 from pptmstr.ui.author_views import AuthorViews
 from pptmstr.ui.command_view import CommandViewState
 from tests.conftest import draw_through
@@ -228,35 +228,19 @@ def test_the_body_box_scrolls_sideways_for_what_the_library_cannot_break(
     assert screen.children.count("##body") == 1
 
 
-# -- OPEN WITH YOU ----------------------------------------------------------------------
-
-
-def test_open_with_you_is_a_pane_with_its_own_switch_and_the_old_and_newer_keys_are_tolerated() -> (
-    None
-):
-    assert typeset.Pane("open") is typeset.Pane.OPEN
-    assert typeset.PANE_LABELS[typeset.Pane.OPEN] == "OPEN WITH YOU"
-    assert typeset.Pane.OPEN in typeset.ADOPTED
-    # A settings file the build before this wrote keeps the switch as ``digest``;
-    # one a newer build wrote has a key this one does not know, which is left out.
-    assert typeset.panes_from([("digest", False), ("a-pane-not-yet-built", True)]) == {
-        typeset.Pane.OPEN: False
-    }
-
-
-def test_the_histories_ended_commands_are_drawn_in_its_own_pane(
+def test_the_histories_ended_commands_are_drawn_in_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pptmstr.ui.decision_view import DecisionState
-    from tests.test_open_pane import _history_store, _screen
+    from tests.test_history import _history_store, _screen
 
     snap = _history_store().snapshot()
     _screen(monkeypatch)
     handed = command_view.draw_ended  # the screen's recorder
-    open_pane.draw_history(snap, "s1", 70.0, DecisionState(), None)
+    history.draw(snap, "s1", 70.0, DecisionState(), None)
 
     handed.assert_called_once()  # type: ignore[attr-defined]
-    assert handed.call_args.kwargs["pane"] is typeset.Pane.OPEN  # type: ignore[attr-defined]
+    assert handed.call_args.kwargs["pane"] is typeset.Pane.DETAIL  # type: ignore[attr-defined]
 
 
 # -- a write request's requester texts ----------------------------------------------

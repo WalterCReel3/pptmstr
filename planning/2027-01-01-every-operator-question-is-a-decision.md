@@ -1,6 +1,7 @@
 # Every operator question is a decision, and a reply holds none
 
-**Dated:** 2027-01-01 · **Status:** built (agent text only; no pane or record changes) ·
+**Dated:** 2027-01-01 · **Status:** built (agent text only; no pane or record changes; the OPEN WITH YOU pane was removed
+2027-01-02, see the end) ·
 **Decision:** dq-4c16d0cb7601 · **Supersedes:** the asking-in-the-reply part of
 [`2026-12-03-the-operator-keeps-one-question-in-view.md`](2026-12-03-the-operator-keeps-one-question-in-view.md)
 (the "Built by `guidance`" section's guidance: ask in the reply while the operator is in the conversation, raise only when
@@ -38,26 +39,34 @@ bullets, and bullets 2 and 5 (which name an open question or command request), o
 
 A reply is transcript, and the transcript scrolls: a question asked there is gone from view as
 soon as the next tool card or reply lands, and the only thing keeping it in front of the operator
-was the asker's discipline in repeating it. A raised decision is a record that stays listed in
-OPEN WITH YOU until it is answered, dismissed or withdrawn, so keeping it in view is the tool's job
-and not the lead's. Two limits on that: SESSION's line counts it only where a session is under the
-cursor (the TRIAGE layout has no SESSION pane), and a decision raised with a `channel` is gated as a
+was the asker's discipline in repeating it. A raised decision is a record that stays an open
+obligation until it is answered, dismissed or withdrawn, so keeping it in view is the tool's job
+and not the lead's. Where it is in view depends on the layout: TRIAGE lists it as a NEEDS YOU row;
+FOCUS does not dock NEEDS YOU and shows it as a rail badge, in the banner under SESSION
+and in the status-bar count (see the section below). Two limits on that: the banner counts
+it only where a session is under the cursor (the TRIAGE layout has no SESSION pane, so there it is
+the NEEDS YOU row and the status-bar count), and a decision raised with a `channel` is gated as a
 peer call is. On an attended STRICT or PERMISSIVE session it is held as an approval: NEEDS YOU
-draws it as the decision it would be (`HeldDecision`), SESSION's line counts it as an approval, and
-OPEN WITH YOU lists no approvals, so it is not in that pane until the operator approves it. A
-headless STRICT or PERMISSIVE session has the raise refused instead, and an `AUTONOMOUS` session
+draws it as the decision it would be (`HeldDecision`) and SESSION's line counts it as an approval.
+A headless STRICT or PERMISSIVE session has the raise refused instead, and an `AUTONOMOUS` session
 auto-approves it.
 
-## What is left in place
+## The OPEN WITH YOU pane is removed (2027-01-02)
 
-The OPEN WITH YOU pane (`pptmstr/ui/open_pane.py`) and its tests are unchanged. Its module
-docstring lists four sources: open decisions, asked commands, the `Open with you:` line of a
-lead's latest finished reply (`open_ask`), and a linked lead's wait.
+Every question a lead puts to the operator is a decision and every decision is a NEEDS YOU row, so
+the pane listed nothing NEEDS YOU does not. It is removed with `pptmstr/ui/open_pane.py` and its
+tests, and with it the `Open with you:` reply-line source (`open_ask`) and its parser. Its asked
+commands are NEEDS YOU rows too. A linked lead's wait rows are dropped; the wait-wake stays (see
+[`2026-12-11-a-delivery-sweep.md`](2026-12-11-a-delivery-sweep.md)). The history of the session
+under the cursor (closed decisions, ended commands) is drawn in DETAIL (`pptmstr/ui/history.py`).
 
-- The pane lists every decision that is open, and every question a lead puts to the operator is now
-  a decision, so it lists every ask except a channel raise still held at the gate. Asked commands
-  and a linked lead's wait are other sources and are unchanged.
-- Its reply-line source goes idle for a lead following this prompt, which no longer writes an
-  `Open with you:` line. A session that does not follow it still feeds that source.
-- The parser and its tests stay. Removing that source is a possible follow-up, and it is the
-  operator's to decide.
+### FOCUS keeps no list of open items (dq-38d16b1fb6ac)
+
+Decided 2027-01-02. The pane was the only per-item list of open decisions and asked commands that
+the FOCUS layout could show, because NEEDS YOU is not docked in FOCUS (`_focus_layout` in
+`pptmstr/app.py`), and none replaces it: NEEDS YOU is not added to FOCUS. What FOCUS keeps is the
+rail badges (one per kind on a card; a click points the cursor at the oldest of that kind,
+`ui/rail.py`), the banner under SESSION (counts and the age of the oldest; a click opens the
+oldest, `ui/attention_banner.py`), the status-bar count (`_status_bar` in `pptmstr/app.py`, drawn
+in both layouts), `j`/`k` stepping through the queue (`ui/review.py`), and DETAIL for the item
+under the cursor. In TRIAGE, NEEDS YOU lists every open decision and command.

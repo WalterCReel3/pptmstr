@@ -209,7 +209,6 @@ class Pane(enum.Enum):
     CONTEXT = "context"
     BOARD = "board"
     BRIEF = "brief"
-    OPEN = "open"
 
 
 PANE_DOCKS: dict[Pane, panes.Dock] = {
@@ -218,10 +217,9 @@ PANE_DOCKS: dict[Pane, panes.Dock] = {
     Pane.CONTEXT: panes.CONTEXT,
     Pane.BOARD: panes.BOARD,
     Pane.BRIEF: panes.BRIEF,
-    Pane.OPEN: panes.OPEN,
 }
 """
-The dock each switch is named for. A switch is not a dock: only six docks have
+The dock each switch is named for. A switch is not a dock: only five docks have
 one, and its value is the key ``settings.typeset_panes`` persists, which does
 not follow the dock's title.
 """
@@ -457,14 +455,13 @@ def roles_from(entries: Iterable[tuple[str, str | None, int | None]]) -> dict[Ro
 
 def panes_from(entries: Iterable[tuple[str, bool]]) -> dict[Pane, bool]:
     """
-    Pane switches from how settings keep them, by value; an unknown pane is left out.
-    A switch kept as ``digest``, the name of the pane OPEN WITH YOU replaced, is
-    OPEN's, and an ``open`` beside it is the later choice.
+    Pane switches from how settings keep them, by value; an unknown pane is left out,
+    so a file that names a pane this build no longer has still loads.
     """
     out: dict[Pane, bool] = {}
     for name, on in entries:
         try:
-            out[Pane("open" if name == "digest" else name)] = bool(on)
+            out[Pane(name)] = bool(on)
         except ValueError:
             continue
     return out

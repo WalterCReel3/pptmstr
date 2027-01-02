@@ -459,9 +459,11 @@ def spawn_approval(pid: str = "p1", *, at: float = 1.0) -> ApprovalNeeded:
 def _measuring(fake: MagicMock, *, width: float = 4000.0, hovered: bool = False) -> MagicMock:
     """
     ``fake`` as an imgui that lays text out: ``width`` is the room left on a line,
-    every character is 8px wide, and ``hovered`` is what an item answers.
+    every character is 8px wide, and ``hovered`` is what an item answers. The pane
+    is tall enough for everything it draws, its history included.
     """
     fake.get_content_region_avail.return_value.x = width
+    fake.get_content_region_avail.return_value.y = 4000.0
     fake.calc_text_size.side_effect = lambda s: MagicMock(x=8.0 * len(s))
     fake.is_item_hovered.return_value = hovered
     return fake
@@ -790,7 +792,7 @@ def test_without_the_faces_the_pane_draws_as_it_always_did(monkeypatch: pytest.M
 
     assert state.diff_lines == {"p1": ["+x"]}
     assert len(pane.views) == 0
-    fake.begin_child.assert_called_once_with("##detail")
+    assert [c.args[0] for c in fake.begin_child.call_args_list] == ["##detail", "##history"]
     # The body's wrap; the diff's rows push no wrap of ImGui's (``_diff_lines``).
     assert fake.push_text_wrap_pos.call_args_list[0] == ((0.0,),)
 
@@ -1388,6 +1390,16 @@ class Pane:
 
         monkeypatch.setattr(detail.widgets, "section", section)
 
+    @property
+    def bodies(self) -> dict[str, int]:
+        """The children opened, less the history's, which every frame of a session has."""
+        return {k: v for k, v in self.children.items() if k != "##history"}
+
+    @property
+    def reach(self) -> dict[str, float]:
+        """``sideways``, less the history's."""
+        return {k: v for k, v in self.sideways.items() if k != "##history"}
+
     def frame(self, snap: Snapshot, bridge: object = None) -> None:
         self.said.clear()
         self.widgets.clear()
@@ -1867,7 +1879,7 @@ def test_a_long_path_and_a_long_one_line_command_are_read_to_their_end_without_a
     for _ in range(3):
         rig.frame(snap)
 
-    assert rig.sideways == {"##detail": 0.0, "##approval-command": 0.0}
+    assert rig.reach == {"##detail": 0.0, "##approval-command": 0.0}
     key = (obligation.key, "arguments")
     assert rig.pane.views.texts(key) == ("file_path", path)
     # Taller than its source lines: the pane broke what did not fit.
@@ -1951,7 +1963,7 @@ def test_a_traceback_scrolls_to_the_end_of_its_lines_and_a_one_line_error_wraps(
     rig.focus.move(snap, 0)
     for _ in range(3):
         rig.frame(snap)
-    assert rig.sideways == {"##detail": 0.0}
+    assert rig.reach == {"##detail": 0.0}
     assert rig.pane.views.texts((one.key, "error")) == (line.strip(),)
 
 
@@ -1965,7 +1977,7 @@ def test_a_one_line_error_that_wraps_anywhere_is_a_library_view(
     rig.focus.move(snap, 0)
     rig.frame(snap)
     (view,) = rig.pane.views.views((obligation.key, "error"))
-    assert view.code_overflow == "wrap" and rig.sideways == {"##detail": 0.0}
+    assert view.code_overflow == "wrap" and rig.reach == {"##detail": 0.0}
 
 
 def test_a_fenced_line_longer_than_the_pane_is_all_inside_it(
@@ -2378,7 +2390,7 @@ def test_with_typeset_off_a_turn_still_arriving_is_wrapped_text(
 
     assert len(rig.pane.views) == 0
     assert rig.said[-2:] == ["section:what it is saying", "Looking at the *parser*."]
-    assert rig.children == {"##narration": 0}
+    assert rig.bodies == {"##narration": 0}
 
 
 def _long_turn(lines: int) -> str:
@@ -2554,19 +2566,19 @@ def test_every_typeset_body_is_in_a_child_that_scrolls_both_ways(
     rig.focus.move(queued, 0)
     rig.frame(queued)
     # The command's well is ImGui's rows, cut to its width: it never scrolls.
-    assert rig.children == {"##detail": wanted, "##approval-command": 0}
+    assert rig.bodies == {"##detail": wanted, "##approval-command": 0}
 
     delivered, focus_state = _unselected(_settled("an answer"))
     rig.focus = focus_state
     rig.frame(delivered)
-    assert rig.children == {"##deliverable": wanted}
+    assert rig.bodies == {"##deliverable": wanted}
 
     narrating = _settled(None)
     narrating.transcript.append(SegmentKind.OUTPUT, "still looking")
     saying, focus_state = _unselected(narrating)
     rig.focus = focus_state
     rig.frame(saying)
-    assert rig.children == {"##narration": wanted}
+    assert rig.bodies == {"##narration": wanted}
 
 
 def test_a_notice_wraps_at_the_panes_edge_however_wide_the_content(
@@ -3271,6 +3283,8 @@ def test_a_line_wider_than_the_pane_wraps_its_gutter_first_and_its_rest_marked(
     snap = snapshot(record(), needs_you=(obligation,))
     rig = Pane(im, monkeypatch)
     rig.focus.move(snap, 0)
+    # The history's child is measured in the first frame and kept room in the next.
+    rig.frame(snap)
     rig.frame(snap)
     rows: list[tuple[str, float, float]] = []
     real = im.text_colored
@@ -3853,7 +3867,7 @@ def _drawn_bodies(
     from pptmstr.ui import decision_view
 
     reached: list[tuple] = []
-    draw_through(monkeypatch, MagicMock())
+    draw_through(monkeypatch, _measuring(MagicMock()))
     monkeypatch.setattr(detail, "_header", MagicMock())
     monkeypatch.setattr(detail, "_title_line", MagicMock())
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
@@ -3887,49 +3901,52 @@ def test_a_focused_decision_draws_its_body_and_no_history(monkeypatch: pytest.Mo
     assert _drawn_bodies(monkeypatch, snap, focus_state, drafts) == [("decision", drafts, "d-1")]
 
 
-def test_detail_draws_no_history_on_an_approval_or_with_no_obligation_at_all(
+def test_detail_draws_the_history_of_the_cursors_session_below_what_it_draws(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    A closed decision and an ended command have left the queue: they are not in
-    front of the operator, and DIGEST is where they are read
-    (``open_pane.draw_history``). Neither the cursor on an obligation nor on a
-    session that owes nothing reaches either list.
+    Below an obligation's body and below what a session that owes nothing is
+    saying, for the session under the cursor; for no session, the history is
+    told there is none so it can settle a reveal that waits.
     """
-    from pptmstr.ui import open_pane
+    from pptmstr.ui import history
 
-    ended = MagicMock()
-    monkeypatch.setattr(open_pane, "draw_ended_commands", ended)
-    monkeypatch.setattr(open_pane, "draw_history", ended)
+    seen: list[tuple] = []
+    monkeypatch.setattr(history, "draw", lambda snap, session, *a, **k: seen.append((session, a)))
     parked = approval({"command": "ls"})
     snap = snapshot(record(), needs_you=(parked,))
     on_approval = FocusState()
     on_approval.to_obligation(parked)
+    drafts = decision_view.DecisionState()
 
-    assert _drawn_bodies(monkeypatch, snap, on_approval, None) == [("approval",)]
+    assert _drawn_bodies(monkeypatch, snap, on_approval, drafts) == [("approval",)]
+    assert seen == [(ROOT[0], (10.0, drafts, None))]
 
     quiet = snapshot(record(state=AgentState.THINKING))
     on_node = FocusState()
     on_node.to_node(quiet, ROOT, scope=Scope.AGENT)
+    seen.clear()
 
-    assert _drawn_bodies(monkeypatch, quiet, on_node, None) == []
-    ended.assert_not_called()
-    assert not hasattr(detail, "draw_ended_commands")
+    assert _drawn_bodies(monkeypatch, quiet, on_node, drafts) == []
+    assert seen == [(ROOT[0], (10.0, drafts, None))]
+
+    seen.clear()
+    _drawn_bodies(monkeypatch, quiet, FocusState(), drafts)
+    assert [session for session, _ in seen] == [None]
 
 
-def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in_detail(
+def test_an_answer_whose_row_has_left_the_queue_is_read_in_detail_under_the_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
     End to end through the store and the modules, against a recording imgui:
     answer the only decision of a session that is not a team, and the cursor
-    follows to the session. DETAIL draws neither the question nor the answer;
-    DIGEST, under its one line for a session that is not a team, draws both,
-    each behind the author bar.
+    follows to the session. DETAIL draws the question and the answer in the
+    session's history, each behind the author bar, and not as a row's body.
     """
     from pptmstr.intents import AgentSpawned, DecisionAnswered, DecisionRaised, StateChanged
     from pptmstr.store import Store
-    from pptmstr.ui import board_pane, decision_view, open_pane
+    from pptmstr.ui import board_pane, decision_view
 
     store = Store()
     store.apply(
@@ -3960,13 +3977,6 @@ def test_an_answer_whose_row_has_left_the_queue_is_read_in_the_digest_and_not_in
     monkeypatch.setattr(board_pane, "author", lambda text, colour=None: quoted.append(text))
 
     detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 10.0)
-
-    assert quoted == []
-    own = [str(call.args[1]) for call in fake.text_colored.call_args_list if len(call.args) > 1]
-    assert not any(line.startswith("d-1 from") for line in own)
-
-    fake.text_colored.reset_mock()
-    open_pane.draw(snap, focus_state, 10.0)
 
     assert quoted == ["Bash  git push --force  (approved)", "  no -- revoke first \n"]
     own = [str(call.args[1]) for call in fake.text_colored.call_args_list if len(call.args) > 1]
@@ -5791,3 +5801,453 @@ def test_a_pin_chip_label_is_one_line_cut_short_and_cannot_end_at_a_double_hash(
     assert "##" not in detail._pin_label("a ### b ## c")
     long = detail._pin_label("x" * 200)
     assert len(long) == detail._PIN_LABEL_CHARS and long.endswith("…")
+
+
+def test_the_history_of_a_session_saying_something_long_is_kept_in_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    What the session is saying fills the room it is given, so the history
+    measured in one frame is kept room under it in the next, and is where the
+    pane ends and not below a pane-height child. Past its share of the pane it
+    scrolls in its own child; with nothing to draw the child is ImGui's smallest.
+    """
+    from pptmstr.ui import history
+
+    rig = Pane(seam, monkeypatch, height=400.0)
+    tops: list[float] = []
+    lines = [3]
+    height: list[float] = []
+    ends: list[float] = []
+
+    def draw(snap, session, *a, **k) -> None:
+        tops.append(float(seam.get_cursor_screen_pos().y))
+        height[:] = [float(seam.get_text_line_height_with_spacing())]
+        for n in range(lines[0]):
+            seam.text(f"history {n}")
+        ends.append(float(seam.get_window_pos().y + seam.get_window_height()))
+
+    monkeypatch.setattr(history, "draw", draw)
+    snap, rig.focus = _unselected(dataclasses.replace(_talking(_long_turn(200)), task="t"))
+
+    for _ in range(3):
+        rig.frame(snap)
+    (line,) = height
+    assert "##history" in rig.children
+    assert 2.5 * line < rig.pane.history_drawn <= 3 * line
+    settled = tops[-1]
+    assert settled > 10.0 + rig.height - 5 * line
+    assert ends[-1] <= 10.0 + rig.height
+
+    lines[0] = 100
+    for _ in range(3):
+        rig.frame(snap)
+    assert tops[-1] < settled - 2 * line
+    # What it took is kept whole; what it may keep of the pane is its share.
+    assert rig.pane.history_drawn == pytest.approx(100 * line, abs=line)
+    kept = detail._history_height(rig.pane, 300.0)
+    assert kept == pytest.approx(detail._HISTORY_SHARE * 300.0)
+    assert detail._history_foot(rig.pane, 300.0) > kept
+    assert ends[-1] <= 10.0 + rig.height
+
+    lines[0] = 0
+    for _ in range(3):
+        rig.frame(snap)
+    # ImGui's smallest child, and room kept for it so the pane does not scroll.
+    assert rig.pane.history_drawn == 0.0
+    assert detail._history_height(rig.pane, 300.0) == detail._HISTORY_LEAST
+    assert ends[-1] <= 10.0 + rig.height
+
+
+def test_a_triangle_in_the_history_stays_open_as_the_cursor_and_the_reserve_move(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    ImGui keeps a tree node's open state in the window it is drawn in, and a
+    child is a window. The history is drawn in one child of the pane's window
+    whether the session owes something or is only talking, and whether or not
+    its height is known yet, so a triangle opened once (as a reveal opens one)
+    is open in every frame after, in both.
+    """
+    from pptmstr.ui import history
+
+    rig = Pane(seam, monkeypatch, height=400.0)
+    opened: list[bool] = []
+    reveal = [True]
+
+    def draw(snap, session, *a, **k) -> None:
+        if reveal[0]:
+            seam.set_next_item_open(True)
+            reveal[0] = False
+        is_open = seam.tree_node_ex("closed decision")
+        opened.append(bool(is_open))
+        if is_open:
+            seam.text("its answer")
+            seam.tree_pop()
+
+    monkeypatch.setattr(history, "draw", draw)
+    talking = dataclasses.replace(_talking(_long_turn(200)), task="t")
+    owed = SessionFailed(node=talking.node_id, since=1.0, summary="died", error="died")
+    talking_snap, rig.focus = _unselected(talking)
+    owed_snap = snapshot(talking, needs_you=(owed,))
+
+    # The first frames know no height for the history; later ones do.
+    for _ in range(3):
+        rig.frame(talking_snap)
+        assert list(rig.children) == ["##narration", "##history"]
+    rig.focus.move(owed_snap, 0)
+    for _ in range(3):
+        rig.frame(owed_snap)
+        assert list(rig.children) == ["##detail", "##history"]
+    for _ in range(2):
+        rig.frame(owed_snap, bridge=_Sent())
+        assert list(rig.children) == ["##detail", "##history"]
+    rig.focus.to_node(talking_snap, talking.node_id, scope=Scope.AGENT)
+    rig.frame(talking_snap)
+
+    assert opened == [True] * len(opened) and len(opened) == 9
+
+
+@pytest.fixture
+def recovery_off(seam: Any) -> Iterator[None]:
+    """
+    ImGui's error recovery on and its asserts and tooltip off, as the app runs it,
+    and the context's own settings back after: the context is the module's, and
+    a later test run with recovery asserts off would see a stack imbalance repaired
+    at the end of the frame instead of raised.
+    """
+    io = seam.get_io()
+    held = (
+        io.config_error_recovery,
+        io.config_error_recovery_enable_assert,
+        io.config_error_recovery_enable_tooltip,
+    )
+    io.config_error_recovery = True
+    io.config_error_recovery_enable_assert = False
+    io.config_error_recovery_enable_tooltip = False
+    yield
+    (
+        io.config_error_recovery,
+        io.config_error_recovery_enable_assert,
+        io.config_error_recovery_enable_tooltip,
+    ) = held
+
+
+def _failing_history(seam: Any, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """
+    ``history.draw`` made to raise with a tree node and an ID left open, as a
+    fault partway through a triangle would leave them; the calls it got. Drawn
+    under ``recovery_off``.
+    """
+    from pptmstr.ui import history
+
+    calls: list[int] = []
+
+    def draw(snap, session, *a, **k) -> None:
+        calls.append(1)
+        seam.push_id("history")
+        seam.tree_node_ex("half drawn")
+        raise RuntimeError("broken history")
+
+    monkeypatch.setattr(history, "draw", draw)
+    return calls
+
+
+_HISTORY_FAILED = "this session's history failed to draw; the log has why"
+
+
+def test_a_history_that_raises_is_a_dim_line_and_leaves_the_controls_drawn(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, recovery_off: None
+) -> None:
+    """
+    DETAIL is drawn as a pane that shows parked calls (``app._reviewing``), so a
+    raise out of it holds every approve, and one drawn before the controls
+    removes them. The history's own state is unwound and a line says so in its place.
+    """
+    errors: list[str] = []
+    monkeypatch.setattr(detail.LOG, "error", lambda topic, text: errors.append(text))
+    calls = _failing_history(seam, monkeypatch)
+    footed: list[bool] = []
+    real_foot = detail._foot
+
+    def foot(pane: detail.DetailState, draw: Any) -> None:
+        footed.append(True)
+        real_foot(pane, draw)
+
+    monkeypatch.setattr(detail, "_foot", foot)
+    parked = approval({"command": "ls"})
+    snap = snapshot(record(), needs_you=(parked,))
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus.to_obligation(parked)
+
+    for _ in range(3):
+        rig.frame(snap, bridge=_Sent())
+
+    assert len(calls) == 3 and footed == [True] * 3
+    assert rig.said.count(_HISTORY_FAILED) == 1
+    assert len(errors) == 1 and "RuntimeError: broken history" in errors[0]
+    assert rig.pane.history_drawn > 0.0
+
+
+def test_a_history_that_raises_under_a_session_that_owes_nothing_is_the_same_line(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, recovery_off: None
+) -> None:
+    calls = _failing_history(seam, monkeypatch)
+    monkeypatch.setattr(detail.LOG, "error", lambda topic, text: None)
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    rig.frame(snap)
+
+    assert calls == [1]
+    assert _HISTORY_FAILED in rig.said
+
+
+def test_a_history_the_pane_has_no_room_for_or_cannot_see_is_not_drawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A reveal is over once the history has been drawn (``fleet_find.unshown``), so
+    a frame that did not draw it leaves one waiting: the child is skipped, or the
+    pane is too short to keep the body's lines and a history beside them.
+    """
+    from pptmstr.ui import history
+
+    drawn: list[str | None] = []
+    monkeypatch.setattr(history, "draw", lambda snap, session, *a, **k: drawn.append(session))
+    monkeypatch.setattr(detail, "_nothing_selected", MagicMock())
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    line = 20.0
+
+    def frame(*, skipped: bool, room: float) -> None:
+        fake = _measuring(MagicMock())
+        fake.get_content_region_avail.return_value.y = room
+        fake.get_text_line_height_with_spacing.return_value = line
+        fake.begin_child.side_effect = lambda label, *a: not (skipped and label == "##history")
+        draw_through(monkeypatch, fake)
+        detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 10.0)
+
+    frame(skipped=True, room=4000.0)
+    frame(skipped=False, room=detail._BODY_LINES * line)
+    assert drawn == []
+
+    frame(skipped=False, room=detail._BODY_LINES * line + 100.0)
+    assert drawn == [ROOT[0]]
+
+
+def test_the_history_scrolls_sideways_where_typeset_text_is_wider_than_the_pane(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr.ui import history
+
+    monkeypatch.setattr(history, "draw", lambda *a, **k: seam.text("w" * 3000))
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    sideways = seam.WindowFlags_.horizontal_scrollbar.value
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    for _ in range(3):
+        rig.frame(snap)
+    assert rig.children["##history"] & sideways == sideways
+    assert rig.sideways["##history"] > 0.0
+    with_bar = rig.pane.history_drawn
+
+    # Wide content is out of reach sideways here, and no scrollbar's height is kept for it.
+    typeset.configure(typeset=False, mono=False)
+    for _ in range(3):
+        rig.frame(snap)
+    assert rig.children["##history"] & sideways == 0
+    assert rig.sideways["##history"] > 0.0
+    assert rig.pane.history_drawn == pytest.approx(with_bar - seam.get_style().scrollbar_size)
+
+
+def test_controls_and_a_long_history_share_the_pane_and_the_pane_does_not_scroll(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    An approval's controls at the foot and a history taller than its share: the
+    body keeps its lines, the history its child, the controls the pane's end, and
+    the window has nothing to scroll, in the frame the history grows as in the rest.
+    """
+    from pptmstr.ui import history
+
+    lines = [3]
+    monkeypatch.setattr(
+        history, "draw", lambda *a, **k: [seam.text(f"history {n}") for n in range(lines[0])]
+    )
+    seen: list[tuple[float, float, float]] = []
+    real_foot = detail._foot
+
+    def foot(pane: detail.DetailState, draw: Any) -> None:
+        real_foot(pane, draw)
+        seen.append(
+            (
+                float(seam.get_cursor_screen_pos().y),
+                float(seam.get_window_pos().y + seam.get_window_height()),
+                float(seam.get_scroll_max_y()),
+            )
+        )
+
+    monkeypatch.setattr(detail, "_foot", foot)
+    parked = approval({"command": "ls"})
+    snap = snapshot(record(), needs_you=(parked,))
+    rig = Pane(seam, monkeypatch, height=600.0)
+    rig.focus.to_obligation(parked)
+
+    for count in (3, 3, 100, 100, 100, 0, 0):
+        lines[0] = count
+        rig.frame(snap, bridge=_Sent())
+        end, bottom, scrolls = seen[-1]
+        print(count, end, bottom, scrolls)
+        assert end <= bottom and scrolls == 0.0, count
+    lines[0] = 100
+    for _ in range(3):
+        rig.frame(snap, bridge=_Sent())
+    assert rig.pane.history_drawn > detail._HISTORY_SHARE * rig.height
+
+
+# At 150 px the room left where the body begins is under _BODY_LINES lines, so the
+# history gives way. At 220 and 300 px it is more than that and less than the 100
+# lines the history draws, so its child is capped.
+@pytest.mark.parametrize("height", [150.0, 220.0, 300.0])
+def test_a_session_that_owes_nothing_keeps_its_body_and_history_inside_a_short_pane(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, height: float
+) -> None:
+    """
+    What the session says has a heading above it, so the history's reserve is
+    read where the body begins and not before the heading: in a pane this short
+    the window has nothing to scroll, with a history longer than its share, in
+    the frame the history grows as in the rest. Where the body's room is less
+    than its lines the history is not drawn at all; where it is more, the body
+    keeps its lines and the history its capped child.
+    """
+    from pptmstr.ui import history
+
+    lines = [3]
+    reached: list[float] = []
+    line_height: list[float] = []
+
+    def history_draw(*args: Any, **kwargs: Any) -> None:
+        reached.append(float(seam.get_window_height()))
+        line_height[:] = [float(seam.get_text_line_height_with_spacing())]
+        for n in range(lines[0]):
+            seam.text(f"history {n}")
+
+    monkeypatch.setattr(history, "draw", history_draw)
+    seen: list[tuple[float, float, float]] = []
+    real_history = detail._history
+
+    def drawn(*args: Any) -> None:
+        real_history(*args)
+        seen.append(
+            (
+                float(seam.get_cursor_screen_pos().y),
+                float(seam.get_window_pos().y + seam.get_window_height()),
+                float(seam.get_scroll_max_y()),
+            )
+        )
+
+    monkeypatch.setattr(detail, "_history", drawn)
+    bodies: list[float] = []
+    real_begin = detail._begin_body
+
+    def begin(label: str, *args: Any) -> bool:
+        opened = real_begin(label, *args)
+        bodies.append(float(seam.get_window_height()))
+        return opened
+
+    monkeypatch.setattr(detail, "_begin_body", begin)
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    rig = Pane(seam, monkeypatch, height=height)
+    rig.focus = focus_state
+
+    # The first frame of a window reads the extent an earlier test left it.
+    rig.frame(snap)
+    for count in (3, 3, 100, 100, 100, 0, 0):
+        lines[0] = count
+        reached.clear()
+        rig.frame(snap)
+        end, bottom, scrolls = seen[-1]
+        assert end <= bottom and scrolls == 0.0, count
+
+    lines[0] = 100
+    reached.clear()
+    for _ in range(3):
+        rig.frame(snap)
+    if height == 150.0:
+        assert not reached and rig.pane.history_drawn == 0.0
+        return
+    # Reached, its 100 lines taken whole and its child capped at its share.
+    (line,) = line_height
+    assert len(reached) == 3
+    assert rig.pane.history_drawn == pytest.approx(100 * line, abs=line)
+    assert all(h <= detail._HISTORY_SHARE * height for h in reached)
+    assert reached[-1] < rig.pane.history_drawn
+    assert bodies[-1] >= detail._BODY_LINES * line - float(seam.get_style().item_spacing.y)
+
+
+@pytest.mark.parametrize("paragraphs", [1, 200])
+@pytest.mark.parametrize("typeset_on", [True, False])
+def test_a_finished_answer_of_any_length_leaves_the_history_in_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, paragraphs: int, typeset_on: bool
+) -> None:
+    """
+    The answer is a child of the pane in either register, so the history's
+    reserve is read where it begins and the history is drawn under it, however
+    much is said and whether or not it is typeset.
+    """
+    from pptmstr.ui import history
+
+    typeset.configure(typeset=typeset_on, mono=False)
+    drawn: list[float] = []
+    monkeypatch.setattr(
+        history,
+        "draw",
+        lambda *a, **k: (drawn.append(float(seam.get_cursor_screen_pos().y)), seam.text("kept")),
+    )
+    snap, focus_state = _unselected(
+        _settled("\n\n".join(f"Paragraph {n} of the answer." for n in range(paragraphs)))
+    )
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    for _ in range(3):
+        drawn.clear()
+        rig.frame(snap)
+
+    assert len(drawn) == 1
+    assert drawn[0] < 10.0 + rig.height
+    assert "##deliverable" in rig.bodies
+
+
+@pytest.mark.parametrize("typeset_on", [True, False])
+@pytest.mark.parametrize("what", ["empty answer", "nothing said yet"])
+def test_a_session_with_no_body_to_draw_still_shows_its_history(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, typeset_on: bool, what: str
+) -> None:
+    """
+    With no body above it the history is sized from the room at its own place, in
+    either register.
+    """
+    from pptmstr.ui import history
+
+    typeset.configure(typeset=typeset_on, mono=False)
+    drawn: list[float] = []
+    monkeypatch.setattr(
+        history,
+        "draw",
+        lambda *a, **k: (drawn.append(float(seam.get_cursor_screen_pos().y)), seam.text("kept")),
+    )
+    rec = _settled("  ") if what == "empty answer" else _talking("")
+    snap, focus_state = _unselected(rec)
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    for _ in range(3):
+        drawn.clear()
+        rig.frame(snap)
+
+    assert len(drawn) == 1
+    assert rig.bodies == {}
+    assert rig.pane.history_drawn > 0.0

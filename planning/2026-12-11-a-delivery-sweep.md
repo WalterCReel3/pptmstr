@@ -28,7 +28,8 @@ minutes apart.
 7. **Mail that asks nothing rides the next notice pptmstr sends**, never a turn the operator starts
    (`Outbox`, driver.py:1701-1708), and never past a link's spacing.
 8. **Timers wait on a live probe only the operator can arrange.** Until then five things v1 deletes
-   stay (d): the wait-wake, its "has waited on" rows in OPEN WITH YOU (6f701a6, merged after v1),
+   stay (d): the wait-wake, its "has waited on" rows in OPEN WITH YOU (6f701a6, merged after v1;
+   dropped 2027-01-02, see the note at the end),
    question ageing, "Ask it to answer" (4944dc4, merged after v1), and `needs_answer`.
 9. **A link in backoff keeps one line in its thread** (c); v1 deleted it. The release goes, as v1
    approved; the operator's other acts on the link end a spacing.
@@ -459,3 +460,27 @@ Where the build departs from this note:
 
 **Later:** asks shaped like board rows, which the owner claims and completes, sit on top of push as
 a board record, not as a mail state.
+
+## 2027-01-02: the "has waited on" rows are dropped
+
+The OPEN WITH YOU pane is removed (operator feedback of 2027-01-02, following dq-4c16d0cb7601),
+and the linked-lead wait rows (`ui/open_pane.py`, cited in (d) above) go with it, on the
+coordinator's ruling for this branch.
+
+A `needs_answer` question is a NEEDS YOU row (`PeerQuestionUnanswered`), but a wait is not always
+one. `Snapshot.lead_waits` skips only a quiet last message (`model.py:5660`), so a wait
+also stood for a non-quiet message that asked no question. With the rows gone, the operator no
+longer sees a wait in these cases, where no NEEDS YOU row stands for it:
+
+1. The last message is not quiet and did not set `needs_answer`: it is never a
+   `PeerQuestionUnanswered`.
+2. The question has not reached the waited-on lead. An unread question raises a row only when its
+   recipient's session is not running (`store/waking.py:1327-1331`); a running one is woken for it.
+3. The question was received and is still inside the answer age: `peer_answer_age_s`, 900 s
+   from delivery by default, against `peer_wait_wake_s`, 1800 s from the waiting lead going idle
+   (`settings.py:213-220`).
+4. The operator dismissed the question's row.
+
+The wait-wake itself is unchanged: `LinkWaitDue` (`app.py`, `_check_for_waiting_leads`) and
+`store/waking.py` (`_wait_due`) still wake the waited-on lead once, as `PEER_WAITING`, and it sees
+that wake in its conversation. Question ageing and `needs_answer` stay as (d) recommends.
