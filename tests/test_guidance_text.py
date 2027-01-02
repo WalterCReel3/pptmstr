@@ -1,15 +1,18 @@
 """
 What agents are told about spending the operator's attention
-(planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7): ask in
-the reply while the operator is in the conversation, one question at a time, in
-the operator's terms, and keep it in front of them until it is answered. The
-text lives in three places, the going-ahead skill, the role text and two tool
-descriptions, and each is held to the same clauses here.
+(planning/2027-01-01-every-operator-question-is-a-decision.md, which supersedes
+the asking-in-the-reply part of
+planning/2026-12-03-the-operator-keeps-one-question-in-view.md, "Built by
+`guidance`"): every question goes through ``raise_decision``, one at a time, in
+the operator's terms, and stays in front of them until it is answered. The text
+lives in three places, the going-ahead skill, the role text and two tool descriptions, and each
+is held to the same clauses here.
 
-Every clause is a behaviour that is built: a raised decision is read and answered in
-DETAIL and counted on SESSION's line under the log (``ui.attention_banner``), and
-``raise_decision`` takes one Markdown body. The guidance never tells an agent to
-withhold what its gate asks.
+Every clause is a behaviour that is built: a raised decision is listed in OPEN WITH YOU
+until it is answered, dismissed or withdrawn, is read and answered in DETAIL, and is
+counted on SESSION's line under the log (``ui.attention_banner``) where a session is
+under the cursor, and ``raise_decision`` takes one Markdown body. The guidance never
+tells an agent to withhold what its gate asks.
 """
 
 from __future__ import annotations
@@ -37,13 +40,11 @@ def _tool(name: str) -> Tool[Any]:
 
 
 _ASKING = (
-    "ask in your reply",
-    "raise_decision is for when nobody is in the conversation or the ask must outlive it",
+    "Every question to the operator goes through raise_decision, "
+    "whether or not they are in the conversation",
     "Ask one question at a time",
     "ids and internal names kept to the evidence",
     "not what you can settle yourself within the going-ahead rule",
-    "End every reply, in one line, with Open with you:",
-    "re-list a queue",
     "does not repeat it",
     "answer in one line, not a recap",
     "None of this narrows what your gate asks",
@@ -53,19 +54,24 @@ _ASKING = (
 def test_the_skill_says_where_to_ask_and_how_much() -> None:
     told = _skill()
     for said in (
-        "in your reply while the operator is writing to you",
-        "raise_decision is for when nobody is in the conversation or the ask must outlive it",
+        "is asked at once, by the session whose work waits, and never left as a sentence in a file",
+        "a step your sandbox denies is a command you ask them to run with request_command "
+        "where your session has it",
+        "a question is asked with raise_decision, "
+        "whether or not the operator is in the conversation",
         "The operator's attention is the scarce thing",
         "a question is not done until it is answered",
         "Ask one at a time",
         "ids and internal names kept to the evidence",
         "never what you can settle yourself under the rule above",
-        "every reply ends with it in one line",
-        "re-list no queue",
         "A raised decision stays in front of the operator until answered, so no report repeats it",
         "gets one line, not a recap",
     ):
         assert said in told, said
+    assert "otherwise with raise_decision" not in told
+    assert "every other question" not in told
+    for removed in ("ask in your reply", "in your reply while the operator", "re-list no queue"):
+        assert removed not in told, removed
 
 
 @pytest.mark.parametrize("contained", [False, True])
@@ -80,6 +86,8 @@ def test_every_lead_reads_the_asking_paragraph_once(
     assert told.count(paragraph) == 1
     for said in _ASKING:
         assert said in paragraph, said
+    for removed in ("Open with you", "ask in your reply", "nobody is in the conversation"):
+        assert removed not in paragraph, removed
 
 
 def test_the_asking_paragraph_follows_the_going_ahead_paragraph() -> None:
@@ -104,24 +112,26 @@ def test_the_rule_never_widens_what_is_settled_or_withholds_what_the_gate_asks(
         assert withheld not in _skill().lower()
 
 
-def test_unattended_text_does_not_send_a_conversation_to_raise_decision() -> None:
+def test_unattended_text_sends_a_conversation_to_raise_decision_too() -> None:
     """
-    The two sentences that pointed two ways: an autonomous session is told to ask
-    in its reply when the operator writes, and to raise everything else, which
-    made a raise the answer to a conversation. The raise carries the exception.
+    An autonomous session is told that the operator may still write, that scope
+    and priority are then theirs, and that a question it has for them still
+    goes through a raise: the two sentences agree and neither carves out the conversation.
     A session with no operator attached has no conversation to be told of.
     """
     autonomous = _told("\n".join(templates._unattended_rule_lines(Policy.AUTONOMOUS)))
-    assert "is asked at once with raise_decision unless the operator is in the conversation" in (
-        autonomous
-    )
+    assert "is asked at once with raise_decision, and the work" in autonomous
     assert (
-        "when the operator writes to you, scope and priority are theirs, so ask in your reply"
-        in (autonomous)
-    )
+        "when the operator writes to you, scope and priority are theirs, "
+        "and a question you have for them goes through raise_decision "
+        "even while they are writing to you"
+    ) in autonomous
+    assert "ask in your reply" not in autonomous
+    assert "unless the operator is in the conversation" not in autonomous
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
         told = _told("\n".join(templates._unattended_rule_lines(policy)))
-        assert "unless the operator is in the conversation" not in told
+        assert "scope and priority are theirs" not in told
+        assert "writing to you" not in told
 
 
 def test_a_lead_is_told_the_digest_counts_what_waits_and_describes_none_of_it() -> None:
@@ -135,13 +145,15 @@ def test_a_lead_is_told_the_digest_counts_what_waits_and_describes_none_of_it() 
         assert said in told, said
 
 
-def test_a_lead_is_told_when_the_raise_is_not_the_channel() -> None:
+def test_a_lead_is_told_the_raise_is_the_channel_in_a_conversation_too() -> None:
     told = _told(lead_briefing(FEATURE, Policy.STRICT))
-    for said in (
+    assert "whether or not they are in the conversation" in told
+    for removed in (
         "when nobody is in the conversation or the ask must outlive it",
-        "while the operator is writing to you ask in your reply instead",
+        "ask in your reply",
+        "Open with you",
     ):
-        assert said in told, said
+        assert removed not in told, removed
 
 
 @pytest.mark.parametrize("raiser", ["lead", "worker"])
@@ -167,11 +179,10 @@ def test_a_worker_has_no_conversation_to_ask_in_and_is_not_told_to() -> None:
     assert "## Asking the operator" not in told
 
 
-def test_raise_decision_says_when_it_is_the_channel_and_carries_an_example() -> None:
+def test_raise_decision_is_the_channel_for_every_operator_question_and_carries_an_example() -> None:
     told = _told(_tool("raise_decision").description)
     for said in (
-        "when nobody is in the conversation or the ask must outlive it",
-        "While the operator is writing to you, ask in your reply instead",
+        "whether or not the operator is in the conversation",
         "do not ask what you can settle yourself",
         "one question at a time, with a count of those behind it",
         "raise the next only when the open one is answered or withdrawn",
@@ -182,6 +193,7 @@ def test_raise_decision_says_when_it_is_the_channel_and_carries_an_example() -> 
         f"question {model.MAX_DECISION_QUESTION_CHARS}",
     ):
         assert said in told, said
+    assert "ask in your reply instead" not in told
 
 
 def test_the_raise_decision_example_is_a_call_that_is_not_refused() -> None:
