@@ -1,0 +1,41 @@
+# Every operator question is a decision, and a reply holds none
+
+**Dated:** 2027-01-01 · **Status:** built (agent text only; no pane or record changes) ·
+**Decision:** dq-4c16d0cb7601 · **Supersedes:** the asking-in-the-reply part of
+[`2026-12-03-the-operator-keeps-one-question-in-view.md`](2026-12-03-the-operator-keeps-one-question-in-view.md)
+(Part 7's guidance: ask in the reply while the operator is in the conversation, raise only when
+nobody is, and end every reply with an `Open with you:` line). The rest of that note stands.
+
+## What a lead is now told
+
+- Every question to the operator goes through `raise_decision`, whether or not the operator is
+  in the conversation, with the context to answer it without having seen the work.
+- One at a time, in the operator's terms, ids and internal names kept to the evidence, and never
+  what the lead can settle itself within the going-ahead rule.
+- A raised decision is already in front of the operator, so a report does not repeat it; a
+  decision already open is named by its id and not raised again (the duplicate refusal in
+  `bus.py` is unchanged).
+- A message asking what the lead is doing gets one line, not a recap.
+- The sentence that the asking rule narrows nothing the gate holds is unchanged.
+- An unattended session is told the same: when the operator writes to it, scope and priority are
+  theirs and the question still goes through `raise_decision`. The exception for a conversation
+  is gone from that rule, from the `raise_decision` description and from the tool guidance.
+
+Where this lives: `_asking_lines`, `_unattended_rule_lines` and the `raise_decision` bullet in
+`pptmstr/templates.py`; `RAISE_DECISION` in `pptmstr/bus.py`; the `request_command` and attention
+bullets of `pptmstr-going-ahead/SKILL.md`; pinned in `tests/test_guidance_text.py` and
+`tests/test_templates.py`.
+
+## Why
+
+A reply is transcript, and the transcript scrolls: a question asked there is gone from view as
+soon as the next tool card or reply lands, and the only thing keeping it in front of the operator
+was the asker's discipline in repeating it. A raised decision is a record that stays pinned in
+DETAIL and is counted on SESSION's line until it is answered or withdrawn, so keeping it in view
+is the tool's job and not the lead's.
+
+## What is left in place
+
+The OPEN WITH YOU pane (`pptmstr/ui/open_pane.py`) and its tests are unchanged. It still reads an
+`Open with you:` line from a reply, but a lead following this prompt no longer writes one, so it
+is fed only by sessions that do not. Removing it is a separate decision.

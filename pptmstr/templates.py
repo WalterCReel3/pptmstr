@@ -368,11 +368,11 @@ def _unattended_rule_lines(policy: Policy) -> list[str]:
     )
     conversation = (
         " It does not mean nobody is in the conversation: when the operator writes to "
-        "you, scope and priority are theirs, so ask in your reply."
+        "you, scope and priority are theirs, and the question still goes through "
+        "`raise_decision`."
         if autonomous
         else ""
     )
-    asked_in_reply = " unless the operator is in the conversation" if autonomous else ""
     return [
         "",
         "## This session runs unattended",
@@ -382,7 +382,7 @@ def _unattended_rule_lines(policy: Policy) -> list[str]:
             "inside your worktree, in a way that can be undone: settle it, record the "
             "decision and the reason where the next reader will meet it, such as wherever "
             "this tree records decisions, and carry on. Anything else, new behaviour "
-            f"above all, is asked at once with `raise_decision`{asked_in_reply}, and the "
+            "above all, is asked at once with `raise_decision`, and the "
             "work that waits on it waits while the rest goes on. Nobody may be at the "
             "pane to answer it: "
             "what you write in `if_unanswered` is then what happens, so write what you "
@@ -852,13 +852,13 @@ def _asking_lines() -> list[str]:
     going-ahead paragraph and to a worker in ``_raise_when_lines``
     (planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7).
 
-    It says only what is built. A question raised with ``raise_decision`` is
-    read and answered in the operator's DETAIL pane, and SESSION's line under
-    the log says how many are open and how to reach them
-    (``ui.attention_banner``), so a report need not carry it; a question asked in
-    a reply is the transcript's, which scrolls, so it is the asker's to keep in
-    front of the operator. The going-ahead skill's one-bullet form of this is
-    the part a lead re-reads before each raise.
+    It says only what is built. Every question goes through ``raise_decision``,
+    whether or not the operator is in the conversation: a raised decision is
+    read and answered in the operator's DETAIL pane and stays there until it is
+    answered, and SESSION's line under the log says how many are open and how to
+    reach them (``ui.attention_banner``), so a report need not carry it. A
+    reply scrolls away, so it holds no question. The going-ahead skill's
+    one-bullet form of this is the part a lead re-reads before each raise.
 
     It narrows what is asked, never what the gate holds: a call the gate parks
     is the operator's to approve whatever this paragraph says, and the last
@@ -870,19 +870,16 @@ def _asking_lines() -> list[str]:
         "",
         *_wrapped(
             "The operator's attention is the scarce thing here, and a question is not "
-            "done when you send it but when it is answered. While the operator is in "
-            "the conversation, ask in your reply, in Markdown they can read without "
-            "having seen your work, in their terms, with ids and internal names kept "
-            "to the evidence. `raise_decision` is for when nobody is in the "
-            "conversation or the ask must outlive it: it stays in front of the "
-            "operator, in their own pane, until answered. Ask one question at a time, and not "
-            "what you can settle yourself within the going-ahead rule. End every "
-            "reply, in one line, with `Open with you:` and the question you asked in "
-            "a reply that is still open, or `nothing`; do not stack another on it, "
-            "re-list a queue or bury it under a report. A decision you raised is "
-            "already in front of the operator, so a "
-            "report does not repeat it. When a message asks you to say what you are "
-            "doing, answer in one line, not a recap. None of this narrows what your "
+            "done when you send it but when it is answered. Every question to the "
+            "operator goes through `raise_decision`, whether or not they are in the "
+            "conversation: it stays in front of the operator, in their own pane, "
+            "until answered, so write it in Markdown they can read without having "
+            "seen your work, in their terms, with ids and internal names kept to "
+            "the evidence. Ask one question at a time, and not what you can settle "
+            "yourself within the going-ahead rule. A decision you raised is already "
+            "in front of the operator, so a report does not repeat it. When a "
+            "message asks you to say what you are doing, answer in one line, not a "
+            "recap. None of this narrows what your "
             "gate asks: a call it holds is the operator's to approve."
         ),
     ]
@@ -1268,9 +1265,8 @@ def lead_briefing(
         "- `raise_decision(question, body, standing, options, sources,",
         "  if_unanswered, blocks, reversible)` puts a",
         "  decision in front of the operator, who answers it in their own pane. Use it",
-        "  for what the operator alone can settle, when nobody is in the conversation",
-        "  or the ask must outlive it, and while the operator is writing to you ask",
-        "  in your reply instead; for what another agent can answer, post a concern.",
+        "  for what the operator alone can settle, whether or not they are in the",
+        "  conversation; for what another agent can answer, post a concern.",
         "  Work continues while it waits — nothing is parked.",
         *_raise_field_lines("  "),
         *_raise_when_lines("  "),

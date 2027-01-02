@@ -1418,9 +1418,8 @@ The first agent in a role is addressed by the bare role name, the second as
 - `raise_decision(question, body, standing, options, sources,
   if_unanswered, blocks, reversible)` puts a
   decision in front of the operator, who answers it in their own pane. Use it
-  for what the operator alone can settle, when nobody is in the conversation
-  or the ask must outlive it, and while the operator is writing to you ask
-  in your reply instead; for what another agent can answer, post a concern.
+  for what the operator alone can settle, whether or not they are in the
+  conversation; for what another agent can answer, post a concern.
   Work continues while it waits — nothing is parked.
   The operator reads it without having seen your work, so `body` is Markdown
   that says in plain words what is going on, each option with what choosing it
@@ -1732,17 +1731,14 @@ call and let nothing go ahead until the operator writes again.
 ## Asking the operator
 
 The operator's attention is the scarce thing here, and a question is not done
-when you send it but when it is answered. While the operator is in the
-conversation, ask in your reply, in Markdown they can read without having seen
-your work, in their terms, with ids and internal names kept to the evidence.
-`raise_decision` is for when nobody is in the conversation or the ask must
-outlive it: it stays in front of the operator, in their own pane, until
-answered. Ask one question at a time, and not what you can settle yourself
-within the going-ahead rule. End every reply, in one line, with `Open with you:`
-and the question you asked in a reply that is still open, or `nothing`; do not
-stack another on it, re-list a queue or bury it under a report. A decision you
-raised is already in front of the operator, so a report does not repeat it. When
-a message asks you to say what you are doing, answer in one line, not a recap.
+when you send it but when it is answered. Every question to the operator goes
+through `raise_decision`, whether or not they are in the conversation: it stays
+in front of the operator, in their own pane, until answered, so write it in
+Markdown they can read without having seen your work, in their terms, with ids
+and internal names kept to the evidence. Ask one question at a time, and not
+what you can settle yourself within the going-ahead rule. A decision you raised
+is already in front of the operator, so a report does not repeat it. When a
+message asks you to say what you are doing, answer in one line, not a recap.
 None of this narrows what your gate asks: a call it holds is the operator's to
 approve.
 
@@ -3467,7 +3463,8 @@ def test_unattended_is_the_rows_and_not_the_conversation(template: WorkTemplate)
     for said in (
         "Unattended means nobody answers this session's decision and command rows in the pane",
         "It does not mean nobody is in the conversation",
-        "when the operator writes to you, scope and priority are theirs, so ask in your reply",
+        "when the operator writes to you, scope and priority are theirs, "
+        "and the question still goes through raise_decision",
         f"What goes ahead without an answer, and what does not, is the "
         f"{templates.GOING_AHEAD_SKILL} skill's rule",
         "The lead loads the skill, and a worker's bound is the task it claimed",
