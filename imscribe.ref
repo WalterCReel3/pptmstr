@@ -1,7 +1,7 @@
 # The imscribe commit the development override installs (`make deps`): the commit of
-# https://github.com/WalterCReel3/imscribe that its tag v0.4.0 points at, which is what
+# https://github.com/WalterCReel3/imscribe that its tag v0.5.1 points at, which is what
 # the version pyproject.toml pins was published from. An install does not read this file.
 # One ref, on the first line that is neither blank nor a comment: a full 40-digit hash.
 # Read by scripts/typeset_deps.py. To work against an unpublished commit: this line,
 # imtypeset.ref if that commit's own imtypeset.ref differs, `make deps`, the gate.
-d03a757289530cab1c070aaabeac1e5782600306
+382765c45782786985ca8c7e3e50f9f7c420941a
