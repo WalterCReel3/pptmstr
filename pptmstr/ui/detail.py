@@ -786,7 +786,7 @@ def _history(
             imgui.internal.error_recovery_try_to_recover_state(entered)
             _history_failed(pane, exc)
         pane.history_drawn = float(imgui.get_cursor_pos_y()) - top
-        if float(imgui.get_scroll_max_x()) > 0.0:
+        if typeset_on and float(imgui.get_scroll_max_x()) > 0.0:
             pane.history_drawn += float(imgui.get_style().scrollbar_size)
     imgui.end_child()
 

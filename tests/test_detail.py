@@ -6041,18 +6041,25 @@ def test_the_history_scrolls_sideways_where_typeset_text_is_wider_than_the_pane(
 ) -> None:
     from pptmstr.ui import history
 
-    monkeypatch.setattr(history, "draw", lambda *a, **k: None)
+    monkeypatch.setattr(history, "draw", lambda *a, **k: seam.text("w" * 3000))
     snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
     sideways = seam.WindowFlags_.horizontal_scrollbar.value
     rig = Pane(seam, monkeypatch, height=400.0)
     rig.focus = focus_state
 
-    rig.frame(snap)
+    for _ in range(3):
+        rig.frame(snap)
     assert rig.children["##history"] & sideways == sideways
+    assert rig.sideways["##history"] > 0.0
+    with_bar = rig.pane.history_drawn
 
+    # Wide content is out of reach sideways here, and no scrollbar's height is kept for it.
     typeset.configure(typeset=False, mono=False)
-    rig.frame(snap)
+    for _ in range(3):
+        rig.frame(snap)
     assert rig.children["##history"] & sideways == 0
+    assert rig.sideways["##history"] > 0.0
+    assert rig.pane.history_drawn == pytest.approx(with_bar - seam.get_style().scrollbar_size)
 
 
 def test_controls_and_a_long_history_share_the_pane_and_the_pane_does_not_scroll(
