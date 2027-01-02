@@ -1684,10 +1684,14 @@ def _deliverable(pane: DetailState, node: NodeId, text: str, foot: Callable[[], 
     if not blocks:
         imgui.text_disabled("it delivered nothing")
         return
+    # A child in this register too, so the history's reserve is read where the
+    # answer begins and the history has the room it is kept under it.
     # live=None: the sub-agent has stopped, so there is no in-progress block. The
     # same renderer CONTEXT's RICH mode uses, so a list or a fence cannot look like
     # one thing here and another there.
-    rich_pane.draw(pane.rich, blocks, None)
+    if _begin_body("##deliverable", False, foot()):
+        rich_pane.draw(pane.rich, blocks, None)
+    imgui.end_child()
 
 
 def _narration(

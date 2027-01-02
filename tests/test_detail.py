@@ -6148,3 +6148,69 @@ def test_a_session_that_owes_nothing_keeps_its_body_and_history_inside_a_short_p
         end, bottom, scrolls = seen[-1]
         assert end <= bottom and scrolls == 0.0, count
     assert rig.pane.history_drawn == 0.0
+
+
+@pytest.mark.parametrize("paragraphs", [1, 200])
+@pytest.mark.parametrize("typeset_on", [True, False])
+def test_a_finished_answer_of_any_length_leaves_the_history_in_view(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, paragraphs: int, typeset_on: bool
+) -> None:
+    """
+    The answer is a child of the pane in either register, so the history's
+    reserve is read where it begins and the history is drawn under it, however
+    much is said and whether or not it is typeset.
+    """
+    from pptmstr.ui import history
+
+    typeset.configure(typeset=typeset_on, mono=False)
+    drawn: list[float] = []
+    monkeypatch.setattr(
+        history,
+        "draw",
+        lambda *a, **k: (drawn.append(float(seam.get_cursor_screen_pos().y)), seam.text("kept")),
+    )
+    snap, focus_state = _unselected(
+        _settled("\n\n".join(f"Paragraph {n} of the answer." for n in range(paragraphs)))
+    )
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    for _ in range(3):
+        drawn.clear()
+        rig.frame(snap)
+
+    assert len(drawn) == 1
+    assert drawn[0] < 10.0 + rig.height
+    assert "##deliverable" in rig.bodies
+
+
+@pytest.mark.parametrize("typeset_on", [True, False])
+@pytest.mark.parametrize("what", ["empty answer", "nothing said yet"])
+def test_a_session_with_no_body_to_draw_still_shows_its_history(
+    seam: Any, monkeypatch: pytest.MonkeyPatch, typeset_on: bool, what: str
+) -> None:
+    """
+    With no body above it the history is sized from the room at its own place, in
+    either register.
+    """
+    from pptmstr.ui import history
+
+    typeset.configure(typeset=typeset_on, mono=False)
+    drawn: list[float] = []
+    monkeypatch.setattr(
+        history,
+        "draw",
+        lambda *a, **k: (drawn.append(float(seam.get_cursor_screen_pos().y)), seam.text("kept")),
+    )
+    rec = _settled("  ") if what == "empty answer" else _talking("")
+    snap, focus_state = _unselected(rec)
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    for _ in range(3):
+        drawn.clear()
+        rig.frame(snap)
+
+    assert len(drawn) == 1
+    assert rig.bodies == {}
+    assert rig.pane.history_drawn > 0.0
