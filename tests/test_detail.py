@@ -6107,21 +6107,34 @@ def test_controls_and_a_long_history_share_the_pane_and_the_pane_does_not_scroll
     assert rig.pane.history_drawn > detail._HISTORY_SHARE * rig.height
 
 
+# At 150 px the room left where the body begins is under _BODY_LINES lines, so the
+# history gives way. At 220 and 300 px it is more than that and less than the 100
+# lines the history draws, so its child is capped.
+@pytest.mark.parametrize("height", [150.0, 220.0, 300.0])
 def test_a_session_that_owes_nothing_keeps_its_body_and_history_inside_a_short_pane(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch, height: float
 ) -> None:
     """
     What the session says has a heading above it, so the history's reserve is
     read where the body begins and not before the heading: in a pane this short
     the window has nothing to scroll, with a history longer than its share, in
-    the frame the history grows as in the rest.
+    the frame the history grows as in the rest. Where the body's room is less
+    than its lines the history is not drawn at all; where it is more, the body
+    keeps its lines and the history its capped child.
     """
     from pptmstr.ui import history
 
     lines = [3]
-    monkeypatch.setattr(
-        history, "draw", lambda *a, **k: [seam.text(f"history {n}") for n in range(lines[0])]
-    )
+    reached: list[float] = []
+    line_height: list[float] = []
+
+    def history_draw(*args: Any, **kwargs: Any) -> None:
+        reached.append(float(seam.get_window_height()))
+        line_height[:] = [float(seam.get_text_line_height_with_spacing())]
+        for n in range(lines[0]):
+            seam.text(f"history {n}")
+
+    monkeypatch.setattr(history, "draw", history_draw)
     seen: list[tuple[float, float, float]] = []
     real_history = detail._history
 
@@ -6136,18 +6149,42 @@ def test_a_session_that_owes_nothing_keeps_its_body_and_history_inside_a_short_p
         )
 
     monkeypatch.setattr(detail, "_history", drawn)
+    bodies: list[float] = []
+    real_begin = detail._begin_body
+
+    def begin(label: str, *args: Any) -> bool:
+        opened = real_begin(label, *args)
+        bodies.append(float(seam.get_window_height()))
+        return opened
+
+    monkeypatch.setattr(detail, "_begin_body", begin)
     snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
-    rig = Pane(seam, monkeypatch, height=150.0)
+    rig = Pane(seam, monkeypatch, height=height)
     rig.focus = focus_state
 
     # The first frame of a window reads the extent an earlier test left it.
     rig.frame(snap)
     for count in (3, 3, 100, 100, 100, 0, 0):
         lines[0] = count
+        reached.clear()
         rig.frame(snap)
         end, bottom, scrolls = seen[-1]
         assert end <= bottom and scrolls == 0.0, count
-    assert rig.pane.history_drawn == 0.0
+
+    lines[0] = 100
+    reached.clear()
+    for _ in range(3):
+        rig.frame(snap)
+    if height == 150.0:
+        assert not reached and rig.pane.history_drawn == 0.0
+        return
+    # Reached, its 100 lines taken whole and its child capped at its share.
+    (line,) = line_height
+    assert len(reached) == 3
+    assert rig.pane.history_drawn == pytest.approx(100 * line, abs=line)
+    assert all(h <= detail._HISTORY_SHARE * height for h in reached)
+    assert reached[-1] < rig.pane.history_drawn
+    assert bodies[-1] >= detail._BODY_LINES * line - float(seam.get_style().item_spacing.y)
 
 
 @pytest.mark.parametrize("paragraphs", [1, 200])
