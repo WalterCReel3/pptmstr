@@ -80,6 +80,7 @@ not a claim about where the board belongs. The reasoning is in that module.
 from __future__ import annotations
 
 import pprint
+import traceback
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
@@ -114,6 +115,7 @@ from ..gate.tools import (
     PEER_PUBLISH_TOOL,
 )
 from ..ids import is_concern_id
+from ..log import LOG
 from ..model import (
     Answered,
     ApprovalNeeded,
@@ -364,9 +366,12 @@ class DetailState:
     # How far the controls at the pane's foot took the cursor down in the last
     # frame that drew them; 0.0 in one that drew none. See ``_foot_height``.
     foot_drawn: float = 0.0
-    # How tall the session's history child was in the last frame; 0.0 where it
-    # had nothing to draw. See ``_history_foot``.
+    # How tall the session's history was in the last frame that drew it, before
+    # the cap on what it may take; 0.0 where it had nothing to draw. See
+    # ``_history_foot``.
     history_drawn: float = 0.0
+    # What the history last raised, so a fault in every frame is logged once.
+    history_error: str | None = None
 
     def thread_parts(self, key: Hashable, text: str) -> tuple[typeset.Part, ...]:
         """``thread_body_parts`` of ``text``, read again only when it changes."""
@@ -669,24 +674,39 @@ def draw(
 # past it the history scrolls in its child.
 _HISTORY_SHARE = 0.4
 
+# The height of the history's child where it has nothing to show: ImGui's
+# smallest child is 4 px, and a height of 0.0 is its "the room left".
+_HISTORY_LEAST = 4.0
+
+
+def _history_room(room: float) -> float:
+    """
+    What the history may take of the ``room`` in the pane: its share of it, and
+    no more than is left once the body above keeps ``_BODY_LINES`` lines. In a
+    pane with less than that to spare it takes none.
+    """
+    least = _BODY_LINES * float(imgui.get_text_line_height_with_spacing())
+    return max(0.0, min(_HISTORY_SHARE * room, room - least))
+
+
+def _history_height(pane: DetailState, room: float) -> float:
+    """The height of the history's child: what its content took, as far as it may."""
+    return max(_HISTORY_LEAST, min(pane.history_drawn, _history_room(room)))
+
 
 def _history_foot(pane: DetailState, room: float) -> float:
     """
     How much of the ``room`` in the pane the history keeps under what is drawn
-    above it, which is what the body child leaves out of its height: what the
-    history took in the last frame (``DetailState.history_drawn``), up to
-    ``_HISTORY_SHARE`` of the room, and the gap the item before it leaves. A
-    session with no history keeps none.
+    above it, which is what the body child leaves out of its height: the height
+    of its child (``_history_height``) and the gap the item before it leaves.
 
     What is said fills the room it is given, so without this the history would
     sit below a pane-height child, reached only by scrolling the dock window.
-    The reserve is a frame behind the history, which is harmless: where the
-    history is drawn does not depend on it (``_history``).
+    The reserve is a frame behind the history's content, and the child is the
+    height of the reserve, so a history that grows scrolls in its child for that
+    frame and pushes nothing past the pane's end.
     """
-    kept = min(pane.history_drawn, _HISTORY_SHARE * room)
-    if kept <= 0.0:
-        return 0.0
-    return kept + float(imgui.get_style().item_spacing.y)
+    return _history_height(pane, room) + float(imgui.get_style().item_spacing.y)
 
 
 def _history(
@@ -701,33 +721,64 @@ def _history(
 ) -> None:
     """
     The lower section: the history of the session under the cursor, if there is
-    one, in a child of the pane's window as tall as it is, up to ``_HISTORY_SHARE``
-    of the ``room`` and scrolling past that. How tall it was is kept for
-    ``_history_foot``.
+    one, in a child of the pane's window as tall as ``_history_foot`` kept for it,
+    scrolling past that, and sideways where typeset text is wider than the pane.
+    How tall its content was is kept for the next frame.
 
     **One child, with one ID, wherever the cursor is.** ImGui keeps a tree node's
     open state in the window it is drawn in, and a child is a window: a triangle
     the operator opened, or a reveal opened, would be closed again if the
     history were drawn in one window for an obligation and another for a session
     that owes nothing, or in one the frame its height was known and another
-    before. So it is always this child of the pane's own window, and a session
-    with no history costs it at zero height.
+    before. So it is always this child of the pane's own window.
+
+    **It is not drawn where it cannot be seen.** A frame in which the child is
+    skipped, or the pane has no room for it beside the body (``_history_room``),
+    draws no history, so a closed item chosen in the fleet search stays
+    waiting for one that does, and is not reported as missing from it.
+
+    **A raise in it stays in it.** This pane is drawn as one that shows parked
+    calls (``app._reviewing``), so a raise out of here would hold every approve
+    and, drawn before the controls, remove them. The history's own state is
+    unwound as ``app.guarded`` unwinds a panel's, one dim line says so in its
+    place, and the log has it once.
     """
     node = focus.node(snap)
-    imgui.set_next_window_size_constraints(
-        imgui.ImVec2(0.0, 0.0), imgui.ImVec2(imgui.FLT_MAX, max(0.0, _HISTORY_SHARE * room))
-    )
-    imgui.begin_child("##history", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.auto_resize_y.value)
-    history.draw(
-        snap,
-        None if node is None else node[0],
-        now,
-        decisions,
-        commands,
-        views=pane.views if typeset_on else None,
-    )
+    flags = imgui.WindowFlags_.horizontal_scrollbar.value if typeset_on else 0
+    drawn = imgui.begin_child("##history", imgui.ImVec2(0.0, _history_height(pane, room)), 0, flags)
+    if drawn and _history_room(room) > 0.0:
+        top = float(imgui.get_cursor_pos_y())
+        entered = imgui.internal.ErrorRecoveryState()
+        imgui.internal.error_recovery_store_state(entered)
+        try:
+            history.draw(
+                snap,
+                None if node is None else node[0],
+                now,
+                decisions,
+                commands,
+                views=pane.views if typeset_on else None,
+            )
+            pane.history_error = None
+        except Exception as exc:
+            imgui.internal.error_recovery_try_to_recover_state(entered)
+            _history_failed(pane, exc)
+        pane.history_drawn = float(imgui.get_cursor_pos_y()) - top
+        if float(imgui.get_scroll_max_x()) > 0.0:
+            pane.history_drawn += float(imgui.get_style().scrollbar_size)
     imgui.end_child()
-    pane.history_drawn = float(imgui.get_item_rect_size().y)
+
+
+def _history_failed(pane: DetailState, exc: Exception) -> None:
+    """The line a history that raised is replaced by, and the log's one line of it."""
+    detail = drawable.text(f"{type(exc).__name__}: {exc}")
+    if pane.history_error != detail:
+        pane.history_error = detail
+        LOG.error("ui", f"DETAIL history: {detail}")
+        LOG.debug("ui", traceback.format_exc())
+    imgui.push_text_wrap_pos(0.0)
+    imgui.text_disabled("this session's history failed to draw; the log has why")
+    imgui.pop_text_wrap_pos()
 
 
 def target_label(snap: Snapshot, target: focus_mod.Target) -> str:

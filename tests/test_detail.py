@@ -459,9 +459,11 @@ def spawn_approval(pid: str = "p1", *, at: float = 1.0) -> ApprovalNeeded:
 def _measuring(fake: MagicMock, *, width: float = 4000.0, hovered: bool = False) -> MagicMock:
     """
     ``fake`` as an imgui that lays text out: ``width`` is the room left on a line,
-    every character is 8px wide, and ``hovered`` is what an item answers.
+    every character is 8px wide, and ``hovered`` is what an item answers. The pane
+    is tall enough for everything it draws, its history included.
     """
     fake.get_content_region_avail.return_value.x = width
+    fake.get_content_region_avail.return_value.y = 4000.0
     fake.calc_text_size.side_effect = lambda s: MagicMock(x=8.0 * len(s))
     fake.is_item_hovered.return_value = hovered
     return fake
@@ -3865,7 +3867,7 @@ def _drawn_bodies(
     from pptmstr.ui import decision_view
 
     reached: list[tuple] = []
-    draw_through(monkeypatch, MagicMock())
+    draw_through(monkeypatch, _measuring(MagicMock()))
     monkeypatch.setattr(detail, "_header", MagicMock())
     monkeypatch.setattr(detail, "_title_line", MagicMock())
     monkeypatch.setattr(detail.widgets, "section", MagicMock())
@@ -5841,15 +5843,19 @@ def test_the_history_of_a_session_saying_something_long_is_kept_in_view(
     for _ in range(3):
         rig.frame(snap)
     assert tops[-1] < settled - 3 * line
-    assert rig.pane.history_drawn == pytest.approx(detail._HISTORY_SHARE * rig.height, abs=line)
-    assert rig.pane.history_drawn > detail._HISTORY_SHARE * 300.0 * 0.9
-    assert detail._history_foot(rig.pane, 300.0) < rig.pane.history_drawn
+    # What it took is kept whole; what it may keep of the pane is its share.
+    assert rig.pane.history_drawn == pytest.approx(100 * line, abs=line)
+    kept = detail._history_height(rig.pane, 300.0)
+    assert kept == pytest.approx(detail._HISTORY_SHARE * 300.0)
+    assert detail._history_foot(rig.pane, 300.0) > kept
+    assert ends[-1] <= 10.0 + rig.height
 
     lines[0] = 0
     for _ in range(3):
         rig.frame(snap)
     # ImGui's smallest child, and room kept for it so the pane does not scroll.
-    assert rig.pane.history_drawn <= 4.0
+    assert rig.pane.history_drawn == 0.0
+    assert detail._history_height(rig.pane, 300.0) == detail._HISTORY_LEAST
     assert ends[-1] <= 10.0 + rig.height
 
 
@@ -5900,3 +5906,172 @@ def test_a_triangle_in_the_history_stays_open_as_the_cursor_and_the_reserve_move
     rig.frame(talking_snap)
 
     assert opened == [True] * len(opened) and len(opened) == 9
+
+
+def _failing_history(seam: Any, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """
+    ``history.draw`` made to raise with a tree node and an ID left open, as a
+    fault partway through a triangle would leave them; the calls it got.
+    """
+    from pptmstr.ui import history
+
+    io = seam.get_io()
+    io.config_error_recovery = True
+    io.config_error_recovery_enable_assert = False
+    io.config_error_recovery_enable_tooltip = False
+    calls: list[int] = []
+
+    def draw(snap, session, *a, **k) -> None:
+        calls.append(1)
+        seam.push_id("history")
+        seam.tree_node_ex("half drawn")
+        raise RuntimeError("broken history")
+
+    monkeypatch.setattr(history, "draw", draw)
+    return calls
+
+
+_HISTORY_FAILED = "this session's history failed to draw; the log has why"
+
+
+def test_a_history_that_raises_is_a_dim_line_and_leaves_the_controls_drawn(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    DETAIL is drawn as a pane that shows parked calls (``app._reviewing``), so a
+    raise out of it holds every approve, and one drawn before the controls
+    removes them. The history's own state is unwound and a line says so in its place.
+    """
+    errors: list[str] = []
+    monkeypatch.setattr(detail.LOG, "error", lambda topic, text: errors.append(text))
+    calls = _failing_history(seam, monkeypatch)
+    footed: list[bool] = []
+    real_foot = detail._foot
+
+    def foot(pane: detail.DetailState, draw: Any) -> None:
+        footed.append(True)
+        real_foot(pane, draw)
+
+    monkeypatch.setattr(detail, "_foot", foot)
+    parked = approval({"command": "ls"})
+    snap = snapshot(record(), needs_you=(parked,))
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus.to_obligation(parked)
+
+    for _ in range(3):
+        rig.frame(snap, bridge=_Sent())
+
+    assert len(calls) == 3 and footed == [True] * 3
+    assert rig.said.count(_HISTORY_FAILED) == 1
+    assert len(errors) == 1 and "RuntimeError: broken history" in errors[0]
+    assert rig.pane.history_drawn > 0.0
+
+
+def test_a_history_that_raises_under_a_session_that_owes_nothing_is_the_same_line(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _failing_history(seam, monkeypatch)
+    monkeypatch.setattr(detail.LOG, "error", lambda topic, text: None)
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    rig.frame(snap)
+
+    assert calls == [1]
+    assert _HISTORY_FAILED in rig.said
+
+
+def test_a_history_the_pane_has_no_room_for_or_cannot_see_is_not_drawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A reveal is over once the history has been drawn (``fleet_find.unshown``), so
+    a frame that did not draw it leaves one waiting: the child is skipped, or the
+    pane is too short to keep the body's lines and a history beside them.
+    """
+    from pptmstr.ui import history
+
+    drawn: list[str | None] = []
+    monkeypatch.setattr(history, "draw", lambda snap, session, *a, **k: drawn.append(session))
+    monkeypatch.setattr(detail, "_nothing_selected", MagicMock())
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    line = 20.0
+
+    def frame(*, skipped: bool, room: float) -> None:
+        fake = _measuring(MagicMock())
+        fake.get_content_region_avail.return_value.y = room
+        fake.get_text_line_height_with_spacing.return_value = line
+        fake.begin_child.side_effect = lambda label, *a: not (skipped and label == "##history")
+        draw_through(monkeypatch, fake)
+        detail.draw(snap, focus_state, review.ReviewState(), detail.DetailState(), 10.0)
+
+    frame(skipped=True, room=4000.0)
+    frame(skipped=False, room=detail._BODY_LINES * line)
+    assert drawn == []
+
+    frame(skipped=False, room=detail._BODY_LINES * line + 100.0)
+    assert drawn == [ROOT[0]]
+
+
+def test_the_history_scrolls_sideways_where_typeset_text_is_wider_than_the_pane(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pptmstr.ui import history
+
+    monkeypatch.setattr(history, "draw", lambda *a, **k: None)
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    sideways = seam.WindowFlags_.horizontal_scrollbar.value
+    rig = Pane(seam, monkeypatch, height=400.0)
+    rig.focus = focus_state
+
+    rig.frame(snap)
+    assert rig.children["##history"] & sideways == sideways
+
+    typeset.configure(typeset=False, mono=False)
+    rig.frame(snap)
+    assert rig.children["##history"] & sideways == 0
+
+
+def test_controls_and_a_long_history_share_the_pane_and_the_pane_does_not_scroll(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    An approval's controls at the foot and a history taller than its share: the
+    body keeps its lines, the history its child, the controls the pane's end, and
+    the window has nothing to scroll, in the frame the history grows as in the rest.
+    """
+    from pptmstr.ui import history
+
+    lines = [3]
+    monkeypatch.setattr(
+        history, "draw", lambda *a, **k: [seam.text(f"history {n}") for n in range(lines[0])]
+    )
+    seen: list[tuple[float, float, float]] = []
+    real_foot = detail._foot
+
+    def foot(pane: detail.DetailState, draw: Any) -> None:
+        real_foot(pane, draw)
+        seen.append(
+            (
+                float(seam.get_cursor_screen_pos().y),
+                float(seam.get_window_pos().y + seam.get_window_height()),
+                float(seam.get_scroll_max_y()),
+            )
+        )
+
+    monkeypatch.setattr(detail, "_foot", foot)
+    parked = approval({"command": "ls"})
+    snap = snapshot(record(), needs_you=(parked,))
+    rig = Pane(seam, monkeypatch, height=600.0)
+    rig.focus.to_obligation(parked)
+
+    for count in (3, 3, 100, 100, 100, 0, 0):
+        lines[0] = count
+        rig.frame(snap, bridge=_Sent())
+        end, bottom, scrolls = seen[-1]
+        assert end <= bottom and scrolls == 0.0, count
+    lines[0] = 100
+    for _ in range(3):
+        rig.frame(snap, bridge=_Sent())
+    assert rig.pane.history_drawn > detail._HISTORY_SHARE * rig.height
