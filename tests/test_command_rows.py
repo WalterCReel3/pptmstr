@@ -966,8 +966,11 @@ def _detail(
     fake = MagicMock()
     fake.tree_node_ex.return_value = True
     fake.small_button.return_value = False
-    # A title line is cut to the room it is given (``detail._title_line``).
+    # A title line is cut to the room it is given (``detail._title_line``), and the
+    # history is drawn only where the pane has room beside the body
+    # (``detail._history_room``), which a bare mock reads as one pixel.
     fake.get_content_region_avail.return_value.x = 4000.0
+    fake.get_content_region_avail.return_value.y = 4000.0
     fake.calc_text_size.side_effect = lambda text: MagicMock(x=8.0 * len(text))
     draw_through(monkeypatch, fake)
     monkeypatch.setattr(widgets, "small_button", fake.small_button)

@@ -120,3 +120,34 @@ def test_each_sessions_history_keeps_its_own_open_state(monkeypatch) -> None:
     screen = _screen(monkeypatch)
     history.draw(snap, "s1", 70.0, DecisionState(), None)
     screen.imgui.push_id.assert_any_call("history-s1")
+
+
+def test_a_reveal_the_history_does_not_hold_is_said_through_the_seam_when_typeset(
+    seam: Any, monkeypatch
+) -> None:
+    """
+    Drawn directly, so a raise in the typeset notice is the test's and not a
+    contained one (``detail._history``).
+    """
+    from pptmstr.fleetsearch import Field, Hit, Kind
+    from pptmstr.ui import fleet_find, typeset
+    from pptmstr.ui.focus import FocusState
+    from tests import test_decision_view as dv
+
+    monkeypatch.setattr(fleet_find, "_ASKED", fleet_find._Asked())
+    snap = dv.team().snapshot()
+    hit = Hit(dv.ROOT, Kind.DECISION, "d-not-here", "a decision", Field.TEXT)
+    fleet_find.choose(snap, FocusState(), hit, set(), None, history_opened=lambda: None)
+    views = typeset.ViewCache()
+
+    typeset.pre_frame()
+    seam.new_frame()
+    seam.set_next_window_size(seam.ImVec2(420.0, 300.0))
+    seam.begin("##history-test")
+    try:
+        history.draw(snap, "s1", 70.0, None, None, views=views)
+    finally:
+        seam.end()
+        seam.render()
+
+    assert views.texts("gone") == (history.not_in_history_line("d-not-here"),)

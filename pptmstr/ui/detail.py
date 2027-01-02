@@ -593,9 +593,9 @@ def draw(
 
     obligation = focus.obligation(snap)
     if obligation is None:
-        room = float(imgui.get_content_region_avail().y)
-        _nothing_selected(snap, pane, focus, _history_foot(pane, room))
-        _history(pane, snap, focus, now, decisions, commands, typeset_on, room)
+        reserve = _HistoryReserve(pane)
+        _nothing_selected(snap, pane, focus, reserve)
+        _history(pane, snap, focus, now, decisions, commands, typeset_on, reserve.room_or_left())
         return
 
     _header(snap, obligation, now, frozenset() if commands is None else commands.restored)
@@ -692,6 +692,28 @@ def _history_room(room: float) -> float:
 def _history_height(pane: DetailState, room: float) -> float:
     """The height of the history's child: what its content took, as far as it may."""
     return max(_HISTORY_LEAST, min(pane.history_drawn, _history_room(room)))
+
+
+class _HistoryReserve:
+    """
+    The history's reserve for a body whose place in the pane is not known until
+    it is drawn: what is said above it takes a height of its own. Called where a
+    body child begins, it reads the room left there, keeps it, and answers what
+    the history keeps of it (``_history_foot``); ``room_or_left`` is the room the
+    history is then sized from, the one the reserve was read at.
+    """
+
+    def __init__(self, pane: DetailState) -> None:
+        self._pane = pane
+        self._room: float | None = None
+
+    def __call__(self) -> float:
+        self._room = float(imgui.get_content_region_avail().y)
+        return _history_foot(self._pane, self._room)
+
+    def room_or_left(self) -> float:
+        """The room the body began in, or what is left where no body was begun."""
+        return float(imgui.get_content_region_avail().y) if self._room is None else self._room
 
 
 def _history_foot(pane: DetailState, room: float) -> float:
@@ -1582,7 +1604,7 @@ def unselected_heading(asked: int) -> str:
 
 
 def _nothing_selected(
-    snap: Snapshot, pane: DetailState, focus: FocusState, foot: float = 0.0
+    snap: Snapshot, pane: DetailState, focus: FocusState, foot: Callable[[], float]
 ) -> None:
     """
     No obligation under the cursor. Say which session it *is* on rather than going
@@ -1594,8 +1616,9 @@ def _nothing_selected(
     you act, DETAIL is what informs the act -- mid-turn prose belongs here, because
     the act it informs is the one you are deciding whether to interrupt.
 
-    What it says is the room left less ``foot``, which is kept under it for the
-    session's history (``_history_foot``).
+    What it says is the room left where its body begins, less what ``foot`` gives
+    for it there, which is kept under it for the session's history
+    (``_HistoryReserve``).
     """
     node = focus.node(snap)
     record = snap.nodes.get(node) if node is not None else None
@@ -1637,7 +1660,7 @@ def _nothing_selected(
     _narration(pane, node, record.transcript, live=live, foot=foot)
 
 
-def _deliverable(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) -> None:
+def _deliverable(pane: DetailState, node: NodeId, text: str, foot: Callable[[], float]) -> None:
     """
     A sub-agent's answer, whole and fully rendered.
 
@@ -1653,7 +1676,7 @@ def _deliverable(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) 
             return
         # A child, although the dock window scrolls: a view culls to the window it
         # is in, and this one is as tall as the pane rather than as the answer.
-        if _begin_body("##deliverable", True, foot):
+        if _begin_body("##deliverable", True, foot()):
             _settled_markdown(pane, (node, "deliverable"), text)
         imgui.end_child()
         return
@@ -1668,7 +1691,12 @@ def _deliverable(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) 
 
 
 def _narration(
-    pane: DetailState, node: NodeId, transcript: Transcript, *, live: bool, foot: float = 0.0
+    pane: DetailState,
+    node: NodeId,
+    transcript: Transcript,
+    *,
+    live: bool,
+    foot: Callable[[], float],
 ) -> None:
     """
     What the node has said this turn: watched while it arrives, read once it has.
@@ -1699,7 +1727,7 @@ def _narration(
         if not text.strip():
             imgui.text_disabled("nothing said yet this turn")
             return
-        if _begin_body("##narration", True, foot):
+        if _begin_body("##narration", True, foot()):
             _settled_markdown(pane, (node, "narration"), text)
         imgui.end_child()
         return
@@ -1711,7 +1739,7 @@ def _narration(
     if dropped:
         imgui.text_colored(P.warn.vec4, f"… {dropped:,} earlier lines not shown")
 
-    if _begin_body("##narration", False, foot):
+    if _begin_body("##narration", False, foot()):
         imgui.push_text_wrap_pos(0.0)
         imgui.text_colored(P.text.vec4, prose)
         imgui.pop_text_wrap_pos()
@@ -1723,7 +1751,7 @@ def _narration(
     imgui.end_child()
 
 
-def _live_markdown(pane: DetailState, node: NodeId, text: str, foot: float = 0.0) -> None:
+def _live_markdown(pane: DetailState, node: NodeId, text: str, foot: Callable[[], float]) -> None:
     """
     A turn still arriving, as markdown, pinned to its newest line until the
     operator scrolls up.
@@ -1747,7 +1775,7 @@ def _live_markdown(pane: DetailState, node: NodeId, text: str, foot: float = 0.0
     if pane._saying_text is not text or not stream.text:
         stream.set_text(shown)
         pane._saying_text = text
-    if _begin_body("##narration", True, foot):
+    if _begin_body("##narration", True, foot()):
         stream.draw()
         pane.narration_follow = widgets.follow_tail(pane.narration_follow)
     imgui.end_child()

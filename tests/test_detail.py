@@ -5842,7 +5842,7 @@ def test_the_history_of_a_session_saying_something_long_is_kept_in_view(
     lines[0] = 100
     for _ in range(3):
         rig.frame(snap)
-    assert tops[-1] < settled - 3 * line
+    assert tops[-1] < settled - 2 * line
     # What it took is kept whole; what it may keep of the pane is its share.
     assert rig.pane.history_drawn == pytest.approx(100 * line, abs=line)
     kept = detail._history_height(rig.pane, 300.0)
@@ -5908,17 +5908,39 @@ def test_a_triangle_in_the_history_stays_open_as_the_cursor_and_the_reserve_move
     assert opened == [True] * len(opened) and len(opened) == 9
 
 
-def _failing_history(seam: Any, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+@pytest.fixture
+def recovery_off(seam: Any) -> Iterator[None]:
     """
-    ``history.draw`` made to raise with a tree node and an ID left open, as a
-    fault partway through a triangle would leave them; the calls it got.
+    ImGui's error recovery on and its asserts and tooltip off, as the app runs it,
+    and the context's own settings back after: the context is the module's, and
+    a later test run with recovery asserts off would see a stack imbalance repaired
+    at the end of the frame instead of raised.
     """
-    from pptmstr.ui import history
-
     io = seam.get_io()
+    held = (
+        io.config_error_recovery,
+        io.config_error_recovery_enable_assert,
+        io.config_error_recovery_enable_tooltip,
+    )
     io.config_error_recovery = True
     io.config_error_recovery_enable_assert = False
     io.config_error_recovery_enable_tooltip = False
+    yield
+    (
+        io.config_error_recovery,
+        io.config_error_recovery_enable_assert,
+        io.config_error_recovery_enable_tooltip,
+    ) = held
+
+
+def _failing_history(seam: Any, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """
+    ``history.draw`` made to raise with a tree node and an ID left open, as a
+    fault partway through a triangle would leave them; the calls it got. Drawn
+    under ``recovery_off``.
+    """
+    from pptmstr.ui import history
+
     calls: list[int] = []
 
     def draw(snap, session, *a, **k) -> None:
@@ -5935,7 +5957,7 @@ _HISTORY_FAILED = "this session's history failed to draw; the log has why"
 
 
 def test_a_history_that_raises_is_a_dim_line_and_leaves_the_controls_drawn(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch, recovery_off: None
 ) -> None:
     """
     DETAIL is drawn as a pane that shows parked calls (``app._reviewing``), so a
@@ -5968,7 +5990,7 @@ def test_a_history_that_raises_is_a_dim_line_and_leaves_the_controls_drawn(
 
 
 def test_a_history_that_raises_under_a_session_that_owes_nothing_is_the_same_line(
-    seam: Any, monkeypatch: pytest.MonkeyPatch
+    seam: Any, monkeypatch: pytest.MonkeyPatch, recovery_off: None
 ) -> None:
     calls = _failing_history(seam, monkeypatch)
     monkeypatch.setattr(detail.LOG, "error", lambda topic, text: None)
@@ -6070,8 +6092,52 @@ def test_controls_and_a_long_history_share_the_pane_and_the_pane_does_not_scroll
         lines[0] = count
         rig.frame(snap, bridge=_Sent())
         end, bottom, scrolls = seen[-1]
+        print(count, end, bottom, scrolls)
         assert end <= bottom and scrolls == 0.0, count
     lines[0] = 100
     for _ in range(3):
         rig.frame(snap, bridge=_Sent())
     assert rig.pane.history_drawn > detail._HISTORY_SHARE * rig.height
+
+
+def test_a_session_that_owes_nothing_keeps_its_body_and_history_inside_a_short_pane(
+    seam: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    What the session says has a heading above it, so the history's reserve is
+    read where the body begins and not before the heading: in a pane this short
+    the window has nothing to scroll, with a history longer than its share, in
+    the frame the history grows as in the rest.
+    """
+    from pptmstr.ui import history
+
+    lines = [3]
+    monkeypatch.setattr(
+        history, "draw", lambda *a, **k: [seam.text(f"history {n}") for n in range(lines[0])]
+    )
+    seen: list[tuple[float, float, float]] = []
+    real_history = detail._history
+
+    def drawn(*args: Any) -> None:
+        real_history(*args)
+        seen.append(
+            (
+                float(seam.get_cursor_screen_pos().y),
+                float(seam.get_window_pos().y + seam.get_window_height()),
+                float(seam.get_scroll_max_y()),
+            )
+        )
+
+    monkeypatch.setattr(detail, "_history", drawn)
+    snap, focus_state = _unselected(dataclasses.replace(_talking("hello"), task="t"))
+    rig = Pane(seam, monkeypatch, height=150.0)
+    rig.focus = focus_state
+
+    # The first frame of a window reads the extent an earlier test left it.
+    rig.frame(snap)
+    for count in (3, 3, 100, 100, 100, 0, 0):
+        lines[0] = count
+        rig.frame(snap)
+        end, bottom, scrolls = seen[-1]
+        assert end <= bottom and scrolls == 0.0, count
+    assert rig.pane.history_drawn == 0.0
