@@ -66,7 +66,8 @@ def test_it_keeps_every_guard_of_the_narrowed_rule() -> None:
     told = _told(_split()[1])
     for said in (
         # (a): approved, local, undoable; the board alone approves nothing.
-        "Work that depends on no open question goes ahead now, if it is already approved",
+        "Work that depends on no open question or command request goes ahead now, "
+        "if it is already approved",
         "being on the board does not approve it",
         "stays inside your worktree",
         "can be undone",
@@ -82,9 +83,9 @@ def test_it_keeps_every_guard_of_the_narrowed_rule() -> None:
         "withdraw_decision",
         "withdraw_command",
         # (b) and (e).
-        "names that question's id on its task",
+        "names that question's or request's id on its task",
         "stays uncommitted or in its own commit",
-        "your result says what changes if the answer differs",
+        "your result says what changes if the answer or the command's outcome differs",
         # Risk 12.
         "Read your inbox before you complete",
         # The must-not-break: the rule widens no policy.

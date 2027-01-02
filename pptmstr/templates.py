@@ -368,8 +368,8 @@ def _unattended_rule_lines(policy: Policy) -> list[str]:
     )
     conversation = (
         " It does not mean nobody is in the conversation: when the operator writes to "
-        "you, scope and priority are theirs, and the question still goes through "
-        "`raise_decision`."
+        "you, scope and priority are theirs, and a question you have for them goes "
+        "through `raise_decision` even while they are writing to you."
         if autonomous
         else ""
     )
@@ -796,8 +796,8 @@ def _raise_field_lines(indent: str) -> list[str]:
 def _raise_when_lines(indent: str) -> list[str]:
     """
     How a raise is kept to what the operator can answer, as the lead and a worker
-    are both told it. A worker has no conversation with the operator to ask in,
-    so its asks are all raises and this is its whole form of ``_asking_lines``.
+    are both told it. A worker's asks are all raises, as a lead's questions are,
+    and this is its whole form of ``_asking_lines``.
     """
     return textwrap.wrap(
         "The operator answers one question at a time, with a count of those behind "
@@ -851,15 +851,16 @@ def _asking_lines() -> list[str]:
     How a session spends the operator's attention, told to every lead after the
     going-ahead paragraph and to a worker in ``_raise_when_lines``
     (planning/2027-01-01-every-operator-question-is-a-decision.md governs it;
-    planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7, is
-    the earlier record it supersedes).
+    planning/2026-12-03-the-operator-keeps-one-question-in-view.md, "Built by
+    `guidance`", is the earlier record it supersedes).
 
     It says only what is built. Every question goes through ``raise_decision``,
-    whether or not the operator is in the conversation: a raised decision is
-    read and answered in the operator's DETAIL pane and stays there until it is
-    answered, and SESSION's line under the log says how many are open and how to
-    reach them (``ui.attention_banner``), so a report need not carry it. A
-    reply scrolls away, so it holds no question. The going-ahead skill's
+    whether or not the operator is in the conversation: a raised decision stays
+    listed in OPEN WITH YOU until it is answered, dismissed or withdrawn, and is
+    read and answered in the DETAIL pane when the cursor is on it. Where a
+    session is under the cursor, SESSION's line under the log counts the open
+    ones and says how to reach them (``ui.attention_banner``), so a report need
+    not carry it. A reply scrolls away, so it holds no question. The going-ahead skill's
     one-bullet form of this is the part a lead re-reads before each raise.
 
     It narrows what is asked, never what the gate holds: a call the gate parks

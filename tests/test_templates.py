@@ -3464,7 +3464,8 @@ def test_unattended_is_the_rows_and_not_the_conversation(template: WorkTemplate)
         "Unattended means nobody answers this session's decision and command rows in the pane",
         "It does not mean nobody is in the conversation",
         "when the operator writes to you, scope and priority are theirs, "
-        "and the question still goes through raise_decision",
+        "and a question you have for them goes through raise_decision "
+        "even while they are writing to you",
         f"What goes ahead without an answer, and what does not, is the "
         f"{templates.GOING_AHEAD_SKILL} skill's rule",
         "The lead loads the skill, and a worker's bound is the task it claimed",

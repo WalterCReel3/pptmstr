@@ -2,7 +2,7 @@
 
 **Dated:** 2026-12-03 · **Status:** built on `feat/operator-communication` except what
 "Remaining" below lists; not yet seen in a live window; the pinned card of Part 1 was withdrawn on 2027-01-01,
-see the last section; Part 7's ask-in-the-reply guidance was superseded on 2027-01-01 by
+see the last section; the ask-in-the-reply guidance of "Built by `guidance`" was superseded on 2027-01-01 by
 `2027-01-01-every-operator-question-is-a-decision.md` (dq-4c16d0cb7601), see the last section · **Board task:** `plan` (this
 record); it governs `wrap`, `composer`, `body`, `decview`, `card`, `authors`, `banner`,
 `guidance` and `gate` · **Requested by:** the operator, 2026-12-03, in four statements quoted
@@ -893,7 +893,7 @@ What this reverses: Part 1 (1.1 to 1.6), including "Not offered: collapsing the 
 lines that named the card. The rest of the note stands, and its history above is kept as
 written.
 
-Part 7's guidance that a lead may ask in its reply and end it with an `Open with you:` line is
+The guidance of "Built by `guidance`" that a lead may ask in its reply and end it with an `Open with you:` line is
 superseded by `2027-01-01-every-operator-question-is-a-decision.md` (decision dq-4c16d0cb7601):
-every question to the operator goes through `raise_decision`. Part 7 is left as written, as the
+every question to the operator goes through `raise_decision`. That section is left as written, as the
 record of what was decided on 2026-12-03; the new note governs how leads ask.

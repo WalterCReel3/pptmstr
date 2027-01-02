@@ -2,16 +2,17 @@
 What agents are told about spending the operator's attention
 (planning/2027-01-01-every-operator-question-is-a-decision.md, which supersedes
 the asking-in-the-reply part of
-planning/2026-12-03-the-operator-keeps-one-question-in-view.md, Part 7): every
-question goes through ``raise_decision``, one at a time, in the operator's
-terms, and stays in front of them until it is answered. The text lives in three
-places, the going-ahead skill, the role text and two tool descriptions, and each
+planning/2026-12-03-the-operator-keeps-one-question-in-view.md, "Built by
+`guidance`"): every question goes through ``raise_decision``, one at a time, in
+the operator's terms, and stays in front of them until it is answered. The text
+lives in three places, the going-ahead skill, the role text and two tool descriptions, and each
 is held to the same clauses here.
 
-Every clause is a behaviour that is built: a raised decision is read and answered in
-DETAIL and counted on SESSION's line under the log (``ui.attention_banner``), and
-``raise_decision`` takes one Markdown body. The guidance never tells an agent to
-withhold what its gate asks.
+Every clause is a behaviour that is built: a raised decision is listed in OPEN WITH YOU
+until it is answered, dismissed or withdrawn, is read and answered in DETAIL, and is
+counted on SESSION's line under the log (``ui.attention_banner``) where a session is
+under the cursor, and ``raise_decision`` takes one Markdown body. The guidance never
+tells an agent to withhold what its gate asks.
 """
 
 from __future__ import annotations
@@ -53,7 +54,10 @@ _ASKING = (
 def test_the_skill_says_where_to_ask_and_how_much() -> None:
     told = _skill()
     for said in (
-        "otherwise with raise_decision, by the session whose work waits, "
+        "is asked at once, by the session whose work waits, and never left as a sentence in a file",
+        "a step your sandbox denies is a command you ask them to run with request_command "
+        "where your session has it",
+        "a question is asked with raise_decision, "
         "whether or not the operator is in the conversation",
         "The operator's attention is the scarce thing",
         "a question is not done until it is answered",
@@ -64,6 +68,8 @@ def test_the_skill_says_where_to_ask_and_how_much() -> None:
         "gets one line, not a recap",
     ):
         assert said in told, said
+    assert "otherwise with raise_decision" not in told
+    assert "every other question" not in told
     for removed in ("ask in your reply", "in your reply while the operator", "re-list no queue"):
         assert removed not in told, removed
 
@@ -109,21 +115,23 @@ def test_the_rule_never_widens_what_is_settled_or_withholds_what_the_gate_asks(
 def test_unattended_text_sends_a_conversation_to_raise_decision_too() -> None:
     """
     An autonomous session is told that the operator may still write, that scope
-    and priority are then theirs, and that the question still goes through a
-    raise: the two sentences agree and neither carves out the conversation.
+    and priority are then theirs, and that a question it has for them still
+    goes through a raise: the two sentences agree and neither carves out the conversation.
     A session with no operator attached has no conversation to be told of.
     """
     autonomous = _told("\n".join(templates._unattended_rule_lines(Policy.AUTONOMOUS)))
     assert "is asked at once with raise_decision, and the work" in autonomous
     assert (
         "when the operator writes to you, scope and priority are theirs, "
-        "and the question still goes through raise_decision"
+        "and a question you have for them goes through raise_decision "
+        "even while they are writing to you"
     ) in autonomous
     assert "ask in your reply" not in autonomous
     assert "unless the operator is in the conversation" not in autonomous
     for policy in (Policy.STRICT, Policy.PERMISSIVE):
         told = _told("\n".join(templates._unattended_rule_lines(policy)))
-        assert "unless the operator is in the conversation" not in told
+        assert "scope and priority are theirs" not in told
+        assert "writing to you" not in told
 
 
 def test_a_lead_is_told_the_digest_counts_what_waits_and_describes_none_of_it() -> None:
